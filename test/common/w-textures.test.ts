@@ -263,6 +263,18 @@ void describe('Wad2File', () => {
     ]);
   });
 
+  void test('lists the lump names as the directory spells them and finds them in any case', async () => {
+    lumps = [
+      ['City4_2', Wad2LumpType.MIPTEX, createMiptex('city4_2', [], 0)],
+      ['*lava1', Wad2LumpType.MIPTEX, createMiptex('*lava1', [], 0)],
+    ];
+    const wad = await W.LoadFile('textures.wad');
+
+    assert.deepEqual(wad.getLumpNames(), ['City4_2', '*lava1']);
+    assert.equal(wad.getLumpMipmap('CITY4_2').name, 'City4_2');
+    assert.equal(wad.getLumpMipmap('*LAVA1').width, 8);
+  });
+
   void test('names the missing lump when asked for its type', async () => {
     const wad = await W.LoadFile('textures.wad');
 

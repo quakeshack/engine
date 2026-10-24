@@ -56,8 +56,12 @@ export abstract class WadFileInterface {
 
   protected _lumps: Record<string, WadLumpRecord> = {};
 
+  /**
+   * The lumps' names as the WAD's directory spells them. Lookups ignore the case.
+   * @returns the names, in directory order
+   */
   getLumpNames(): string[] {
-    return Object.keys(this._lumps);
+    return Object.values(this._lumps).map((lump) => lump.name);
   }
 
   abstract load(base: ArrayBuffer): void;

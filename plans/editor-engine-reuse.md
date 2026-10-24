@@ -310,5 +310,6 @@ None at the moment; the three from Phase 0 are answered (decisions above).
 - **Tests**: `test/common/w-textures.test.ts` (miptex indices and RGBA, a WAD2 built in memory with a
   `miptex` and a `qpic` lump), `test/common/qsmat-parser.test.ts`; typecheck, lint and the full suite
   (2536) pass.
+- `getLumpNames()` returns the names as the WAD's directory spells them (it returned the upper-cased lookup keys; its only other caller is the `Tools.ts` debug dump), so the editor can write a texture name the way `qbsp` finds it.
 - **Docs:** `docs/qsmat-format.md` names the parser as the definition of a file's meaning; JSDoc on the
   new `W.ts` functions.
