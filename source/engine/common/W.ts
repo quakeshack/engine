@@ -270,7 +270,8 @@ class Wad2File extends WadFileInterface {
     const data = this.getLump(name);
     const view = new DataView(data);
 
-    if ((this.getLumpType(name) as Wad2LumpType) === Wad2LumpType.MIPTEX) {
+    // id's `gfx.wad` types some pictures (`conchars`, `backtile`) as miptex, so the type alone is not enough.
+    if ((this.getLumpType(name) as Wad2LumpType) === Wad2LumpType.MIPTEX && isMiptex(data)) {
       return readMiptex(data, 0, this.palette, this._lumps[name.toUpperCase()].name, mipmapLevel);
     }
 
@@ -524,6 +525,38 @@ export function translateIndexToLuminanceRGBA(
   }
 
   return rgba;
+}
+
+/**
+ * Tells whether a lump is laid out as a Quake `miptex_t`: the header, then four mipmap levels each a quarter of the
+ * one before, back to back. A WAD's directory type is not proof: `gfx.wad` types pictures that are not textures
+ * as miptex.
+ * @returns `true` if the header's sizes and offsets and the lump's length agree.
+ */
+export function isMiptex(data: ArrayBuffer): boolean {
+  if (data.byteLength < 40) {
+    return false;
+  }
+
+  const view = new DataView(data);
+  const width = view.getUint32(16, true);
+  const height = view.getUint32(20, true);
+
+  if (width === 0 || height === 0 || width % 8 !== 0 || height % 8 !== 0 || width > 4096 || height > 4096) {
+    return false;
+  }
+
+  let expected = 40;
+
+  for (let level = 0; level < 4; level++) {
+    if (view.getUint32(24 + level * 4, true) !== expected) {
+      return false;
+    }
+
+    expected += (width >> level) * (height >> level);
+  }
+
+  return data.byteLength >= expected;
 }
 
 /** The 8-bit pixels of one mipmap level of a Quake `miptex_t`. */

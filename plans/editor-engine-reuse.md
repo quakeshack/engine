@@ -4,7 +4,7 @@
 
 🚧 In progress on `feature/editor-engine-reuse` (branched from `main`). Phase 0 (groundwork) and E2
 (the search path, the first part of Phase 1) have shipped, and so have E3 and E6, which complete
-Phase 1. See "What actually shipped". E1 (GL, Phase 2) is next.
+Phase 1. See "What actually shipped". E1 (GL, Phase 2) has shipped too, see the end.
 
 ### Decisions made with the developer (2026-10-24)
 
@@ -313,3 +313,21 @@ None at the moment; the three from Phase 0 are answered (decisions above).
 - `getLumpNames()` returns the names as the WAD's directory spells them (it returned the upper-cased lookup keys; its only other caller is the `Tools.ts` debug dump), so the editor can write a texture name the way `qbsp` finds it.
 - **Docs:** `docs/qsmat-format.md` names the parser as the definition of a file's meaning; JSDoc on the
   new `W.ts` functions.
+
+## What actually shipped in Phase 2 (E1)
+
+- **`GL.Init(canvas, attributes = GL.defaultContextAttributes)`**: the canvas comes from the caller (`ClientHost`
+  passes `VID.mainwindow`), the attributes default to the game's (`alpha: false`, `preserveDrawingBuffer: true`)
+  and are copied before they reach `getContext`. `test/client/gl-init.test.ts` (new) covers the canvas, the
+  defaults, custom attributes, `gl.ready` and the error; `gl-texture-mode.test.ts` hands `GL.Init` its fake canvas.
+  `docs/shader-chunks.md` has the paragraph on a second app's `ShaderLibrary`.
+- **A regression of E6, found by the browser pass and fixed.** `Wad2File.getLumpMipmap` treated every lump typed
+  `miptex` (`0x44`) as a texture, and id's `gfx.wad` types pictures that are not textures that way (`conchars`,
+  `backtile`): `Draw.Init` read a garbage size and the client died on boot with `Invalid typed array length`.
+  The unit tests had no real `gfx.wad`. Now `isMiptex(data)` checks the layout (the four levels follow the header
+  back to back and the lump is long enough) and only then decodes as a miptex; anything else is read as a `qpic`
+  as before. Tests: `isMiptex` and a `miptex`-typed picture in `w-textures.test.ts`.
+- **Browser pass:** `dedicated:build` and a client build (`VITE_BASE_DIR=librequake VITE_GAME_DIR=id1`) served by the
+  dedicated server on a spare port, driven by headless Chromium with software GL: the client boots and draws its main
+  menu. The checkout's tracked `data/id1` is a test subset without the client's `gfx/` files, so the base game came
+  from the main checkout's `data/librequake` through a temporary symlink.

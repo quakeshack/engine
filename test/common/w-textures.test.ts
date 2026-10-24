@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
-import W, { readMiptex, readMiptexIndices, readWad3Texture, translateIndexToLuminanceRGBA, translateIndexToRGBA, Wad2LumpType } from '../../source/engine/common/W.ts';
+import W, { isMiptex, readMiptex, readMiptexIndices, readWad3Texture, translateIndexToLuminanceRGBA, translateIndexToRGBA, Wad2LumpType } from '../../source/engine/common/W.ts';
 
 void describe('translateIndexToRGBA', () => {
   void test('treats palette index 240 as fullbright for legacy Quake textures', () => {
@@ -275,9 +275,41 @@ void describe('Wad2File', () => {
     assert.equal(wad.getLumpMipmap('*LAVA1').width, 8);
   });
 
+  void test('reads a lump typed as miptex that is a picture, the way gfx.wad has them', async () => {
+    const picture = new Uint8Array(new ArrayBuffer(8 + 16 * 16));
+    const view = new DataView(picture.buffer);
+
+    view.setUint32(0, 16, true);
+    view.setUint32(4, 16, true);
+    picture.fill(7, 8);
+    lumps = [['BACKTILE', Wad2LumpType.MIPTEX, picture]];
+
+    const wad = await W.LoadFile('textures.wad');
+    const texture = wad.getLumpMipmap('BACKTILE');
+
+    assert.equal(texture.width, 16);
+    assert.deepEqual(Array.from(texture.data.slice(0, 4)), [7, 248, 7, 255]);
+  });
+
   void test('names the missing lump when asked for its type', async () => {
     const wad = await W.LoadFile('textures.wad');
 
     assert.throws(() => wad.getLumpType('nothing'), { name: 'MissingResourceError' });
+  });
+});
+
+void describe('isMiptex', () => {
+  void test('accepts a miptex and refuses a picture, a short lump and a damaged header', () => {
+    const miptex = createMiptex('wall', [1], 0);
+
+    assert.equal(isMiptex(miptex.buffer), true);
+    assert.equal(isMiptex(new ArrayBuffer(20)), false);
+    assert.equal(isMiptex(new Uint8Array(8 + 256).buffer), false);
+
+    const damaged = miptex.slice();
+
+    new DataView(damaged.buffer).setUint32(28, 99, true); // level 1 does not follow level 0
+    assert.equal(isMiptex(damaged.buffer), false);
+    assert.equal(isMiptex(miptex.slice(0, miptex.length - 20).buffer), false); // cut off inside the last level
   });
 });

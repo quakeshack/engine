@@ -37,6 +37,11 @@ sources. `GL.ts` itself holds no shader text, so the server worker bundle does n
 `test/common/engine-boundaries.test.ts`). A new shader file is picked up by the glob; restart a running
 `vite build --watch` after adding one.
 
+A second app that draws with `GL` (the map editor) does not use these globs. It starts `GL.Init(canvas, attributes)`
+on its own canvas and installs its own `ShaderSourceProvider` into `GL.shaderLibrary`; that can be a
+`new ShaderLibrary(editorPrograms, { ...engineChunks, ...editorChunks })` when it wants to `#include` the engine's
+chunks, or any object with a `build(identifier)` method when it does not.
+
 ## Error messages
 
 Expansion wraps every chunk in `#line` directives (`#line 1 <n>` going in, `#line <k> 0` coming back, where `n` is

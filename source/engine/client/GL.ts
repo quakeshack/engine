@@ -468,16 +468,22 @@ class GL {
   }
 
   /**
-   * Initializes the WebGL context and sets up the default state. Called by `ClientHost` once the viewport exists.
+   * The context attributes the game's canvas is created with. A second app (the editor) hands `GL.Init` its own.
    */
-  static Init(): void {
-    try {
-      const options: WebGLContextAttributes = {
-        alpha: false,
-        preserveDrawingBuffer: true,
-      };
+  static readonly defaultContextAttributes: Readonly<WebGLContextAttributes> = {
+    alpha: false,
+    preserveDrawingBuffer: true,
+  };
 
-      gl = requireValue(VID.mainwindow.getContext('webgl2', options) as WebGL2RenderingContext | null, 'Unable to initialize WebGL2. Your browser may not support it.');
+  /**
+   * Initializes the WebGL context and sets up the default state. Called by `ClientHost` once the viewport exists, and
+   * by any other app that draws with this module's programs and textures.
+   * @param canvas The canvas to draw on. The client passes `VID.mainwindow`.
+   * @param attributes The attributes to create the WebGL2 context with.
+   */
+  static Init(canvas: HTMLCanvasElement, attributes: Readonly<WebGLContextAttributes> = GL.defaultContextAttributes): void {
+    try {
+      gl = requireValue(canvas.getContext('webgl2', { ...attributes }) as WebGL2RenderingContext | null, 'Unable to initialize WebGL2. Your browser may not support it.');
     } catch (error) {
       if (error instanceof Error) {
         throw new Error(`Unable to initialize WebGL2. ${error.message}`);

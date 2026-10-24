@@ -187,7 +187,7 @@ export default class ClientHost {
 
     S.Init();
     VID.Init();
-    GL.Init();
+    GL.Init(VID.mainwindow);
     await Draw.Init();
     await R.Init();
     await M.Init();

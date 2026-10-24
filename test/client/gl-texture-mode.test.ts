@@ -4,7 +4,6 @@ import { after, before, describe, test } from 'node:test';
 import Cmd from '../../source/engine/common/Cmd.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import GL, { GLTexture } from '../../source/engine/client/GL.ts';
-import VID from '../../source/engine/client/VID.ts';
 
 /** One `texParameterf` the code under test made, and which texture it applied to. */
 interface FilterCall {
@@ -81,8 +80,7 @@ function minFiltersOf(id: number): number[] {
 before(() => {
   // GLTexture tells pixel data from an ImageBitmap by `instanceof`, which Node does not have
   (globalThis as { ImageBitmap?: unknown }).ImageBitmap ??= class ImageBitmap {};
-  VID.mainwindow = { getContext: () => fakeGl } as unknown as HTMLCanvasElement;
-  GL.Init();
+  GL.Init({ getContext: () => fakeGl } as unknown as HTMLCanvasElement);
 });
 
 after(() => {
