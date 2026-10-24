@@ -69,10 +69,33 @@ export abstract class WadFileInterface {
   abstract getLump(name: string): ArrayBuffer | WadLumpRecord;
 
   /**
+   * The type byte of the lump in the WAD's directory (`0x42` qpic, `0x44` miptex in a WAD2, `0x43` miptex in a WAD3).
+   * @returns the lump type
+   */
+  getLumpType(name: string): number {
+    const lump = this._lumps[name.toUpperCase()];
+
+    if (!lump) {
+      throw new MissingResourceError(name);
+    }
+
+    return lump.type;
+  }
+
+  /**
    * This will return the palette translated data for the given name.
    * @returns the decoded texture data
    */
   abstract getLumpMipmap(name: string, mipmapLevel?: number): WadLumpTexture;
+}
+
+/** Lump types of a WAD2 (id's `TYP_*` constants). */
+export enum Wad2LumpType {
+  PALETTE = 0x40,
+  QPIC = 0x42,
+  SOUND = 0x43,
+  MIPTEX = 0x44,
+  CONSOLE_PIC = 0x45,
 }
 
 /** A concrete WAD handler constructor with a static MAGIC identifier. */
@@ -236,11 +259,16 @@ class Wad2File extends WadFileInterface {
 
   /**
    * This will return the palette translated data for the given name.
+   * A `miptex` lump (a texture WAD) is decoded at the given mipmap level, every other lump is read as a `qpic`.
    * @returns the decoded texture data
    */
-  override getLumpMipmap(name: string, _mipmapLevel = 0): WadLumpTexture {
+  override getLumpMipmap(name: string, mipmapLevel = 0): WadLumpTexture {
     const data = this.getLump(name);
     const view = new DataView(data);
+
+    if ((this.getLumpType(name) as Wad2LumpType) === Wad2LumpType.MIPTEX) {
+      return readMiptex(data, 0, this.palette, this._lumps[name.toUpperCase()].name, mipmapLevel);
+    }
 
     // The font lump is a special case, it has a different format
     if (name === 'CONCHARS') {
@@ -253,7 +281,7 @@ class Wad2File extends WadFileInterface {
     const width = view.getUint32(0, true);
     const height = view.getUint32(4, true);
 
-    // TODO: handle different types of lumps, right now it’s only supports pichead_t
+    // TODO: handle the other types of lumps, right now it is pichead_t and miptex_t
 
     const rgba = translateIndexToRGBA(new Uint8Array(data, 8, width * height), width, height, this.palette, 255);
 
@@ -492,6 +520,49 @@ export function translateIndexToLuminanceRGBA(
   }
 
   return rgba;
+}
+
+/** The 8-bit pixels of one mipmap level of a Quake `miptex_t`. */
+export interface MiptexIndices {
+  readonly width: number;
+  readonly height: number;
+  /** Palette indices, a view into the data it was read from. */
+  readonly pixels: Uint8Array;
+}
+
+/**
+ * Reads the palette indices of a Quake `miptex_t` (a WAD2 lump or an entry of a BSP's texture lump).
+ * The header is 16 bytes of name, width, height and four mipmap offsets relative to `offset`.
+ * @returns the indices of the requested mipmap level
+ */
+export function readMiptexIndices(data: ArrayBuffer, offset: number, mipmapLevel = 0): MiptexIndices {
+  console.assert(mipmapLevel >= 0 && mipmapLevel < 4, 'valid mipmap level');
+
+  const view = new DataView(data, offset);
+  const width = view.getUint32(16, true) >> mipmapLevel;
+  const height = view.getUint32(20, true) >> mipmapLevel;
+  const pixelOffset = view.getUint32(24 + mipmapLevel * 4, true);
+
+  return {
+    width,
+    height,
+    pixels: new Uint8Array(data, offset + pixelOffset, width * height),
+  };
+}
+
+/**
+ * Decodes a Quake `miptex_t` into RGBA. Textures with a name starting with `{` are transparent at palette
+ * index 255, and palette indices from 240 on are fullbright (alpha 0 tells the shader to skip the lightmap).
+ * The same rules `BSP29Loader` applies to the textures inside a BSP.
+ * @param name - The name the texture goes by (the lump name in a WAD, the material name in a BSP); the
+ * name in the header is not used, since it is not always set in a WAD.
+ * @returns the decoded texture
+ */
+export function readMiptex(data: ArrayBuffer, offset: number, palette: Uint8Array, name: string, mipmapLevel = 0): WadLumpTexture {
+  const { width, height, pixels } = readMiptexIndices(data, offset, mipmapLevel);
+  const rgba = translateIndexToRGBA(pixels, width, height, palette, name[0] === '{' ? 255 : null, 240);
+
+  return new WadLumpTexture(name, width, height, rgba);
 }
 
 /**

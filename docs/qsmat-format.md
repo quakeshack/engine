@@ -2,6 +2,8 @@
 
 The `.qsmat.json` file format is used to define PBR (Physically Based Rendering) materials for Quake BSP maps in the QuakeShack engine. It allows replacing or augmenting standard Quake textures with high-resolution diffuse, normal, specular, and luminance maps.
 
+`QSMatParser` (`source/engine/common/model/QSMatParser.ts`) is the one place that defines what a file means: it validates the version, resolves `flags` to a `MaterialFlags` bitmask, keeps the order of the entries and lists the flag names it does not know. It needs no GL and no model, so tools that only read material files (the editor's texture browser) use it as it is. `QSMatLoader` reads the files named by `_qs_mat`, parses them with it and applies the result to a brush model. A file that is not valid JSON or has another `version` than `1` is rejected with a `CorruptedResourceError` naming the file.
+
 ## Referencing Material Files
 
 Material files are referenced via the `_qs_mat` key in the map's **worldspawn** entity. The value is one or more file paths (relative to the game directory), separated by semicolons. The engine loads all listed files in parallel and merges their material definitions.

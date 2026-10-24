@@ -2,7 +2,7 @@ import Vector from '../../../../shared/Vector.ts';
 import Q from '../../../../shared/Q.ts';
 import { content } from '../../../../shared/Defs.ts';
 import { GLTexture } from '../../../client/GL.ts';
-import W, { readWad3Texture, translateIndexToLuminanceRGBA, translateIndexToRGBA } from '../../W.ts';
+import W, { readMiptex, readMiptexIndices, readWad3Texture, translateIndexToLuminanceRGBA } from '../../W.ts';
 import COM from '../../Com.ts';
 import { CRC16CCITT } from '../../CRC.ts';
 import { CorruptedResourceError } from '../../Errors.ts';
@@ -277,8 +277,8 @@ export class BSP29Loader extends ModelLoader {
         }
 
         if (!glt) {
-          const pixelData = new Uint8Array(buf, absofs + view.getUint32(absofs + 24, true), tx.width * tx.height);
-          const rgba = translateIndexToRGBA(pixelData, tx.width, tx.height, W.d_8to24table_u8, tx.name[0] === '{' ? 255 : null, 240);
+          const { pixels: pixelData } = readMiptexIndices(buf, absofs);
+          const { data: rgba } = readMiptex(buf, absofs, W.d_8to24table_u8, tx.name);
           const textureId = `${tx.name}/${CRC16CCITT.Block(pixelData)}`; // CR: unique texture ID to avoid conflicts across maps
           glt = GLTexture.Allocate(textureId, tx.width, tx.height, rgba);
           const luminanceRGBA = translateIndexToLuminanceRGBA(pixelData, tx.width, tx.height, W.d_8to24table_u8, tx.name[0] === '{' ? 255 : null, 240);

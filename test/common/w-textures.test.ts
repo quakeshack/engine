@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 
-import { readWad3Texture, translateIndexToLuminanceRGBA, translateIndexToRGBA } from '../../source/engine/common/W.ts';
+import W, { readMiptex, readMiptexIndices, readWad3Texture, translateIndexToLuminanceRGBA, translateIndexToRGBA, Wad2LumpType } from '../../source/engine/common/W.ts';
 
 void describe('translateIndexToRGBA', () => {
   void test('treats palette index 240 as fullbright for legacy Quake textures', () => {
@@ -93,5 +93,179 @@ void describe('readWad3Texture', () => {
       0, 0, 0, 0,
       10, 20, 30, 0,
     ]);
+  });
+});
+
+/**
+ * A `miptex_t` of 8 x 8 whose level 0 starts with the given indices and whose level 1 is filled with `level1Fill`.
+ * @returns the lump bytes
+ */
+function createMiptex(name: string, level0: number[], level1Fill: number): Uint8Array<ArrayBuffer> {
+  const width = 8;
+  const height = 8;
+  const headerSize = 40;
+  const level0Size = width * height;
+  const level1Size = (width / 2) * (height / 2);
+  const bytes = new Uint8Array(new ArrayBuffer(headerSize + level0Size + level1Size + 16 + 4));
+  const view = new DataView(bytes.buffer);
+
+  bytes.set(new TextEncoder().encode(name), 0);
+  view.setUint32(16, width, true);
+  view.setUint32(20, height, true);
+  view.setUint32(24, headerSize, true);
+  view.setUint32(28, headerSize + level0Size, true);
+  view.setUint32(32, headerSize + level0Size + level1Size, true);
+  view.setUint32(36, headerSize + level0Size + level1Size + 4, true);
+  bytes.set(level0, headerSize);
+  bytes.fill(level1Fill, headerSize + level0Size, headerSize + level0Size + level1Size);
+
+  return bytes;
+}
+
+/**
+ * A palette that encodes the index in the color: red is the index, green its inverse, blue is 7.
+ * @returns 768 bytes
+ */
+function createPalette(): Uint8Array<ArrayBuffer> {
+  const palette = new Uint8Array(new ArrayBuffer(256 * 3));
+
+  for (let i = 0; i < 256; i++) {
+    palette[i * 3] = i;
+    palette[i * 3 + 1] = 255 - i;
+    palette[i * 3 + 2] = 7;
+  }
+
+  return palette;
+}
+
+void describe('readMiptexIndices', () => {
+  void test('reads the pixels of the requested level at an offset inside a larger buffer', () => {
+    const miptex = createMiptex('wall', [1, 2, 3], 9);
+    const buffer = new Uint8Array(new ArrayBuffer(32 + miptex.length));
+    buffer.set(miptex, 32);
+
+    const level0 = readMiptexIndices(buffer.buffer, 32, 0);
+    const level1 = readMiptexIndices(buffer.buffer, 32, 1);
+
+    assert.equal(level0.width, 8);
+    assert.equal(level0.height, 8);
+    assert.deepEqual(Array.from(level0.pixels.slice(0, 4)), [1, 2, 3, 0]);
+    assert.equal(level1.width, 4);
+    assert.equal(level1.height, 4);
+    assert.equal(level1.pixels.length, 16);
+    assert.ok(level1.pixels.every((index) => index === 9));
+  });
+});
+
+void describe('readMiptex', () => {
+  void test('translates through the palette and marks fullbright pixels with alpha 0', () => {
+    const texture = readMiptex(createMiptex('wall', [1, 240], 0).buffer, 0, createPalette(), 'wall');
+
+    assert.equal(texture.name, 'wall');
+    assert.deepEqual(Array.from(texture.data.slice(0, 8)), [
+      1, 254, 7, 255,
+      240, 15, 7, 0,
+    ]);
+  });
+
+  void test('makes index 255 transparent only when the name starts with {', () => {
+    const miptex = createMiptex('x', [255], 0).buffer;
+
+    assert.deepEqual(Array.from(readMiptex(miptex, 0, createPalette(), '{fence').data.slice(0, 4)), [0, 0, 0, 0]);
+    assert.deepEqual(Array.from(readMiptex(miptex, 0, createPalette(), 'fence').data.slice(0, 4)), [255, 0, 7, 0]);
+  });
+
+  void test('decodes a smaller mipmap level at its own size', () => {
+    const texture = readMiptex(createMiptex('wall', [], 5).buffer, 0, createPalette(), 'wall', 1);
+
+    assert.equal(texture.width, 4);
+    assert.equal(texture.height, 4);
+    assert.deepEqual(Array.from(texture.data.slice(0, 4)), [5, 250, 7, 255]);
+  });
+});
+
+/**
+ * A WAD2 with the given lumps of `[name, type, bytes]`.
+ * @returns the file
+ */
+function createWad2(lumps: [string, number, Uint8Array][]): ArrayBuffer {
+  const directoryOffset = 12 + lumps.reduce((sum, [, , bytes]) => sum + bytes.length, 0);
+  const wad = new Uint8Array(new ArrayBuffer(directoryOffset + lumps.length * 32));
+  const view = new DataView(wad.buffer);
+
+  wad.set(new TextEncoder().encode('WAD2'), 0);
+  view.setUint32(4, lumps.length, true);
+  view.setUint32(8, directoryOffset, true);
+
+  let position = 12;
+
+  for (const [index, [name, type, bytes]] of lumps.entries()) {
+    const entry = directoryOffset + index * 32;
+
+    wad.set(bytes, position);
+    view.setUint32(entry, position, true);
+    view.setUint32(entry + 4, bytes.length, true);
+    view.setUint32(entry + 8, bytes.length, true);
+    view.setUint8(entry + 12, type);
+    wad.set(new TextEncoder().encode(name), entry + 16);
+    position += bytes.length;
+  }
+
+  return wad.buffer;
+}
+
+void describe('Wad2File', () => {
+  const previousFiles = W.files;
+  const previousPalette = W.d_8to24table_u8;
+  let lumps: [string, number, Uint8Array][] = [];
+
+  beforeEach(() => {
+    lumps = [];
+    W.files = { LoadFile: () => Promise.resolve(createWad2(lumps)) };
+    W.d_8to24table_u8 = createPalette();
+  });
+
+  afterEach(() => {
+    W.files = previousFiles;
+    W.d_8to24table_u8 = previousPalette;
+  });
+
+  void test('decodes a miptex lump of a texture WAD', async () => {
+    lumps = [['WALL01', Wad2LumpType.MIPTEX, createMiptex('wall01', [1, 240], 0)]];
+    const wad = await W.LoadFile('textures.wad');
+    const texture = wad.getLumpMipmap('wall01');
+
+    assert.equal(wad.getLumpType('wall01'), Wad2LumpType.MIPTEX);
+    assert.equal(texture.name, 'WALL01');
+    assert.equal(texture.width, 8);
+    assert.deepEqual(Array.from(texture.data.slice(0, 8)), [
+      1, 254, 7, 255,
+      240, 15, 7, 0,
+    ]);
+  });
+
+  void test('still decodes a qpic lump as before', async () => {
+    const qpic = new Uint8Array(new ArrayBuffer(8 + 4));
+    new DataView(qpic.buffer).setUint32(0, 2, true);
+    new DataView(qpic.buffer).setUint32(4, 2, true);
+    qpic.set([3, 255, 4, 5], 8);
+
+    lumps = [['PIC', Wad2LumpType.QPIC, qpic]];
+    const wad = await W.LoadFile('textures.wad');
+    const texture = wad.getLumpMipmap('PIC');
+
+    assert.equal(texture.width, 2);
+    assert.deepEqual(Array.from(texture.data), [
+      3, 252, 7, 255,
+      0, 0, 0, 0,
+      4, 251, 7, 255,
+      5, 250, 7, 255,
+    ]);
+  });
+
+  void test('names the missing lump when asked for its type', async () => {
+    const wad = await W.LoadFile('textures.wad');
+
+    assert.throws(() => wad.getLumpType('nothing'), { name: 'MissingResourceError' });
   });
 });

@@ -3,8 +3,8 @@
 ## Status
 
 🚧 In progress on `feature/editor-engine-reuse` (branched from `main`). Phase 0 (groundwork) and E2
-(the search path, the first part of Phase 1) have shipped, see "What actually shipped". E3 and E6
-complete Phase 1.
+(the search path, the first part of Phase 1) have shipped, and so have E3 and E6, which complete
+Phase 1. See "What actually shipped". E1 (GL, Phase 2) is next.
 
 ### Decisions made with the developer (2026-10-24)
 
@@ -284,3 +284,31 @@ None at the moment; the three from Phase 0 are answered (decisions above).
   in `com-storage.test.ts`; `test/support/gameFolder.ts` (`MemoryGameFolder`, `createPak`) is shared.
 - **Docs:** `docs/asset-layer.md` (new section on the search path, intro and testing updated), its
   entry in `docs/README.md`.
+
+## What actually shipped in Phase 1 (E6, E3)
+
+- **E6, `W.ts`**: `readMiptexIndices(data, offset, level)` (the 8-bit pixels of one level, a view into
+  the data) and `readMiptex(data, offset, palette, name, level)` (RGBA with the `{` transparency and
+  the index 240 fullbright rule). `Wad2File.getLumpMipmap` decodes a `miptex` lump (`0x44`) through it
+  and still reads every other lump as a `qpic`, so `gfx.wad` behaves as before. `BSP29Loader`'s
+  8-bit path calls the same two functions instead of its inline decode. New: `WadFileInterface.getLumpType(name)`
+  and the `Wad2LumpType` enum, which the editor's texture browser needs to tell textures from pictures.
+  - *Deviation:* the plan named only `readMiptex`. `BSP29Loader` also needs the raw indices (for the
+    luminance texture and the texture id's CRC), so the decoder is two functions.
+  - *The name is the caller's*, not the one in the `miptex_t` header: a WAD lump's header name is not
+    always set, and `BSP29Loader` has always judged `{` by the material name.
+  - *Verified* by decoding all 81 textures of the BSPs in `data/` with the old inline formula and with
+    `readMiptex`: identical. The BSP29 loader tests do not reach the texture path (it needs GL).
+- **E3, `common/model/QSMatParser.ts`**: `QSMatParser.parse(text, filename)` returns a
+  `MaterialFileDefinition` (`version`, `materials` as an ordered `Map`); an entry has `images` by kind,
+  the resolved `flags`, `unknownFlags`, and `width`/`height` (`null` when absent). It imports only
+  `Materials.ts` and `Errors.ts` (a test holds it to that). `QSMatLoader` reads, parses and applies as
+  before; the unknown-flag `console.assert` stays in the loader.
+  - *Behavior change:* a file that is not JSON or has a `version` other than 1 now throws a
+    `CorruptedResourceError` naming the file. A wrong `version` used to pass in production builds (the
+    check was a `console.assert`), invalid JSON used to throw a bare `SyntaxError`.
+- **Tests**: `test/common/w-textures.test.ts` (miptex indices and RGBA, a WAD2 built in memory with a
+  `miptex` and a `qpic` lump), `test/common/qsmat-parser.test.ts`; typecheck, lint and the full suite
+  (2536) pass.
+- **Docs:** `docs/qsmat-format.md` names the parser as the definition of a file's meaning; JSDoc on the
+  new `W.ts` functions.

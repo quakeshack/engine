@@ -1,39 +1,16 @@
 import { GLTexture } from '../../client/GL.ts';
-import { MaterialFlags, PBRMaterial, QuakeMaterial } from '../../client/renderer/models/Materials.ts';
+import { PBRMaterial, QuakeMaterial } from '../../client/renderer/models/Materials.ts';
 import type { BrushModel } from './BSP.ts';
 import type { ModelLoadContext } from './ModelLoadContext.ts';
-
-interface MaterialDefinition {
-  readonly diffuse?: string;
-  readonly luminance?: string;
-  readonly specular?: string;
-  readonly normal?: string;
-  readonly flags?: string[];
-
-  /**
-   * Optional explicit texel-space tiling dimensions, overriding whatever the
-   * base texture (or the loaded diffuse image) would otherwise supply. Needed
-   * for formats such as BSP38 that have no base texture to derive a size
-   * from, and useful whenever a replacement diffuse image isn't pixel-for-
-   * pixel identical to the original compiled texture's size.
-   */
-  readonly width?: number;
-  readonly height?: number;
-}
-
-interface MaterialFile {
-  readonly version: number;
-  readonly materials: Record<string, MaterialDefinition>;
-}
-
-type MaterialTextureCategory = 'luminance' | 'diffuse' | 'specular' | 'normal';
+import { MATERIAL_TEXTURE_CATEGORIES, QSMatParser } from './QSMatParser.ts';
 
 /**
  * Loads `.qsmat.json` PBR material overrides declared via a map's worldspawn
  * `_qs_mat` key. Shared by every BSP loader (BSP29, BSP2, BSP38): this only
  * touches `loadmodel.textures` (matched by `.name`) and
  * `loadmodel.worldspawnInfo._qs_mat`, with no format-specific logic, so it
- * must not be duplicated per loader.
+ * must not be duplicated per loader. What a file means is decided by
+ * {@link QSMatParser}; this class only applies it.
  */
 export class QSMatLoader {
   private constructor() {
@@ -72,10 +49,9 @@ export class QSMatLoader {
       }
 
       context.con.DPrint(`QSMatLoader: loaded material file ${filename}\n`);
-      const materialData = JSON.parse(matfile) as MaterialFile;
-      console.assert(materialData.version === 1);
+      const materialData = QSMatParser.parse(matfile, filename);
 
-      for (const [txName, textures] of Object.entries(materialData.materials)) {
+      for (const [txName, textures] of materialData.materials) {
         const textureEntry = Array.from(loadmodel.textures.entries()).find(([, t]) => t.name === txName);
 
         if (!textureEntry) {
@@ -92,10 +68,8 @@ export class QSMatLoader {
         // approximation of the map's true compiled texel scale.
         const pbr = new PBRMaterial(texture.name, textures.width ?? texture.width, textures.height ?? texture.height);
 
-        const materialTextureCategories: MaterialTextureCategory[] = ['luminance', 'diffuse', 'specular', 'normal'];
-
-        for (const category of materialTextureCategories) {
-          const texturePath = textures[category];
+        for (const category of MATERIAL_TEXTURE_CATEGORIES) {
+          const texturePath = textures.images[category];
 
           if (!texturePath) {
             continue;
@@ -109,7 +83,7 @@ export class QSMatLoader {
 
               const hasBaseTextureSize = texture instanceof QuakeMaterial && texture.texture !== null;
 
-              if (category === 'diffuse' && textures.width === undefined && textures.height === undefined && !hasBaseTextureSize) {
+              if (category === 'diffuse' && textures.width === null && textures.height === null && !hasBaseTextureSize) {
                 context.con.DPrint(`QSMatLoader: ${texture.name} has no base texture and no explicit width/height in ${filename}; `
                   + `approximating tiling scale from the diffuse image's own size ${loadedTexture.width}x${loadedTexture.height} `
                   + '(specify width/height in the material entry for correct tiling)\n');
@@ -125,17 +99,13 @@ export class QSMatLoader {
           }
         }
 
-        if (textures.flags) {
-          for (const flagName of textures.flags) {
-            const flagValue = MaterialFlags[flagName as keyof typeof MaterialFlags];
-            console.assert(typeof flagValue === 'number', `QSMatLoader: unknown material flag ${flagName} in ${loadmodel.name} (material file ${filename})`);
-            if (typeof flagValue === 'number') {
-              pbr.flags |= flagValue;
-            }
-          }
+        for (const flagName of textures.unknownFlags) {
+          console.assert(false, `QSMatLoader: unknown material flag ${flagName} in ${loadmodel.name} (material file ${filename})`);
         }
 
-        if (!textures.diffuse && texture instanceof QuakeMaterial && texture.texture !== null) {
+        pbr.flags |= textures.flags;
+
+        if (!textures.images.diffuse && texture instanceof QuakeMaterial && texture.texture !== null) {
           pbr.diffuse = texture.texture; // keep original diffuse as base
         }
 
