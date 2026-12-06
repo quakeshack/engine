@@ -2,17 +2,21 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 5 are committed (`39750d98`, `e3b53414`,
-`74f2c501`, `870901f9`, `407e45ba`, `241bce27`; id1 `b6cf81b`). Phase 6 (SSR on liquids and glass, 2026-12-06) is implemented
-and **uncommitted**; it is the last phase of the plan (Phase 7 is parked). **Next:** the developer's browser pass for
-Phases 3 to 6 and the `gpu-bench` cost of `r_ssr` (both wait for the developer's go: GPU runs heat the notebook), the commit
-of Phase 6, then the PR. Phase 2's handedness and bloom glint are also unconfirmed (see the logs). Settled on a real GPU:
-probe size 64 stays; the `env probes` section measured 0.02 ms. Still owed: frame cost of shading and bake cost per face
-(`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU.
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 6 are committed (`39750d98`, `e3b53414`,
+`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`). Phases 7 and 8 were designed with the developer
+on 2026-12-06 (decisions below, design J to L). **Next: Phase 7** (two-probe blending and specular occlusion), in a fresh
+session, following "Phase 7 step by step" under `## Phasing`; Phase 8 (SSR on every reflecting surface from a history of
+the last frame) follows in its own, with its own step-by-step list. The PR follows Phase 8, or earlier if the developer
+calls the branch ready.
+Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
+Phases 3 to 6, the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
+cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU. Settled on a real GPU: probe
+size 64 stays; the `env probes` section measured 0.02 ms.
 **Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 × `_qs_waterreflection` unless the material sets one.
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
-Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per session (`plan-first-workflow`).
+Phase 0 below, its Phase 1 is Phase 6, its Phase 2 (a G-buffer) was the parked Phase 7, replaced on 2026-12-06 by Phase 8's
+last-frame history (L). One phase per session (`plan-first-workflow`).
 
 ## Context
 
@@ -109,13 +113,49 @@ Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per ses
 - **Editor definition:** id1 gets an `env_cubemap` entity with a `QUAKED` comment (Phase 1, see B), the way
   `func_fog` is defined, so map editors that read QUAKED comments offer it.
 - **Leaf seams:** one probe per leaf; whether large floors need blending of two probes is judged once Phase 2 is
-  implemented, not designed in up front.
+  implemented, not designed in up front. Judged: rooms showed other rooms (fixed in the Phase 2 follow-up), and the
+  remaining seams get blending in Phase 7.
+
+### Decisions made with the developer for Phases 7 and 8 (2026-12-06)
+
+- **SSR on opaque surfaces reads the last frame, not a G-buffer.** A post pass after the opaque pass would add its hit on
+  top of the probe reflection the forward pass already added; taking that out again needs the probe term per pixel (the
+  probe is chosen per leaf, a post pass cannot resample it), so two extra MSAA attachments (about 80 MB at 1080p MSAA 4)
+  written by every scene program. Instead the forward shaders march against a history of the previous frame and mix it
+  with the probe exactly, per fragment, normal maps and roughness included (L).
+- **Probe transitions: two probes per surface, blended in space** around where both are equally far away (J). No temporal
+  crossfade of an entity that changes probes, and no crossfade of a re-bake: Phase 4's instant swap stays.
+- **Also in this round:** specular occlusion (K), SSR on models, and liquids and glass moved from Phase 6's current-frame
+  copies to the history (L).
+- **Phasing:** Phase 7 is blending and specular occlusion, Phase 8 the SSR.
+
+### Decisions made while planning Phases 7 and 8 (veto if you disagree)
+
+- **Sampler units:** `tEnvProbeB` on 16 and `tReflectionHistory` on 17 in every program that reflects, the same unit and
+  type everywhere (as `tEnvProbe` on 15). `brush` then samples exactly 16 textures in its fragment shader, WebGL2's
+  guaranteed minimum: nothing more fits there without freeing one. A test guards the count (Testing).
+- **Secondary probe of a leaf:** it must have a clear line to at least two of the leaf's three sample points. A probe that
+  barely sees the leaf would bring back the other-room reflections the Phase 2 follow-up fixed.
+- **The blend weight depends on the distances alone** (J), so two leafs carrying the same pair agree at their border. The
+  pair carries the visibility decision, the weight only the geometry.
+- **Specular occlusion only dims**, never brightens, and applies to the probe part only (a screen-space hit shows what is
+  really there). It reads the static lightmap at the current lightstyles, not dlights. Not on liquids (most are unlit).
+- **The history is half resolution**, RGBA16F with mips, linear view depth in alpha. Without `EXT_color_buffer_float`
+  there is no history and no SSR (probe only, logged once); the probes are LDR then anyway.
+- **The march projects with the camera the history was captured with**, so camera motion and teleports need no detection:
+  a ray that leaves the old view misses and falls back to the probe.
+- **Rough surfaces read blurrier mips** of the history (a cone by roughness and travelled distance) and fade out of SSR
+  between roughness 0.4 and 0.7; this replaces Phase 6's five-tap blur.
+- **Phase 6's current-frame reflection path goes away:** reflect-only scene copies, `PostProcess.emissiveCopy`, the
+  `refineReflection` hook, `tSceneEmissive`, `uSSREmissive`. Refraction keeps its copies.
+- **The leaf walk becomes front to back** (the child on the view's side of the node plane first), so the per-fragment march
+  does not pay for overdraw the depth test can reject.
 
 ### Decisions made while planning (veto if you disagree)
 
 - **One probe per leaf, no blending.** Like Source and FTE's `SURFENVMAP`: a surface takes the probe of its leaf,
   an entity the probe of the leaf of its lighting point. Seams where neighboring leafs use different probes are
-  softened by box projection. Blending two probes is a later refinement.
+  softened by box projection. Blending two probes is a later refinement. (Superseded in Phase 7, see J.)
 - **Box projection (parallax correction) is a shading approximation, not a map query.** The box comes from six BSP
   traces out of the probe origin. The architecture rule against AABB and ray-box tests applies to collision,
   visibility and spatial queries on the map; this is the standard reflection proxy and decides nothing about the map.
@@ -146,13 +186,18 @@ Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per ses
 - Probes re-bake without a hitch when a lightstyle they see changes (switched lights), spread over frames.
 - Liquids reflect when the map or the material asks, Fresnel-weighted against refraction.
 - SSR on liquids and glass, with the probe as the fallback for rays that miss.
+- Smooth transitions between neighboring probes, on surfaces and on models (Phase 7).
+- Reflections dimmed where a surface is darker than the probe's surroundings: specular occlusion (Phase 7).
+- SSR on every reflecting surface (world, brush entities, models, liquids, glass), from one history of the previous
+  frame (Phase 8).
 - Works for every BSP format the engine loads (it only uses `BrushModel`, PVS and traces).
 - Every part can be switched off by a cvar; off = today's picture (Phase 0's highlight shape aside).
 
 ## Non-goals (this pass)
 
-- SSR on opaque surfaces: needs a normal buffer, Phase 7 is a separate design round.
-- Blending two probes per surface or crossfading a re-baked probe.
+- A G-buffer (normal, roughness or specular attachments) and a deferred reflection pass.
+- More than two probes per surface; crossfading a re-baked probe or an entity that changes probes.
+- Reflecting what the current frame draws on opaque surfaces: the history is one frame old.
 - Roughness or reflectivity maps (texture channels); this pass has one scalar per material.
 - Prebaked cubemap files (FTE's `textures/env/MAPNAME_X_Y_Z`), the `ENVMAP`/`SURFENVMAP` BSPX lumps, the `size` key
   of `env_cubemap` (read and ignored, documented).
@@ -445,6 +490,7 @@ New `EnvProbeBaker.ts` (static facade) and two programs.
   need a copy like refractive ones (`PlanSceneCopies`) and a full-screen rect (`PlanCopyRects` gives `rect = null`
   for them). Glass (`brush-refract`) samples the same chunk.
 - `r_ssr` is on by default; Phase 6 measures and records its cost.
+- Phase 8 replaces the current-frame copies of this section with the last-frame history (L).
 
 ### H. Configuration
 
@@ -461,7 +507,9 @@ All in `RendererCvars`, archived, documented in `docs/reflections.md`:
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` = old static highlight. |
 | `r_envprobe_faces` | `1` | Faces re-baked per frame. |
 | `r_envprobe_debug` | `0` | See D. Cheat. |
-| `r_ssr` | `1` | SSR on liquids and glass; `0` = probe reflection only. |
+| `r_envprobe_blend` | `0.15` | Phase 7: half width of the blend band between two probes (0 to 0.5, J); `0` = one probe per surface. |
+| `r_envprobe_occlusion` | `1` | Phase 7: strength of specular occlusion (K), 0 to 1; `0` = off. |
+| `r_ssr` | `1` | SSR on liquids and glass; from Phase 8 on every reflecting surface, from the last frame. `0` = probe reflection only. |
 
 Commands: `r_envprobe_list`, `r_envprobe_rebake`. Worldspawn: `_qs_waterreflection`, `_qs_envprobe_spacing`.
 Entity: `env_cubemap` (`origin`; `size` ignored).
@@ -470,6 +518,97 @@ Entity: `env_cubemap` (`origin`; `size` ignored).
 
 Probe: 6 × size² × 4 bytes × 4/3 (mips). 64 probes at 64: about 8 MB; at 128: 34 MB. Scratch: RGBA16F cube with
 mips plus two RGBA16F faces and a depth renderbuffer: under 1 MB at 64. Count it in `r_envprobe_list`.
+
+Phase 7 adds no textures. Phase 8: the history is half the scene size, RGBA16F with mips, about 5.5 MB at 1080p; Phase 6's
+`PostProcess.emissiveCopy` (RGBA8, full size, 8 MB at 1080p) goes away.
+
+### J. Two-probe blending (Phase 7)
+
+- **Pairs per leaf.** `EnvProbePlacement.AssignLeafs` returns `{ primary: Int16Array; secondary: Int16Array }` (-1 =
+  none). The primary is chosen as today (`#chooseProbe`). The secondary comes from the same candidates (revealed from the
+  leaf, the `MAX_CANDIDATES` nearest): the nearest that is not the primary and has a clear line to at least
+  `SECONDARY_MIN_CLEAR = 2` of the leaf's three sample points. `#chooseProbe` stops at the first probe that sees every
+  point; the secondary's scan must not stop there. `AssignBatches` takes the pair of the lowest leaf, as now.
+- **Weight**, in `envprobe.glsl`, from the fragment's distances `dA`, `dB` to the two origins:
+  `wB = smoothstep(0.5 - uEnvProbeBlend, 0.5 + uEnvProbeBlend, dA / (dA + dB))`, 0 when no secondary is bound or the blend
+  is 0. It is 0.5 on the plane equally far from both probes and depends on nothing else, so neighboring leafs with the same
+  pair are continuous across their border, and the two sides of the old seam usually carry the same pair with primary
+  and secondary swapped. Where the pairs of neighbors differ, a smaller seam stays (only where the band meets a third
+  probe). `sampleEnvProbe` reads B, with its own box projection, only when `wB > 0.001`; outside the band the cost
+  stays one cube read.
+- **Uniforms:** `tEnvProbeB` (unit 16), `uProbeOriginB`, `uProbeBoxMinsB`, `uProbeBoxMaxsB`, `uProbeMaxLodB`,
+  `uEnvProbeBlend`, in `brush`, `brush-refract`, `turbulent`, `alias`, `mesh`, `player`, `skeletal` (lists padded with
+  `null`).
+- **`EnvProbes`:** `bind(program, primary, secondary)` (both in the cache key), and `bindLeaf(program, leaf)`,
+  `bindBatch(program, batch)`, `bindEntity(program, entity)` (exists) bind the pair. The six `EnvProbes.bind(...)` call
+  sites in `BrushModelRenderer` switch to `bindLeaf`/`bindBatch`/`bindEntity`. `probeOfLeaf`/`probeOfBatch`/`probeOfEntity`
+  keep returning the primary (`r_envprobe_list`, tests). While baking, both are "none".
+- **Debug:** mode 2 tints with the two probes' colors mixed by `wB`, so the band shows; mode 1 mirrors the blend.
+- Cvar `r_envprobe_blend` (H).
+
+### K. Specular occlusion (Phase 7)
+
+- **Problem:** a probe is baked at its origin. A dark corner, the underside of a ledge or a floor in shadow reflects the lit
+  room as brightly as the middle of the room.
+- **The light at the probe:** each bake stores `EnvProbe.light`, the luminance of `LightSampler.LightPoint(origin)` taken
+  between `LightStyles.BeginBake` and `EndBake` (so at the baked lightstyle values), kept with the bake: per kept variant
+  of Phase 4, so switching back to a kept bake restores its light too. Uniforms `uProbeLight`, `uProbeLightB`; the
+  fragment uses `mix(lightA, lightB, wB)`.
+- **The light at the surface:** brush surfaces take the luminance of the lightstyle-weighted lightmap
+  (`vLightstyleBrightness * lightmapStyles`), no dlights. Models take the luminance of their static light
+  (`uShadeLight + uAmbientLight`), which comes from `LightPoint` too.
+- `occlusion = mix(1.0, clamp(surfaceLight / max(probeLight, epsilon), 0.0, 1.0), uEnvProbeOcclusion)` multiplies the probe
+  reflection, not the screen-space part (Phase 8). Liquids are left out.
+- **Units first:** the phase starts by confirming that `LightPoint`'s scale and the shader's lightmap term are the same
+  quantity; any conversion is written next to the uniform upload, with a comment.
+- Cvar `r_envprobe_occlusion` (H). The curve (a plain clamp, or softened) is judged in the browser.
+
+### L. SSR from the last frame (Phase 8)
+
+- **`ReflectionHistory`** (new, `renderer/postprocess/ReflectionHistory.ts`, static facade like `PostProcess`):
+  - Target `reflection-history`: one RGBA16F color texture at half the scene size, full mip chain,
+    `LINEAR_MIPMAP_LINEAR`, no depth.
+  - `capture()`, called in `ScreenFrame.#resolve` right after `PostProcess.end()`: the scene is resolved (MSAA too) and
+    nothing of the game's stack, the effects or the HUD is in it yet. One full-screen draw of a new program
+    `reflection-history` reads `PostProcess.colorTexture`, `emissiveTexture` and `depthTexture` and writes rgb =
+    `pow(color, 1 / gamma) + pow(emissive, 1 / gamma) * r_envprobe_emissive` (lit units like the probes, glow added as
+    Phase 6 does) and a = the linear view depth, the nearest of the 2×2 source texels. View model pixels (depth inside the
+    view model's `depthRange`, below 0.3) get a = 0, "no data", never a hit. Then `generateMipmap`. It keeps the camera it
+    was captured with (copies of `vieworg`, `Camera.rotation`, `Camera.perspective`).
+  - `valid` is false after a map change, a resize, `r_ssr` turned on and a GL restart, until the next capture.
+  - While `r_ssr` is on and the float extension is there it requests the scene capture
+    (`PostProcess.requestSceneCapture(true)`).
+- **`FrameUniforms`** uploads `uHistoryViewOrigin`, `uHistoryViewAngles`, `uHistoryPerspective` and `uSSR` (1 when `r_ssr`
+  is on and the history valid) to the programs that have them. `ENV_PROBE_BAKE_UNIFORMS` writes `uSSR` 0: no SSR inside a
+  probe.
+- **`ssr.glsl` against the history:** `traceScreenSpaceReflection(origin, direction, roughness)` keeps the march (24
+  growing steps, 4 refinements, `SSR_THICKNESS`), but projects each point with the history camera and compares with the
+  history's alpha at lod 0. The color is read at `lod = clamp(log2(cone radius in history texels), 0, maxLod)`, the cone
+  growing with roughness and travelled distance; this replaces the five taps and `SSR_BLUR_*`. Confidence as now, times
+  `1 - smoothstep(0.4, 0.7, roughness)`. Returns lit units. The chunk owns `tReflectionHistory` and the history uniforms,
+  and no longer `tDepth`, `tSceneColor`, `tSceneEmissive` (refraction keeps its own). A draw marches only where the
+  reflection weight (Fresnel × specular map × strength) exceeds `SSR_MIN_WEIGHT` (0.02), a dynamic branch that stays
+  coherent across a face.
+- **Composition**, everywhere the same: `reflection = mix(probe * occlusion, ssr.rgb, ssr.a)`.
+  - `brush-shading.glsl` (world, brush entities, glass in `brush` and `brush-refract`), before gamma. Glass reflects the
+    screen wherever it has a specular map, no longer only where it refracts.
+  - `turbulent.frag`, put through `pow(., uGamma)` before its Fresnel mix, as the probe is now.
+  - `entity-lighting.glsl`, in the probe term that replaces the static highlight. At F0 0.04 the weight gate lets mostly
+    grazing fragments march.
+- **Removed from Phase 6:** the `refineReflection` hook (and its duplicate allowance in `shader-library.test.ts`); the
+  reflect-only scene copies and full-screen rectangles (`TransparentPass.#reflectsOnScreen`, the `reflects` argument of
+  `PlanCopyRects`, `PlanEmissiveCopies`); `PostProcess.emissiveCopy` and the `withEmissive` parameter of `copySceneColor`;
+  `tSceneEmissive` and `uSSREmissive` in `brush-refract` and `turbulent`; `BrushModelRenderer.reflectsWorldTurbulentChain`,
+  `reflectsWorldBatch`, `reflectsEntity` (the per-draw `uSSR` becomes the frame uniform). Refraction's copies stay as they
+  were before Phase 6.
+- **Front-to-back leaf walk:** `Visibility.#walkMarkedNodes` visits the child on the view origin's side of the node plane
+  first, so `visibleLeafs` runs front to back and the depth test rejects most hidden fragments before they march. Check
+  that no other reader of `visibleLeafs` (`renderWorld`, `ShadowMap`, `Sky`, the transparent collection) relies on the old
+  order.
+- **What the history holds:** the whole last frame, transparent surfaces, particles and sprites included (they get
+  reflected, unlike in the probe); moving things one frame late; what this frame newly uncovers is not in it and falls to
+  the probe. The reflecting surface itself is in it: the march starts at the surface and its first point lies in front of
+  the surface's own depth, so it does not hit itself.
 
 ## Phasing
 
@@ -524,15 +663,261 @@ shows little reflection, grazing much.
 G. Ships with `r_ssr 1`. Measure with and without (`gpu-bench`, MSAA 4, 1080p) and record the cost. Browser pass:
 a lamp next to a pool reflects at its place on screen and keeps reflecting (probe) when it leaves the screen.
 
-### Phase 7: SSR on opaque surfaces (parked, own design round)
+### Phase 7: two-probe blending and specular occlusion
 
-Kept from the earlier plan: a third MRT attachment with octahedral normal, specular and roughness written by every
-scene program (about 12, an unwritten output is undefined in GLES3; decals blend toward specular 0); a third MSAA
-renderbuffer and its resolve in `PostProcess.resolveMSAA` (about +33 MB at 1080p MSAA 4 plus 8 MB resolved); a pass
-between opaque and `TransparentPass` (depth copy, color copy with mips, half-res march, composite by Fresnel ×
-specular, fogged by surface depth); the view model must not reflect (mark it in the attachment or draw it after the
-pass). Cost guess 1.5 to 3 ms on an integrated GPU at 1080p, unmeasured. Open: attachment layout (RGBA8 octahedral
-vs RGBA16F), composite into the MSAA target or after resolve.
+J and K. Browser pass: `r_envprobe_debug 2` on a large floor shows a gradient between two probes instead of an edge; hw_doom
+at 941 -592 -7 (the room of the seam follow-up) still shows no other room; in the normal view the seam is gone, a dark corner
+reflects less than the lit middle of its room, a monster walking between two probes does not pop, and
+`r_envprobe_blend 0` plus `r_envprobe_occlusion 0` give Phase 6's picture. With the developer's go: the frame cost with
+blending on and off (`gpu-bench`).
+
+#### Phase 7 step by step
+
+Do the steps in order; each names the file, what changes, and the trap to avoid. Paths are under
+`source/engine/client/renderer/` unless they start with `source/`, `test/` or `docs/`. Facts below were checked against
+the code on 2026-12-06; if a line moved, search for the quoted code.
+
+1. **Start.** `git checkout reflections` (engine) and the same branch in `source/game/id1` (not touched in this phase).
+   `git status` shows only the untracked `source/game/hellwave/`. Read `## Status`, J and K.
+2. **Pairs: `lighting/EnvProbePlacement.ts`.**
+   - Add `export interface EnvProbeLeafPairs { readonly primary: Int16Array; readonly secondary: Int16Array; }` and
+     `const SECONDARY_MIN_CLEAR = 2;` next to `MAX_CANDIDATES`.
+   - `AssignLeafs(world, probes)` returns `EnvProbeLeafPairs` (both arrays `leafCount` long, filled with -1). The primary
+     is still `#chooseProbe(...)`. The secondary is a new `#chooseSecondary(world, probes, leaf, samples, primary)`.
+   - Move the `byDistance`/`seen` lists at the top of `#chooseProbe` into one helper (for example
+     `#rankCandidates(world, probes, leaf, samples)` returning both lists) and call it from both methods, so the ranking is
+     not written twice.
+   - `#chooseSecondary`: walk `seen.slice(0, MAX_CANDIDATES)` in distance order, skip `primary`, count the samples with
+     `world.traceFraction(sample, probe.origin) >= 1`, return the first probe whose count is at least
+     `Math.min(SECONDARY_MIN_CLEAR, samples.length)`. Return -1 if none. Only `seen` (the PVS list): never the
+     all-probes fallback `#chooseProbe` has. Do not copy `#chooseProbe`'s early `break`.
+   - `AssignBatches` stays as it is; it is called twice (step 3).
+   - Update the JSDoc of `AssignLeafs` (it returns two probes per leaf, and why the secondary needs two clear points).
+3. **`lighting/EnvProbes.ts`.**
+   - `EnvProbe` gets `light: number` (JSDoc: luminance of the light at the probe for the bake that is shown, in shader
+     units, 0 = unknown, no occlusion). `NewMap` initializes it to 0.
+   - Keep `#leafProbes`/`#batchProbes` for the primary; add `#leafSecondary: Int16Array` and
+     `#batchSecondary: Map<WorldSurfaceBatch, number>`. In `NewMap`: `const pairs = EnvProbePlacement.AssignLeafs(...)`,
+     then `AssignBatches(chains, pairs.primary)` and `AssignBatches(chains, pairs.secondary)` with the same `chains`
+     (compute that array once). `Clear()` resets the new fields too.
+   - `bind(program, primary, secondary = -1)`. Resolve both indices with today's rule (baking, `r_envprobe 0`, -1 or an
+     unbaked cube → none). Bind `tEnvProbe` and `tEnvProbeB` on **every** call (`(cube ?? DefaultTextures.blackCube)
+     .bind(program.tEnvProbeB!)`), as `tEnvProbe` is today: the texture units are shared by all programs. Only the
+     uniform writes are skipped on a repeat; the cache key covers both, for example `(keyA + 1) * 65536 + (keyB + 1)`.
+     New uniforms per bind: `uProbeOriginB` (w = index + 1, or all 0 for none), `uProbeBoxMinsB`, `uProbeBoxMaxsB`,
+     `uProbeMaxLodB`, `uProbeLight`, `uProbeLightB`, `uEnvProbeBlend` (the cvar clamped to 0..0.5), `uEnvProbeOcclusion`
+     (the cvar clamped to 0..1). In the "no primary" branch also write `uProbeOriginB` w = 0.
+   - **Trap:** while `EnvProbeBaker.baking`, B must be the black cube too. A kept bake's cube map can be the one being
+     rendered into, and binding it would be a feedback loop.
+   - New `leafOfEntity(entity): number` (the body of today's `probeOfEntity` without the last lookup, -1 without a
+     world); `probeOfEntity` uses it. New `bindLeaf(program, leaf)` (-1 = none), `bindBatch(program, batch)`.
+     `bindEntity` binds `bindLeaf(program, leafOfEntity(entity))` and then writes `uEnvProbeEntities` as now.
+4. **Call sites: `models/BrushModelRenderer.ts`** (search `EnvProbes.bind(`): the leaf loop of `renderWorld` →
+   `EnvProbes.bindLeaf(program, leaf)`; the two batch sites → `EnvProbes.bindBatch(...)`; the three entity sites →
+   `EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e))`. Do not call `bindEntity` there: brush programs have no
+   `uEnvProbeEntities`. The model renderers already call `bindEntity` and need no change.
+5. **The light at the probe: `lighting/EnvProbeBaker.ts`.**
+   - Add `static #lightAt(origin: Vector): number`: `LightStyles.BeginBake(clientRuntimeState.clientEntities.lightstyle)`,
+     then in `try` `const [light] = LightSampler.LightPoint(origin)`, return
+     `(0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]) / 128`, `finally` `LightStyles.EndBake()`.
+   - **Units, already checked:** `RecursiveLightPoint` sums `byte × style × 22 / 256`; the shader's lightmap term is
+     `byte / 255 × style / 255 × 43.828125`, which is the CPU value divided by 127.5. Models' `uAmbientLight` is the
+     `LightPoint` value divided by 128 (`EntityLighting.CalculateLightValues`). So `/ 128` puts all three in one unit;
+     write that as a comment above the division.
+   - `BakeJob` gets `readonly light: number`, set in `#startJob` with `#lightAt(probe.origin)` (the styles then are the
+     state the job bakes). In `#finishJob`, where `job.probe.texture = job.texture` is set, also set
+     `job.probe.light = job.light`. In `#showKnownBake`, after `probe.texture = known`, set
+     `probe.light = EnvProbeBaker.#lightAt(probe.origin)`: the current styles are the kept bake's state.
+6. **Shaders** (load the `shader-chunks` skill first).
+   - `shaders/include/envprobe.glsl`: add the uniforms of step 3 (`uniform samplerCube tEnvProbeB;` and so on) and
+     `const vec3 LUMINANCE_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);` (the same weights as step 5). Give
+     `boxProjectedDirection` the box as parameters (`origin`, `boxMins`, `boxMaxs`) so both probes use it. Add:
+     ```glsl
+     float envProbeBlendWeight(vec3 worldPos) {
+       if (uProbeOriginB.w < 0.5 || uEnvProbeBlend <= 0.0) {
+         return 0.0;
+       }
+
+       float distanceA = length(worldPos - uProbeOrigin.xyz);
+       float distanceB = length(worldPos - uProbeOriginB.xyz);
+
+       return smoothstep(0.5 - uEnvProbeBlend, 0.5 + uEnvProbeBlend, distanceA / max(distanceA + distanceB, 1e-4));
+     }
+
+     float envProbeOcclusion(vec3 worldPos, float surfaceLight) {
+       float probeLight = mix(uProbeLight, uProbeLightB, envProbeBlendWeight(worldPos));
+
+       if (probeLight <= 0.0) {
+         return 1.0;
+       }
+
+       return mix(1.0, clamp(surfaceLight / probeLight, 0.0, 1.0), uEnvProbeOcclusion);
+     }
+     ```
+     `sampleEnvProbe` reads A as now, then `float weightB = envProbeBlendWeight(worldPos);` and, only
+     `if (weightB > 0.001)`, reads B with its own box and `uProbeMaxLodB` and mixes. (The early return keeps
+     `smoothstep` from getting equal edges when the blend is 0.)
+   - `shaders/include/brush-shading.glsl`: after `lightmapStyles` exists, `float surfaceLight =
+     dot(vLightstyleBrightness * lightmapStyles, LUMINANCE_WEIGHTS);`. Multiply the probe sample by
+     `envProbeOcclusion(vWorldPos, surfaceLight)` **before** it goes into `refineReflection(...)`, so `brush-refract`'s
+     screen-space hit stays unoccluded. Debug mode 2: mix the hash colors of A (`uProbeOrigin.w`) and B
+     (`uProbeOriginB.w`) by `envProbeBlendWeight(vWorldPos)`.
+   - `shaders/include/entity-lighting.glsl`: in the probe branch, multiply by
+     `envProbeOcclusion(vWorldPos, dot(uAmbientLight, LUMINANCE_WEIGHTS))`.
+   - `shaders/turbulent.frag`: nothing to change; it gets the blend through `sampleEnvProbe` and no occlusion.
+7. **`programs/ShaderPrograms.ts`.** For `brush`, `brush-refract`, `turbulent`, `alias`, `mesh`, `player`, `skeletal`:
+   append `'tEnvProbeB'` to the texture list (every one of these lists has 16 entries ending in `'tEnvProbe'` today, so
+   it lands on unit 16), and append to the uniform list `'uProbeOriginB', 'uProbeBoxMinsB', 'uProbeBoxMaxsB',
+   'uProbeMaxLodB', 'uProbeLight', 'uProbeLightB', 'uEnvProbeBlend', 'uEnvProbeOcclusion'`. A uniform a program does
+   not use (turbulent's occlusion) gets a null location, and writing to it is a no-op.
+8. **Cvars: `resources/RendererCvars.ts`.** `envProbeBlend` (`r_envprobe_blend`, `'0.15'`, `Cvar.FLAG.ARCHIVE`) and
+   `envProbeOcclusion` (`r_envprobe_occlusion`, `'1'`, archive), descriptions in the style of the neighbors
+   (`docs/console.md`). Register them after `r_envprobe_variants` and add both names, in the same order, to the list in
+   `test/renderer/renderer-init.test.ts`. No change handler is needed: `EnvProbes.resetBinds()` runs every frame, so
+   the next bind writes the new value.
+9. **Tests** (load `writing-engine-tests`): exactly the Phase 7 list in `## Testing`. For the sampler budget test, in the
+   "the shaders of the engine" block of `test/renderer/shader-library.test.ts`, for every
+   `realLibrary.programIdentifiers` count the matches of
+   `/^\s*uniform\s+(?:(?:highp|mediump|lowp)\s+)?sampler\w+\s+\w+/gm` in `realLibrary.build(id).fragment.source` and
+   assert each is at most 16, naming the program in the message. Today `brush` declares 14, so it will be 15 after this
+   phase and 16 after Phase 8.
+10. **Docs**: the Phase 7 entry of `## Documentation`.
+11. **Check:** `npx eslint --fix` on every changed `.ts`, `npm run typecheck` (zero), `npm test`
+    (`test/physics/navigation.test.ts` may hit its 30 s limit in the full run; run it alone if so), and the
+    glslang compile in `shader-library.test.ts` (needs `glslangValidator` on the PATH: it is on this machine).
+12. **Browser pass** (`browser-ui-verification`) only after the developer says go; then log the phase, rewrite
+    `## Status` and ask about the commit (`plan-first-workflow`).
+
+### Phase 8: SSR on every reflecting surface, from the last frame
+
+L. Browser pass: a glossy floor (Doom pack, hw_doom) reflects the lamps and walls on screen where they are and the probe
+where they leave the screen, with no seam at the edge fade; strafing and turning do not smear (the history camera); an
+opening door shows in the reflection at most a frame late; liquids and glass look as in Phase 6 (now from the history);
+models pick up the scene at grazing angles; the view model never reflects; `r_ssr 0` gives Phase 7's picture. With the
+developer's go: `gpu-bench` with and without `r_ssr` (MSAA 4, 1080p), the capture's own cost (`r_speeds 2`, section
+`reflection history`), and half against full resolution history on a sharp floor (screenshots; keep half unless full is
+clearly better).
+
+#### Phase 8 step by step
+
+Same conventions as Phase 7's steps. Phase 6 is one commit, `b3b2d6f8`: `git show b3b2d6f8 -- <file>` shows exactly
+what it added to a file, which is the map for the removals in step 7.
+
+1. **Start.** As Phase 7 step 1; read `## Status`, the Phase 7 log and L. Load `shader-chunks`.
+2. **The history: new `postprocess/ReflectionHistory.ts`** (static facade; model the full-screen draw on
+   `EnvProbeBaker.#compose`).
+   - State: `#target: RenderTarget | null` (`name: 'reflection-history'`, `color: [{ storage: 'texture', filter: 'linear',
+     format: 'rgba16f' }]`, `depth: null`), `#valid = false`, `maxLod = 0`, and the capture camera:
+     `readonly viewOrigin = new Vector()`, `readonly viewAngles = new Float32Array(9)`,
+     `readonly perspective = new Float32Array(16)` (copied, never referenced: the camera arrays change every frame).
+   - `static wanted(): boolean`: `r_ssr` is on, `r_envprobe` is on and `EnvProbeBaker.isHDR` (no float extension → no
+     SSR; `isHDR` already prints the LDR notice once).
+   - `static get usable(): boolean`: `wanted() && #valid`.
+   - `static capture(): void`: when not `wanted()`, set `#valid = false` and return (so turning `r_ssr` off and on again
+     never shows an old frame; this polling replaces a cvar subscription, as `EnvProbeBaker.#checkSettings` polls). Size = `max(1, floor(PostProcess.width / 2))` ×
+     `max(1, floor(PostProcess.height / 2))`; on a size change resize and set `#valid = false` before drawing.
+     `Frame.beginPass('reflection-history', target, PostProcess.colorTexture, [PostProcess.emissiveTexture,
+     PostProcess.depthTexture])`, bind, viewport to the size, disable depth test, cull and blend, use program
+     `reflection-history`, bind the three textures, set `uEmissiveScale` (`r_envprobe_emissive`), draw 3 vertices,
+     `Frame.endPass()`. Then bind the color texture, `gl.generateMipmap(gl.TEXTURE_2D)`, set `TEXTURE_MIN_FILTER` to
+     `LINEAR_MIPMAP_LINEAR`, `maxLod = floor(log2(max(width, height)))`. Copy the camera (`Camera.refdef.vieworg`,
+     `Camera.rotation`, a `number[]` of 9, and `Camera.perspective`), `#valid = true`, `RenderTarget.unbind()`.
+   - `static invalidate(): void` (`#valid = false`) and `static Shutdown(): void` (free the target). Call `invalidate`
+     from `R.NewMap` and `R.ClearAll`. Free the target on `gl.shutdown`, as `PostProcess.shutdown` does for its own.
+   - `static bindForFrame(): void`: binds the history color texture when `usable`, else `DefaultTextures.blacktexture`,
+     to unit 17 (`gl.activeTexture(gl.TEXTURE0 + 17)`, or the `bind(17)` of the texture class). Unit 17 belongs to this
+     texture alone in every program, so once per frame is enough.
+3. **The capture program:** new `shaders/reflection-history.vert` (a copy of `envprobe-compose.vert`) and
+   `shaders/reflection-history.frag`. For each output texel read the four source texels `2 × gl_FragCoord.xy` +
+   (0,0), (1,0), (0,1), (1,1) with `texelFetch` from `tColor`, `tEmissive`, `tDepth`. rgb = the average of
+   `pow(color, 1 / uGamma) + pow(emissive, 1 / uGamma) * uEmissiveScale`. a = the smallest `linearizeDepth(depth)`
+   (`#include "depth.glsl"`) among the texels whose depth is at least `VIEW_MODEL_DEPTH_FAR = 0.3` (the view model is
+   drawn at `gl.depthRange(0.0, 0.3)`, `R.ts`); 0 when all four are below it ("no data"). Register it in
+   `ShaderPrograms.ts`: uniforms `['uGamma', 'uPerspective', 'uEmissiveScale']`, textures
+   `['tColor', 'tEmissive', 'tDepth']`. `FrameUniforms` already writes `uGamma` and `uPerspective` to every program that
+   lists them.
+4. **Wiring.**
+   - `screen/ScreenFrame.ts`, `#resolve()`: `const drawn = PostProcess.active;` before `PostProcess.end();`, then
+     `if (drawn) { ReflectionHistory.capture(); }` right after it. Check that `PostProcess.resolve` sets its own
+     viewport; if not, restore the one `end()` left.
+   - `R.ts`, where `PostProcess.requestSceneCapture(...)` is called (`PreRenderScene`): add
+     `|| ReflectionHistory.wanted()` to that one expression. **Trap:** do not call `requestSceneCapture` a second time
+     anywhere; the last call of the frame wins.
+   - `R.SetupGL`, right after `FrameUniforms.Upload()`: `ReflectionHistory.bindForFrame()`.
+   - `FrameUniforms.Upload`: when a program has them, write `uHistoryViewOrigin`, `uHistoryViewAngles`,
+     `uHistoryPerspective` from `ReflectionHistory`, `uHistoryMaxLod` from `ReflectionHistory.maxLod`, and `uSSR` =
+     `overrides?.ssr === false || !ReflectionHistory.usable ? 0 : 1`. `FrameUniformOverrides` gets `readonly ssr: boolean`
+     and `ENV_PROBE_BAKE_UNIFORMS` gets `ssr: false`.
+5. **`shaders/include/ssr.glsl`, rewritten.**
+   - Drop `#include "refraction.glsl"` and the declarations of `tDepth`, `tSceneEmissive`, `uScreenSize`,
+     `uViewOrigin`, `uViewAngles`, `uSSREmissive`. **Trap:** `brush` includes this chunk from now on (step 6), and every
+     sampler it pulls in counts against `brush`'s 16. `tDepth` and `uScreenSize` are still needed by refraction in
+     `brush-refract` and `turbulent`: move their declarations into `include/refraction.glsl`.
+   - Declare `uniform sampler2D tReflectionHistory;`, `uniform vec3 uHistoryViewOrigin;`,
+     `uniform mat3 uHistoryViewAngles;`, `uniform mat4 uHistoryPerspective;`, `uniform float uHistoryMaxLod;`,
+     `uniform float uSSR;`, and the constants `SSR_ROUGH_START = 0.4`, `SSR_MAX_ROUGHNESS = 0.7`,
+     `SSR_MIN_WEIGHT = 0.02`, `SSR_CONE_SPREAD = 0.5` (cone radius per unit of travel at roughness 1; tune in the
+     browser). Remove `SSR_BLUR_*`.
+   - `ssrDepthGap(position, uv)`: as now, but with `uHistoryViewAngles`, `uHistoryViewOrigin`, `uHistoryPerspective`, and
+     `float historyDepth = textureLod(tReflectionHistory, uv, 0.0).a;` in place of `linearizeDepth(...)`; multiply
+     `onScreen` by `step(0.0001, historyDepth)` so "no data" is never a hit.
+   - `vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness)`: march, refinement and confidence
+     as now (`facing` from `uHistoryViewAngles`). Replace the five taps with one mip read:
+     ```glsl
+     float hitDepth = max((uHistoryViewAngles * (far - uHistoryViewOrigin)).y, 1.0);
+     float texelUnits = 2.0 * hitDepth / (uHistoryPerspective[1][1] * float(textureSize(tReflectionHistory, 0).y));
+     float coneRadius = length(far - origin) * roughness * SSR_CONE_SPREAD;
+     float lod = clamp(log2(max(coneRadius / texelUnits, 1.0)), 0.0, uHistoryMaxLod);
+     vec3 color = textureLod(tReflectionHistory, uv, lod).rgb;
+     confidence *= 1.0 - smoothstep(SSR_ROUGH_START, SSR_MAX_ROUGHNESS, roughness);
+     ```
+     The color is in lit units (the units of the probe), not display units.
+6. **Composition.**
+   - `include/brush-shading.glsl`: delete the `refineReflection` declaration; `#include "ssr.glsl"`. Where the reflection
+     is built: `vec3 probeReflection = sampleEnvProbe(...) * envProbeOcclusion(...)`; then
+     `float weight = reflectionFresnel * reflectionAmount * uEnvProbeStrength;` and, only
+     `if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && weight > SSR_MIN_WEIGHT)`,
+     `vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-reflectionView, reflectionNormal), uRoughness);
+     probeReflection = mix(probeReflection, hit.rgb, hit.a);`. Then `reflection = probeReflection * weight`. (With no
+     probe there is no screen-space reflection either: `r_envprobe 0` keeps the old picture.)
+   - `brush.frag` and `brush-refract.frag`: delete their `refineReflection` definitions. `brush-refract.frag` drops
+     `#include "ssr.glsl"` (it comes through `brush-shading.glsl` now).
+   - `turbulent.frag`: today it gamma-corrects the probe, then mixes the display-unit hit. Mix first, in lit units, then
+     gamma: `reflection = pow(mix(probe * uEnvProbeStrength, hit.rgb, hit.a), vec3(uGamma))` with
+     `hit = traceScreenSpaceReflection(vWorldPos, reflect(-viewDirection, waveNormal), LIQUID_ROUGHNESS)` under
+     `uSSR > 0.5`.
+   - `include/entity-lighting.glsl`: `#include "ssr.glsl"`; in the probe branch, under
+     `uSSR > 0.5 && fresnel * uEnvProbeStrength * uEnvProbeEntities > SSR_MIN_WEIGHT`, mix the hit into the probe sample
+     (after the occlusion, before the Fresnel weight) with `specularRoughness`.
+7. **Removals (see `git show b3b2d6f8`).**
+   - `scene/TransparentPass.ts`: `#reflectsOnScreen`, the `reflects` argument of `PlanCopyRects`, `PlanEmissiveCopies` and
+     its array; `#needsSceneCopy` goes back to refraction only.
+   - `postprocess/PostProcess.ts`: `emissiveCopy` (init, resize, shutdown), the `withEmissive` parameter of
+     `copySceneColor` and its blit; update the JSDoc.
+   - `models/BrushModelRenderer.ts`: `reflectsWorldTurbulentChain`, `reflectsWorldBatch`, `reflectsEntity`,
+     `#reflectsGlass`, `#reflectsLiquid`, every per-draw `uSSR`/`uSSREmissive` write (search `uSSR`), and the
+     binding/unbinding of `tSceneEmissive`. **Trap:** after this, `FrameUniforms` must be the only writer of `uSSR`;
+     `grep -rn "uSSR" source/engine` should show nothing else.
+   - `programs/ShaderPrograms.ts`: `tSceneEmissive` → `null` in `brush-refract` (index 13) and `turbulent` (index 9), keep
+     the list lengths; drop `uSSREmissive`; `uViewOrigin`/`uViewAngles` stay where the vertex stage uses them.
+   - Tests that tested the removed behavior change with it (`## Testing`, Phase 8).
+8. **Add the history to the reflecting programs** (`ShaderPrograms.ts`): `brush`, `brush-refract`, `turbulent`, `alias`,
+   `mesh`, `player`, `skeletal` get `'tReflectionHistory'` at index 17 (each list has 17 entries after Phase 7) and the
+   uniforms `'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR'`. Run the
+   sampler budget test: `brush` must come out at exactly 16. If it is 17, something still pulls `tDepth` or
+   `tSceneColor` into `brush`.
+9. **Front-to-back walk: `scene/Visibility.ts`, `#walkMarkedNodes`.** For a node `reference`:
+   `const plane = worldmodel.planes[worldmodel.nodeTable.planeNums[reference]];`
+   `const near = Camera.refdef.vieworg.dot(plane.normal) - plane.dist > 0 ? 0 : 1;` (the same side test as
+   `BrushModel.getLeafIndexForPoint`), then recurse into `children[reference * 2 + near]` first and
+   `children[reference * 2 + 1 - near]` second. The list is rebuilt only when the view leaf changes, so the order is
+   that of the origin at marking time: good enough for depth rejection, nothing depends on it being exact. During a bake
+   `vieworg` is the probe origin, which is right. Check the readers of `visibleLeafs` (`renderWorld`, `ShadowMap`,
+   `Sky`, the transparent collection); none should depend on the order. Update the JSDoc of
+   `WorldRenderState.visibleLeafs`.
+10. **Profiling:** wrap `ReflectionHistory.capture()` in `FrameProfiler.begin('reflection history')` /
+    `FrameProfiler.end()`.
+11. **Tests, docs, check, browser, log:** as Phase 7 steps 9 to 12, with the Phase 8 entries.
 
 ## Documentation
 
@@ -549,6 +934,14 @@ vs RGBA16F), composite into the MSAA target or after resolve.
   Fresnel mix with refraction), `docs/qsmat-format.md` (`reflectivity` on liquids).
 - **Phase 6:** `docs/reflections.md` (SSR, `r_ssr`), `docs/post-process-effects.md` or `docs/refraction.md`
   (copy scheduling with emissive and full-screen rects), README feature line (screen-space reflections).
+- **Phase 7:** `docs/reflections.md` (blending and `r_envprobe_blend`, specular occlusion and `r_envprobe_occlusion`, what
+  debug mode 2 shows now, the limit where a third probe meets the band); JSDoc of `EnvProbes.bind`/`bindLeaf`/`bindBatch`,
+  `EnvProbe.light`, `EnvProbePlacement.AssignLeafs`.
+- **Phase 8:** `docs/reflections.md` (the SSR section rewritten: last-frame history, every reflecting surface including
+  models, the one-frame lag and uncovered areas, `r_ssr`, the cost and memory of the capture, the code list);
+  `docs/refraction.md` (scene copies are for refraction only again); `docs/post-process-effects.md` (the history is taken
+  before the effects); the `README.md` feature line (SSR on every reflecting surface); JSDoc of `ReflectionHistory`,
+  `PostProcess.copySceneColor` (parameter removed) and `WorldRenderState.visibleLeafs` (front to back).
 - No event added or changed (`docs/events.md` untouched): lightstyle changes are polled.
 - **Phase 1, id1:** the `QUAKED env_cubemap` comment is the mapper-facing definition; no other game docs.
 
@@ -584,13 +977,31 @@ Follow `writing-engine-tests`. Tests that would catch real bugs, not copies of t
 - **Phase 6:** `PlanCopyRects` gives a full-screen rect for a reflecting item and keeps the grown rect for a
   refracting-only one; `PlanSceneCopies` copies before a reflecting item (`transparent-sorting.test.ts` or a new
   file).
+- **Phase 7:** `env-probe-placement.test.ts`: two leafs on either side of the plane equally far from two probes in one
+  room get the same pair, swapped; a probe behind a wall that sees one of three points is no secondary; with one probe the
+  secondary is -1; the secondary never equals the primary; its scan goes on after a primary that sees every point.
+  `env-probes.test.ts`: `bind` with a pair sets B's uniforms and cube on unit 16, the black cube for -1, the cache key
+  includes B; baking binds none for both; `bindLeaf`/`bindBatch`/`bindEntity` pass the pair. `env-probe-baker.test.ts`:
+  the light is taken between `BeginBake` and `EndBake` and kept per variant (switching back to a kept bake restores its
+  light). `shader-programs.test.ts`: every program with `tEnvProbe` has `tEnvProbeB` at 16. New **sampler budget** test in
+  `shader-library.test.ts`: the samplers each program's fragment shader uses after includes are at most 16. `brush` sits
+  exactly at the limit, and glslang's default resource limits would not catch a 17th.
+- **Phase 8:** `visibility.test.ts`: `visibleLeafs` is front to back for views on either side of a node. New
+  `reflection-history.test.ts`: captured after `PostProcess.end()` with that frame's camera, half size, invalid after a
+  resize, a map change and `r_ssr` turned on; without the float extension it never captures or requests the scene capture.
+  `frame-uniforms.test.ts`: the history camera (not the current one) is uploaded; `uSSR` is 0 with the bake overrides or an
+  invalid history. `transparent-sorting.test.ts`: a reflect-only item no longer gets a copy, a refracting one keeps its
+  grown rectangle (replaces Phase 6's tests). `post-process-color-copy.test.ts`: the emissive copy tests go with the
+  feature. `shader-programs.test.ts`: `tReflectionHistory` at 17 in every reflecting program. `shader-library.test.ts`:
+  the duplicate `refineReflection` allowance is gone.
 - **Browser:** see each phase. Shader compile errors only show in a browser: compile all programs there after every
   shader change (`renderer-init`), and say so if a pass could not run.
 
 ## Open questions
 
-None open. Two judgements are scheduled for after Phase 2 (see "Decisions made with the developer" and Phase 2):
-64 vs 128 probe size, and whether leaf seams need probe blending.
+None open. Judgements scheduled for the browser passes: the width of the blend band and the curve of specular occlusion
+(Phase 7), and half against full resolution history (Phase 8). The earlier two are settled: probe size 64 stays, and leaf
+seams get blending (Phase 7).
 
 ## What actually shipped
 
