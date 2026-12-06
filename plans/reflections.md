@@ -2,12 +2,12 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 9 are committed (Phase 7 `219c6193`, Phase 8 `f3d8ca32`, Phase 9 `6b6e0d13`; the real-GPU looks of 7 and 8 are still owed). Phase 10 (glints on models, design N) is implemented in the working tree, **uncommitted**; bench and a headless browser pass are done (see its log). **Next:** the developer picks the default of `r_envprobe_glints` from a live look (8 is too faint to see; try 32 to 128) and decides whether lamp brightness needs to exceed the texture average; torch model sources need an id1 run; then the PR, with the developer's go.
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 10 are committed (Phase 7 `219c6193`, Phase 8 `f3d8ca32`, Phase 9 `6b6e0d13`, Phase 10 `f76e5e98`; the real-GPU looks of 7 and 8 are still owed). Phase 11 (light from the probes' surroundings and two material keys to tune with, designs O and P) was designed on 2026-12-06. **Next: Phase 11**, in a fresh session. Still open from Phase 10: the default of `r_envprobe_glints` from a live look (8 is too faint to see; try 32 to 128), whether lamp brightness needs to exceed the texture average, and the torch model sources on an id1 run. The PR comes after Phase 11, with the developer's go.
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
 Phases 3 to 6 and 8 (a glossy floor, glass, a pool: nothing reflecting was in view in the one pass done), the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
 cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU. Settled on a real GPU: probe
 size 64 stays; the `env probes` section measured 0.02 ms.
-**Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 × `_qs_waterreflection` unless the material sets one.
+**Temporary:** `DEFAULT_REFLECTIVITY` is 0.1 (was 0.04, for a while 0.5) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness and reflectivity, which the developer tunes. (Models use their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 × `_qs_waterreflection` unless the material sets one.
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 (a G-buffer) was the parked Phase 7, replaced on 2026-12-06 by Phase 8's
@@ -187,6 +187,50 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
   browser, 0 = off), with the source's facing (a face lights only its front side). Fresnel with `ENTITY_F0`. Not dimmed by
   the top-down shadow or specular occlusion: a lamp the probe sees is a lamp.
 
+### Decisions made with the developer for Phase 11 (2026-12-06)
+
+- **Problem:** everything a probe gives goes through the mirror direction and, on the world, through the specular map
+  (`reflectionWeight = fresnel × specIntensity × strength`). A surface without a spec map shows nothing of its
+  surroundings, and models only use the probe for their highlight: their ambient light is still the flat `LightPoint`
+  color, the same from every side. The developer wants the surroundings to show more, and to tune it per material.
+- **Light from all directions, as an ambient cube** (Source's six-color "ambient cube", the existing convention for this):
+  each bake gets six colors, the light a white surface facing +X, −X, +Y, −Y, +Z, −Z would receive from the probe's
+  picture. ericw-tools' BSPX `LIGHTGRID_OCTREE` (FTE) was considered: it stores a color per point, not per direction, so it
+  cannot give the side facing a red wall its red.
+- **Models: cvars only.** All models (alias, mesh, player, skeletal, the view model) take the ambient cube, scaled by one
+  cvar; their roughness and F0 stay per model kind. No qsmat keys for models in this phase.
+- **World surfaces: a per-material add-on.** A new qsmat key `environmentLight` (0 to 1) adds the diffuse color × the
+  ambient cube along the (bumped) normal, dimmed by specular occlusion (K). It counts light the lightmap already has, which
+  is why it is opt-in: 0 by default; a cvar gives the value for materials without the key.
+- **Reflection without a spec map: a floor key.** A new qsmat key `reflectionFloor` (0 to 1): the world's reflection weight
+  is `max(spec map, floor)` instead of the spec map alone. `reflectivity` keeps meaning F0, so existing materials look the
+  same. A cvar gives the floor for materials without the key, default 0 (today's picture).
+
+### Decisions made while planning Phase 11 (veto if you disagree)
+
+- **Names:** qsmat `environmentLight` and `reflectionFloor`; cvars `r_envprobe_ambient` (models, default 1),
+  `r_envprobe_environment` (world default of `environmentLight`, 0), `r_envprobe_reflection_floor` (world default of
+  `reflectionFloor`, 0). A material key always wins over its cvar, also when it is 0.
+- **The cube is computed on the GPU and read back without a stall.** After a bake's filter, a 6 × 1 draw integrates the
+  scratch cube (its 8 × 8 box-filtered mip, cosine-weighted, per axis) and `readPixels` writes it into a pixel-pack buffer
+  behind a fence; `EnvProbeBaker.Step` polls the fence and copies the six colors when it signals, a frame or two later.
+  Until then a bake's cube is all zero, which the shaders take as "no ambient cube" (models keep their flat ambient, the
+  add-on adds nothing). A synchronous `readPixels` would stall the GPU once per finished bake, and re-bakes run during play.
+- **The cube is kept with its bake:** `EnvProbeVariantCache` stores the cube map and its six colors together, so switching
+  back to a kept bake (Phase 4) shows its own ambient cube, and nothing has to be measured again.
+- **Models keep `LightPoint`'s brightness; the probe gives direction and color.** The ambient term becomes
+  `uAmbientLight × ratio`, `ratio = cube(N) / luminance(average of the six)`, per channel, clamped to
+  `AMBIENT_MAX_RATIO` (4). Normalized by luminance, not per channel, so a model in a red room turns red; per channel would
+  cancel the room's color and keep only the differences between sides. The shade term (`vLightDot × uShadeLight`, the
+  nearest light's direction) stays as it is.
+- **The world add-on is absolute, not a ratio:** `diffuse × cube(N) × occlusion × environmentLight × r_envprobe_strength`,
+  before gamma, not shadowed, not added to bloom (it is diffuse light, not a reflection).
+- **The floor works on every brush surface,** also a Quake material without a deluxemap (where the dot-lighting branch,
+  and with it the spec map, is skipped): applied after that branch, against the flat normal there.
+- **No new sampler:** the cube is twelve `vec3` uniforms (six per probe), so `brush` stays at 16 samplers.
+- **Debug:** `r_envprobe_debug 4` shows the ambient cube along the normal on world surfaces; `r_envprobe_list` prints each
+  probe's six colors and their average.
+
 ### Decisions made while planning (veto if you disagree)
 
 - **One probe per leaf, no blending.** Like Source and FTE's `SURFENVMAP`: a surface takes the probe of its leaf,
@@ -228,6 +272,9 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
   frame (Phase 8).
 - Glowing surfaces and decorations of a map reflect on models (the view model included) as sharp glints at their real
   position and brightness, flickering with their lightstyle (Phases 9 and 10).
+- Models lit by their surroundings from every side, colored by what is around them (Phase 11).
+- Two qsmat keys to tune the world with: light from the surroundings (`environmentLight`) and a reflection that does not
+  need a spec map (`reflectionFloor`), each with a cvar for materials without the key (Phase 11).
 - Works for every BSP format the engine loads (it only uses `BrushModel`, PVS and traces).
 - Every part can be switched off by a cvar; off = today's picture (Phase 0's highlight shape aside).
 
@@ -246,6 +293,9 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
   highlight); from dynamic lights, the sky or a sun (`_sunlight`), liquids (lava) or brush entities (doors move); from
   BSP38 `SURF_LIGHT` faces (with `baseq2`); a qsmat key for a material's glow strength; glints occluded per entity rather
   than per probe.
+- Phase 11: qsmat keys on models (they keep per-kind constants and cvars); the ambient cube on liquids; spherical harmonics
+  (six colors are enough at probe size 64); reshaping the lightmap by the cube on bumped surfaces (the lightmap stays the
+  world's brightness); the ambient cube from dynamic lights.
 
 ## Design
 
@@ -548,12 +598,14 @@ All in `RendererCvars`, archived, documented in `docs/reflections.md`:
 | `r_envprobe_emissive` | `3` | Extra brightness of glowing surfaces in probes and SSR. |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` = old static highlight. |
 | `r_envprobe_faces` | `1` | Faces re-baked per frame. |
-| `r_envprobe_debug` | `0` | See D. Cheat. |
+| `r_envprobe_debug` | `0` | See D; Phase 11 adds `4` (O). Cheat. |
 | `r_envprobe_blend` | `0.15` | Phase 7: half width of the blend band between two probes (0 to 0.5, J); `0` = one probe per surface. |
 | `r_envprobe_occlusion` | `1` | Phase 7: strength of specular occlusion (K), 0 to 1; `0` = off. |
 | `r_ssr` | `1` | SSR on liquids and glass; from Phase 8 on every reflecting surface, from the last frame. `0` = probe reflection only. |
-
 | `r_envprobe_glints` | `8` | Phase 10: how many times brighter than its texture a glowing surface is in a model's glint (on top of what the probe and SSR show); `0` = no glints. Judged in the browser. |
+| `r_envprobe_ambient` | `1` | Phase 11: how much the ambient cube shapes a model's ambient light (0 to 1); `0` = flat, as before. |
+| `r_envprobe_environment` | `0` | Phase 11: `environmentLight` of world materials without the key (0 to 1). |
+| `r_envprobe_reflection_floor` | `0` | Phase 11: `reflectionFloor` of world materials without the key (0 to 1). |
 
 Commands: `r_envprobe_list`, `r_envprobe_rebake`, `r_envprobe_glint_list` (Phase 9). Worldspawn: `_qs_waterreflection`, `_qs_envprobe_spacing`.
 Entity: `env_cubemap` (`origin`; `size` ignored).
@@ -566,6 +618,9 @@ mips plus two RGBA16F faces and a depth renderbuffer: under 1 MB at 64. Count it
 Phases 9 and 10: the 32 × 32 RGBA8 measuring target (4 KB) and, per map, at most 2048 sources and 64 lists of 32 indices;
 nothing per frame. Phase 7 adds no textures. Phase 8: the history is half the scene size, RGBA16F with mips, about 5.5 MB at 1080p; Phase 6's
 `PostProcess.emissiveCopy` (RGBA8, full size, 8 MB at 1080p) goes away.
+
+Phase 11: a 6 × 1 target (under 100 bytes), 72 bytes of colors per kept bake (at most 64 probes × 8 variants: 37 KB) and one
+96-byte pixel-pack buffer per readback in flight.
 
 ### J. Two-probe blending (Phase 7)
 
@@ -838,6 +893,102 @@ lists them per probe and prints them; nothing is drawn differently.
   (`MAX_FRAGMENT_UNIFORM_VECTORS`), and glslang does not check it. Phase 10 adds a test that counts them (Testing).
 - **Cvar** `r_envprobe_glints` (H). Cost: up to 8 sphere lights per model fragment; the view model is the largest. Measured
   with `gpu-bench` with the developer's go.
+
+### O. The ambient cube (Phase 11)
+
+- **What it is:** per bake, six colors `E[i] / π` for the axes +X, −X, +Y, −Y, +Z, −Z (Quake world axes, the cube is
+  indexed with them directly, see the face table): the cosine-weighted average of the probe's picture over the hemisphere
+  around the axis, so a white surface facing that axis would show this color. Same units as the probe (lit-scene, gamma 1,
+  glowing surfaces boosted by `r_envprobe_emissive`). Evaluated along a normal with Source's weights:
+  `cube(N) = N.x² · (N.x ≥ 0 ? E₀ : E₁) + N.y² · (N.y ≥ 0 ? E₂ : E₃) + N.z² · (N.z ≥ 0 ? E₄ : E₅)`.
+- **New program `envprobe-ambient`** (`.vert` copied from `envprobe-compose`, registered in `ShaderPrograms.ts` with
+  `tSource`, `uSourceLod`): drawn into a 6 × 1 target, fragment `x` is the axis. It loops over the six faces
+  and the `8 × 8` texels of the scratch cube's mip `uSourceLod = log2(size / 8)` (the box-filtered chain `#filter` already
+  made with `generateMipmap`; at `r_envprobe_size 32` that is level 2, and so on), takes each texel center's direction from
+  the face table and sums `L × max(0, dot(direction, axis)) × dω`, `dω = (2 / 8)² / (1 + u² + v²)^1.5` (u, v the texel center
+  in −1..1), then divides by π. 384 `textureLod` reads per fragment, six fragments, once per bake. The face table is
+  `faceDirection(face, uv)` in `envprobe-filter.frag`: move it into a new chunk `shaders/include/cube-face.glsl` and include
+  it from both (`shader-chunks`), so the two can never disagree.
+- **New `lighting/EnvProbeAmbient.ts`** (static facade, GL):
+  - `Measure(scratch: GLCubeTexture, size: number, out: Float32Array): void`: draws the program into its own 6 × 1
+    `RenderTarget` (format of `EnvProbeBaker`'s bake: `rgba16f` with `EXT_color_buffer_float`, else `rgba8`, where values
+    clip at 1 like the LDR probes), then `readPixels` into a `PIXEL_PACK_BUFFER` (`FLOAT` or `UNSIGNED_BYTE`),
+    `fenceSync(SYNC_GPU_COMMANDS_COMPLETE, 0)`, and queues `{ sync, buffer, out }`. Restores target, viewport and program
+    state like `EmissionMeter`.
+  - `Poll(): boolean`: for each queued readback whose `getSyncParameter(sync, SYNC_STATUS)` is `SIGNALED`,
+    `getBufferSubData` into a module scratch array (`Float32Array(24)` or `Uint8Array(24)` / 255), copies the RGB of the six
+    pixels into `out` (18 floats), deletes sync and buffer. Returns whether anything landed (the caller then
+    `EnvProbes.resetBinds()`). Never waits (`clientWaitSync` is not used).
+  - `Cancel(): void` deletes every pending readback (map change, size change, `gl.shutdown`: `Forget()` without GL calls,
+    as `ReflectionHistory`). A readback of an evicted bake may still land: it writes into an array nobody shows, harmless.
+- **`EnvProbeBaker`:** a bake is now `EnvProbeBake { readonly texture: GLCubeTexture; readonly ambient: Float32Array }`,
+  the type `EnvProbeVariantCache` stores (eviction frees the texture). `#finishJob` creates `ambient` (18 zeros), calls
+  `EnvProbeAmbient.Measure(scratch, size, ambient)` right after `#filter` (the scratch still holds this probe; the next
+  `#renderFace` overwrites it), and sets `probe.ambient` next to `probe.texture`; `#showKnownBake` takes the kept bake's
+  `ambient` with its texture. `Step()` begins with `if (EnvProbeAmbient.Poll()) { EnvProbes.resetBinds(); }`.
+  `#abandonJob`, `ForgetProbes`, `#markAll` and `Clear` cancel.
+- **`EnvProbe.ambient: Float32Array`** (18 floats, all zero until measured), JSDoc. `EnvProbes.bind` uploads
+  `uProbeAmbient[0]` and `uProbeAmbientB[0]` with `uniform3fv` (18 floats each; zeros for no B) and the new
+  `uEnvProbeAmbient` (`r_envprobe_ambient` clamped 0..1), inside the cached part. `r_envprobe_list` prints the six colors
+  and their average per probe.
+- **`envprobe.glsl`:**
+  ```glsl
+  // The ambient cube of each probe: the light a white surface facing +X, -X, +Y, -Y, +Z, -Z receives, all zero until measured.
+  uniform vec3 uProbeAmbient[6];
+  uniform vec3 uProbeAmbientB[6];
+  // r_envprobe_ambient.
+  uniform float uEnvProbeAmbient;
+  const float AMBIENT_MAX_RATIO = 4.0;
+  vec3 ambientCubeA(vec3 N);                   // Source's weights over uProbeAmbient (no dynamic array index: pick with
+  vec3 ambientCubeB(vec3 N);                   // N.x >= 0.0 ? [0] : [1], constant indices only)
+  float ambientAverageA();                     // luminance of the mean of the six
+  float ambientAverageB();
+  vec3 envProbeIrradiance(vec3 worldPos, vec3 N);     // A, mixed with B by envProbeBlendWeight when B's average > 0;
+                                                      // vec3(0) when no probe is bound or A's average is 0
+  vec3 envProbeAmbientRatio(vec3 worldPos, vec3 N);   // irradiance / blended average, clamped to AMBIENT_MAX_RATIO;
+                                                      // vec3(1) without a probe or a measured cube
+  ```
+  **Trap:** `bind` writes both arrays on every bind it does not skip, zeros included. Skipping the zeros of a probe whose cube
+  is not measured yet would leave the previous probe's cube in the uniforms.
+- **Models (`entity-lighting.glsl`):** compute `N` before the lighting, then
+  `vec3 ambient = uAmbientLight * mix(vec3(1.0), envProbeAmbientRatio(vWorldPos, N), uEnvProbeAmbient);` replaces
+  `uAmbientLight` in `lighting`. The highlight, glints, occlusion input (`dot(uAmbientLight, LUMINANCE_WEIGHTS)`, the
+  `LightPoint` value) stay as they are. Without a probe the ratio is 1: today's picture.
+- **Debug mode 4** (`brush-shading.glsl`): `finalColor = envProbeIrradiance(vWorldPos, reflectionNormal)`, next to modes 1
+  to 3.
+- **Uniforms** in `ShaderPrograms.ts` for `brush`, `brush-refract`, `turbulent` (its `envprobe.glsl` declares them; list
+  them so `bind` can write them), `alias`, `mesh`, `player`, `skeletal`: `'uProbeAmbient[0]'`, `'uProbeAmbientB[0]'`,
+  `'uEnvProbeAmbient'`. 13 uniform vectors more per fragment shader; the budget test (Phase 10) checks them.
+
+### P. Material keys `environmentLight` and `reflectionFloor` (Phase 11)
+
+- **Data:** `BaseMaterial` gets `environmentLight: number | null = null` and `reflectionFloor: number | null = null`
+  (JSDoc like `reflectivity`; `null` = the cvar). `MaterialDefinition` gets both optional numbers;
+  `QSMatLoader.applySurfaceParameters` clamps finite values to 0..1 and skips the rest (the pattern of `reflectivity`).
+- **Binding:** `MaterialBinder.#bindSurfaceParameters` (both `#bindPBR` and `#bindQuake` call it) sets `uEnvironmentLight`
+  to `material.environmentLight ?? clamp(r_envprobe_environment, 0, 1)` and `uReflectionFloor` to
+  `material.reflectionFloor ?? clamp(r_envprobe_reflection_floor, 0, 1)`, each when the program has it. Uniforms in
+  `brush-fragment-inputs.glsl` next to `uReflectivity`, listed for `brush` and `brush-refract`. Mesh models bind materials
+  through the same function but their programs do not list the uniforms (models: cvars only).
+- **`brush-shading.glsl`:**
+  - After the `uPerformDotLighting` block: `reflectionAmount = max(reflectionAmount, uReflectionFloor);`. Outside the
+    block on purpose: a Quake material without a deluxemap skips it, and `tSpecular` is not bound for it (stale), so the
+    floor must not read the map there. The normal there is the flat one. Everything after (Fresnel, occlusion, SSR gate,
+    bloom) is unchanged, so the floor reflection behaves like a spec-map reflection of that strength.
+  - The add-on, after `reflection`:
+    ```glsl
+    vec3 environmentLight = vec3(0.0);
+
+    if (uEnvironmentLight > 0.0) {
+      environmentLight = texel.rgb * envProbeIrradiance(vWorldPos, reflectionNormal)
+        * envProbeOcclusion(vWorldPos, surfaceLight) * uEnvironmentLight * uEnvProbeStrength;
+    }
+    ```
+    added to `finalColor` before gamma and fog; not added to the emissive output. `envProbeIrradiance` is 0 without a
+    probe, so no extra branch.
+- **Cost:** the floor makes SSR march on every surface whose `fresnel × floor × strength` passes `SSR_MIN_WEIGHT` (0.02);
+  with `DEFAULT_REFLECTIVITY` at 0.1 a floor of 0.2 already does, on the whole world. Measure with `gpu-bench` with the
+  developer's go before giving the cvar a non-zero default.
 
 ## Phasing
 
@@ -1246,6 +1397,53 @@ Same conventions as Phase 9's steps.
 10. **Browser pass** with the developer's go (above); record the chosen default in the plan's decisions, the cvar and the docs.
     Log the phase, rewrite `## Status` (the PR is next, with the developer's go) and ask about the commit.
 
+### Phase 11: light from the surroundings, and material keys to tune with
+
+O and P. With every new cvar and key at 0 the picture is Phase 10's, except models: they take the ambient cube at
+`r_envprobe_ambient 1`. Browser pass (with the developer's go, one run): on hw_doom, `r_envprobe_debug 4` shows each wall
+lit by what faces it (a floor shows the ceiling's color, a wall the opposite wall's); a monster or item next to a strongly
+colored wall picks up its color on that side, and the side facing away is darker than before; `r_envprobe_ambient 0` gives
+Phase 10's models; `r_envprobe_list` prints six colors per probe, none all zero once the bakes are done. Then the tuning
+session the phase is for: the developer sets `environmentLight` and `reflectionFloor` on materials in
+`data/hellwave/materials/test.qsmat.json` and `doom.qsmat.json` and tries the cvars live (no rebuild needed for qsmat
+changes after a map reload). With the developer's go: `gpu-bench` with `r_envprobe_reflection_floor` 0 against 0.3 (SSR on
+the whole world) and `r_envprobe_ambient` 0 against 1.
+
+#### Phase 11 step by step
+
+Same conventions as Phase 9's steps.
+
+1. **Start.** As Phase 9 step 1; read the Phase 10 log, O and P, and the Phase 11 decisions. Load `shader-chunks` and
+   `writing-engine-tests`.
+2. **Material keys (P, data):** `Materials.ts` (`environmentLight`, `reflectionFloor`), `QSMatLoader.ts`
+   (`MaterialDefinition`, `applySurfaceParameters` and its JSDoc), `MaterialBinder.#bindSurfaceParameters` (import
+   `rendererCvars` from `resources/RendererCvars.ts`).
+3. **Cvars** in `resources/RendererCvars.ts`, after `r_envprobe_glints`, archived, in the style of the neighbors:
+   `envProbeAmbient` (`r_envprobe_ambient`, `'1'`), `envProbeEnvironment` (`r_envprobe_environment`, `'0'`),
+   `envProbeReflectionFloor` (`r_envprobe_reflection_floor`, `'0'`); add them in the same place to the list in
+   `test/renderer/renderer-init.test.ts`. Extend the `r_envprobe_debug` description with mode 4.
+4. **Chunk `shaders/include/cube-face.glsl`** with `faceDirection` moved out of `envprobe-filter.frag` (which includes it
+   now). Recompile check: `envprobe-filter` must give the same probes.
+5. **Program `envprobe-ambient`** (`.vert` copied from `envprobe-compose.vert`, `.frag` as O), registered in
+   `ShaderPrograms.ts`.
+6. **`lighting/EnvProbeAmbient.ts`** as O. **Traps:** `readPixels` into a pack buffer takes a byte offset, not an array;
+   unbind `PIXEL_PACK_BUFFER` afterwards, or a later `readPixels` into an array (`EmissionMeter`) fails with
+   `INVALID_OPERATION`. `getBufferSubData` needs the buffer bound to a target, bind it to `COPY_READ_BUFFER` there. With the
+   RGBA8 target read `UNSIGNED_BYTE` into a `Uint8Array` and divide by 255.
+7. **`EnvProbeBaker` and `EnvProbeVariantCache`:** the `EnvProbeBake` record, `Measure` after `#filter` in `#finishJob`,
+   `probe.ambient` in `#finishJob` and `#showKnownBake`, `Poll` at the start of `Step` (before the early returns, so a
+   readback lands also when nothing is to be baked), `Cancel` where O says. `EnvProbe.ambient` in `EnvProbes.ts` (created
+   as 18 zeros where the probes are made), the upload in `bind`, the six colors in `List_f`.
+8. **Shaders:** `envprobe.glsl` as O; `entity-lighting.glsl` (ambient ratio; move `N` up); `brush-fragment-inputs.glsl`
+   (`uEnvironmentLight`, `uReflectionFloor`); `brush-shading.glsl` (floor after the block, the add-on, debug mode 4).
+   Uniform lists in `ShaderPrograms.ts` (O and P).
+9. **Tests:** the Phase 11 list in `## Testing`.
+10. **Docs:** the Phase 11 entry of `## Documentation`.
+11. **Check:** as Phase 9 step 10.
+12. **Browser pass** with the developer's go (above). Record the values the developer settles on (defaults of the three
+    cvars, `AMBIENT_MAX_RATIO` if it changes) in the decisions, the cvars and the docs. Log the phase, rewrite `## Status`
+    (the PR is next, with the developer's go) and ask about the commit.
+
 ## Documentation
 
 - **Phase 0:** `docs/qsmat-format.md`: `roughness`, `reflectivity` (table rows, defaults, what F0 means, example).
@@ -1279,6 +1477,15 @@ Same conventions as Phase 9's steps.
   limits: per-probe occlusion, models only, static sources only); the cvar table of the page; `README.md` feature line of
   reflections (glints of glowing surfaces on models); JSDoc of `computeEntityLighting` and `EnvProbes.bindEntity` (it binds
   the glints too).
+- **Phase 11:** `docs/qsmat-format.md`: `environmentLight` and `reflectionFloor` (table rows, ranges, what each adds, that
+  the lightmap already has the light `environmentLight` adds, the cvars that stand in without the key, an example; the
+  `reflectivity` row says a spec map or `reflectionFloor` is what makes a world surface reflect). `docs/reflections.md`: new
+  section "Light from the surroundings" (the ambient cube, how it is measured and when it appears, models and
+  `r_envprobe_ambient`, the world add-on, the floor, debug mode 4, the `r_envprobe_list` output, cost and memory), the cvar
+  table, the code list (`EnvProbeAmbient`, `envprobe-ambient`, `cube-face.glsl`). `README.md` reflections feature line
+  (models lit by their surroundings). JSDoc of `EnvProbe.ambient`, `EnvProbes.bind`, `EnvProbeVariantCache` (what it
+  stores), `computeEntityLighting`, `BaseMaterial.environmentLight`/`reflectionFloor`, `MaterialDefinition`,
+  `QSMatLoader.applySurfaceParameters`.
 - No event added or changed (`docs/events.md` untouched): lightstyle changes are polled.
 - **Phase 1, id1:** the `QUAKED env_cubemap` comment is the mapper-facing definition; no other game docs.
 
@@ -1361,13 +1568,33 @@ Follow `writing-engine-tests`. Tests that would catch real bugs, not copies of t
   declarations (scalars and vectors 1, `mat2` 2, `mat3` 3, `mat4` 4, samplers 0, arrays times their length, resolving a
   `const int` length in the same source) and assert at most 224 (WebGL2's `MAX_FRAGMENT_UNIFORM_VECTORS` minimum),
   naming the program. Without packing it overcounts, which is the safe side. `renderer-init.test.ts`: the cvar order.
+- **Phase 11:**
+  - `test/common/qsmat-surface-parameters.test.ts`: `environmentLight` and `reflectionFloor` clamped to
+    0..1, non-finite skipped, `null` kept without the key, and an explicit `0` stored as 0 (not taken as missing).
+  - `material-binder.test.ts`: the key wins over the cvar, also a key of 0 against a cvar of 0.5; without the key the cvar's
+    value, clamped; both for a PBR and a Quake material; a program without the uniforms gets no call.
+  - New `env-probe-ambient.test.ts` (fake GL recording calls, as `reflection-history.test.ts`): `Measure` queues one readback
+    and leaves `out` untouched; `Poll` before the fence signals writes nothing and returns false; after it signals it writes
+    the RGB of the six pixels in order (+X first; a swapped axis would light models from the wrong side) and deletes sync and
+    buffer; the RGBA8 path divides by 255; the pack buffer is unbound after `Measure`; `Cancel` deletes every pending one.
+  - `env-probe-baker.test.ts`: a finished bake measures the ambient cube of its own texture's scratch right after the filter;
+    switching back to a kept bake (Phase 4) shows that bake's `ambient`, not the last one measured; a readback landing resets
+    the binds.
+  - `env-probes.test.ts`: `bind` uploads 18 floats per array; B's array is zeros without a secondary; a bind after the
+    previous probe had a cube writes zeros for a probe without one (the trap in O); a cached bind writes nothing.
+  - `shader-programs.test.ts`: the ambient uniforms on the seven reflecting programs, `uEnvironmentLight` and
+    `uReflectionFloor` on `brush` and `brush-refract`, `envprobe-ambient` registered. The uniform budget test covers the 13
+    new vectors. `renderer-init.test.ts`: the cvar order.
 - **Browser:** see each phase. Shader compile errors only show in a browser: compile all programs there after every
   shader change (`renderer-init`), and say so if a pass could not run.
 
 ## Open questions
 
 None open. Judgements scheduled for the browser passes: the width of the blend band and the curve of specular occlusion
-(Phase 7), half against full resolution history (Phase 8), and the default of `r_envprobe_glints` (Phase 10). Glints on
+(Phase 7), half against full resolution history (Phase 8), the default of `r_envprobe_glints` (Phase 10), and in Phase 11
+the defaults of `r_envprobe_ambient`, `r_envprobe_environment` and `r_envprobe_reflection_floor`, `AMBIENT_MAX_RATIO`, and
+whether glowing surfaces should count in the ambient cube at their `r_envprobe_emissive` boost (a lamp then turns the side
+of a model facing it brighter; without the boost would need a second scratch read of the color alone). Glints on
 world surfaces, liquids and glass, and glints from dynamic lights and the sky, are for a later round once Phase 10 has been
 seen. The earlier two are settled: probe size 64 stays, and leaf
 seams get blending (Phase 7).
