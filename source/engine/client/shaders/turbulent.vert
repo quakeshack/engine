@@ -16,11 +16,16 @@ in vec3 aNormal;
 in vec4 aTexCoord;
 in vec4 aLightStyle;
 in vec3 aTangent;
+// On turbulent vertices the bitangent slot carries the face normal, for the reflection.
+in vec3 aBitangent;
 
 out vec4 vTexCoord;
 out vec3 vFallbackLight;
 out vec2 vDlightTexCoord;
 out float vHasLightmap;
+out vec3 vFaceNormal;
+out vec3 vViewVec;
+out vec3 vWorldPos;
 
 // The surface is not displaced like GLQuake's warp: vanilla maps do not have the PVS for it. turbulent-depth.vert has
 // to put the surface where this one does.
@@ -34,6 +39,10 @@ void main(void) {
   vFallbackLight = aNormal;
   vDlightTexCoord = aTangent.xy;
   vHasLightmap = aTangent.z;
+
+  vFaceNormal = normalize(uAngles * aBitangent);
+  vViewVec = normalize(uViewOrigin - worldPos);
+  vWorldPos = worldPos;
 
   vFog = computeFog(length(worldPos - uViewOrigin));
 }

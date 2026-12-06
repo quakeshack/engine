@@ -2,14 +2,14 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 3 are committed (`39750d98`, `e3b53414`,
-`74f2c501`, `870901f9`; id1 `b6cf81b`). Phase 4 (re-bake on lightstyle changes, with kept bakes per light state,
-2026-12-06) is implemented and **uncommitted**. **Next: Phase 5** (liquid reflections), in a fresh session, after the
-developer has confirmed the Phase 4 commit. **No browser pass yet for Phases 3 and 4** (GPU browser runs wait for the
-developer's go); Phase 2's handedness and bloom glint are also unconfirmed (see the logs). Settled on a real GPU: probe size
-64 stays; the `env probes` section measured 0.02 ms. Still owed: frame cost of shading and bake cost per face
-(`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU.
-**Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.)
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 4 are committed (`39750d98`, `e3b53414`,
+`74f2c501`, `870901f9`, `407e45ba`; id1 `b6cf81b`). Phase 5 (liquid reflections, 2026-12-06) is implemented and
+**uncommitted**. **Next: Phase 6** (SSR on liquids and glass), in a fresh session, after the developer has confirmed the
+Phase 5 commit. **No browser pass yet for Phases 3, 4 and 5** (GPU browser runs wait for the developer's go); Phase 2's
+handedness and bloom glint are also unconfirmed (see the logs). Settled on a real GPU: probe size 64 stays; the `env
+probes` section measured 0.02 ms. Still owed: frame cost of shading and bake cost per face (`gpu-bench.mjs`), and whether
+the seam fix of the follow-up holds on a real GPU.
+**Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 × `_qs_waterreflection` unless the material sets one.
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per session (`plan-first-workflow`).
@@ -772,3 +772,42 @@ follow-up.
 - **Docs:** `docs/reflections.md` (new "Re-baking" section, cvars and command, limits, code list).
 - **Left open:** the browser pass above; the commit. Doors and platforms are baked where they are at bake time and do not
   trigger a re-bake (not planned).
+
+### What actually shipped in Phase 5 (2026-12-06)
+
+- **Shipped** (uncommitted, engine branch `reflections`): `turbulent.vert` takes the face normal from the bitangent slot
+  (`aBitangent`, written in both display-list builders from `surf.normal`, which is already flipped for back-side faces;
+  `CalculateTangentBitangents` stops at the opaque cutoff and does not touch it) and passes `vFaceNormal`, `vViewVec`,
+  `vWorldPos`; `turbulent.frag` reflects the probe with the Fresnel mix of F (`uReflection` is F0, 0 = the old path;
+  `LIQUID_ROUGHNESS` 0.08, `WAVE_NORMAL_TILT` 0.15) as `alpha' = 1 - (1 - alpha)(1 - F)` with the color weighted to match,
+  so the blend, the opaque draw and the refraction composition all give the plan's formulas; the reflection also goes to
+  the emissive (`uBloomSpecularScale`). `ShaderPrograms.ts`: `turbulent` lists `aTangent`/`aBitangent`, `tEnvProbe` on unit
+  15 and the probe uniforms; `GL.ts`: `ATTRIB_LOCATIONS.aBitangent = 5`. `BrushModelRenderer`:
+  `ResolveLiquidReflection(value, scale)`, `LiquidReflectance(material, mapStrength, enabled)`, `#liquidReflectionOf`,
+  `uReflection` set in `_setTurbulentDrawUniforms`, probe bound per batch (`renderWorldTurbulentChain`) and per entity
+  (`_renderTurbulentSurfaces`), `uBloomSpecularScale` set in both turbulent passes.
+- **Deviations:**
+  - `uReflection` carries F0 (not a strength): resolved in JS as material `reflectivity` if set (0 = off, wins over the
+    map, works on a map without the key), else `0.02 × _qs_waterreflection`. `r_envprobe 0` turns it off (the `scale`
+    argument of the resolver is that switch).
+  - The shader skips the reflection when no probe is bound (`uProbeOrigin.w` 0: leaf without a probe, not baked yet,
+    `r_envprobe 0`), otherwise the Fresnel mix would darken the liquid toward black.
+  - The wave tangent frame is derived from the normal and a world axis, not from the texture axes; only the slope
+    direction of the tilt needs it.
+  - The reflection is put through `pow(., uGamma)` before it is mixed, because the probe is baked at gamma 1 and this
+    shader does not gamma its lit color (the lightmap values it samples are display-referred).
+  - No new cvar. Liquids are still not drawn into probes (decided in Phase 2).
+- **Tests:** `brush-model-renderer.test.ts` (`ResolveLiquidReflection`, `LiquidReflectance`: map strength, material wins,
+  0 off, probes off; the `uReflection` the draw sets for map and material combinations; the world builder writes the face
+  normal into the bitangent slot of every liquid vertex and the dlight coordinates stay in the tangent slot);
+  `shader-programs.test.ts` (`turbulent` has `tEnvProbe` at 15, the uniforms and `aBitangent`). `npm test` 3615 of 3615,
+  `npm run typecheck` zero, ESLint clean; `shader-library.test.ts` compiles and links all programs in glslang.
+- **Verification:** **no browser pass.** Shaders compile in glslang only. To do with the developer's go: a map with
+  `_qs_waterreflection "1"` (opaque, translucent and refracting water): looking straight down shows little reflection,
+  a grazing angle much; no darkening in leafs without a probe; `r_envprobe 0` gives the old water; a switched light
+  changes the reflection; `r_bloom 1` with a lamp over water. Also unchecked: that the face normal is the right way up for
+  back-side liquid faces seen from below.
+- **Docs:** `docs/reflections.md` (liquids section, limits, code), `docs/refraction.md` (the mix with refraction),
+  `docs/qsmat-format.md` (`reflectivity` on liquids).
+- **Left open:** the browser pass; the commit; Phase 6 starts from the `turbulent` reflection (it will take the SSR color
+  where a ray hits, the probe elsewhere).

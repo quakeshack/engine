@@ -34,6 +34,8 @@ Refraction is opt-in per map. Set `_qs_waterrefraction` on `worldspawn` to a str
   "refraction": 0.6
 }
 ```
+- A liquid can also reflect its surroundings with `_qs_waterreflection` (see [reflections.md](reflections.md)); the
+  reflection is weighted by Fresnel and mixed over the refracted view: `mix(refracted, reflection, F)`.
 - It works seen from above and from inside the liquid. Together with `_qs_waterfog` (see
   [Volumetric Fog](volumetric-fog.md)) the depth absorption follows the shifted bottom.
 

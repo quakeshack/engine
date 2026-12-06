@@ -644,6 +644,7 @@ export const ATTRIB_LOCATIONS = {
   aNormal: 3,
   aTangent: 4,
   aColor: 5,
+  aBitangent: 5, // brush surfaces; on turbulent vertices the face normal
   aPositionA: 6,
   aPositionB: 7,
   aNormalA: 8,

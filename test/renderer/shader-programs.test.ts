@@ -16,6 +16,7 @@ interface ProgramEntry {
   readonly identifier: string;
   readonly uniforms: readonly string[];
   readonly textures: ReadonlyArray<string | null>;
+  readonly attributes: ReadonlyArray<readonly [string, number, number]>;
 }
 
 /**
@@ -65,8 +66,8 @@ void describe('ShaderPrograms.Init', () => {
     // Init reads only the attribute type constants of the context.
     GL.gl = { FLOAT: 0x1406, UNSIGNED_BYTE: 0x1401 } as unknown as WebGL2RenderingContext;
     publishGlReady(GL.gl);
-    mock.method(GL, 'CreateProgram', (identifier: string, uniforms: string[], _attribs: unknown, textures: Array<string | null>) => {
-      entries.push({ identifier, uniforms, textures });
+    mock.method(GL, 'CreateProgram', (identifier: string, uniforms: string[], attributes: Array<[string, number, number]>, textures: Array<string | null>) => {
+      entries.push({ identifier, uniforms, textures, attributes });
 
       return {} as GLProgramInfo;
     });
@@ -155,6 +156,18 @@ void describe('ShaderPrograms.Init', () => {
         assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
       }
     }
+  });
+
+  void test('the liquid program has what its reflection reads, and the face normal as its bitangent', () => {
+    const entry = entries.find((candidate) => candidate.identifier === 'turbulent')!;
+
+    assert.equal(entry.textures.indexOf('tEnvProbe'), 15);
+
+    for (const uniform of ['uReflection', 'uBloomSpecularScale', 'uProbeOrigin', 'uEnvProbeStrength']) {
+      assert.ok(entry.uniforms.includes(uniform), uniform);
+    }
+
+    assert.ok(entry.attributes.some(([name]) => name === 'aBitangent'));
   });
 
   void test('the lit model programs have the probe, its uniforms and the model scale', () => {

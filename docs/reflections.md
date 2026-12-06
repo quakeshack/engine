@@ -1,8 +1,8 @@
 # Reflections
 
 Surfaces that reflect their surroundings. This page describes what exists so far: **the probe set** (where the
-reflections are baked from), **baking**, **reflections on world surfaces and brush entities** and **reflections on models**. Re-baking when
-a light is switched, liquids and screen-space reflections follow in later phases of `plans/reflections.md`, and this page
+reflections are baked from), **baking**, **reflections on world surfaces and brush entities**, **reflections on models**, re-baking when a light is switched and
+**liquid reflections**. Screen-space reflections follow in a later phase of `plans/reflections.md`, and this page
 grows with them. The roughness and reflectivity of a material, which the reflections are scaled by, are in
 [qsmat-format.md](qsmat-format.md).
 
@@ -81,7 +81,7 @@ flickering light that keeps its string does not, and neither does a new string w
 
 **What is in a probe:** the sky, the opaque world, the decorations that do not move (torches, flames: static entities
 with `MOVETYPE_NONE`) and the brush entities (doors, platforms) where they are at the time of the bake. **Not:** monsters,
-players, items, sprites, particles, decals, coronas, glass, liquids (they come with the liquid reflections), the view
+players, items, sprites, particles, decals, coronas, glass, liquids (a liquid does not reflect another liquid), the view
 model.
 
 **How it is lit:** no dynamic lights, no shadows, no fog, gamma 1 (the reflection is added to the lit color before the
@@ -116,6 +116,40 @@ reflection = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
 `reflectivity` is the F0 of the material, 0.04 when the qsmat does not say, so the reflection is faint head-on and strong
 at grazing angles; `0` turns it off. The reflection is added to the lit color, so a dark surface in front of a lit room
 shows the room. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound.
+
+## Reflections on liquids
+
+Liquids (water, slime, lava, teleporters; in the world and in brush entities) reflect their probe when the map or the
+material asks for it, the way refraction is opt-in (see [refraction.md](refraction.md)). Set `_qs_waterreflection` on
+`worldspawn` to a strength:
+
+```
+{
+"classname" "worldspawn"
+"_qs_waterreflection" "1"
+}
+```
+
+- The strength scales the Fresnel F0 of water, 0.02: `1` is the default, `2` doubles it. `0`, a negative value,
+  anything that is not a number or no key at all turns it off.
+- A liquid material can set its own `reflectivity` in a `.qsmat.json` (the F0 itself, 0 to 1). It replaces the map's
+  choice for that liquid and works on a map without the key; `"reflectivity": 0` keeps one liquid from reflecting.
+  Materials without one take the map's strength.
+- Opaque liquids reflect too, translucent and refracting ones as well. `r_envprobe 0` turns every liquid reflection off.
+
+The `turbulent` shader weights the probe with Fresnel, so looking straight down shows the bottom and a grazing angle shows
+the room. The face normal (the bitangent slot of the vertex, which liquids do not otherwise use) is tilted by the slope
+of the waves that warp the texture (`WAVE_NORMAL_TILT` 0.15), and the probe is read at a roughness of 0.08, nearly sharp.
+With `F = fresnelSchlickRoughness(N·V, F0, 0.08)` the surface becomes more opaque and mirrors:
+
+```
+alpha' = 1 - (1 - alpha) × (1 - F)
+color' = (color × alpha × (1 - F) + reflection × F) / alpha'
+```
+
+Blended over what is behind it, or composed with the refraction copy, this is `mix(behind, reflection, F)` for the water
+column. The reflection also goes to the emissive output (`r_bloom_specular_strength`), like the highlights. A liquid in a
+leaf without a baked probe does not reflect and is drawn as before.
 
 ## Reflections on models
 
@@ -160,7 +194,7 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   projection softens it.
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
-- Liquids are not in a probe and do not reflect yet.
+- Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
 
 ## Code
@@ -173,5 +207,7 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   when, and the kept bakes by light state; plain logic, tested without GL.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
   (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
+- `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
+  `LiquidReflectance` resolve its strength.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
   prefilter; `include/envprobe.glsl`: the lookup with box projection.
