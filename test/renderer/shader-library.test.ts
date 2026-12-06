@@ -134,6 +134,16 @@ void describe('ShaderLibrary', () => {
       }
     });
 
+    // WebGL2 guarantees 16 fragment samplers; glslang's default limits would not catch a 17th.
+    void test('no fragment shader samples more than 16 textures', () => {
+      for (const identifier of realLibrary.programIdentifiers) {
+        const { fragment } = realLibrary.build(identifier);
+        const samplers = fragment.source.match(/^\s*uniform\s+(?:(?:highp|mediump|lowp)\s+)?sampler\w+\s+\w+/gm) ?? [];
+
+        assert.ok(samplers.length <= 16, `${identifier} declares ${samplers.length} samplers`);
+      }
+    });
+
     void test('no function is defined in more than one shader file, a shared routine belongs in a chunk', () => {
       const sources = {
         ...readSources(SHADER_DIRECTORY, ['.vert', '.frag']),

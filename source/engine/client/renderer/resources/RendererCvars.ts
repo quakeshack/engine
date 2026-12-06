@@ -123,6 +123,12 @@ export class RendererCvars {
   /** `r_envprobe_variants`: bakes of different light states kept per probe. */
   envProbeVariants: Cvar = null!;
 
+  /** `r_envprobe_blend`: half width of the blend band between two probes. */
+  envProbeBlend: Cvar = null!;
+
+  /** `r_envprobe_occlusion`: strength of specular occlusion on the probe reflection. */
+  envProbeOcclusion: Cvar = null!;
+
   /** `r_envprobe_debug`: shows the probes themselves instead of the lit surface, see `docs/reflections.md`. */
   envProbeDebug: Cvar = null!;
 
@@ -174,6 +180,8 @@ export class RendererCvars {
     this.envProbeEntities = new Cvar('r_envprobe_entities', '1', Cvar.FLAG.ARCHIVE, 'Scales the reflection probe reflection on models; 0 = the highlight of the nearest static light, as before probes.');
     this.envProbeFaces = new Cvar('r_envprobe_faces', '1', Cvar.FLAG.ARCHIVE, 'Faces of a reflection probe that are baked per frame once the map is baked.');
     this.envProbeVariants = new Cvar('r_envprobe_variants', '4', Cvar.FLAG.ARCHIVE, 'Bakes of different light states kept per reflection probe (1 to 8), so a switched or cycling light shows a kept bake instead of baking again. 1 keeps none.');
+    this.envProbeBlend = new Cvar('r_envprobe_blend', '0.15', Cvar.FLAG.ARCHIVE, 'Half width (0 to 0.5) of the band around the plane equally far from two reflection probes where their reflections are blended; 0 = one probe per surface.');
+    this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
     this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection.');
   }
 }

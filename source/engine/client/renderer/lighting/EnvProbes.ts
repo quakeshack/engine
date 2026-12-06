@@ -55,6 +55,9 @@ export interface EnvProbe {
   /** Index of the last mip level of `texture`, what the shaders scale the roughness with. */
   maxLod: number;
 
+  /** Luminance of the light at the probe for the bake that is shown, in shader units; 0 = unknown, no occlusion. */
+  light: number;
+
   /** Whether `texture` is the bake of the map as it is now; false while a (re)bake is due. */
   baked: boolean;
 }
@@ -167,7 +170,9 @@ export class EnvProbes {
 
   static #worldmodel: BrushModel | null = null;
   static #leafProbes: Int16Array = new Int16Array(0);
+  static #leafSecondary: Int16Array = new Int16Array(0);
   static #batchProbes = new Map<WorldSurfaceBatch, number>();
+  static #batchSecondary = new Map<WorldSurfaceBatch, number>();
   static readonly #boundProbes = new Map<GLProgramInfo, number>();
 
   /**
@@ -208,19 +213,23 @@ export class EnvProbes {
         fromEntity: site.fromEntity,
         texture: null,
         maxLod: 0,
+        light: 0,
         baked: false,
       });
     }
 
     EnvProbes.#worldmodel = worldmodel;
-    EnvProbes.#leafProbes = EnvProbePlacement.AssignLeafs(world, EnvProbes.probes);
+
+    const pairs = EnvProbePlacement.AssignLeafs(world, EnvProbes.probes);
+
+    EnvProbes.#leafProbes = pairs.primary;
+    EnvProbes.#leafSecondary = pairs.secondary;
 
     const state = WorldRenderState.of(worldmodel);
+    const chains = state.turbulentChains.map((chain, leaf) => [...chain, ...state.transparentBatches[leaf]]);
 
-    EnvProbes.#batchProbes = EnvProbePlacement.AssignBatches(
-      state.turbulentChains.map((chain, leaf) => [...chain, ...state.transparentBatches[leaf]]),
-      EnvProbes.#leafProbes,
-    );
+    EnvProbes.#batchProbes = EnvProbePlacement.AssignBatches(chains, pairs.primary);
+    EnvProbes.#batchSecondary = EnvProbePlacement.AssignBatches(chains, pairs.secondary);
 
     Con.DPrint(`Env probes: ${EnvProbes.probes.length} in ${(performance.now() - started).toFixed(1)} ms\n`);
   }
@@ -237,7 +246,9 @@ export class EnvProbes {
     EnvProbeBaker.ForgetProbes();
     EnvProbes.#worldmodel = null;
     EnvProbes.#leafProbes = new Int16Array(0);
+    EnvProbes.#leafSecondary = new Int16Array(0);
     EnvProbes.#batchProbes.clear();
+    EnvProbes.#batchSecondary.clear();
     EnvProbes.#boundProbes.clear();
   }
 
@@ -250,19 +261,27 @@ export class EnvProbes {
   }
 
   /**
-   * Gives a program the probe a draw reflects: the cube map on the unit of its `tEnvProbe` and the uniforms of the
-   * probe. A probe that is not baked yet, no probe (-1) and every draw of a bake (so that no probe reflects another)
-   * get the black cube and a probe that is off.
-   * @param program A program with `tEnvProbe`, the brush programs.
-   * @param probeIndex Index into {@link EnvProbes.probes}, -1 for none.
+   * Gives a program the two probes a draw reflects: the cube maps on the units of its `tEnvProbe` and `tEnvProbeB` and
+   * the uniforms of both. A probe that is not baked yet, no probe (-1) and every draw of a bake (so that no probe
+   * reflects another, and a cube being rendered into is never sampled) get the black cube and a probe that is off. Without
+   * a usable primary the secondary is off too.
+   * @param program A program with `tEnvProbe` and `tEnvProbeB`, the brush and model programs.
+   * @param primary Index into {@link EnvProbes.probes} of the probe the surface mostly reflects, -1 for none.
+   * @param secondary Index of the probe blended in near the middle between the two, -1 for none.
    */
-  static bind(program: GLProgramInfo, probeIndex: number): void {
-    const probe = EnvProbeBaker.baking || rendererCvars.envProbe.value === 0 ? undefined : EnvProbes.probes[probeIndex];
+  static bind(program: GLProgramInfo, primary: number, secondary = -1): void {
+    const usable = !EnvProbeBaker.baking && rendererCvars.envProbe.value !== 0;
+    const probe = usable ? EnvProbes.probes[primary] : undefined;
     const cube = probe?.texture ?? null;
+    const probeB = cube === null ? undefined : EnvProbes.probes[secondary];
+    const cubeB = probeB?.texture ?? null;
 
     (cube ?? DefaultTextures.blackCube).bind(program.tEnvProbe!);
+    (cubeB ?? DefaultTextures.blackCube).bind(program.tEnvProbeB!);
 
-    const key = cube === null ? -1 : probeIndex;
+    const keyA = cube === null ? -1 : primary;
+    const keyB = cubeB === null ? -1 : secondary;
+    const key = (keyA + 1) * 65536 + (keyB + 1);
 
     if (EnvProbes.#boundProbes.get(program) === key) {
       return;
@@ -272,28 +291,62 @@ export class EnvProbes {
 
     if (probe === undefined || cube === null) {
       gl.uniform4f(program.uProbeOrigin!, 0.0, 0.0, 0.0, 0.0);
+      gl.uniform4f(program.uProbeOriginB!, 0.0, 0.0, 0.0, 0.0);
       gl.uniform1f(program.uEnvProbeStrength!, 0.0);
       gl.uniform1i(program.uEnvProbeDebug!, 0);
 
       return;
     }
 
-    gl.uniform4f(program.uProbeOrigin!, probe.origin[0], probe.origin[1], probe.origin[2], probeIndex + 1);
+    gl.uniform4f(program.uProbeOrigin!, probe.origin[0], probe.origin[1], probe.origin[2], primary + 1);
     gl.uniform3fv(program.uProbeBoxMins!, probe.boxMins);
     gl.uniform3fv(program.uProbeBoxMaxs!, probe.boxMaxs);
     gl.uniform1f(program.uProbeMaxLod!, probe.maxLod);
+    gl.uniform1f(program.uProbeLight!, probe.light);
     gl.uniform1f(program.uEnvProbeStrength!, rendererCvars.envProbeStrength.value);
     gl.uniform1i(program.uEnvProbeDebug!, rendererCvars.envProbeDebug.value);
+    gl.uniform1f(program.uEnvProbeBlend!, Math.min(Math.max(rendererCvars.envProbeBlend.value, 0), 0.5));
+    gl.uniform1f(program.uEnvProbeOcclusion!, Math.min(Math.max(rendererCvars.envProbeOcclusion.value, 0), 1));
+
+    if (probeB === undefined || cubeB === null) {
+      gl.uniform4f(program.uProbeOriginB!, 0.0, 0.0, 0.0, 0.0);
+
+      return;
+    }
+
+    gl.uniform4f(program.uProbeOriginB!, probeB.origin[0], probeB.origin[1], probeB.origin[2], secondary + 1);
+    gl.uniform3fv(program.uProbeBoxMinsB!, probeB.boxMins);
+    gl.uniform3fv(program.uProbeBoxMaxsB!, probeB.boxMaxs);
+    gl.uniform1f(program.uProbeMaxLodB!, probeB.maxLod);
+    gl.uniform1f(program.uProbeLightB!, probeB.light);
   }
 
   /**
-   * Gives a model program the probe of the entity it draws: {@link EnvProbes.bind} with the probe of the leaf of the
-   * entity's lighting point, and the `r_envprobe_entities` scale the model programs multiply the reflection with.
-   * @param program A model program with `tEnvProbe` and `uEnvProbeEntities`.
+   * Binds the pair of probes of a world leaf.
+   * @param program A program with `tEnvProbe` and `tEnvProbeB`.
+   * @param leaf Index of a leaf of the world, -1 for none.
+   */
+  static bindLeaf(program: GLProgramInfo, leaf: number): void {
+    EnvProbes.bind(program, EnvProbes.probeOfLeaf(leaf), EnvProbes.#leafSecondary[leaf] ?? -1);
+  }
+
+  /**
+   * Binds the pair of probes of a batch of the sorted passes.
+   * @param program A program with `tEnvProbe` and `tEnvProbeB`.
+   * @param batch A liquid or translucent batch.
+   */
+  static bindBatch(program: GLProgramInfo, batch: WorldSurfaceBatch): void {
+    EnvProbes.bind(program, EnvProbes.probeOfBatch(batch), EnvProbes.#batchSecondary.get(batch) ?? -1);
+  }
+
+  /**
+   * Gives a model program the probes of the entity it draws: {@link EnvProbes.bindLeaf} with the leaf of the entity's
+   * lighting point, and the `r_envprobe_entities` scale the model programs multiply the reflection with.
+   * @param program A model program with `tEnvProbe`, `tEnvProbeB` and `uEnvProbeEntities`.
    * @param entity The entity about to be drawn.
    */
   static bindEntity(program: GLProgramInfo, entity: ClientEdict): void {
-    EnvProbes.bind(program, EnvProbes.probeOfEntity(entity));
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(entity));
     gl.uniform1f(program.uEnvProbeEntities!, rendererCvars.envProbeEntities.value);
   }
 
@@ -318,13 +371,21 @@ export class EnvProbes {
    * @returns The probe of the leaf its light is sampled in, -1 for none.
    */
   static probeOfEntity(entity: ClientEdict): number {
+    return EnvProbes.probeOfLeaf(EnvProbes.leafOfEntity(entity));
+  }
+
+  /**
+   * @param entity An entity.
+   * @returns The leaf its light is sampled in, -1 without a world.
+   */
+  static leafOfEntity(entity: ClientEdict): number {
     const worldmodel = EnvProbes.#worldmodel;
 
     if (worldmodel === null) {
       return -1;
     }
 
-    return EnvProbes.probeOfLeaf(worldmodel.getLeafIndexForPoint(EntityLighting.GetEntityLightSamplePoint(entity)));
+    return worldmodel.getLeafIndexForPoint(EntityLighting.GetEntityLightSamplePoint(entity));
   }
 
   /** `r_envprobe_rebake`: bakes every probe again; what is shown stays until the new bake of a probe is done. */

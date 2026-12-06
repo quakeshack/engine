@@ -1046,7 +1046,7 @@ export class BrushModelRenderer extends ModelRenderer {
         continue;
       }
 
-      EnvProbes.bind(program, EnvProbes.probeOfLeaf(leaf));
+      EnvProbes.bindLeaf(program, leaf);
 
       for (let j = 0; j < state.skychains[leaf]; j++) {
         const cmds = state.cmds[leaf][j];
@@ -1155,7 +1155,7 @@ export class BrushModelRenderer extends ModelRenderer {
     RenderStats.c_brush_tris += batch.vertexCount / 3;
 
     MaterialBinder.Emit(material, worldspawn);
-    EnvProbes.bind(this._worldTransparentProgram!, EnvProbes.probeOfBatch(batch));
+    EnvProbes.bindBatch(this._worldTransparentProgram!, batch);
     this.#setGlassDrawUniforms(this._worldTransparentProgram!, material, 1.0);
     MaterialBinder.Bind(material, this._worldTransparentProgram!, this._worldTransparentHasDeluxemap);
     BrushModelRenderer.#bindGlassNormal(material, this._worldTransparentProgram!);
@@ -1267,7 +1267,7 @@ export class BrushModelRenderer extends ModelRenderer {
    * Must be called between `beginWorldTurbulentPass` and `endWorldTurbulentPass`.
    */
   renderWorldTurbulentChain(clmodel: BrushModel, chain: WorldSurfaceBatch): void {
-    EnvProbes.bind(this._worldTurbulentProgram!, EnvProbes.probeOfBatch(chain));
+    EnvProbes.bindBatch(this._worldTurbulentProgram!, chain);
     this._renderWorldTurbulentBatch(clmodel, chain.texture, chain.firstVertex, chain.vertexCount);
   }
 
@@ -1669,7 +1669,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
-    EnvProbes.bind(program, EnvProbes.probeOfEntity(e));
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       return;
@@ -1715,7 +1715,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
-    EnvProbes.bind(program, EnvProbes.probeOfEntity(e));
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
 
     if (refractive) {
       this.#bindRefractionInputs(program);
@@ -1784,7 +1784,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     this._bindTurbulentSceneInputs(program);
-    EnvProbes.bind(program, EnvProbes.probeOfEntity(e));
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       this._unbindSceneInputs(program);

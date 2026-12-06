@@ -64,6 +64,7 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   if (uProbeOrigin.w > 0.5 && uEnvProbeEntities > 0.0) {
     float NdotV = max(dot(N, V), 0.0);
     staticSpecular = sampleEnvProbe(vWorldPos, N, V, specularRoughness)
+      * envProbeOcclusion(vWorldPos, dot(uAmbientLight, LUMINANCE_WEIGHTS))
       * fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness) * shadow * uEnvProbeStrength * uEnvProbeEntities;
   } else {
     staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity;

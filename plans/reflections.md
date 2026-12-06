@@ -3,11 +3,10 @@
 ## Status
 
 Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 6 are committed (`39750d98`, `e3b53414`,
-`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`). Phases 7 and 8 were designed with the developer
-on 2026-12-06 (decisions below, design J to L). **Next: Phase 7** (two-probe blending and specular occlusion), in a fresh
-session, following "Phase 7 step by step" under `## Phasing`; Phase 8 (SSR on every reflecting surface from a history of
-the last frame) follows in its own, with its own step-by-step list. The PR follows Phase 8, or earlier if the developer
-calls the branch ready.
+`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`). Phase 7 (two-probe blending and specular occlusion) is implemented but **uncommitted** (see its log; browser pass and `gpu-bench`
+still owed). Phase 8 was designed with the developer on 2026-12-06 (decisions below, design L). **Next: Phase 8** (SSR on every
+reflecting surface from a history of the last frame), in a fresh session, following "Phase 8 step by step". The PR follows
+Phase 8, or earlier if the developer calls the branch ready.
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
 Phases 3 to 6, the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
 cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU. Settled on a real GPU: probe
@@ -1268,3 +1267,56 @@ follow-up.
 - **Follow-up (2026-12-06, after the developer's look: "pretty good, a bit blurrier"):** `LIQUID_ROUGHNESS` 0.08 to 0.2 (the probe
   part and Fresnel), and the SSR hit is five taps whose radius grows with the travelled distance (`SSR_BLUR_*` in `ssr.glsl`).
   Not re-checked in a browser; shaders compile and link in glslang.
+
+### What actually shipped in Phase 7 (2026-12-06)
+
+- **Shipped** (uncommitted, branch `reflections`):
+  - `EnvProbePlacement.AssignLeafs` returns `EnvProbeLeafPairs { primary, secondary }`; the secondary is the nearest other
+    PVS probe with a clear line to at least two of the leaf's sample points (`SECONDARY_MIN_CLEAR`), never the primary, found
+    by a scan that does not stop at a primary seeing every point. The ranking is shared (`#rankCandidates`).
+  - `EnvProbes`: `bind(program, primary, secondary = -1)` binds both cubes (`tEnvProbeB`, unit 16; black for none, while
+    baking and when the primary is unusable) and writes the B uniforms plus `uProbeLight`/`uProbeLightB`,
+    `uEnvProbeBlend` (clamped 0..0.5), `uEnvProbeOcclusion` (0..1); new `bindLeaf`, `bindBatch`, `leafOfEntity`; the six call
+    sites in `BrushModelRenderer` use them. `EnvProbe.light`.
+  - `EnvProbeBaker`: `#lightAt` (luminance of `LightPoint(origin)` at the baked styles, divided by 128: the unit of
+    `uAmbientLight` and the lightmap term), stored per job and restored with a kept bake.
+  - Shaders: `envprobe.glsl` (B uniforms, `envProbeBlendWeight`, `envProbeOcclusion`, box projection with parameters,
+    `LUMINANCE_WEIGHTS`), `brush-shading.glsl` (occlusion on the probe part only, before `refineReflection`; debug mode 2 mixes
+    both probes' colors; `probeDebugColor`), `entity-lighting.glsl`. `ShaderPrograms.ts`: `tEnvProbeB` and the new uniforms in
+    the seven programs. Cvars `r_envprobe_blend`, `r_envprobe_occlusion`.
+- **Deviations:** none. Models use `uAmbientLight` alone for the surface light (it already is the whole `LightPoint` value;
+  `uShadeLight` is a copy), not the sum K sketched.
+- **Tests:** `env-probe-placement.test.ts` (pairs: nearer primary/other secondary, none with one probe, no secondary across a
+  wall, two clear points needed, scan continues after a primary that sees all, swapped pair across a plane),
+  `env-probes.test.ts` (pair binding, black B for none/unbaked/baking/unusable primary, clamps, cache key includes B),
+  `env-probe-baker.test.ts` (light between `BeginBake`/`EndBake`, kept per variant), `shader-programs.test.ts`
+  (`tEnvProbeB` at 16 and its uniforms), `shader-library.test.ts` (new sampler budget: at most 16 per fragment shader),
+  `renderer-init.test.ts` (cvar order). `npm test` 3637 of 3637, `npm run typecheck` zero, ESLint clean, glslang compiles and
+  links every program.
+- **Verification:** **no browser pass, no timing.** Needs the developer's go: `r_envprobe_debug 2` on a large floor shows a
+  gradient; hw_doom at 941 -592 -7 still shows no other room; a dark corner reflects less than the lit middle; a monster walking
+  between two probes does not pop; `r_envprobe_blend 0` plus `r_envprobe_occlusion 0` gives Phase 6's picture; then the
+  `gpu-bench` cost of blending. Shaders were only compiled in glslang. The occlusion curve (plain clamp) is not judged yet.
+- **Docs:** `docs/reflections.md` (pairs, "Blending two probes", "Specular occlusion", cvars, debug mode 2, limits, code), JSDoc of
+  `EnvProbes.bind`/`bindLeaf`/`bindBatch`, `EnvProbe.light`, `EnvProbePlacement.AssignLeafs`.
+- **Left open:** the browser pass and cost above; the commit. `brush` now samples 15 textures, Phase 8 takes it to 16.
+- **Cost (2026-12-06, `gpu-bench`, AMD Radeon 890M, MSAA 4, 1080p, hw_doom, 2 rounds, production build of the uncommitted
+  tree):** scene GPU ms, range over the rounds. The noise on this GPU is about 0.1 ms.
+
+  | View | blend 0, occlusion 0 | blend only | occlusion only | both |
+  | --- | ---: | ---: | ---: | ---: |
+  | seam-room (941 -592 40, pitch 20, yaw 0) | 3.09–3.20 | 3.34–3.35 | 3.18–3.21 | 3.21–3.28 |
+  | seam-room-2 (yaw 180) | 4.34–4.38 | 4.42–4.46 | 4.32–4.44 | 4.36–4.41 |
+  | spot | 8.17–8.28 | 8.23–8.32 | 8.22–8.36 | 8.30–8.37 |
+  | floor-down | 4.81–4.82 | 4.91–5.01 | 4.77–4.82 | 4.82–4.89 |
+
+  Blending costs 0 to 0.2 ms, occlusion nothing measurable, both together 0.05 to 0.15 ms: at or just above the noise. "Off" is
+  the new shader with both cvars at 0, not a build from before Phase 7, so the second cube's bind is in every column. No
+  pixels were looked at. `bench-p7.json` is in the session scratchpad, not in the repo.
+- **Browser pass (2026-12-06, headless Chromium on SwiftShader, so software GL, hw_doom at 941 -592 40, pitch 20, four yaws):**
+  debug 2 shows a smooth gradient with blending on and hard edges with `r_envprobe_blend 0`; the normal view shows no seam and no
+  other room's reflection; `r_envprobe_blend 0` plus `r_envprobe_occlusion 0` gives the one-probe look; no shader compile or link
+  error in the console. Specular occlusion darkens by about 0.5 per channel on average (at most 28 of 765 summed RGB per pixel),
+  strongest on dim surfaces, not visible by eye on these red surfaces, and **no dark corner against lit middle pair was found**,
+  so the strength and the curve are not judged. Not checked: models walking between probes, lightstyle re-bakes, other rooms.
+  Real-GPU look still wanted for the occlusion judgement.

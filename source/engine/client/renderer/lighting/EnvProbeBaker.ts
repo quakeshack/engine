@@ -14,6 +14,7 @@ import Camera, { type RefdefRect } from '../scene/Camera.ts';
 import FrameUniforms, { ENV_PROBE_BAKE_UNIFORMS } from '../scene/FrameUniforms.ts';
 import Visibility from '../scene/Visibility.ts';
 import EnvProbes, { type EnvProbe } from './EnvProbes.ts';
+import LightSampler from './LightSampler.ts';
 import LightStyles from './LightStyles.ts';
 import EnvProbeSchedule from './EnvProbeSchedule.ts';
 import EnvProbeVariantCache from './EnvProbeVariantCache.ts';
@@ -91,6 +92,9 @@ interface BakeJob {
 
   /** The cube map the bake is written to; it is not shown until the bake is done and still wanted. */
   readonly texture: GLCubeTexture;
+
+  /** Luminance of the light at the probe at the lightstyle values this bake is made for, see {@link EnvProbe.light}. */
+  readonly light: number;
 
   /** Whether the probe had no cube map when the job started: the first bake renders all faces in one frame. */
   readonly initial: boolean;
@@ -394,6 +398,7 @@ export class EnvProbeBaker {
     }
 
     probe.texture = known;
+    probe.light = EnvProbeBaker.#lightAt(probe.origin);
     probe.maxLod = EnvProbeBaker.#levels - 1;
     EnvProbeBaker.#schedule!.clean(index);
     EnvProbes.resetBinds();
@@ -415,6 +420,7 @@ export class EnvProbeBaker {
 
     if (wanted || job.probe.texture === null) {
       job.probe.texture = job.texture;
+      job.probe.light = job.light;
       job.probe.maxLod = EnvProbeBaker.#levels - 1;
     }
 
@@ -489,10 +495,29 @@ export class EnvProbeBaker {
       index,
       probe,
       signature: EnvProbeBaker.#schedule!.signatureOf(index),
+      light: EnvProbeBaker.#lightAt(probe.origin),
       texture: reuse ?? EnvProbeBaker.#createProbeTexture(),
       initial: probe.texture === null,
       nextFace: 0,
     };
+  }
+
+  /**
+   * Measures the light at a probe at the baked lightstyle values, which is the state a bake (or a kept bake) shows.
+   * @param origin Position of the probe.
+   * @returns The luminance of the light there, in the units the shaders compare surface light in.
+   */
+  static #lightAt(origin: Vector): number {
+    LightStyles.BeginBake(clientRuntimeState.clientEntities.lightstyle);
+
+    try {
+      const [light] = LightSampler.LightPoint(origin);
+
+      // LightPoint sums byte * style * 22 / 256; the shaders' lightmap term and uAmbientLight are that value / 128
+      return (0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]) / 128;
+    } finally {
+      LightStyles.EndBake();
+    }
   }
 
   /**

@@ -8,6 +8,7 @@ import R from '../../source/engine/client/R.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import EnvProbeBaker, { ENV_PROBE_FACE_ANGLES } from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import EnvProbes from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
+import LightSampler from '../../source/engine/client/renderer/lighting/LightSampler.ts';
 import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
@@ -43,6 +44,7 @@ void describe('EnvProbeBaker.Step', () => {
   let faces: { angles: number[]; origin: number[]; fov: number[]; viewleaf: number | null; baking: boolean; levelsCleared: boolean }[] = [];
   let styleCalls: string[] = [];
   let failInFace = -1;
+  let lightPointColor: [number, number, number] = [0, 0, 0];
 
   const probeOrigin = new Vector(100, 200, 300);
 
@@ -53,6 +55,7 @@ void describe('EnvProbeBaker.Step', () => {
     faces = [];
     styleCalls = [];
     failInFace = -1;
+    lightPointColor = [128, 128, 128];
 
     const program = new Proxy({}, { get: (_target, property) => (property === 'identifier' ? 'fake' : String(property)) }) as unknown as GLProgramInfo;
 
@@ -91,6 +94,13 @@ void describe('EnvProbeBaker.Step', () => {
       patchMembers(Visibility, { MarkLeafs: () => undefined }),
       patchMembers(FrameUniforms, { Upload: () => undefined }),
       patchMembers(LightStyles, { BeginBake: () => { styleCalls.push('begin'); }, EndBake: () => { styleCalls.push('end'); } }),
+      patchMembers(LightSampler, {
+        LightPoint: () => {
+          styleCalls.push('light');
+
+          return [new Vector(...lightPointColor), new Vector(0, 0, 0)];
+        },
+      }),
       patchMembers(GL, { UseProgram: () => program, StreamFlush: () => undefined }),
     ];
 
@@ -111,6 +121,7 @@ void describe('EnvProbeBaker.Step', () => {
       fromEntity: true,
       texture: null,
       maxLod: 0,
+      light: 0,
       baked: false,
     });
   });
@@ -182,7 +193,47 @@ void describe('EnvProbeBaker.Step', () => {
   void test('bakes the lightstyles at their mean around every face', () => {
     EnvProbeBaker.Step();
 
-    assert.deepEqual(styleCalls, ['begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end']);
+    // one measurement of the light at the probe, then one begin/end pair per face
+    assert.deepEqual(styleCalls.filter((call) => call !== 'light'), ['begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end']);
+  });
+
+  void test('measures the light at the probe at the baked lightstyle values, in the units of the shaders', () => {
+    lightPointColor = [128, 128, 128];
+    EnvProbeBaker.Step();
+
+    assert.equal(styleCalls.slice(0, 3).join(), 'begin,light,end', 'the light is taken between BeginBake and EndBake');
+    // LightPoint's value divided by 128 is the unit of uAmbientLight and of the lightmap term
+    assert.ok(Math.abs(EnvProbes.probes[0].light - 1) < 1e-9);
+  });
+
+  void test('keeps the light of a bake with the bake: switching back to a kept bake restores its light', () => {
+    const probe = EnvProbes.probes[0];
+    const lightstyle = clientRuntimeState.clientEntities.lightstyle;
+
+    probe.styleMask[0] = 1 << 4;
+    lightstyle[4] = 'm';
+    lightPointColor = [128, 128, 128];
+    EnvProbeBaker.Step();
+    assert.ok(Math.abs(probe.light - 1) < 1e-9);
+
+    lightstyle[4] = 'a';
+    lightPointColor = [32, 32, 32];
+    clientRuntimeState.time = 10;
+    EnvProbeBaker.Step();
+    clientRuntimeState.time = 11;
+
+    for (let frame = 0; frame < 6; frame++) {
+      EnvProbeBaker.Step();
+    }
+
+    assert.ok(Math.abs(probe.light - 0.25) < 1e-9, 'the dark bake shows the dark light');
+
+    lightstyle[4] = 'm';
+    lightPointColor = [128, 128, 128];
+    clientRuntimeState.time = 12;
+    EnvProbeBaker.Step();
+
+    assert.ok(Math.abs(probe.light - 1) < 1e-9, 'the kept bright bake is back with its light');
   });
 
   void test('bakes again after the probe size changed, one face a frame for a probe that has a texture', () => {

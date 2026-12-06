@@ -5,6 +5,11 @@
 #include "envprobe.glsl"
 #include "hash.glsl"
 
+/** A color that tells probes apart in the debug view; black for none (index 0). */
+vec3 probeDebugColor(float probeNumber) {
+  return probeNumber < 0.5 ? vec3(0.0) : vec3(hash2D(vec2(probeNumber, 1.0)), hash2D(vec2(probeNumber, 2.0)), hash2D(vec2(probeNumber, 3.0)));
+}
+
 /**
  * What the surface reflects, given the probe's reflection: the program decides whether something on screen replaces it
  * (screen-space reflections, only where the scene has been copied). Defined by every program that includes this chunk.
@@ -50,6 +55,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec4 lightmapG = texture(tLightmap, vec3(vTexCoord.zw, 1.0));
   vec4 lightmapB = texture(tLightmap, vec3(vTexCoord.zw, 2.0));
   mat3x4 lightmapStyles = mat3x4(lightmapR, lightmapG, lightmapB);
+  float surfaceLight = dot(vLightstyleBrightness * lightmapStyles, LUMINANCE_WEIGHTS);
 
   vec3 surfaceDlight = texture(tDlight, vTexCoord.zw).rgb + pointDlight;
 
@@ -163,7 +169,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the specular map, so a surface
   // without one reflects nothing. In the probe's units, which are those of the lit color, so it goes in before gamma.
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
-  vec3 reflection = refineReflection(sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness), vWorldPos, reflectionNormal, reflectionView, uRoughness) * (reflectionFresnel * reflectionAmount * uEnvProbeStrength);
+  vec3 reflection = refineReflection(sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(vWorldPos, surfaceLight), vWorldPos, reflectionNormal, reflectionView, uRoughness) * (reflectionFresnel * reflectionAmount * uEnvProbeStrength);
 
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;
@@ -172,7 +178,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   if (uEnvProbeDebug != 0 && uProbeOrigin.w > 0.5) {
     // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color
     finalColor = uEnvProbeDebug == 2
-      ? vec3(hash2D(vec2(uProbeOrigin.w, 1.0)), hash2D(vec2(uProbeOrigin.w, 2.0)), hash2D(vec2(uProbeOrigin.w, 3.0))) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)))
+      ? mix(probeDebugColor(uProbeOrigin.w), probeDebugColor(uProbeOriginB.w), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)))
       : sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0);
   }
 

@@ -219,7 +219,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       { origin: new Vector(500, 1024, 128), leaf: 1 }, // 300 units from the east room's center, through the wall
       { origin: new Vector(800, 20, 128), leaf: 2 }, // 1000 units, in the room
     ];
-    const assignment = EnvProbePlacement.AssignLeafs(world, probes);
+    const assignment = EnvProbePlacement.AssignLeafs(world, probes).primary;
 
     assert.equal(assignment[2], 1);
     assert.equal(assignment[1], 0);
@@ -234,7 +234,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       { origin: new Vector(800, 20, 128), leaf: 2 }, // 1000 units, in the room
     ];
 
-    assert.equal(EnvProbePlacement.AssignLeafs(world, probes)[2], 1);
+    assert.equal(EnvProbePlacement.AssignLeafs(world, probes).primary[2], 1);
   });
 
   void test('falls back to the nearest probe when none sees the leaf', () => {
@@ -245,7 +245,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       { origin: new Vector(100, 1024, 128), leaf: 1 },
     ];
 
-    assert.equal(EnvProbePlacement.AssignLeafs(world, probes)[3], 0);
+    assert.equal(EnvProbePlacement.AssignLeafs(world, probes).primary[3], 0);
   });
 
   void test('still gives a leaf without faces a probe, but not the rock or the sky, and survives bounds that are not finite', () => {
@@ -256,7 +256,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       leafFaces: (leaf) => (leaf === 2 || leaf === 1 ? [] : world.leafFaces(leaf)),
       leafContents: (leaf) => (leaf === 0 ? content.CONTENT_SKY : content.CONTENT_SLIME),
     };
-    const assignment = EnvProbePlacement.AssignLeafs(bare, [{ origin: new Vector(100, 1024, 128), leaf: 1 }]);
+    const assignment = EnvProbePlacement.AssignLeafs(bare, [{ origin: new Vector(100, 1024, 128), leaf: 1 }]).primary;
 
     assert.equal(assignment[0], -1, 'the sky took a probe');
     assert.equal(assignment[2], 0);
@@ -264,7 +264,103 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
   });
 
   void test('leaves every leaf without a probe when there are none', () => {
-    assert.ok(EnvProbePlacement.AssignLeafs(createWorld([west]), []).every((probe) => probe === -1));
+    const pairs = EnvProbePlacement.AssignLeafs(createWorld([west]), []);
+
+    assert.ok(pairs.primary.every((probe) => probe === -1));
+    assert.ok(pairs.secondary.every((probe) => probe === -1));
+  });
+
+  // One long room with a probe at each end; the middle of the room is where the blend happens.
+  const hall: Room = { mins: [0, 0, 0], maxs: [2048, 512, 256] };
+
+  void test('gives a leaf in one room the nearer probe as primary and the other as secondary', () => {
+    const world = createWorld([hall]);
+    const probes = [
+      { origin: new Vector(256, 256, 128), leaf: 1 },
+      { origin: new Vector(1792, 256, 128), leaf: 1 },
+    ];
+    const pairs = EnvProbePlacement.AssignLeafs(world, probes);
+
+    assert.equal(pairs.primary[1], 0);
+    assert.equal(pairs.secondary[1], 1);
+  });
+
+  void test('gives the secondary the other probe, never the primary, and none with only one probe', () => {
+    const world = createWorld([hall]);
+    const pairs = EnvProbePlacement.AssignLeafs(world, [{ origin: new Vector(256, 256, 128), leaf: 1 }]);
+
+    assert.equal(pairs.primary[1], 0);
+    assert.equal(pairs.secondary[1], -1);
+  });
+
+  void test('takes no secondary from a room the leaf cannot see, even when it is the only other probe', () => {
+    const world = createWorld([west, east], [[0, 1]]);
+    const probes = [
+      { origin: new Vector(100, 1024, 128), leaf: 1 },
+      { origin: new Vector(800, 1024, 128), leaf: 2 },
+    ];
+    const pairs = EnvProbePlacement.AssignLeafs(world, probes);
+
+    // the west room is in the PVS of the east one, but a wall is between the probe and the leaf's points
+    assert.equal(pairs.primary[1], 0);
+    assert.equal(pairs.secondary[1], -1);
+    assert.equal(pairs.primary[2], 1);
+    assert.equal(pairs.secondary[2], -1);
+  });
+
+  void test('requires two clear points for a secondary: one clear point is not enough', () => {
+    const base = createWorld([hall]);
+    const world: EnvProbeWorld = {
+      ...base,
+      // three faces, so the leaf has three sample points: its center and one in front of two of the faces
+      leafFaces: () => [500, 1000, 1500].map((x) => ({ center: new Vector(x, 256, 0), normal: new Vector(0, 0, 1), styles: [0, 255, 255, 255] })),
+    };
+    const probes = [
+      { origin: new Vector(256, 256, 128), leaf: 1 },
+      { origin: new Vector(1792, 256, 128), leaf: 1 },
+    ];
+    const blockedPoints = (clearHeights: readonly number[]): EnvProbeWorld => ({
+      ...world,
+      traceFraction: (start, end) => (end[0] === 1792 && !clearHeights.includes(start[2]) ? 0.5 : world.traceFraction(start, end)),
+    });
+
+    // the center (z 128) is clear, the points in front of the faces (z 16) are not
+    assert.equal(EnvProbePlacement.AssignLeafs(blockedPoints([128]), probes).secondary[1], -1);
+    assert.equal(EnvProbePlacement.AssignLeafs(blockedPoints([128, 16]), probes).secondary[1], 1);
+  });
+
+  void test('keeps looking for a secondary after a primary that sees every point', () => {
+    const world = createWorld([hall]);
+    const probes = [
+      { origin: new Vector(1000, 256, 128), leaf: 1 },
+      { origin: new Vector(1500, 256, 128), leaf: 1 },
+      { origin: new Vector(100, 256, 128), leaf: 1 },
+    ];
+    const pairs = EnvProbePlacement.AssignLeafs(world, probes);
+
+    assert.equal(pairs.primary[1], 0);
+    assert.equal(pairs.secondary[1], 1);
+  });
+
+  void test('hands the same pair, swapped, to the two sides of the plane between two probes', () => {
+    // The hall cut in two leafs at x = 1024 that see each other and the whole hall.
+    const base = createWorld([hall]);
+    const split: EnvProbeWorld = {
+      ...base,
+      leafCount: 3,
+      leafOfPoint: (point) => (base.pointContents(point) === content.CONTENT_SOLID ? 0 : point[0] < 1024 ? 1 : 2),
+      leafBounds: (leaf) => (leaf === 1 ? [0, 0, 0, 1024, 512, 256] : [1024, 0, 0, 2048, 512, 256]),
+      leafFaces: (leaf) => [{ center: new Vector(leaf === 1 ? 512 : 1536, 256, 0), normal: new Vector(0, 0, 1), styles: [0, 255, 255, 255] }],
+      isRevealed: () => true,
+    };
+    const probes = [
+      { origin: new Vector(256, 256, 128), leaf: 1 },
+      { origin: new Vector(1792, 256, 128), leaf: 2 },
+    ];
+    const pairs = EnvProbePlacement.AssignLeafs(split, probes);
+
+    assert.deepEqual([pairs.primary[1], pairs.secondary[1]], [0, 1]);
+    assert.deepEqual([pairs.primary[2], pairs.secondary[2]], [1, 0]);
   });
 });
 

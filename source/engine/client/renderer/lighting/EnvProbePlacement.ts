@@ -25,6 +25,9 @@ const LEAF_SAMPLES = 3;
 const SAMPLE_OFFSET = 16;
 const MAX_CANDIDATES = 8;
 
+/** How many of a leaf's sample points a secondary probe must have a clear line to. */
+const SECONDARY_MIN_CLEAR = 2;
+
 /** Lightstyles that fit the style mask. */
 const MASK_STYLES = 64;
 
@@ -105,6 +108,15 @@ export interface EnvProbeAnchor {
 
   /** Leaf the probe is in. */
   readonly leaf: number;
+}
+
+/** The two probes every leaf blends between. */
+export interface EnvProbeLeafPairs {
+  /** The probe each leaf takes its reflection from, -1 for none. */
+  readonly primary: Int16Array;
+
+  /** The second probe of each leaf, -1 for none. */
+  readonly secondary: Int16Array;
 }
 
 /** The box a probe's reflection is projected onto. */
@@ -244,17 +256,21 @@ export class EnvProbePlacement {
   }
 
   /**
-   * Picks the probe every leaf takes its reflection from. The probes the leaf can see come first, nearest first, and the
-   * first of them with a clear line to the leaf wins; the distance only ranks what the PVS and a trace did not rule out.
+   * Picks the two probes every leaf takes its reflection from. The primary is the nearest probe the leaf can see with a
+   * clear line to its sample points (the PVS and a trace rule probes out, the distance only ranks the rest). The
+   * secondary is the nearest other probe with a clear line to at least two of the leaf's three sample points: a probe
+   * that barely sees the leaf would bring back the reflections of other rooms. The shader blends the two in space.
    * @param world The map.
    * @param probes The probes.
-   * @returns For every leaf the index of its probe, -1 for a leaf without one (solid, or no probes).
+   * @returns For every leaf the index of its primary and secondary probe, -1 for a leaf without one (solid, no probes,
+   * and for the secondary also a leaf where no second probe qualifies).
    */
-  static AssignLeafs(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[]): Int16Array {
-    const assignment = new Int16Array(world.leafCount).fill(-1);
+  static AssignLeafs(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[]): EnvProbeLeafPairs {
+    const primary = new Int16Array(world.leafCount).fill(-1);
+    const secondary = new Int16Array(world.leafCount).fill(-1);
 
     if (probes.length === 0) {
-      return assignment;
+      return { primary, secondary };
     }
 
     for (let leaf = 0; leaf < world.leafCount; leaf++) {
@@ -265,11 +281,12 @@ export class EnvProbePlacement {
       const samples = EnvProbePlacement.#samplePoints(world, leaf);
 
       if (samples.length > 0) {
-        assignment[leaf] = EnvProbePlacement.#chooseProbe(world, probes, leaf, samples);
+        primary[leaf] = EnvProbePlacement.#chooseProbe(world, probes, leaf, samples);
+        secondary[leaf] = EnvProbePlacement.#chooseSecondary(world, probes, leaf, samples, primary[leaf]);
       }
     }
 
-    return assignment;
+    return { primary, secondary };
   }
 
   /**
@@ -486,15 +503,25 @@ export class EnvProbePlacement {
   }
 
   /**
+   * Ranks the probes by distance to a leaf's first sample point.
+   * @returns All probes nearest first, and the ones among them the leaf can see.
+   */
+  static #rankCandidates(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, samples: readonly Vector[]) {
+    const byDistance = probes
+      .map((probe, index) => ({ index, probe, distance: probe.origin.distanceTo(samples[0]) }))
+      .sort((a, b) => a.distance - b.distance || a.index - b.index);
+    const seen = byDistance.filter((entry) => world.isRevealed(entry.probe.leaf, leaf));
+
+    return { byDistance, seen };
+  }
+
+  /**
    * Chooses among the nearest probes the one with a clear line to most of the sample points of the leaf, the probes the
    * leaf can see first.
    * @returns Index of the probe.
    */
   static #chooseProbe(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, samples: readonly Vector[]): number {
-    const byDistance = probes
-      .map((probe, index) => ({ index, probe, distance: probe.origin.distanceTo(samples[0]) }))
-      .sort((a, b) => a.distance - b.distance || a.index - b.index);
-    const seen = byDistance.filter((entry) => world.isRevealed(entry.probe.leaf, leaf));
+    const { byDistance, seen } = EnvProbePlacement.#rankCandidates(world, probes, leaf, samples);
 
     for (const candidates of [seen, byDistance]) {
       let best = -1;
@@ -524,5 +551,29 @@ export class EnvProbePlacement {
     }
 
     return byDistance[0].index;
+  }
+
+  /**
+   * Chooses the second probe of a leaf: the nearest one the leaf can see, other than the primary, with a clear line to
+   * enough of its sample points.
+   * @returns Index of the probe, -1 when none qualifies.
+   */
+  static #chooseSecondary(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, samples: readonly Vector[], primary: number): number {
+    const { seen } = EnvProbePlacement.#rankCandidates(world, probes, leaf, samples);
+    const needed = Math.min(SECONDARY_MIN_CLEAR, samples.length);
+
+    for (const entry of seen.slice(0, MAX_CANDIDATES)) {
+      if (entry.index === primary) {
+        continue;
+      }
+
+      const clear = samples.filter((sample) => world.traceFraction(sample, entry.probe.origin) >= 1).length;
+
+      if (clear >= needed) {
+        return entry.index;
+      }
+    }
+
+    return -1;
   }
 }

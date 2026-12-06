@@ -41,12 +41,32 @@ overrides the spacing for one map. A detailed map can use the whole budget (`hw_
 
 ### Which probe a surface takes
 
-One probe per leaf, no blending. Every leaf is a fragment of a room, so up to three points of it are traced from (a central
+Every leaf has a pair of probes, a primary and a secondary. Every leaf is a fragment of a room, so up to three points of it are traced from (a central
 one and points in front of its faces): among the eight nearest probes in its PVS, the one with a clear line to the most
 points wins, nearest first on a tie. Distance only ranks what the PVS and the traces did not already rule out, so a probe
 behind a wall is not taken just because it is near. Without a probe in the PVS the nearest one with a clear line wins,
-then the nearest. A translucent or liquid batch takes the probe of the lowest leaf that lists it; an entity the one of the
-leaf its light is sampled in (`EnvProbes.probeOfEntity`). Rock and sky leafs have none.
+then the nearest. The **secondary** is the nearest other probe in the PVS with a clear line to at least two of the three
+points: a probe that barely sees the leaf would bring back reflections of other rooms. Many leafs have none (one probe in
+the room). A translucent or liquid batch takes the pair of the lowest leaf that lists it; an entity the pair of the leaf
+its light is sampled in (`EnvProbes.leafOfEntity`). Rock and sky leafs have none.
+
+### Blending two probes
+
+A surface with a pair blends the two reflections by its distances `dA` and `dB` to the probe origins:
+`weightB = smoothstep(0.5 - w, 0.5 + w, dA / (dA + dB))`, `w` = `r_envprobe_blend` (0 to 0.5). The weight is 0.5 on the
+plane equally far from both probes and depends on nothing else, so two leafs that carry the same pair (usually swapped
+primary and secondary) agree at their border, and a large floor shows a gradient where it used to show an edge. Each probe
+is box-projected with its own box. Outside the band the shader reads one cube map. `r_envprobe_blend 0` gives one probe
+per surface again. A seam is left only where the band meets a third probe: leafs whose pairs differ.
+
+### Specular occlusion
+
+A probe is baked at its origin, so a dark corner or the underside of a ledge would reflect the lit room as brightly as the
+middle of it. Each bake stores the luminance of the static light at the probe (`EnvProbe.light`, measured at the baked
+lightstyle values and kept with the bake). The reflection of the probe is multiplied by
+`mix(1, clamp(surfaceLight / probeLight, 0, 1), r_envprobe_occlusion)`: surfaces on brush models use the luminance of their
+lightmap at the current lightstyles, models the luminance of their static light; both without dynamic lights. It only
+dims. Screen-space hits and liquids are not occluded. `r_envprobe_occlusion 0` turns it off.
 
 ## Baking
 
@@ -214,8 +234,10 @@ used, so those cases look as before probes. Monsters, players and items are not 
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
 | `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
+| `r_envprobe_blend` | `0.15` | Half width of the band around the plane equally far from two probes where they are blended, 0 to 0.5. `0` = one probe per surface. |
+| `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
-| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probe (checks the assignment). `3`: a mirror without box projection. |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection. |
 | `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked; the texture memory. |
 
 The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps (hw_village, 2630 leafs, 37
@@ -223,8 +245,9 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 
 ### Known limits
 
-- No blending between the probes of neighboring leafs: a large floor can show a seam where the probe changes. The box
-  projection softens it.
+- Two probes at most: a seam is left where the blend band meets a third probe. A model that walks between probes blends
+  smoothly, but a re-baked probe still swaps instantly.
+- Specular occlusion compares the static light only; a surface lit by a dynamic light still reflects dimmed.
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
 - Screen-space reflections show only what is in the opaque scene copy: nothing behind the camera or off screen (the probe
@@ -238,7 +261,7 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - `source/engine/client/renderer/lighting/EnvProbePlacement.ts`: the placement, plain logic over an `EnvProbeWorld`
   (queries on the map), tested without a renderer.
 - `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, the world adapter over a
-  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind` (the cube and uniforms of a draw).
+  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf` and `bindBatch` (the cubes and uniforms of a draw).
 - `source/engine/client/renderer/lighting/EnvProbeSchedule.ts` and `EnvProbeVariantCache.ts`: which probe is dirty and
   when, and the kept bakes by light state; plain logic, tested without GL.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations

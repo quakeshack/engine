@@ -152,7 +152,9 @@ void describe('ShaderPrograms.Init', () => {
     for (const entry of withProbe) {
       assert.equal(entry.textures.indexOf('tEnvProbe'), 15, entry.identifier);
 
-      for (const uniform of ['uProbeOrigin', 'uProbeBoxMins', 'uProbeBoxMaxs', 'uProbeMaxLod', 'uEnvProbeStrength', 'uEnvProbeDebug']) {
+      assert.equal(entry.textures.indexOf('tEnvProbeB'), 16, `${entry.identifier} has the second probe on unit 16`);
+
+      for (const uniform of ['uProbeOrigin', 'uProbeBoxMins', 'uProbeBoxMaxs', 'uProbeMaxLod', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uProbeOriginB', 'uProbeBoxMinsB', 'uProbeBoxMaxsB', 'uProbeMaxLodB', 'uProbeLight', 'uProbeLightB', 'uEnvProbeBlend', 'uEnvProbeOcclusion']) {
         assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
       }
     }
