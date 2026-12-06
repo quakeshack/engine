@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import { content } from '../../source/shared/Defs.ts';
+import Vector from '../../source/shared/Vector.ts';
+import type { WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
+import { EnvProbePlacement, type EnvProbeFace, type EnvProbeWorld } from '../../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
+
+/** A room of the test world: a box of open space, drawn with the given styles. */
+interface Room {
+  readonly mins: readonly [number, number, number];
+  readonly maxs: readonly [number, number, number];
+  readonly styles?: readonly number[];
+}
+
+/**
+ * A world of boxes of open space in solid rock. Leaf 0 is the rock, leaf `n + 1` the room `n`. A leaf sees itself and the
+ * pairs of `sees`, both ways.
+ * @param rooms The rooms.
+ * @param sees Pairs of rooms that see each other.
+ * @returns The world.
+ */
+function createWorld(rooms: readonly Room[], sees: readonly (readonly [number, number])[] = []): EnvProbeWorld {
+  const roomAt = (point: Vector): number => rooms.findIndex((room) => [0, 1, 2].every((axis) => point[axis] > room.mins[axis] && point[axis] < room.maxs[axis]));
+  const leafOfPoint = (point: Vector): number => roomAt(point) + 1;
+  const faceOf = (leaf: number): EnvProbeFace[] => {
+    const room = rooms[leaf - 1];
+
+    return room === undefined ? [] : [{
+      center: new Vector((room.mins[0] + room.maxs[0]) / 2, (room.mins[1] + room.maxs[1]) / 2, room.mins[2]),
+      normal: new Vector(0, 0, 1),
+      styles: room.styles ?? [0, 255, 255, 255],
+    }];
+  };
+
+  return {
+    mins: new Vector(Math.min(...rooms.map((room) => room.mins[0])), Math.min(...rooms.map((room) => room.mins[1])), Math.min(...rooms.map((room) => room.mins[2]))),
+    maxs: new Vector(Math.max(...rooms.map((room) => room.maxs[0])), Math.max(...rooms.map((room) => room.maxs[1])), Math.max(...rooms.map((room) => room.maxs[2]))),
+    leafCount: rooms.length + 1,
+    pointContents: (point) => (roomAt(point) >= 0 ? content.CONTENT_EMPTY : content.CONTENT_SOLID),
+    leafOfPoint,
+    leafContents: (leaf) => (leaf === 0 ? content.CONTENT_SOLID : content.CONTENT_EMPTY),
+    leafBounds: (leaf) => [...rooms[leaf - 1].mins, ...rooms[leaf - 1].maxs],
+    leafFaces: faceOf,
+    traceFraction: (start, end) => {
+      const point = new Vector();
+
+      const steps = Math.max(1, Math.ceil(start.distanceTo(end)));
+
+      for (let step = 1; step <= steps; step++) {
+        for (let axis = 0; axis < 3; axis++) {
+          point[axis] = start[axis] + (end[axis] - start[axis]) * (step / steps);
+        }
+
+        if (roomAt(point) < 0) {
+          return (step - 1) / steps;
+        }
+      }
+
+      return 1;
+    },
+    isRevealed: (fromLeaf, leaf) => fromLeaf === leaf || sees.some(([a, b]) => (a + 1 === fromLeaf && b + 1 === leaf) || (b + 1 === fromLeaf && a + 1 === leaf)),
+  };
+}
+
+const BIG_ROOM: Room = { mins: [0, 0, 0], maxs: [512, 512, 256] };
+
+void describe('EnvProbePlacement.FromEntities', () => {
+  void test('takes the origins of env_cubemap entities only, in lump order', () => {
+    const sites = EnvProbePlacement.FromEntities([
+      { classname: 'worldspawn' },
+      { classname: 'env_cubemap', origin: '10 20 30' },
+      { classname: 'light', origin: '1 2 3' },
+      { classname: 'env_cubemap', origin: '-5 0 7.5', size: '128' },
+    ]);
+
+    assert.deepEqual(sites.map((site) => [...site.origin]), [[10, 20, 30], [-5, 0, 7.5]]);
+    assert.ok(sites.every((site) => site.fromEntity));
+  });
+
+  void test('skips an env_cubemap without a usable origin', () => {
+    const sites = EnvProbePlacement.FromEntities([
+      { classname: 'env_cubemap' },
+      { classname: 'env_cubemap', origin: '1 2' },
+      { classname: 'env_cubemap', origin: 'a b c' },
+    ]);
+
+    assert.equal(sites.length, 0);
+  });
+});
+
+void describe('EnvProbePlacement.Automatic', () => {
+  void test('keeps grid points in the open and 24 units from the walls', () => {
+    // Grid step 100 offset by 50: x and y land on 50..450. The room is 256 high: z = 50 is 50 above the floor, z = 150 is 106 below the ceiling.
+    const world = createWorld([{ mins: [0, 0, 0], maxs: [512, 512, 100] }]);
+    const sites = EnvProbePlacement.Automatic(world, 100, 100);
+
+    assert.ok(sites.length > 0);
+
+    for (const site of sites) {
+      assert.ok(site.origin[2] === 50, `z ${site.origin[2]}`);
+      assert.ok(!site.fromEntity);
+    }
+  });
+
+  void test('drops grid points too close to a wall', () => {
+    // 40 units wide: the only point of the grid is 20 from each wall.
+    const world = createWorld([{ mins: [0, 0, 0], maxs: [40, 400, 400] }, { mins: [100, 0, 0], maxs: [600, 400, 400] }], [[0, 1]]);
+    const sites = EnvProbePlacement.Automatic(world, 40, 100);
+
+    assert.ok(sites.length > 0);
+    assert.ok(sites.every((site) => site.origin[0] > 100), 'a point 20 units from the wall was kept');
+  });
+
+  void test('widens the grid and stays under the cap, the same way every time', () => {
+    const world = createWorld([{ mins: [0, 0, 0], maxs: [2048, 2048, 512] }]);
+    const first = EnvProbePlacement.Automatic(world, 128, 10);
+    const second = EnvProbePlacement.Automatic(world, 128, 10);
+
+    assert.ok(first.length > 0 && first.length <= 10, `${first.length} probes`);
+    assert.deepEqual(first.map((site) => [...site.origin]), second.map((site) => [...site.origin]));
+  });
+
+  void test('gives a room no grid point reached a probe of its own, but not a room that is already seen', () => {
+    const world = createWorld(
+      [
+        BIG_ROOM,
+        { mins: [1000, 0, 0], maxs: [1040, 40, 40] }, // too small for any grid point: needs a coverage probe
+        { mins: [2000, 0, 0], maxs: [2040, 40, 40] }, // too small as well, but seen from the first room
+      ],
+      [[0, 2]],
+    );
+    const sites = EnvProbePlacement.Automatic(world, 256, 20);
+    const leafs = sites.map((site) => world.leafOfPoint(site.origin));
+
+    assert.ok(leafs.includes(2), 'the closed room has no probe');
+    assert.ok(!leafs.includes(3), 'the room the first room sees got its own probe');
+  });
+
+  void test('makes no probe when none is allowed', () => {
+    assert.equal(EnvProbePlacement.Automatic(createWorld([BIG_ROOM]), 128, 0).length, 0);
+  });
+});
+
+void describe('EnvProbePlacement.ProjectionBox', () => {
+  void test('spans the room around the probe', () => {
+    const world = createWorld([BIG_ROOM]);
+    const box = EnvProbePlacement.ProjectionBox(world, new Vector(100, 200, 50), 4096);
+
+    [...box.mins].forEach((value) => { assert.ok(Math.abs(value) <= 1, `min ${value}`); });
+    [512, 512, 256].forEach((expected, axis) => { assert.ok(Math.abs(box.maxs[axis] - expected) <= 1, `max ${box.maxs[axis]}`); });
+  });
+
+  void test('stops at the reach where there is no wall', () => {
+    const world = createWorld([{ mins: [0, 0, 0], maxs: [100000, 512, 256] }]);
+    const box = EnvProbePlacement.ProjectionBox(world, new Vector(100, 200, 50), 1000);
+
+    assert.ok(Math.abs(box.maxs[0] - 1100) <= 1);
+  });
+});
+
+void describe('EnvProbePlacement.RepresentativePoint', () => {
+  void test('is null for the rock', () => {
+    assert.equal(EnvProbePlacement.RepresentativePoint(createWorld([BIG_ROOM]), 0), null);
+  });
+
+  void test('is the center of the bounds when that is inside the leaf', () => {
+    const point = EnvProbePlacement.RepresentativePoint(createWorld([BIG_ROOM]), 1)!;
+
+    assert.deepEqual([...point], [256, 256, 128]);
+  });
+
+  void test('moves into the leaf along its faces when the center of the bounds is not in it', () => {
+    const world = createWorld([BIG_ROOM]);
+    const bent: EnvProbeWorld = {
+      ...world,
+      // The bounds claim a leaf that is only partly the room: their center lies in rock.
+      leafBounds: () => [-1000, 0, 0, 512, 512, 256],
+    };
+    const point = EnvProbePlacement.RepresentativePoint(bent, 1)!;
+
+    assert.equal(world.leafOfPoint(point), 1);
+    assert.equal(point[2], 4);
+  });
+});
+
+void describe('EnvProbePlacement.AssignLeafs', () => {
+  // Two tall rooms side by side behind a wall that nothing sees through.
+  const west: Room = { mins: [0, 0, 0], maxs: [512, 2048, 256] };
+  const east: Room = { mins: [544, 0, 0], maxs: [1056, 2048, 256] };
+
+  void test('prefers a probe the leaf sees over a nearer one behind a wall', () => {
+    const world = createWorld([west, east]);
+    const probes = [
+      { origin: new Vector(500, 1024, 128), leaf: 1 }, // 300 units from the east room's center, through the wall
+      { origin: new Vector(800, 20, 128), leaf: 2 }, // 1000 units, in the room
+    ];
+    const assignment = EnvProbePlacement.AssignLeafs(world, probes);
+
+    assert.equal(assignment[2], 1);
+    assert.equal(assignment[1], 0);
+    assert.equal(assignment[0], -1, 'the rock took a probe');
+  });
+
+  void test('falls back to the nearest probe when none sees the leaf', () => {
+    const closed: Room = { mins: [2000, 0, 0], maxs: [2512, 512, 256] };
+    const world = createWorld([west, east, closed]);
+    const probes = [
+      { origin: new Vector(800, 1024, 128), leaf: 2 },
+      { origin: new Vector(100, 1024, 128), leaf: 1 },
+    ];
+
+    assert.equal(EnvProbePlacement.AssignLeafs(world, probes)[3], 0);
+  });
+
+  void test('still gives a leaf without faces a probe, but not the rock or the sky, and survives bounds that are not finite', () => {
+    const world = createWorld([west, east]);
+    const bare: EnvProbeWorld = {
+      ...world,
+      leafBounds: (leaf) => (leaf === 1 ? [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity] : world.leafBounds(leaf)),
+      leafFaces: (leaf) => (leaf === 2 || leaf === 1 ? [] : world.leafFaces(leaf)),
+      leafContents: (leaf) => (leaf === 0 ? content.CONTENT_SKY : content.CONTENT_SLIME),
+    };
+    const assignment = EnvProbePlacement.AssignLeafs(bare, [{ origin: new Vector(100, 1024, 128), leaf: 1 }]);
+
+    assert.equal(assignment[0], -1, 'the sky took a probe');
+    assert.equal(assignment[2], 0);
+    assert.equal(assignment[1], -1, 'a leaf with nothing to place a point in took a probe');
+  });
+
+  void test('leaves every leaf without a probe when there are none', () => {
+    assert.ok(EnvProbePlacement.AssignLeafs(createWorld([west]), []).every((probe) => probe === -1));
+  });
+});
+
+void describe('EnvProbePlacement.StyleMask', () => {
+  void test('has the styles of the leafs the probe sees and not those of a sealed room', () => {
+    const world = createWorld(
+      [
+        { ...BIG_ROOM, styles: [0, 255, 255, 255] },
+        { mins: [600, 0, 0], maxs: [1000, 512, 256], styles: [5, 40, 255, 255] },
+        { mins: [2000, 0, 0], maxs: [2512, 512, 256], styles: [7, 255, 255, 255] },
+      ],
+      [[0, 1]],
+    );
+    const mask = EnvProbePlacement.StyleMask(world, 1);
+    const has = (style: number): boolean => (mask[style >> 5] & (1 << (style & 31))) !== 0;
+
+    assert.ok(has(0) && has(5) && has(40));
+    assert.ok(!has(7), 'a style of a sealed room');
+    assert.ok(!has(1), 'a style nobody uses');
+    assert.equal(mask.length, 2);
+  });
+
+  void test('ignores the "no style" marker 255 and styles beyond the 64 the client has', () => {
+    const world = createWorld([{ ...BIG_ROOM, styles: [255, 64, 200, 255] }]);
+
+    assert.ok(EnvProbePlacement.StyleMask(world, 1).every((word) => word === 0));
+  });
+
+  void test('puts style 33 in the second word', () => {
+    const world = createWorld([{ ...BIG_ROOM, styles: [33, 255, 255, 255] }]);
+    const mask = EnvProbePlacement.StyleMask(world, 1);
+
+    assert.deepEqual([...mask], [0, 2]);
+  });
+});
+
+void describe('EnvProbePlacement.AssignBatches', () => {
+  void test('gives a batch listed by two leafs the probe of the lower one', () => {
+    const shared = { texture: 1 } as unknown as WorldSurfaceBatch;
+    const only = { texture: 2 } as unknown as WorldSurfaceBatch;
+    const batches = EnvProbePlacement.AssignBatches([[], [shared], [shared, only]], Int16Array.from([-1, 4, 9]));
+
+    assert.equal(batches.get(shared), 4);
+    assert.equal(batches.get(only), 9);
+  });
+});

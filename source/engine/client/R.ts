@@ -34,6 +34,7 @@ import TransparentPass from './renderer/scene/TransparentPass.ts';
 import LightStyles from './renderer/lighting/LightStyles.ts';
 import Lightmaps from './renderer/lighting/Lightmaps.ts';
 import DynamicLights from './renderer/lighting/DynamicLights.ts';
+import EnvProbes from './renderer/lighting/EnvProbes.ts';
 import rendererCvars from './renderer/resources/RendererCvars.ts';
 import Camera from './renderer/scene/Camera.ts';
 import Frame from './renderer/frame/Frame.ts';
@@ -538,6 +539,7 @@ class R {
     ShadowMap.init();
 
     DynamicLights.Init();
+    EnvProbes.Init();
 
     R.ClearAll();
   }
@@ -554,6 +556,7 @@ class R {
 
     Fog.NewMap();
     SkyBox.Make();
+    EnvProbes.NewMap(clientRuntimeState.worldmodel!); // after PrepareModels: batches are assigned from the display lists
   }
 
   /**
@@ -569,6 +572,7 @@ class R {
     Particles.Clear();
     Decals.Clear();
     SkyBox.Clear();
+    EnvProbes.Clear();
   }
 
   /**

@@ -2,9 +2,12 @@
 
 ## Status
 
-Phase 0 implemented (2026-12-06), **uncommitted** on branch `reflections`; no browser pass yet (see the log). **Next:
-Phase 1** (probe set), in a fresh session, after the developer has confirmed the Phase 0 commit and looked at the
-highlights. No open questions; two judgements are scheduled after Phase 2 (probe size 64 vs 128, leaf seams).
+Branch `reflections` (engine) and `reflections` (id1 submodule, created in Phase 1). Phase 0 is committed
+(`39750d98`); no browser pass for it yet (see its log). Phase 1 (probe set) implemented 2026-12-06, **uncommitted** in
+both repositories; no pixels change, so no browser pass is owed. **Next: Phase 2** (baking and world reflections), in a
+fresh session, after the developer has confirmed the Phase 1 commits (id1 first, then the pointer; see
+`submodule-aware-commit`). No open questions; two judgements are scheduled after Phase 2 (probe size 64 vs 128, leaf
+seams).
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per session (`plan-first-workflow`).
@@ -611,3 +614,39 @@ None open. Two judgements are scheduled for after Phase 2 (see "Decisions made w
   the tail differs (GGX has longer tails than Blinn-Phong).
 - **Docs:** `docs/qsmat-format.md` (`roughness`, `reflectivity` rows).
 - **Left open:** the browser pass above; the commit.
+
+### What actually shipped in Phase 1 (2026-12-06)
+
+- **Shipped** (uncommitted; engine branch `reflections`, id1 branch `reflections`): `EnvProbePlacement.ts` (pure:
+  `FromEntities`, `Automatic`, `ProjectionBox`, `RepresentativePoint`, `AssignLeafs`, `StyleMask`, `AssignBatches`);
+  `EnvProbes.ts` (the `EnvProbe` type, `BrushEnvProbeWorld` adapter over `BrushModel` and the client collision,
+  `NewMap`/`Clear`/`probeOfLeaf`/`probeOfBatch`/`probeOfEntity`, `r_envprobe_list`); `R.Init` registers the command,
+  `R.NewMap` places the probes after `PrepareModels`, `R.ClearAll` clears; cvars `r_envprobe`, `r_envprobe_max`,
+  `r_envprobe_spacing`, worldspawn `_qs_envprobe_spacing`. id1: `EnvCubemapEntity` (`QUAKED env_cubemap`) in
+  `entity/props/Misc.ts`, registered in `GameAPI.ts`.
+- **Deviations:**
+  - `EnvProbeWorld` differs from the sketch: it has `leafContents`, `leafBounds` and `leafFaces` (face center, normal,
+    styles) instead of `representativePoint` and `faceStylesOfLeaf`, so the representative-point rule and the style
+    collection are real, tested code in `EnvProbePlacement` and not inside the adapter. `AssignLeafs` takes
+    `{ origin, leaf }` anchors, not `EnvProbe`s, to stay free of the facade. `AssignBatches` is a pure helper behind
+    `probeOfBatch`.
+  - Only the cvars Phase 1 reads exist (`r_envprobe`, `_max`, `_spacing`); the others of section H arrive with the phase
+    that reads them (an unread cvar would promise a feature that is not there).
+  - Leafs that are slime or lava take a probe too (not solid, not sky); the grid only places in air and water. A leaf
+    without faces or with non-finite bounds (found on hw_village: `NaN` from empty bounds) is ranked by its bounds center,
+    and gets no probe when it has no finite bounds either.
+  - The id1 branch `reflections` was created as the workflow asks for a game repo.
+- **Measured load time** (`NewMap`, one-off script against the BSPs; `hw_beach.bsp` in `data/` is a tiny 18-leaf map):
+  hw_village 2630 leafs, 37 probes, 55 to 100 ms; hw_doom 4108 leafs, 25 probes, 75 to 110 ms; lqdm1 1123 leafs, 33
+  probes, 40 ms. Only solid and sky leafs stay without a probe. Acceptable; no optimization.
+- **Tests:** new `test/renderer/env-probe-placement.test.ts` (20: entity parsing, grid filtering by contents and wall
+  distance, cap and determinism, coverage of an unseen room, projection box, representative point, assignment preferring
+  the PVS over a nearer probe behind a wall, fallbacks, style mask incl. 255 and the second word, batch assignment) and
+  `test/renderer/env-probes.test.ts` (face center from signed edges, entity probes only, spacing override, `r_envprobe 0`,
+  batch lookup, `Clear`) and `source/game/id1/test/props/env-cubemap.test.ts`; `renderer-init.test.ts` cvar order. ESLint
+  clean, `npm run typecheck` zero, `npm test` 3552 of 3553: `test/physics/navigation.test.ts` hits its 30 s limit in the
+  full run and passes alone (40 of 40); unrelated to this phase.
+- **Verification:** no browser pass (no pixels change). The probes in a running game were not looked at;
+  `r_envprobe_list` in a browser console is the first thing to check in Phase 2.
+- **Docs:** new `docs/reflections.md`, linked from `docs/README.md`.
+- **Left open:** the commits (id1 first, then the pointer in the engine); the Phase 0 browser pass.

@@ -93,6 +93,15 @@ export class RendererCvars {
   /** `r_refraction_distance`: how far away liquids and glass still refract, 0 for no limit. */
   refractionDistance: Cvar = null!;
 
+  /** `r_envprobe`: reflection probes; 0 places none. */
+  envProbe: Cvar = null!;
+
+  /** `r_envprobe_max`: most probes the automatic placement makes. */
+  envProbeMax: Cvar = null!;
+
+  /** `r_envprobe_spacing`: grid step of the automatic placement, in units. */
+  envProbeSpacing: Cvar = null!;
+
   /**
    * Creates the variables, in the order `cvarlist` shows them. Called once by `R.Init()` when the renderer starts.
    */
@@ -130,6 +139,10 @@ export class RendererCvars {
 
     this.refraction = new Cvar('r_refraction', '1', Cvar.FLAG.ARCHIVE, 'Refraction of translucent liquids and glass that opt in: 0 = off, other values scale its strength.');
     this.refractionDistance = new Cvar('r_refraction_distance', '1024', Cvar.FLAG.ARCHIVE, 'Distance in units up to which liquids and glass refract, fading out before it; farther ones are blended, which saves a copy of the scene. 0 = no limit.');
+
+    this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
+    this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
+    this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
   }
 }
 
