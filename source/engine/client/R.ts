@@ -37,6 +37,7 @@ import Lightmaps from './renderer/lighting/Lightmaps.ts';
 import DynamicLights from './renderer/lighting/DynamicLights.ts';
 import EnvProbes from './renderer/lighting/EnvProbes.ts';
 import EnvProbeBaker from './renderer/lighting/EnvProbeBaker.ts';
+import Glints from './renderer/lighting/Glints.ts';
 import rendererCvars from './renderer/resources/RendererCvars.ts';
 import Camera from './renderer/scene/Camera.ts';
 import Frame from './renderer/frame/Frame.ts';
@@ -528,6 +529,7 @@ class R {
     // before anything of the frame is set up: the bake sets the camera and the target of its own and puts them back
     FrameProfiler.begin('env probes');
     EnvProbeBaker.Step();
+    Glints.Update();
     FrameProfiler.end();
 
     FrameProfiler.begin('scene');

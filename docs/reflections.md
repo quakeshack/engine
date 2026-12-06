@@ -228,7 +228,38 @@ baked yet, no probe in the leaf, `r_envprobe 0`) or with `r_envprobe_entities 0`
 used, so those cases look as before probes. Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
 `r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection) also applies to models.
 
-### Cvars and commands
+## Glint sources
+
+A lamp is hundreds of times brighter than the wall around it, but a probe holds it at about 4 against 0.5, and the
+prefilter spreads a small lamp over the whole roughness lobe. So the glowing things of a map are also found as **glint
+sources**: small spheres (center, radius, emission, lightstyle, brightness factor) that models can reflect with a GGX
+lobe, sharp on smooth surfaces and wide on rough ones. This section is what finds them; how models show them is "Glints"
+once that ships, and until then nothing draws a source, only `r_envprobe_glint_list` shows them.
+
+- **What glows:** world faces whose material has a luminance map or `MF_FULLBRIGHT` (fullbright texels), and static
+  decorations (`svc_spawnstatic`) that are alias models and glow: `EF_FULLBRIGHT` makes the whole skin glow (the id1 torch
+  flames), any other model glows through the luminance layer of its skin. Not sky, not liquids, not brush entities, not
+  dynamic lights.
+- **How much:** `EmissionMeter` draws the texture exactly as the lit programs write their emissive output
+  (`diffuse × clamp(luminance + bias)`) into a 32 × 32 target and reads it back, once per texture pair, so a texture where
+  a tenth of the texels glow gives a tenth of the light. Quake palette textures, qsmat images and skins all work the same
+  way. Below an emission of 0.004 a thing is no source.
+- **Merging:** faces of one material that face about the same way (dot at least 0.7) and lie within 48 units merge into
+  one source (radius at most 64), so a lamp built from six faces is one source. A source is a sphere with the area of its
+  faces, `radius = √(area / π)`.
+- **Light entities:** a `_surface` light (ericw-tools) whose texture matches gives the source its lightstyle and its
+  brightness (`light / 300`, clamped to 0.25 to 4); else the nearest light entity within 96 units with a clear line does.
+  A light entity alone never makes a source: a fill light in mid-air must not reflect as a floating orb.
+- **Per probe:** each probe lists the sources it can see (PVS, then a trace from its origin), the strongest 32. A model
+  takes the lists of its two probes. Without probes (`r_envprobe 0`) there are no sources.
+- **When:** the faces are found when the map loads (`Glints.NewMap`, at the end of `EnvProbes.NewMap`); decorations arrive
+  with the server's static entities, so `Glints.Update` adds them once the signon is complete and again when their number
+  changes.
+
+`r_envprobe_glint_list` prints every source with its kind, name, center, radius, emission, style, factor and the number of
+probes that list it; `r_envprobe_list` adds the number of sources per probe. `developer 1` prints the time it took.
+
+## Cvars and commands
 
 | Name | Default | Meaning |
 | --- | --- | --- |
@@ -246,7 +277,8 @@ used, so those cases look as before probes. Monsters, players and items are not 
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection. |
-| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked; the texture memory. |
+| `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
+| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked, how many glint sources it sees; the texture memory. |
 
 The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps (hw_village, 2630 leafs, 37
 probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
@@ -274,6 +306,9 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   when, and the kept bakes by light state; plain logic, tested without GL.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
   (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
+- `source/engine/client/renderer/lighting/GlintSources.ts`: merging, linking and per-probe lists of glint sources and the
+  per-draw selection, plain logic over a small world interface. `Glints.ts` reads the map into it; `EmissionMeter.ts` and
+  `shaders/emission-measure.*` measure how much a texture glows.
 - `source/engine/client/renderer/postprocess/ReflectionHistory.ts` and `shaders/reflection-history.*`: the picture of the
   last frame and its camera.
 - `source/engine/client/shaders/include/ssr.glsl`: the march; `brush-shading.glsl`, `turbulent.frag` and

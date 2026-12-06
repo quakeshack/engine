@@ -14,6 +14,7 @@ import rendererCvars from '../resources/RendererCvars.ts';
 import { EntityLighting } from './EntityLighting.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
+import Glints from './Glints.ts';
 import { EnvProbePlacement, type EnvProbeFace, type EnvProbeSite, type EnvProbeWorld } from './EnvProbePlacement.ts';
 
 let gl: WebGL2RenderingContext = null!;
@@ -181,6 +182,7 @@ export class EnvProbes {
   static Init(): void {
     Cmd.AddCommand('r_envprobe_list', EnvProbes.List_f);
     Cmd.AddCommand('r_envprobe_rebake', EnvProbes.Rebake_f);
+    Cmd.AddCommand('r_envprobe_glint_list', Glints.List_f);
   }
 
   /**
@@ -232,6 +234,7 @@ export class EnvProbes {
     EnvProbes.#batchSecondary = EnvProbePlacement.AssignBatches(chains, pairs.secondary);
 
     Con.DPrint(`Env probes: ${EnvProbes.probes.length} in ${(performance.now() - started).toFixed(1)} ms\n`);
+    Glints.NewMap(worldmodel, world, EnvProbes.probes);
   }
 
   /**
@@ -244,6 +247,7 @@ export class EnvProbes {
 
     EnvProbes.probes.length = 0;
     EnvProbeBaker.ForgetProbes();
+    Glints.Clear();
     EnvProbes.#worldmodel = null;
     EnvProbes.#leafProbes = new Int16Array(0);
     EnvProbes.#leafSecondary = new Int16Array(0);
@@ -402,7 +406,9 @@ export class EnvProbes {
       const size = new Vector().add(probe.boxMaxs).subtract(probe.boxMins);
       const styles = EnvProbes.#styleList(probe.styleMask);
 
-      Con.Print(`${index}: ${probe.fromEntity ? 'entity' : 'auto'} origin ${probe.origin[0].toFixed(0)} ${probe.origin[1].toFixed(0)} ${probe.origin[2].toFixed(0)}, leaf ${probe.leaf}, box ${size[0].toFixed(0)}x${size[1].toFixed(0)}x${size[2].toFixed(0)}, ${styles.length} styles${styles.length > 0 ? ` (${styles.join(' ')})` : ''}, ${probe.texture === null ? 'not baked' : (probe.baked ? 'baked' : 'baking again')}\n`);
+      const glints = Glints.listOf(index)?.length ?? 0;
+
+      Con.Print(`${index}: ${probe.fromEntity ? 'entity' : 'auto'} origin ${probe.origin[0].toFixed(0)} ${probe.origin[1].toFixed(0)} ${probe.origin[2].toFixed(0)}, leaf ${probe.leaf}, box ${size[0].toFixed(0)}x${size[1].toFixed(0)}x${size[2].toFixed(0)}, ${styles.length} styles${styles.length > 0 ? ` (${styles.join(' ')})` : ''}, ${glints} glint sources, ${probe.texture === null ? 'not baked' : (probe.baked ? 'baked' : 'baking again')}\n`);
     });
   }
 

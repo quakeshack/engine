@@ -2,8 +2,7 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 6 are committed (`39750d98`, `e3b53414`,
-`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`), and so is Phase 7 (two-probe blending and specular occlusion, `219c6193`; its real-GPU look at the occlusion curve is still owed). Phase 8 (SSR on every reflecting surface from the last frame) is implemented but **uncommitted**, awaiting the developer's go to commit. **Next: Phase 9** (glint sources, design M), in a fresh session, following "Phase 9 step by step", then Phase 10 (design N). The PR follows Phase 10, or earlier if the
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 8 are committed (Phase 7 `219c6193`, Phase 8 `f3d8ca32`; their real-GPU looks are still owed). Phase 9 (glint sources, design M) is committed (browser-checked on hw_doom; model sources still unchecked). **Next: Phase 10** (glints on models, design N), in a fresh session, following "Phase 10 step by step". The PR follows Phase 10, or earlier if the
 developer calls the branch ready.
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
 Phases 3 to 6 and 8 (a glossy floor, glass, a pool: nothing reflecting was in view in the one pass done), the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
@@ -1730,3 +1729,28 @@ follow-up.
 - **Docs:** `docs/reflections.md` (SSR section rewritten, cvar row, limits, code), `docs/refraction.md`, `README.md`, JSDoc of
   `WorldRenderState.visibleLeafs`, `FrameUniformOverrides`.
 - **Left open:** the commit; the real look and the cost above; tuning of `SSR_CONE_SPREAD`/`SSR_ROUGH_START`. No events changed.
+
+### What actually shipped in Phase 9 (2026-12-06)
+
+- **Shipped** (committed on branch `reflections`):
+  - `lighting/GlintSources.ts`: exactly the API of M (`LightsFromEntities`, `MergeFaces`, `LinkLights`, `ForProbes`, `Select`,
+    `GlintSelection`, exported `MAX_GLINTS` and `MIN_EMISSION`). `Select` allocates nothing (module scratch arrays, index loops).
+  - `lighting/EmissionMeter.ts` plus program `emission-measure` (`.vert` copied from `envprobe-compose`, registered in
+    `ShaderPrograms.ts`): 32 × 32 RGBA8 draw and read back, cached per diffuse, luminance and bias; restores the target,
+    viewport and the three GL switches. `ForgetMeasurements()` for a new map (called from `Glints.Clear`), `Clear()` on `gl.shutdown`.
+  - `lighting/Glints.ts`: `NewMap`, `Update`, `Clear`, `sources`, `listOf`, `List_f`. `EnvProbeBaker.IsStaticDecoration` made public and used by the bake.
+  - Wiring: `EnvProbes.NewMap` ends with `Glints.NewMap`, `Clear` clears it, `r_envprobe_glint_list` registered in `Init`,
+    `r_envprobe_list` prints glint sources per probe; `R.RenderView` calls `Glints.Update()` after `EnvProbeBaker.Step()` (inside the `env probes` section).
+- **Deviations:** none from M. A `_surface` light that matches wins by nearest origin among matches (M did not say which when several match).
+- **Tests:** new `glint-sources.test.ts` (20 tests, the whole Phase 9 list) and `glints.test.ts` (face area and center with mixed edge signs,
+  no source for a dull material, torch measured with bias 1, bias 0 with a luminance layer, nothing before signon 4 and no rebuild at an unchanged
+  count, `IsStaticDecoration`). `npm test` 3666 of 3666, `npm run typecheck` zero, ESLint clean, glslang compiles and links `emission-measure`.
+- **Verification:** one browser pass (headless Chromium, software GL, hellwave on librequake, `developer 1`, hw_doom). Passed: `Glint sources: 310 faces in 79 to 87 ms`
+  (above the 100 ms line only on a slow day: it is under it), the models line after signon 4 (0 models: hellwave draws flames as sprites); `r_envprobe_glint_list` lists
+  310 faces with emission 0 to 0.37 (never all zero), radii 2.8 to 125; `r_envprobe_list` prints glint sources per probe (14 of 64 probes see none, 7 sources are in no probe);
+  no shader compile or link error and no GL error; the screenshot looks normal. Not verified: **model sources** (the torch flames need the id1 game, which needs a build
+  with `VITE_GAME_DIR=id1`; `?game=` does not switch a built client), the picture pixel for pixel against the previous build, the cost on a real GPU.
+  Seen and judged as designed: some LITE4 lamps are four sources of radius 6.4, 8 units apart in a diamond: the four sides of a small fixture face four ways (dot below 0.7), so they do not merge, and a face lights only its front side.
+- **Docs:** `docs/reflections.md` (new section "Glint sources", cvar table, code list). `README.md` is Phase 10's.
+- **Left open:** model sources on a torch map (id1 build); whether the 32 × 32 measurement at the texture's mip chain averages well on large lamp textures (judge in the pass).
+

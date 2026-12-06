@@ -86,6 +86,8 @@ class ShaderPrograms {
 
       // the two passes that turn a baked reflection probe face into the prefiltered cube map, see EnvProbeBaker
       Promise.resolve(GL.CreateProgram('envprobe-compose', ['uEmissiveScale'], [], ['tColor', 'tEmissive'])),
+      // measures how much a texture glows, see EmissionMeter
+      Promise.resolve(GL.CreateProgram('emission-measure', ['uLuminanceBias'], [], ['tDiffuse', 'tLuminance'])),
       // the half-resolution picture of the last frame that screen-space reflections march through, see ReflectionHistory
       Promise.resolve(GL.CreateProgram('reflection-history', ['uGamma', 'uPerspective', 'uEmissiveScale'], [], ['tColor', 'tEmissive', 'tDepth'])),
       Promise.resolve(GL.CreateProgram('envprobe-filter', ['uFace', 'uRoughness', 'uSourceSize'], [], ['tSource'])),

@@ -548,7 +548,7 @@ export class EnvProbeBaker {
     entities.length = 0;
 
     for (const entity of clientEntities.static_entities) {
-      if (EnvProbeBaker.#isDrawable(entity) && entity.movetype === moveType.MOVETYPE_NONE) {
+      if (EnvProbeBaker.IsStaticDecoration(entity)) {
         entities.push(entity);
       }
     }
@@ -560,6 +560,15 @@ export class EnvProbeBaker {
         entities.push(entity);
       }
     }
+  }
+
+  /**
+   * @param entity A client entity.
+   * @returns Whether it is a static decoration the bake draws (and the glint sources list): drawable and not moving
+   * (`MOVETYPE_NONE`), like the torch flames `svc_spawnstatic` creates.
+   */
+  static IsStaticDecoration(entity: ClientEdict): boolean {
+    return EnvProbeBaker.#isDrawable(entity) && entity.movetype === moveType.MOVETYPE_NONE;
   }
 
   /**
