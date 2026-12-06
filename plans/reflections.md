@@ -3,10 +3,11 @@
 ## Status
 
 Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 6 are committed (`39750d98`, `e3b53414`,
-`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`). Phase 7 (two-probe blending and specular occlusion) is implemented but **uncommitted** (see its log; browser pass and `gpu-bench`
-still owed). Phase 8 was designed with the developer on 2026-12-06 (decisions below, design L). **Next: Phase 8** (SSR on every
-reflecting surface from a history of the last frame), in a fresh session, following "Phase 8 step by step". The PR follows
-Phase 8, or earlier if the developer calls the branch ready.
+`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`), and so is Phase 7 (two-probe blending and specular occlusion, `219c6193`; its real-GPU look at the occlusion curve is still owed). Phase 8 was designed with the developer on 2026-12-06 (decisions below, design L). **Next: Phase 8** (SSR on every
+reflecting surface from a history of the last frame), in a fresh session, following "Phase 8 step by step". After it,
+Phases 9 and 10 (glints: glowing surfaces as small lights that models reflect sharply, designs M and N, designed on
+2026-12-06), each in its own session, following their "step by step". The PR follows Phase 10, or earlier if the
+developer calls the branch ready.
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
 Phases 3 to 6, the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
 cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU. Settled on a real GPU: probe
@@ -150,6 +151,47 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - **The leaf walk becomes front to back** (the child on the view's side of the node plane first), so the per-fragment march
   does not pay for overdraw the depth test can reject.
 
+### Decisions made with the developer for Phases 9 and 10 (2026-12-06)
+
+- **Problem:** in a probe a glowing texel is at most about 4 (`color + emissive × r_envprobe_emissive`), a lit wall about
+  0.5. At a physical F0 of 0.04 a lamp then reflects at about 0.16 head-on, and the prefilter spreads a small lamp over the
+  whole roughness lobe. Real reflections of lamps read because the lamp is hundreds of times brighter than the walls.
+- **Glints:** the glowing things of a map become small analytic lights (spheres) that the models reflect with a GGX lobe:
+  sharp on smooth surfaces, wide on rough ones, where the lamp really is, at any probe size. The probe and the history keep
+  their current range, so the two still match at the SSR fade; the glint is the extra brightness on top.
+- **What glows:** static things first: world faces with a glowing texture (luminance map, fullbright texels,
+  `MF_FULLBRIGHT`) and static decorations that glow: an `EF_FULLBRIGHT` model glows over its whole skin (the id1 torch
+  flames), any other through its skin's luminance layer. No dynamic lights, no sky or sun, no liquids
+  (lava) in this round.
+- **Who shows glints:** models (alias, mesh, player, skeletal), the view model included: "the view model or a monster
+  walking down that path". World surfaces, liquids and glass are not part of this round.
+- **Flicker:** a glint follows the current value of its lightstyle, so a flickering lamp flickers in reflections and a
+  switched-off lamp has no glint (a baked probe cannot do this).
+- **Light entities** in the entity lump are used: they give a glowing surface its lightstyle and its brightness. A light
+  entity alone never makes a glint (a fill light in mid-air must not reflect as a floating orb): only glowing surfaces do,
+  and a light near one only describes it.
+
+### Decisions made while planning Phases 9 and 10 (veto if you disagree)
+
+- **Two phases.** Phase 9 finds the glint sources and lists them per probe, with a console listing and no pixel change
+  (like Phase 1); Phase 10 shades them on models. Each fits one session.
+- **Visibility comes from the probes.** A probe lists the sources it has a clear line to (PVS, then a trace); an entity
+  takes the sources of its two probes (J). An entity that the probe's origin sees past a pillar gets the glint anyway: the
+  same approximation the probe reflection makes. Without probes (`r_envprobe 0`) there are no glints.
+- **The emission of a material is measured on the GPU** once per map (a 32 × 32 draw of `diffuse × clamp(luminance +
+  bias)`, the programs' own emissive formula with the bias `EF_FULLBRIGHT` sets, read back),
+  so every material kind (Quake palette textures, qsmat images, alias skins) works the same way. It is the same quantity
+  the programs write to their emissive output, which is what the probe bake boosts.
+- **A source is a sphere with the face's area** (`radius = √(area / π)`) and the texture's average emission as radiance,
+  so a lamp texture where a tenth of the texels glow gives a tenth of the light. Neighboring faces of one material are
+  merged, so a lamp built from six faces is one source, not six.
+- **Light link:** a `_surface` light (ericw-tools) whose texture matches wins; otherwise the nearest light entity within 96
+  units with a clear line. Brightness factor `light / 300` clamped to 0.25..4; without a link, style 0 and factor 1.
+- **At most 8 glints per draw**, the strongest for the entity's position, chosen on the CPU per draw. 32 sources per probe.
+- **Glint brightness** = emission × factor × current style value / 12 × `r_envprobe_glints` (default 8, judged in the
+  browser, 0 = off), with the source's facing (a face lights only its front side). Fresnel with `ENTITY_F0`. Not dimmed by
+  the top-down shadow or specular occlusion: a lamp the probe sees is a lamp.
+
 ### Decisions made while planning (veto if you disagree)
 
 - **One probe per leaf, no blending.** Like Source and FTE's `SURFENVMAP`: a surface takes the probe of its leaf,
@@ -189,6 +231,8 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - Reflections dimmed where a surface is darker than the probe's surroundings: specular occlusion (Phase 7).
 - SSR on every reflecting surface (world, brush entities, models, liquids, glass), from one history of the previous
   frame (Phase 8).
+- Glowing surfaces and decorations of a map reflect on models (the view model included) as sharp glints at their real
+  position and brightness, flickering with their lightstyle (Phases 9 and 10).
 - Works for every BSP format the engine loads (it only uses `BrushModel`, PVS and traces).
 - Every part can be switched off by a cvar; off = today's picture (Phase 0's highlight shape aside).
 
@@ -203,6 +247,10 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - Monsters, players, items or dynamic lights in probes; probes that follow moving objects.
 - An HDR scene buffer or tone mapping.
 - Reflections on sprites, particles, decals.
+- Glints (Phases 9 and 10): on world surfaces, liquids and glass (a later round; world surfaces already have the deluxemap
+  highlight); from dynamic lights, the sky or a sun (`_sunlight`), liquids (lava) or brush entities (doors move); from
+  BSP38 `SURF_LIGHT` faces (with `baseq2`); a qsmat key for a material's glow strength; glints occluded per entity rather
+  than per probe.
 
 ## Design
 
@@ -510,7 +558,9 @@ All in `RendererCvars`, archived, documented in `docs/reflections.md`:
 | `r_envprobe_occlusion` | `1` | Phase 7: strength of specular occlusion (K), 0 to 1; `0` = off. |
 | `r_ssr` | `1` | SSR on liquids and glass; from Phase 8 on every reflecting surface, from the last frame. `0` = probe reflection only. |
 
-Commands: `r_envprobe_list`, `r_envprobe_rebake`. Worldspawn: `_qs_waterreflection`, `_qs_envprobe_spacing`.
+| `r_envprobe_glints` | `8` | Phase 10: how many times brighter than its texture a glowing surface is in a model's glint (on top of what the probe and SSR show); `0` = no glints. Judged in the browser. |
+
+Commands: `r_envprobe_list`, `r_envprobe_rebake`, `r_envprobe_glint_list` (Phase 9). Worldspawn: `_qs_waterreflection`, `_qs_envprobe_spacing`.
 Entity: `env_cubemap` (`origin`; `size` ignored).
 
 ### I. Memory
@@ -518,7 +568,8 @@ Entity: `env_cubemap` (`origin`; `size` ignored).
 Probe: 6 × size² × 4 bytes × 4/3 (mips). 64 probes at 64: about 8 MB; at 128: 34 MB. Scratch: RGBA16F cube with
 mips plus two RGBA16F faces and a depth renderbuffer: under 1 MB at 64. Count it in `r_envprobe_list`.
 
-Phase 7 adds no textures. Phase 8: the history is half the scene size, RGBA16F with mips, about 5.5 MB at 1080p; Phase 6's
+Phases 9 and 10: the 32 × 32 RGBA8 measuring target (4 KB) and, per map, at most 2048 sources and 64 lists of 32 indices;
+nothing per frame. Phase 7 adds no textures. Phase 8: the history is half the scene size, RGBA16F with mips, about 5.5 MB at 1080p; Phase 6's
 `PostProcess.emissiveCopy` (RGBA8, full size, 8 MB at 1080p) goes away.
 
 ### J. Two-probe blending (Phase 7)
@@ -608,6 +659,190 @@ Phase 7 adds no textures. Phase 8: the history is half the scene size, RGBA16F w
   reflected, unlike in the probe); moving things one frame late; what this frame newly uncovers is not in it and falls to
   the probe. The reflecting surface itself is in it: the march starts at the surface and its first point lies in front of
   the surface's own depth, so it does not hit itself.
+
+### M. Glint sources (Phase 9)
+
+A **glint source** is a glowing thing of the map as a sphere: center, radius, the side it glows to, its emission (the
+average of what its texture writes to the emissive output), a lightstyle and a brightness factor. Phase 9 finds them,
+lists them per probe and prints them; nothing is drawn differently.
+
+- **Pure logic, new `lighting/GlintSources.ts`** (no GL, no globals, like `EnvProbePlacement`):
+  ```ts
+  /** A glowing thing of the map, as a sphere. */
+  export interface GlintSource {
+    readonly kind: 'face' | 'model';
+    readonly name: string;          // material or model name, for the listing
+    readonly center: Vector;
+    readonly radius: number;        // √(area / π) for faces
+    readonly normal: Vector | null; // the side a face glows to; null for a model (all sides)
+    readonly leaf: number;
+    readonly emission: readonly [number, number, number]; // 0..1, average of diffuse × luminance
+    readonly style: number;         // 0..63, from the linked light
+    readonly factor: number;        // brightness factor from the linked light, 1 without one
+  }
+  /** A light entity of the map, as far as glints care. */
+  export interface GlintLight {
+    readonly origin: Vector;
+    readonly value: number;         // `light` or `_light`, default 300
+    readonly style: number;         // `style`, default 0
+    readonly surface: string | null; // `_surface`, lower case
+  }
+  /** One glowing face before merging. */
+  export interface GlintFace {
+    readonly key: object;           // faces merge only with faces of the same key (the material)
+    readonly name: string;
+    readonly center: Vector;
+    readonly normal: Vector;
+    readonly area: number;
+    readonly emission: readonly [number, number, number];
+  }
+  /** What the sources need of the map: a subset of `EnvProbeWorld`, so `BrushEnvProbeWorld` serves. */
+  export type GlintWorld = Pick<EnvProbeWorld, 'leafOfPoint' | 'isRevealed' | 'traceFraction'>;
+
+  export class GlintSources {
+    static LightsFromEntities(entities: Iterable<Record<string, string>>): GlintLight[];
+    static MergeFaces(faces: readonly GlintFace[], world: GlintWorld): GlintSource[];
+    static LinkLights(sources: readonly GlintSource[], lights: readonly GlintLight[], world: GlintWorld): GlintSource[];
+    static ForProbes(sources: readonly GlintSource[], probes: readonly EnvProbeAnchor[], world: GlintWorld): Int32Array[];
+    static Select(sources: readonly GlintSource[], lists: readonly (Int32Array | null)[], point: Vector,
+      styleValues: ArrayLike<number>, out: GlintSelection): number;
+  }
+  ```
+  - `LightsFromEntities`: classname `light` or starting with `light_` (the convention of the light compilers);
+    origin required; `value` = `parseFloat(light ?? _light)`, 300 when missing or not finite (`_light` may be four
+    numbers, "r g b i": take the last); `style` = `parseInt(style)`, 0 unless 0..63; `surface` = `_surface` lower-cased,
+    else null.
+  - `MergeFaces`: greedy, in input order. A face joins the first cluster with the same `key` whose normal has
+    `dot ≥ MERGE_MIN_DOT` (0.7) with the face's and whose current center is within `MERGE_DISTANCE` (48 units) of the
+    face's center, unless that makes the cluster's radius exceed `MAX_MERGED_RADIUS` (64). A cluster's area is the sum,
+    its center and normal the area-weighted means (normal normalized), its emission the area-weighted mean. Then each
+    cluster becomes a `GlintSource`: `radius = √(area / π)`, `leaf = world.leafOfPoint(center + normal × 2)`, style 0,
+    factor 1. Faces whose emission is below `MIN_EMISSION` (0.004, largest channel) are dropped first. If more than
+    `MAX_SOURCES` (2048) remain, keep the most powerful (luminance of the emission × area).
+  - `LinkLights`: per source, first a light whose `surface` equals the source's `name` lower-cased (faces only); else the
+    nearest light within `LINK_DISTANCE` (96) whose origin has a clear line (`traceFraction(...) ≥ 1`) from the source's
+    point (`center + normal × 2`, or `center` for a model). Returns new sources (the input is not changed): linked ones
+    with `style` = the light's and `factor` = `clamp(value / 300, 0.25, 4)`, unlinked ones as they were (0 and 1).
+  - `ForProbes`: per probe, the sources whose leaf the probe's leaf reveals (`isRevealed(probe.leaf, source.leaf)`),
+    ranked by `luminance(emission) × factor × radius² / max(distance², radius²)` from the probe origin, best first; a
+    trace from the probe origin to the source's point, and kept while it is clear, until `MAX_SOURCES_PER_PROBE` (32) are
+    kept or `MAX_PROBE_TRACES` (96) were traced. The list is sorted by source index (the selection does not need the
+    ranking). Probes without any get an empty array.
+  - `Select` (the per-draw part, a hot path: no allocation, scratch arrays only): candidates are the union of the given
+    lists (`null` entries skipped; a source in both lists is counted once: compare against the first list, which is
+    short). Per candidate: `facing` = 1 for a model, else `dot(normal, normalize(point − center))`, skipped when ≤ 0;
+    `styleScale = styleValues[style] / 12`, skipped when 0; `score = luminance(emission) × factor × styleScale × facing ×
+    radius² / max(|point − center|², radius²)`. Keep the `MAX_GLINTS` (8) best scores (insertion into a sorted scratch of
+    8). Writes, per kept source, into `out` (a reusable object: `positions: Float32Array(32)` with xyz center and w
+    radius, `radiance: Float32Array(32)` with rgb = `emission × factor × styleScale × facing`, w 0) and returns the count.
+    The scale by `r_envprobe_glints` is Phase 10's, at upload.
+- **Emission, new `lighting/EmissionMeter.ts`** (static facade, GL): `Measure(diffuse: GLTexture, luminance: GLTexture,
+  bias: number): readonly [number, number, number]`. It measures exactly what the lit programs write to their emissive
+  output: `texel.rgb * clamp(luminance.rgb + vec3(uBloomEmissiveScale), 0.0, 1.0)` (`brush-shading.glsl`, `alias.frag`,
+  `player.frag`, `skeletal.frag`), with `bias` in the place of `uBloomEmissiveScale`. That scale is 1 for an entity with
+  `EF_FULLBRIGHT` or `EF_MUZZLEFLASH` (`getEntityBloomEmissiveScale`, `BloomEffect.ts`), so such a model glows over its
+  whole skin even without a luminance layer: this is how the id1 torch flames glow (`TorchLightEntity.spawn` sets
+  `EF_FULLBRIGHT` before `makeStatic()`, and `svc_spawnstatic` carries the effects byte). World faces pass 0. Draws a
+  full-screen triangle into a 32 × 32 RGBA8 `RenderTarget` (created on first use, freed on `gl.shutdown` and by `Clear()`)
+  with a new program `emission-measure` (`fragColor = vec4(texture(tDiffuse, uv).rgb * clamp(texture(tLuminance, uv).rgb +
+  vec3(uLuminanceBias), 0.0, 1.0), 1.0)`, `uv = gl_FragCoord.xy / 32.0`), `gl.readPixels` the 32 × 32 into a scratch
+  `Uint8Array(4096)`, averages, divides by 255. Cached per texture pair and bias (`Map<GLTexture, Map<GLTexture, ...>>`
+  with the bias in the inner key, or a string key from both textures and the bias), cleared by `Clear()`. It changes the framebuffer, viewport and program: it
+  runs only from `NewMap` and `Update` (below), before the frame sets its own state; restore with `RenderTarget.unbind()`.
+- **The map adapter, new `lighting/Glints.ts`** (static facade, owns the state of the loaded map):
+  - `NewMap(worldmodel, world: GlintWorld, probes: readonly EnvProbe[])`, called at the end of `EnvProbes.NewMap` (after
+    the probes are placed; nothing needs a bake). Builds the `GlintFace`s from `worldmodel.facesIter()`: skip `face.sky`,
+    `face.turbulent`, a missing material, and materials flagged `MF_SKY`, `MF_TURBULENT`, `MF_SKIP`. The material is
+    `worldmodel.textures[face.texture]`. Its textures: a `QuakeMaterial` gives `texture` and `luminanceTexture`, a
+    `PBRMaterial` `diffuse` and `luminance`; resolve the luminance with `resolveMaterialLuminanceTexture(flags, luminance,
+    diffuse, DefaultTextures.blacktexture)` (`MaterialBinder.ts`, it handles `MF_FULLBRIGHT`), and skip the material when
+    that returns the black texture or there is no diffuse. Emission from `EmissionMeter.Measure(diffuse, luminance, 0)`
+    (once per material).
+    Center and area of a face from its vertices (`surfedges` → `edges` → `vertexes`, as `BrushEnvProbeWorld.#faceOf`
+    walks them; area by a fan of triangles), normal `face.normal`. Then `MergeFaces`, lights from
+    `COM.ParseEntityLump(worldmodel.entities)`, `LinkLights`, `ForProbes`.
+  - **Static decorations arrive later** than `NewMap` (`svc_spawnstatic` comes after the server info that runs
+    `R.NewMap`). `Update()`, called once per frame in `R.RenderView` right after `EnvProbeBaker.Step()`: when
+    `clientStaticState.signon === 4` and `clientEntities.static_entities.length` differs from the count it last built
+    with, rebuild the model sources and run `LinkLights` on them and `ForProbes` on all sources again. A model source:
+    a static entity the baker would draw (make the baker's test of `#collectEntities` (`#isDrawable` and
+    `MOVETYPE_NONE`) a public static, `EnvProbeBaker.IsStaticDecoration(entity)`, and use it from both), whose model is
+    an `AliasModel`, and that glows: `bias = getEntityBloomEmissiveScale(entity.effects)` is above 0 (`EF_FULLBRIGHT`,
+    the torches), or the skin it draws has a `luminanceTexture`. The skin is the one the entity shows (`entity.skinnum`,
+    the first entry of a group; see `AliasModelRenderer._selectSkin` for how it picks one, without the animation).
+    Emission from `Measure(skin.texturenum, skin.luminanceTexture ?? DefaultTextures.blacktexture, bias)`, skipped below
+    `MIN_EMISSION` like faces; center = origin + the middle of the model's bounds; radius = half the smallest extent of
+    the bounds, at least 2; normal null; leaf of the center. The id1 torches are the reference case: a
+    `light_torch_small_walltorch` (flame.mdl, `EF_FULLBRIGHT`) is a model source, linked to its own light entity at the
+    same origin (light 200 by default, so factor 0.67).
+  - `Clear()` (from `EnvProbes.Clear`), `sources`, `listOf(probe): Int32Array | null`.
+  - `List_f` for `r_envprobe_glint_list`: the count, then per source its index, kind, name, center, radius, emission,
+    style, factor, and in how many probe lists it is. `r_envprobe_list` adds the number of glint sources per probe.
+- Measured with `Con.DPrint` like `EnvProbes.NewMap`: the time `Glints.NewMap` takes. If it is above 100 ms on hw_doom,
+  say so in the log.
+
+### N. Glints on models (Phase 10)
+
+- **New chunk `shaders/include/glints.glsl`**, included by `entity-lighting.glsl` (so `alias`, `mesh`, `player`, `skeletal`
+  get it):
+  ```glsl
+  const int MAX_GLINTS = 8;
+  // xyz the center of a glowing source, w its radius.
+  uniform vec4 uGlintPosition[MAX_GLINTS];
+  // rgb its radiance in lit units, w unused.
+  uniform vec4 uGlintRadiance[MAX_GLINTS];
+  uniform int uGlintCount;
+  vec3 sphereLightSpecular(vec3 worldPos, vec3 N, vec3 V, float roughness, float F0, vec4 positionRadius, vec3 radiance);
+  vec3 computeGlints(vec3 worldPos, vec3 N, vec3 V, float roughness, float F0);
+       // for (int i = 0; i < MAX_GLINTS; i++) { if (i >= uGlintCount) { break; } ... }
+  ```
+  `sphereLightSpecular`, a sphere light after Karis 2013 ("Real Shading in Unreal Engine 4", representative point and
+  energy normalization):
+  ```glsl
+  vec3 toCenter = positionRadius.xyz - worldPos;
+  float radius = positionRadius.w;
+  float distance = max(length(toCenter), radius);
+  vec3 R = reflect(-V, N);
+  vec3 centerToRay = dot(toCenter, R) * R - toCenter;
+  vec3 L = normalize(toCenter + centerToRay * clamp(radius / max(length(centerToRay), 1e-4), 0.0, 1.0));
+  float NdotL = dot(N, L);              // return vec3(0) when <= 0
+  float NdotV = max(dot(N, V), 1e-4);
+  vec3 H = normalize(L + V);
+  float NdotH = clamp(dot(N, H), 0.0, 1.0);
+  float alpha = max(roughness * roughness, 0.002);
+  float alphaWide = clamp(alpha + radius / (2.0 * distance), 0.0, 1.0);
+  float a2 = alphaWide * alphaWide;     // D with the widened alpha = D(alpha) × (alpha / alphaWide)²
+  float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  float D = a2 / (PI * d * d);
+  float visibility = 0.5 / (NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2) + NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2));
+  float F = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(V, H), 0.0, 1.0), 5.0);
+  float solidAngle = PI * radius * radius / (distance * distance);
+  return radiance * (D * visibility * F * NdotL * solidAngle);
+  ```
+  The constant 2 in `alphaWide` is chosen so that a mirror looking straight at a source reflects `F × radiance` (in that
+  limit `D` peaks at `4d² / (πr²)`, `visibility` is `1 / (4 NdotL NdotV)`, and the product with `NdotL × πr²/d²` is
+  `F`). Say this in a comment; it is not taken from the paper. The visibility term is the height-correlated Smith GGX one;
+  write `a2` of the widened alpha into it as above (simpler, and the difference is not visible). `PI`: use the chunk's
+  own `const float PI = 3.14159265;` unless an include already defines one (search first; a second definition fails to
+  compile).
+- **`entity-lighting.glsl`:** `specular = staticSpecular + dynamicSpecular + computeGlints(vWorldPos, N, V,
+  specularRoughness, ENTITY_F0);`, in both branches (probe or not; without a probe the count is 0 anyway). Not multiplied by
+  `shadow`, the occlusion or `uEnvProbeEntities`.
+- **Upload, `Glints.bind(program, point, primary, secondary)`:** `GlintSources.Select(sources, [listOf(primary),
+  listOf(secondary)], point, LightStyles.lightstylevalue_a, selection)`, multiply the radiance by `r_envprobe_glints`,
+  `gl.uniform4fv(program['uGlintPosition[0]'], selection.positions)` and the same for the radiance (a `uniform4fv` on the
+  location of element 0 with 32 floats sets all 8), `gl.uniform1i(program.uGlintCount, count)`. Count 0 (and nothing else
+  written) when `EnvProbeBaker.baking`, `r_envprobe_glints ≤ 0`, `r_envprobe 0` or `primary` is -1. Called from
+  `EnvProbes.bindEntity` after `bindLeaf`, with the entity's lighting point (`EntityLighting.GetEntityLightSamplePoint`,
+  computed once there and also used for the leaf), so the four model renderers need no change. No bind cache: every model
+  draw is at another place.
+- **Programs (`ShaderPrograms.ts`):** `alias`, `mesh`, `player`, `skeletal` get the uniforms `'uGlintPosition[0]'`,
+  `'uGlintRadiance[0]'`, `'uGlintCount'` (`fog-volume` lists its array uniforms per element; element 0 is enough here).
+  No sampler: the sampler budget is untouched.
+- **Uniform budget:** each of the four fragment shaders gains 17 uniform vectors. WebGL2 guarantees 224
+  (`MAX_FRAGMENT_UNIFORM_VECTORS`), and glslang does not check it. Phase 10 adds a test that counts them (Testing).
+- **Cvar** `r_envprobe_glints` (H). Cost: up to 8 sphere lights per model fragment; the view model is the largest. Measured
+  with `gpu-bench` with the developer's go.
 
 ## Phasing
 
@@ -918,6 +1153,104 @@ what it added to a file, which is the map for the removals in step 7.
     `FrameProfiler.end()`.
 11. **Tests, docs, check, browser, log:** as Phase 7 steps 9 to 12, with the Phase 8 entries.
 
+### Phase 9: glint sources (no pixels change)
+
+M. The glowing faces and decorations of a map become glint sources, linked to their light entities and listed per probe;
+`r_envprobe_glint_list` shows them. Browser pass (with the developer's go, one short run): on hw_doom the lamps of the Doom
+pack are listed as a few merged face sources with plausible radii (a lamp is one source, not six), and on a map with wall
+torches (a LibreQuake or id1 map) the flames are listed as model sources once the map is in; `r_envprobe_list` shows sources
+per probe and none from a closed-off room; the picture is unchanged; no GL error in the console.
+
+#### Phase 9 step by step
+
+Same conventions as Phase 7's steps. Paths are under `source/engine/client/renderer/` unless they start with `source/`,
+`test/` or `docs/`. Facts below were checked against the code on 2026-12-06 (before Phase 8); if a line moved, search for
+the quoted code.
+
+1. **Start.** `git checkout reflections`, `git status` (only the untracked `source/game/hellwave/`), read `## Status`, the
+   Phase 8 log, and M. Load `writing-engine-tests` and `shader-chunks`.
+2. **Pure logic: new `lighting/GlintSources.ts`**, exactly the API of M. Constants at module level with a JSDoc line each
+   (`MERGE_MIN_DOT`, `MERGE_DISTANCE`, `MAX_MERGED_RADIUS`, `MIN_EMISSION`, `MAX_SOURCES`, `LINK_DISTANCE`,
+   `DEFAULT_LIGHT_VALUE` = 300, `MAX_SOURCES_PER_PROBE`, `MAX_PROBE_TRACES`, `MAX_GLINTS` = 8; export `MAX_GLINTS`, Phase 10
+   needs it). `GlintSelection` is an exported class with `readonly positions = new Float32Array(MAX_GLINTS * 4)` and
+   `readonly radiance = new Float32Array(MAX_GLINTS * 4)`. Luminance with the weights `0.2126, 0.7152, 0.0722` (the
+   shaders' `LUMINANCE_WEIGHTS`). **Traps:** `Select` runs per model draw: no `new`, no array literals, no closures, no
+   `for...of` over a temporary; use module-level scratch arrays (`Float32Array(MAX_GLINTS)` scores, `Int32Array(MAX_GLINTS)`
+   indices) and plain index loops. Vectors are `shared/Vector.ts`; do not mutate a source's vectors.
+3. **The measuring program.** New `shaders/emission-measure.vert` (a copy of `envprobe-compose.vert`) and
+   `shaders/emission-measure.frag` (M; follow `shader-chunks` for the header and style). Register it in
+   `programs/ShaderPrograms.ts` next to `envprobe-compose`: uniforms `['uLuminanceBias']`, no attributes beyond what
+   `envprobe-compose` lists, textures `['tDiffuse', 'tLuminance']`.
+4. **New `lighting/EmissionMeter.ts`** (static facade). Model the target and the draw on `EnvProbeBaker` (how it creates its
+   `RenderTarget`, `Frame.beginPass`, the full-screen draw in `#compose`). `Measure(diffuse, luminance, bias)`: cached result
+   first; else bind the target, `gl.viewport(0, 0, 32, 32)`, disable depth test, blend and cull, `GL.UseProgram
+   ('emission-measure')`, bind both textures to the program's units, `gl.uniform1f(program.uLuminanceBias, bias)`, draw 3 vertices, `gl.readPixels(0, 0, 32, 32, gl.RGBA,
+   gl.UNSIGNED_BYTE, scratch)`, `Frame.endPass()`/`RenderTarget.unbind()`, average rgb over the 1024 pixels / 255.
+   `Clear()` empties the cache; free the target on `gl.shutdown` (subscribe like `EnvProbes.ts` does for `gl`).
+5. **`lighting/EnvProbeBaker.ts`:** turn the test inside `#collectEntities` for static entities into
+   `static IsStaticDecoration(entity: ClientEdict): boolean` (`#isDrawable(entity) && entity.movetype ===
+   moveType.MOVETYPE_NONE`), JSDoc it, and use it in `#collectEntities`.
+6. **New `lighting/Glints.ts`** (static facade), as M: `NewMap`, `Update`, `Clear`, `sources` (getter, readonly array),
+   `listOf(probe)`, `List_f`. The face walk: for `face` of `worldmodel.facesIter()`, vertices as
+   `BrushEnvProbeWorld.#faceOf` walks them (copy the walk into a private helper here; do not make that private method
+   public), area = Σ |(v[i] − v[0]) × (v[i+1] − v[0])| / 2. One `Measure` per material (keep a `Map<BaseMaterial, ...>` for
+   the map). Keep the `GlintWorld` that `NewMap` got for `Update`. `Update` rebuilds only the model sources and then all
+   probe lists; the face sources stay.
+7. **Wiring.**
+   - `lighting/EnvProbes.ts`: at the end of `NewMap` (after the batches), `Glints.NewMap(worldmodel, world,
+     EnvProbes.probes)`; in `Clear`, `Glints.Clear()`; in `Init`, `Cmd.AddCommand('r_envprobe_glint_list',
+     Glints.List_f)`; in `List_f`, `, N glint sources` per probe from `Glints.listOf(index)`. **Trap:** `EnvProbes` imports
+     `Glints`, so `Glints` must not import `EnvProbes` (take the probes as a parameter, as M says).
+   - `R.ts`, `RenderView`: `Glints.Update()` right after `EnvProbeBaker.Step()`, inside the same `env probes` profiler
+     section. It may draw (measuring a new skin), which is fine there: the frame sets its state after it.
+8. **Tests** (`writing-engine-tests`): the Phase 9 list in `## Testing`. Fake worlds as in
+   `test/renderer/env-probe-placement.test.ts` (`createWorld`), cut down to `GlintWorld`.
+9. **Docs:** the Phase 9 entry of `## Documentation`.
+10. **Check:** `npx eslint --fix` on every changed `.ts`, `npm run typecheck` (zero), `npm test`, the glslang compile in
+    `shader-library.test.ts`.
+11. **Browser pass** only after the developer says go (the run above); then log the phase, rewrite `## Status` (next:
+    Phase 10) and ask about the commit.
+
+### Phase 10: glints on models
+
+N. Browser pass (with the developer's go): on hw_doom, the view model (any weapon) shows a sharp glint of the lamp above or
+ahead, which moves over the weapon as the view turns; a monster walking under a row of lamps picks up a glint from each in
+turn; a lamp in the next room, behind a wall, gives none; a flickering light's glint flickers and a switched-off light
+(a triggered light) loses its glint; `r_envprobe_glints 0` gives Phase 9's picture; no shader error in the console. Then
+judge the default: screenshots of the view model under one lamp at `r_envprobe_glints` 4, 8 and 16, in one run; the
+developer picks. With the developer's go: `gpu-bench` with glints on and off (a view with the view model and several
+monsters).
+
+#### Phase 10 step by step
+
+Same conventions as Phase 9's steps.
+
+1. **Start.** As Phase 9 step 1; read the Phase 9 log and N. Load `shader-chunks` and `writing-engine-tests`.
+2. **New chunk `shaders/include/glints.glsl`**, exactly as N. `MAX_GLINTS` must equal the TypeScript `MAX_GLINTS`; write that
+   in a comment on both. Search the includes for an existing `PI` before defining one.
+3. **`shaders/include/entity-lighting.glsl`:** `#include "glints.glsl"`; add `computeGlints(vWorldPos, N, V,
+   specularRoughness, ENTITY_F0)` to `specular` after both branches; extend the JSDoc of `computeEntityLighting` (the
+   `specular` output now also holds the glints of the glowing things the probes see).
+4. **`programs/ShaderPrograms.ts`:** `'uGlintPosition[0]'`, `'uGlintRadiance[0]'`, `'uGlintCount'` in the uniform lists of
+   `alias`, `mesh`, `player`, `skeletal`.
+5. **Cvar** in `resources/RendererCvars.ts`: `envProbeGlints` (`r_envprobe_glints`, `'8'`, `Cvar.FLAG.ARCHIVE`), JSDoc and
+   description in the style of the neighbors, registered after `r_envprobe_occlusion`; add it in the same place to the
+   list in `test/renderer/renderer-init.test.ts`.
+6. **Upload.** `Glints.bind(program, point, primary, secondary)` as N, with one `GlintSelection` owned by `Glints` and a
+   module-level `Float32Array(MAX_GLINTS * 4)` for the scaled radiance (do not scale `selection.radiance` in place if a test
+   reads it; either is fine otherwise, but say which in the JSDoc). In `EnvProbes.bindEntity`: compute the lighting point
+   once, take the leaf from it (split `leafOfEntity` into a `#leafOfPoint(point)` the two share), `bindLeaf`, then
+   `Glints.bind(program, point, EnvProbes.probeOfLeaf(leaf), <the secondary of that leaf>)`. **Trap:** `bindLeaf` falls
+   back to "no probe" while baking or with an unbaked primary; `Glints.bind` checks `EnvProbeBaker.baking` and
+   `r_envprobe` itself and writes count 0, so a stale count from the last draw never survives into a bake draw.
+   **Trap:** `GetEntityLightSamplePoint` may return a shared scratch vector; copy it into a module-level `Vector` before
+   anything else can call it.
+7. **Tests:** the Phase 10 list in `## Testing`.
+8. **Docs:** the Phase 10 entry of `## Documentation`.
+9. **Check:** as Phase 9 step 10.
+10. **Browser pass** with the developer's go (above); record the chosen default in the plan's decisions, the cvar and the docs.
+    Log the phase, rewrite `## Status` (the PR is next, with the developer's go) and ask about the commit.
+
 ## Documentation
 
 - **Phase 0:** `docs/qsmat-format.md`: `roughness`, `reflectivity` (table rows, defaults, what F0 means, example).
@@ -941,6 +1274,16 @@ what it added to a file, which is the map for the removals in step 7.
   `docs/refraction.md` (scene copies are for refraction only again); `docs/post-process-effects.md` (the history is taken
   before the effects); the `README.md` feature line (SSR on every reflecting surface); JSDoc of `ReflectionHistory`,
   `PostProcess.copySceneColor` (parameter removed) and `WorldRenderState.visibleLeafs` (front to back).
+- **Phase 9:** `docs/reflections.md`, new section "Glint sources": what counts as glowing (luminance maps, fullbright
+  texels, `MF_FULLBRIGHT`, static decorations with `EF_FULLBRIGHT` or a glowing skin; not sky, liquids, brush entities), merging, the link to
+  light entities (`_surface`, nearest within 96 units, `light`/`_light`, `style`), that a light entity alone never makes
+  one, the per-probe lists, `r_envprobe_glint_list`; say plainly that nothing draws them before Phase 10 (or write it so
+  it is true once Phase 10 ships: then Phase 10 only adds). The code list of the page (`GlintSources`, `Glints`,
+  `EmissionMeter`). JSDoc of `EnvProbeBaker.IsStaticDecoration`.
+- **Phase 10:** `docs/reflections.md` ("Glints": how models show them, up to 8 per draw, flicker, `r_envprobe_glints`, cost,
+  limits: per-probe occlusion, models only, static sources only); the cvar table of the page; `README.md` feature line of
+  reflections (glints of glowing surfaces on models); JSDoc of `computeEntityLighting` and `EnvProbes.bindEntity` (it binds
+  the glints too).
 - No event added or changed (`docs/events.md` untouched): lightstyle changes are polled.
 - **Phase 1, id1:** the `QUAKED env_cubemap` comment is the mapper-facing definition; no other game docs.
 
@@ -993,13 +1336,45 @@ Follow `writing-engine-tests`. Tests that would catch real bugs, not copies of t
   grown rectangle (replaces Phase 6's tests). `post-process-color-copy.test.ts`: the emissive copy tests go with the
   feature. `shader-programs.test.ts`: `tReflectionHistory` at 17 in every reflecting program. `shader-library.test.ts`:
   the duplicate `refineReflection` allowance is gone.
+- **Phase 9:** new `glint-sources.test.ts` against `GlintSources` with fake worlds:
+  - `LightsFromEntities`: reads `light` and `light_fluoro`, ignores `lightning` and `info_null`; defaults (300, style 0,
+    no surface); `_light` with four numbers takes the last; a style outside 0..63 is 0; `_surface` is lower-cased.
+  - `MergeFaces`: two adjacent coplanar faces of one material become one source with the summed area and
+    `radius = √(area / π)`; the same faces with different keys, facing opposite ways, or 200 units apart stay two; a
+    dim face (below `MIN_EMISSION`) is dropped; a chain of faces stops growing at `MAX_MERGED_RADIUS`.
+  - `LinkLights`: a `_surface` light of the matching texture wins over a nearer plain light; the nearest light within 96
+    with a clear line links; one behind a wall (trace blocked) or 200 units away does not; factor clamped (light 30 →
+    0.25, light 3000 → 4); the input sources are unchanged.
+  - `ForProbes`: a source in a room the probe's leaf does not reveal, or behind a wall in a revealed leaf, is not listed;
+    at most 32 per probe, the strongest kept; lists sorted by index.
+  - `Select`: picks the 8 strongest of 12; a source in both lists counts once; a face source the point is behind is
+    skipped; a style at 0 ('a', switched off) is skipped and one at 24 doubles the radiance; nearer sources score higher;
+    calling it twice with the same `out` and a smaller set leaves no stale count (the return value is the count).
+  - `env-probe-baker.test.ts`: `IsStaticDecoration` keeps a `MOVETYPE_NONE` static entity and drops a free one and one with
+    `EF_NODRAW`.
+  - New `glints.test.ts` (stub `EmissionMeter.Measure` with `mock.method`, recording its arguments): `Glints.Update` after
+    signon 4 makes a model source of a static `EF_FULLBRIGHT` alias entity whose skin has **no** luminance layer, measured
+    with bias 1 (the torch case: missing it means torches never glint); a static alias entity with neither the flag nor a
+    luminance layer makes none; one with a luminance layer and no flag is measured with bias 0; nothing is built before
+    signon 4, and a second `Update` with the same count builds nothing again. If the face walk is not covered otherwise:
+    one square face of known size gives the expected area and center.
+- **Phase 10:** `glints.test.ts` (or `env-probes.test.ts`): `bindEntity` uploads the count and 32 floats for positions and
+  radiance, the radiance scaled by `r_envprobe_glints`; count 0 while baking, with `r_envprobe_glints 0`, with
+  `r_envprobe 0` and for an entity without a probe; a later draw with fewer sources writes the smaller count.
+  `shader-programs.test.ts`: the four model programs list the three glint uniforms. `shader-library.test.ts`, new
+  **uniform budget** test: for every program's fragment source after includes, count the uniform vectors of its
+  declarations (scalars and vectors 1, `mat2` 2, `mat3` 3, `mat4` 4, samplers 0, arrays times their length, resolving a
+  `const int` length in the same source) and assert at most 224 (WebGL2's `MAX_FRAGMENT_UNIFORM_VECTORS` minimum),
+  naming the program. Without packing it overcounts, which is the safe side. `renderer-init.test.ts`: the cvar order.
 - **Browser:** see each phase. Shader compile errors only show in a browser: compile all programs there after every
   shader change (`renderer-init`), and say so if a pass could not run.
 
 ## Open questions
 
 None open. Judgements scheduled for the browser passes: the width of the blend band and the curve of specular occlusion
-(Phase 7), and half against full resolution history (Phase 8). The earlier two are settled: probe size 64 stays, and leaf
+(Phase 7), half against full resolution history (Phase 8), and the default of `r_envprobe_glints` (Phase 10). Glints on
+world surfaces, liquids and glass, and glints from dynamic lights and the sky, are for a later round once Phase 10 has been
+seen. The earlier two are settled: probe size 64 stays, and leaf
 seams get blending (Phase 7).
 
 ## What actually shipped
