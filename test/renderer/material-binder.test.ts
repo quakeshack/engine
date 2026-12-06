@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import GL, { type GLProgramInfo, type GLTexture } from '../../source/engine/client/GL.ts';
 import MaterialBinder, { resolveMaterialLuminanceTexture } from '../../source/engine/client/renderer/models/MaterialBinder.ts';
-import { MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial } from '../../source/engine/client/renderer/models/Materials.ts';
+import { DEFAULT_REFLECTIVITY, DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial } from '../../source/engine/client/renderer/models/Materials.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import RenderStats from '../../source/engine/client/renderer/scene/RenderStats.ts';
@@ -113,6 +113,22 @@ void describe('MaterialBinder', () => {
       assert.deepEqual(uniformCalls.filter(([location]) => location === 'uPerformDotLighting'), [['uPerformDotLighting', 1]]);
       assert.deepEqual(log.filter(([name]) => name === 'flatnormal'), [['flatnormal', 3]]);
       assert.deepEqual(log.filter(([name]) => name === 'black'), [['black', 2], ['black', 4]]);
+    });
+
+    void test('binds the default roughness and reflectivity of a stock texture', () => {
+      MaterialBinder.Bind(new QuakeMaterial('wall1', 64, 64), createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity', uPerformDotLighting: 'uPerformDotLighting' }));
+
+      assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), [['uRoughness', DEFAULT_ROUGHNESS], ['uReflectivity', DEFAULT_REFLECTIVITY]]);
+    });
+
+    void test('binds the roughness and reflectivity of a PBR material, including 0', () => {
+      const material = new PBRMaterial('brick', 64, 64);
+
+      material.roughness = 0.2;
+      material.reflectivity = 0;
+      MaterialBinder.Bind(material, createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity' }));
+
+      assert.deepEqual(uniformCalls, [['uRoughness', 0.2], ['uReflectivity', 0]]);
     });
 
     void test('defaults to dot lighting disabled when no deluxemap flag is passed', () => {

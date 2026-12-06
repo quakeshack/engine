@@ -1,7 +1,8 @@
 // Lighting of the lit entity programs (alias, mesh, player): top-down and point-light shadows, the shade and
-// dynamic light terms, and a Blinn-Phong specular highlight. The program keeps its texturing, fog and emissive output.
+// dynamic light terms, and a GGX specular highlight. The program keeps its texturing, fog and emissive output.
 #include "shadow-entity.glsl"
 #include "entity-varyings-in.glsl"
+#include "specular.glsl"
 
 uniform vec3 uAmbientLight;
 uniform vec3 uShadeLight;
@@ -9,12 +10,12 @@ uniform vec3 uDynamicShadeLight;
 
 /**
  * Lighting of one fragment of a lit entity.
- * @param specularShininess Blinn-Phong exponent, fixed per model kind.
- * @param specularIntensity Strength of the highlight, fixed per model kind.
+ * @param specularRoughness GGX roughness, fixed per model kind.
+ * @param specularIntensity Strength of the highlight at the peak of its lobe, fixed per model kind.
  * @param lighting Shadowed diffuse light, to multiply the base color with.
  * @param specular Shadowed highlight, to add to the lit color.
  */
-void computeEntityLighting(float specularShininess, float specularIntensity, out vec3 lighting, out vec3 specular) {
+void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular) {
   // Top-down shadow — fades smoothly to fully-lit at the coverage edge (no hard clip).
   float shadow = sampleLocalShadow(tShadowMap, vShadowCoord);
 
@@ -42,13 +43,13 @@ void computeEntityLighting(float specularShininess, float specularIntensity, out
   lighting = ((vLightDot * uShadeLight + uAmbientLight)
             + vDynamicLightDot * uDynamicShadeLight * pointShadow) * shadow;
 
-  // Blinn-Phong specular, tinted by the light color rather than the diffuse
+  // GGX specular, tinted by the light color rather than the diffuse
   // texture (a dielectric-style highlight), gated by the same shadow terms
   // as the matching diffuse contribution above.
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vViewVec);
   float specDot = max(0.0, dot(N, normalize(vLightVec + V)));
   float dynamicSpecDot = max(0.0, dot(N, normalize(vDynamicLightVec + V)));
-  specular = (pow(specDot, specularShininess) * uShadeLight * shadow
-                 + pow(dynamicSpecDot, specularShininess) * uDynamicShadeLight * pointShadow) * specularIntensity;
+  specular = (ggxLobe(specDot, specularRoughness) * uShadeLight * shadow
+                 + ggxLobe(dynamicSpecDot, specularRoughness) * uDynamicShadeLight * pointShadow) * specularIntensity;
 }

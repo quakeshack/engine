@@ -1,6 +1,7 @@
 // The shading of a brush surface, shared by `brush` and `brush-refract`: textures, lightstyles, lightmap, bump and
 // specular lighting, dynamic lights, gamma and fog. The program supplies the shadows.
 #include "brush-fragment-inputs.glsl"
+#include "specular.glsl"
 
 /**
  * Light of a point light at this fragment, before any shadow: the linear falloff and 2.0/255.0 scale reproduce the
@@ -99,7 +100,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // Add dynamic light contribution
     float dynLightDot = max(dot(N, vDynamicLightVec), 0.0) * dynamicStrength;
     vec3 dynH = normalize(vDynamicLightVec + V);
-    dynSpecFactor = specIntensity * pow(max(dot(N, dynH), 0.0), 16.0) * dynamicStrength;
+    dynSpecFactor = specIntensity * ggxLobe(dot(N, dynH), uRoughness) * dynamicStrength;
 
     // The lightmap already holds the cosine against the flat surface, so the
     // bumped normal only rescales it by how much more or less it faces the
@@ -118,7 +119,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // still letting the bump mapping show.
     const float minAmbient = 0.5;
     styleBump = minAmbient + (1.0 - minAmbient) * pow(styleGain + dynLightDot, vec4(0.7));
-    styleSpecular = specIntensity * pow(max(styleNdotH, 0.0), vec4(16.0));
+    styleSpecular = specIntensity * ggxLobe4(styleNdotH, uRoughness);
 
     // Dynamic lights have no direction here, so they take the bump shading of
     // the baked lights, weighted by how bright each style was baked rather

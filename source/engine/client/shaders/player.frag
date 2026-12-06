@@ -24,8 +24,8 @@ uniform float uBloomEmissiveScale;
 // highlight rather than a per-material property. Ambient light is
 // intentionally excluded since it is non-directional and produces no
 // highlight.
-const float kPlayerSpecularShininess = 24.0;
-const float kPlayerSpecularIntensity = 0.25;
+const float kPlayerSpecularRoughness = 0.527;
+const float kPlayerSpecularIntensity = 0.173;
 
 void main(void) {
   vec4 texel = texture(tTexture, vTexCoord);
@@ -34,7 +34,7 @@ void main(void) {
 
   vec3 lighting;
   vec3 specular;
-  computeEntityLighting(kPlayerSpecularShininess, kPlayerSpecularIntensity, lighting, specular);
+  computeEntityLighting(kPlayerSpecularRoughness, kPlayerSpecularIntensity, lighting, specular);
 
   vec3 baseColor = mix(mix(texel.rgb, uTop * ((1.0 / 191.25) * player.x), player.y), uBottom * ((1.0 / 191.25) * player.z), player.w);
 

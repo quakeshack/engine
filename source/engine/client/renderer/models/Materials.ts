@@ -1,5 +1,11 @@
 import type { GLTexture } from '../../GL.ts';
 
+/** GGX roughness whose highlight peaks like the old Blinn-Phong exponent 16 (α² = 2 / (n + 2), roughness = √α). */
+export const DEFAULT_ROUGHNESS = 0.577;
+
+/** Reflectance at normal incidence of a dielectric (F0), what a material without its own `reflectivity` gets. */
+export const DEFAULT_REFLECTIVITY = 0.04;
+
 export enum MaterialFlags {
   MF_NONE = 0,
   MF_TRANSPARENT = 1,
@@ -40,6 +46,18 @@ export class BaseMaterial {
    * 1 for a material with `MF_REFRACT`, none for the rest. 0 turns refraction off for a liquid the map makes refract.
    */
   refraction: number | null = null;
+
+  /**
+   * GGX roughness of the surface, 0.05 (sharp) to 1 (matte), `null` for {@link DEFAULT_ROUGHNESS}. Shapes the
+   * highlight of a material with a specular map.
+   */
+  roughness: number | null = null;
+
+  /**
+   * Reflectance at normal incidence (Fresnel F0), 0 to 1, `null` for {@link DEFAULT_REFLECTIVITY}. 0 turns
+   * reflections off for the material.
+   */
+  reflectivity: number | null = null;
 
   /** Current alpha value resolved per-draw. */
   currentAlpha = 1.0;

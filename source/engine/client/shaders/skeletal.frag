@@ -23,8 +23,8 @@ uniform float uBloomEmissiveScale;
 
 // Specular highlight, fixed like the other entity programs: a skeletal model carries no specular map. Ambient light is
 // excluded since it is non-directional and produces no highlight.
-const float kSkeletalSpecularShininess = 24.0;
-const float kSkeletalSpecularIntensity = 0.25;
+const float kSkeletalSpecularRoughness = 0.527;
+const float kSkeletalSpecularIntensity = 0.173;
 
 void main(void) {
   // Player colors the way DarkPlaces does them: the shirt and pants masks are greyscale companions of the base image
@@ -37,7 +37,7 @@ void main(void) {
 
   vec3 lighting;
   vec3 specular;
-  computeEntityLighting(kSkeletalSpecularShininess, kSkeletalSpecularIntensity, lighting, specular);
+  computeEntityLighting(kSkeletalSpecularRoughness, kSkeletalSpecularIntensity, lighting, specular);
 
   // The glow is added after lighting, so it stays visible in the dark.
   vec3 litColor = baseColor * lighting + specular + glow;

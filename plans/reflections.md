@@ -2,9 +2,9 @@
 
 ## Status
 
-Planned (2026-12-06), nothing implemented. Branch: `reflections` (the plan is committed there; id1 gets a branch of
-the same name in Phase 1). **Next: Phase 0** (roughness, reflectivity, GGX highlights), in a fresh session. No open
-questions; two judgements are scheduled after Phase 2 (probe size 64 vs 128, leaf seams).
+Phase 0 implemented (2026-12-06), **uncommitted** on branch `reflections`; no browser pass yet (see the log). **Next:
+Phase 1** (probe set), in a fresh session, after the developer has confirmed the Phase 0 commit and looked at the
+highlights. No open questions; two judgements are scheduled after Phase 2 (probe size 64 vs 128, leaf seams).
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per session (`plan-first-workflow`).
@@ -586,3 +586,28 @@ Follow `writing-engine-tests`. Tests that would catch real bugs, not copies of t
 
 None open. Two judgements are scheduled for after Phase 2 (see "Decisions made with the developer" and Phase 2):
 64 vs 128 probe size, and whether leaf seams need probe blending.
+
+## What actually shipped
+
+### What actually shipped in Phase 0 (2026-12-06)
+
+- **Shipped** (uncommitted, branch `reflections`): `DEFAULT_ROUGHNESS`/`DEFAULT_REFLECTIVITY` and
+  `BaseMaterial.roughness`/`reflectivity` (`Materials.ts`); `roughness`/`reflectivity` in `MaterialDefinition`,
+  clamped in `QSMatLoader.applySurfaceParameters`; `MaterialBinder` sets `uRoughness`/`uReflectivity` for PBR and
+  Quake materials (`#bindSurfaceParameters`); new chunk `include/specular.glsl` (`ggxLobe`, `ggxLobe4`,
+  `fresnelSchlickRoughness`); `brush-shading.glsl` uses GGX for the baked styles and the dynamic light;
+  `entity-lighting.glsl` takes a roughness and uses GGX, with the per-program constants from the table in A
+  (`alias`, `mesh`, `player`, `skeletal`). `uRoughness`/`uReflectivity` are declared in
+  `brush-fragment-inputs.glsl` and listed for `brush` and `brush-refract` in `ShaderPrograms.ts`.
+- **Deviations:** none. `uReflectivity` is bound but no shader reads it yet (the driver drops it; the location is
+  null and the upload a no-op) until Phase 2.
+- **Tests:** new `test/common/qsmat-surface-parameters.test.ts` (clamping, non-finite skipped, defaults kept);
+  `material-binder.test.ts` extended (defaults for a stock texture, PBR values incl. reflectivity 0).
+  `npm test` 3524 pass, `npm run typecheck` zero, ESLint clean. `shader-library.test.ts` compiles and links every
+  program with glslangValidator (present on this machine).
+- **Verification:** shaders compile and link in glslang only. **No browser before/after screenshots yet**: GPU
+  browser runs heat the notebook, so they wait for the developer's go (hw_doom, an id1 map with a deluxemap, a test
+  material at roughness 0.2 and 0.9). The default-roughness peak equals the old one by construction, the shape of
+  the tail differs (GGX has longer tails than Blinn-Phong).
+- **Docs:** `docs/qsmat-format.md` (`roughness`, `reflectivity` rows).
+- **Left open:** the browser pass above; the commit.
