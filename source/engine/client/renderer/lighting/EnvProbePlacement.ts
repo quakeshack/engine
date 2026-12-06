@@ -14,6 +14,17 @@ const SPACING_GROWTH = 1.25;
 /** How far a face center is moved along its normal to find a point inside a leaf, in units. */
 const FACE_POINT_OFFSET = 4;
 
+/** How far from a coverage probe's point the walls are searched for when centering it, in units, and how often. */
+const CENTERING_REACH = 512;
+const CENTERING_ROUNDS = 2;
+
+/** How many points of a leaf are traced from to decide which probe it takes, how far in front of a face they are, and how many probes are tried. */
+/** The narrowest free space, in units, a coverage probe is placed in. */
+const MIN_ROOM_EXTENT = 48;
+const LEAF_SAMPLES = 3;
+const SAMPLE_OFFSET = 16;
+const MAX_CANDIDATES = 8;
+
 /** Lightstyles that fit the style mask. */
 const MASK_STYLES = 64;
 
@@ -251,11 +262,10 @@ export class EnvProbePlacement {
         continue;
       }
 
-      // A leaf without a point inside it (no faces, a bent shape) still gets a probe, ranked by the center of its bounds.
-      const point = EnvProbePlacement.RepresentativePoint(world, leaf) ?? EnvProbePlacement.#boundsCenter(world, leaf);
+      const samples = EnvProbePlacement.#samplePoints(world, leaf);
 
-      if (point !== null) {
-        assignment[leaf] = EnvProbePlacement.#chooseProbe(world, probes, leaf, point);
+      if (samples.length > 0) {
+        assignment[leaf] = EnvProbePlacement.#chooseProbe(world, probes, leaf, samples);
       }
     }
 
@@ -378,37 +388,134 @@ export class EnvProbePlacement {
   }
 
   /**
-   * Adds a probe for every leaf with faces that no probe sees, in leaf order, while the budget lasts.
+   * Adds a probe for every leaf with faces that no probe sees from a clear line, in leaf order, while the budget lasts.
+   * Seeing it (the PVS) is not enough: a room next to a probe's room is in its PVS through a door or window, and would
+   * reflect that other room.
    */
   static #coverLeafs(world: EnvProbeWorld, origins: Vector[], maxProbes: number): void {
     const probeLeafs = origins.map((origin) => world.leafOfPoint(origin));
 
     for (let leaf = 0; leaf < world.leafCount && origins.length < maxProbes; leaf++) {
-      if (probeLeafs.some((probeLeaf) => world.isRevealed(probeLeaf, leaf))) {
-        continue;
-      }
-
       const hasFaces = !world.leafFaces(leaf)[Symbol.iterator]().next().done;
       const point = hasFaces ? EnvProbePlacement.RepresentativePoint(world, leaf) : null;
 
-      if (point !== null) {
-        origins.push(point);
-        probeLeafs.push(leaf);
+      if (point === null) {
+        continue;
       }
+
+      const seeing = origins.filter((_, index) => world.isRevealed(probeLeafs[index], leaf));
+
+      // the representative point decides most leafs; the other points are only looked at for the rest
+      if (seeing.some((origin) => world.traceFraction(point, origin) >= 1)) {
+        continue;
+      }
+
+      const samples = EnvProbePlacement.#samplePoints(world, leaf);
+
+      if (seeing.some((origin) => samples.some((sample) => world.traceFraction(sample, origin) >= 1))) {
+        continue;
+      }
+
+      const origin = EnvProbePlacement.#centered(world, point);
+      const box = EnvProbePlacement.ProjectionBox(world, origin, CENTERING_REACH);
+
+      // a gap in the architecture (a vent, a slot between panels) is no place for a probe: the leafs in it take the
+      // probe of the room they open into
+      if (Math.min(box.maxs[0] - box.mins[0], box.maxs[1] - box.mins[1], box.maxs[2] - box.mins[2]) < MIN_ROOM_EXTENT) {
+        continue;
+      }
+
+      origins.push(origin);
+      probeLeafs.push(world.leafOfPoint(origin));
     }
   }
 
-  static #chooseProbe(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, point: Vector): number {
+  /**
+   * Moves a point to the middle of the room around it: along each axis to the middle of the free line through it, twice.
+   * A leaf is a fragment of a room, and its representative point can sit next to a wall, which makes a probe with a
+   * useless box.
+   * @returns The moved point, or the point itself when the middle cannot be seen from it.
+   */
+  static #centered(world: EnvProbeWorld, point: Vector): Vector {
+    const centered = point.copy();
+    const end = new Vector();
+
+    for (let round = 0; round < CENTERING_ROUNDS; round++) {
+      for (let axis = 0; axis < 3; axis++) {
+        const reach = [-1, 1].map((sign) => {
+          setPoint(end, centered[0], centered[1], centered[2]);
+          end[axis] += sign * CENTERING_REACH;
+
+          return world.traceFraction(centered, end) * CENTERING_REACH * sign;
+        });
+
+        centered[axis] += (reach[0] + reach[1]) / 2;
+      }
+    }
+
+    return world.traceFraction(point, centered) >= 1 && EnvProbePlacement.#isOpen(world.pointContents(centered)) ? centered : point;
+  }
+
+  /**
+   * Points to trace from for a leaf: its representative point, and points in front of some of its faces, in the open
+   * air of the room the leaf is part of. A leaf is a fragment of a room (a floor slab, a strip of wall), and a single
+   * point of it can be behind a pillar from a probe that sees the rest of the surface.
+   * @returns The points, the representative one first; none for rock, sky and a leaf nothing could be found in.
+   */
+  static #samplePoints(world: EnvProbeWorld, leaf: number): Vector[] {
+    // A leaf without a point inside it (no faces, a bent shape) is ranked by the center of its bounds.
+    const first = EnvProbePlacement.RepresentativePoint(world, leaf) ?? EnvProbePlacement.#boundsCenter(world, leaf);
+
+    if (first === null) {
+      return [];
+    }
+
+    const samples = [first];
+    const faces = [...world.leafFaces(leaf)];
+
+    for (let index = 1; index < LEAF_SAMPLES && faces.length > index; index++) {
+      const face = faces[Math.floor(index * faces.length / LEAF_SAMPLES)];
+      const point = face.center.copy().add(face.normal.copy().multiply(SAMPLE_OFFSET));
+
+      if (EnvProbePlacement.#isOpen(world.pointContents(point))) {
+        samples.push(point);
+      }
+    }
+
+    return samples;
+  }
+
+  /**
+   * Chooses among the nearest probes the one with a clear line to most of the sample points of the leaf, the probes the
+   * leaf can see first.
+   * @returns Index of the probe.
+   */
+  static #chooseProbe(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, samples: readonly Vector[]): number {
     const byDistance = probes
-      .map((probe, index) => ({ index, probe, distance: probe.origin.distanceTo(point) }))
+      .map((probe, index) => ({ index, probe, distance: probe.origin.distanceTo(samples[0]) }))
       .sort((a, b) => a.distance - b.distance || a.index - b.index);
     const seen = byDistance.filter((entry) => world.isRevealed(entry.probe.leaf, leaf));
 
     for (const candidates of [seen, byDistance]) {
-      const clear = candidates.find((entry) => world.traceFraction(point, entry.probe.origin) >= 1);
+      let best = -1;
+      let bestClear = 0;
 
-      if (clear !== undefined) {
-        return clear.index;
+      for (const entry of candidates.slice(0, MAX_CANDIDATES)) {
+        const clear = samples.filter((sample) => world.traceFraction(sample, entry.probe.origin) >= 1).length;
+
+        if (clear > bestClear) {
+          best = entry.index;
+          bestClear = clear;
+        }
+
+        // nothing beats a probe that sees every point
+        if (clear === samples.length) {
+          break;
+        }
+      }
+
+      if (best >= 0) {
+        return best;
       }
 
       if (candidates.length > 0 && candidates === seen) {

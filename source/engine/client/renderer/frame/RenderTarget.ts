@@ -19,17 +19,26 @@ eventBus.subscribe('gl.shutdown', () => {
 /** How a texture attachment is sampled. */
 export type TextureFilter = 'linear' | 'nearest';
 
+/** The texel format of a color attachment: 8 bits per channel, or half floats for values above 1 (needs `EXT_color_buffer_float`). */
+export type ColorFormat = 'rgba8' | 'rgba16f';
+
 /** An attachment the target creates and owns, backed by a texture a pass can sample. */
 export interface TextureAttachmentDescriptor {
   readonly storage: 'texture';
 
   /** Defaults to `linear` for a color attachment and `nearest` for depth. */
   readonly filter?: TextureFilter;
+
+  /** Defaults to `rgba8`. Ignored for depth. */
+  readonly format?: ColorFormat;
 }
 
 /** An attachment the target creates and owns, backed by a renderbuffer: not sampled, and multisampled on request. */
 export interface RenderbufferAttachmentDescriptor {
   readonly storage: 'renderbuffer';
+
+  /** Defaults to `rgba8`. Ignored for depth. */
+  readonly format?: ColorFormat;
 }
 
 /** A texture that belongs to someone else: it is attached, but never allocated, resized or freed by the target. */
@@ -80,6 +89,7 @@ interface AttachmentSlot {
   readonly texture: GLRenderTexture | null;
   readonly renderbuffer: WebGLRenderbuffer | null;
   readonly owned: boolean;
+  readonly format: ColorFormat;
 }
 
 /**
@@ -247,7 +257,7 @@ export default class RenderTarget {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-        return { texture, renderbuffer: null, owned: true };
+        return { texture, renderbuffer: null, owned: true, format: descriptor.format ?? 'rgba8' };
       }
 
       case 'renderbuffer': {
@@ -258,12 +268,12 @@ export default class RenderTarget {
         gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
         gl.bindRenderbuffer(gl.RENDERBUFFER, null);
 
-        return { texture: null, renderbuffer, owned: true };
+        return { texture: null, renderbuffer, owned: true, format: descriptor.format ?? 'rgba8' };
       }
 
       case 'external':
       default:
-        return { texture: descriptor.texture, renderbuffer: null, owned: false };
+        return { texture: descriptor.texture, renderbuffer: null, owned: false, format: 'rgba8' };
     }
   }
 
@@ -296,6 +306,8 @@ export default class RenderTarget {
 
       if (isDepth) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.width, this.height, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      } else if (slot.format === 'rgba16f') {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, this.width, this.height, 0, gl.RGBA, gl.HALF_FLOAT, null);
       } else {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.width, this.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       }
@@ -303,7 +315,7 @@ export default class RenderTarget {
       return;
     }
 
-    const format = isDepth ? gl.DEPTH_COMPONENT24 : gl.RGBA8;
+    const format = isDepth ? gl.DEPTH_COMPONENT24 : (slot.format === 'rgba16f' ? gl.RGBA16F : gl.RGBA8);
 
     gl.bindRenderbuffer(gl.RENDERBUFFER, slot.renderbuffer);
 
@@ -411,6 +423,18 @@ export default class RenderTarget {
    */
   attachDepthCubeFace(texture: WebGLTexture, face: number): void {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, texture, 0);
+  }
+
+  /**
+   * Attaches one face and mip level of a cube texture as the only color attachment, for a pass that draws into the
+   * faces of a cube map in turn. The framebuffer has to be bound.
+   * @param texture The cube texture.
+   * @param face The face, 0 to 5 in `POSITIVE_X` to `NEGATIVE_Z` order.
+   * @param level The mip level.
+   */
+  attachColorCubeFace(texture: WebGLTexture, face: number, level: number): void {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, texture, level);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
   }
 
   /** Deletes the framebuffer and the attachments the target owns. */

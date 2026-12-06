@@ -2,6 +2,8 @@
 // specular lighting, dynamic lights, gamma and fog. The program supplies the shadows.
 #include "brush-fragment-inputs.glsl"
 #include "specular.glsl"
+#include "envprobe.glsl"
+#include "hash.glsl"
 
 /**
  * Light of a point light at this fragment, before any shadow: the linear falloff and 2.0/255.0 scale reproduce the
@@ -49,6 +51,11 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   float dlightBump = 1.0;
   float dynSpecFactor = 0.0;
 
+  // What the reflection is taken along: the surface itself until the normal map is read.
+  vec3 reflectionNormal = normalize(vNormal);
+  vec3 reflectionView = normalize(vViewVec);
+  float reflectionAmount = 0.0;
+
   if (uPerformDotLighting) {
     float dynamicStrength = clamp(max(uDynamicShadeLight.r, max(uDynamicShadeLight.g, uDynamicShadeLight.b)), 0.0, 1.0);
 
@@ -71,6 +78,9 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // Build TBN transform and apply to normal
     vec3 N = normalize(t * normalMap.x + b * normalMap.y + n * normalMap.z);
     vec3 V = normalize(vViewVec);
+
+    reflectionNormal = N;
+    reflectionAmount = specIntensity;
 
     // Per-style light directions in the face's texture space (s, -t, normal),
     // the basis ericw-tools writes the LIGHTINGDIR lump in. Without a
@@ -139,9 +149,21 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // attenuated via surfaceDlight, which already has the point shadows baked in.
   vec3 specularColor = specularLightmap * shadow + dynSpecFactor * surfaceDlight;
 
+  // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the specular map, so a surface
+  // without one reflects nothing. In the probe's units, which are those of the lit color, so it goes in before gamma.
+  float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
+  vec3 reflection = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * (reflectionFresnel * reflectionAmount * uEnvProbeStrength);
+
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;
-  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor;
+  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection;
+
+  if (uEnvProbeDebug != 0 && uProbeOrigin.w > 0.5) {
+    // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color
+    finalColor = uEnvProbeDebug == 2
+      ? vec3(hash2D(vec2(uProbeOrigin.w, 1.0)), hash2D(vec2(uProbeOrigin.w, 2.0)), hash2D(vec2(uProbeOrigin.w, 3.0))) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)))
+      : sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0);
+  }
 
   // Apply gamma correction using pow on vec3 (single operation instead of 3)
   finalColor = pow(finalColor, vec3(uGamma));
@@ -153,7 +175,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   alpha = texel.a * uAlpha;
 
   emissiveColor += texel.rgb * surfaceDlight * uBloomDlightScale;
-  emissiveColor += specularColor * uBloomSpecularScale;
+  emissiveColor += (specularColor + reflection) * uBloomSpecularScale;
   emissiveColor = pow(emissiveColor, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   emissive = emissiveColor;

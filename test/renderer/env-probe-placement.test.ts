@@ -121,20 +121,44 @@ void describe('EnvProbePlacement.Automatic', () => {
     assert.deepEqual(first.map((site) => [...site.origin]), second.map((site) => [...site.origin]));
   });
 
-  void test('gives a room no grid point reached a probe of its own, but not a room that is already seen', () => {
+  void test('gives a room no grid point reached a probe of its own, unless a probe sees into it along a clear line', () => {
     const world = createWorld(
       [
         BIG_ROOM,
-        { mins: [1000, 0, 0], maxs: [1040, 40, 40] }, // too small for any grid point: needs a coverage probe
-        { mins: [2000, 0, 0], maxs: [2040, 40, 40] }, // too small as well, but seen from the first room
+        { mins: [1000, 0, 0], maxs: [1100, 100, 100] }, // too small for any grid point and walled off: needs a coverage probe
+        { mins: [500, 0, 0], maxs: [700, 100, 100] }, // opens into the big room, which sees it along a clear line
       ],
-      [[0, 2]],
+      [[0, 1], [0, 2]],
     );
     const sites = EnvProbePlacement.Automatic(world, 256, 20);
     const leafs = sites.map((site) => world.leafOfPoint(site.origin));
 
-    assert.ok(leafs.includes(2), 'the closed room has no probe');
-    assert.ok(!leafs.includes(3), 'the room the first room sees got its own probe');
+    assert.ok(leafs.includes(2), 'the walled-off room has no probe');
+    assert.ok(!leafs.includes(3), 'the room the big room sees into got its own probe');
+  });
+
+  // The PVS is generous: a room next to another one is in its PVS through a door or a window, and a probe of that room
+  // would put its walls, or the outside, into the reflections of this one (found on hw_doom).
+  void test('does not take a probe for a room that is in the PVS but walled off from it', () => {
+    const world = createWorld([BIG_ROOM, { mins: [1000, 0, 0], maxs: [1100, 100, 100] }], [[0, 1]]);
+    const leafs = EnvProbePlacement.Automatic(world, 256, 20).map((site) => world.leafOfPoint(site.origin));
+
+    assert.ok(leafs.includes(2));
+  });
+
+  void test('puts no probe in a gap that is too narrow to be a room, and moves a coverage probe to the middle of its room', () => {
+    const slot = { mins: [1000, 0, 0], maxs: [1030, 400, 400] } as const;
+    const hall = { mins: [2000, 0, 0], maxs: [2200, 200, 100] } as const;
+    const world = createWorld([BIG_ROOM, slot, hall]);
+    const sites = EnvProbePlacement.Automatic(world, 256, 20);
+    const leafs = sites.map((site) => world.leafOfPoint(site.origin));
+
+    assert.ok(!leafs.includes(2), 'a 30 unit slot got a probe');
+
+    const hallSite = sites.find((site) => world.leafOfPoint(site.origin) === 3)!;
+
+    assert.ok(hallSite !== undefined);
+    assert.ok(Math.abs(hallSite.origin[0] - 2100) < 2 && Math.abs(hallSite.origin[1] - 100) < 2 && Math.abs(hallSite.origin[2] - 50) < 2, `the probe is at ${hallSite.origin}`);
   });
 
   void test('makes no probe when none is allowed', () => {
@@ -200,6 +224,17 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
     assert.equal(assignment[2], 1);
     assert.equal(assignment[1], 0);
     assert.equal(assignment[0], -1, 'the rock took a probe');
+  });
+
+  // The PVS of two rooms that look into each other through a window holds both: the nearer probe is behind the wall.
+  void test('takes a probe with a clear line over a nearer one that is only in the PVS', () => {
+    const world = createWorld([west, east], [[0, 1]]);
+    const probes = [
+      { origin: new Vector(500, 1024, 128), leaf: 1 }, // 300 units from the east room's center, in the PVS, behind the wall
+      { origin: new Vector(800, 20, 128), leaf: 2 }, // 1000 units, in the room
+    ];
+
+    assert.equal(EnvProbePlacement.AssignLeafs(world, probes)[2], 1);
   });
 
   void test('falls back to the nearest probe when none sees the leaf', () => {

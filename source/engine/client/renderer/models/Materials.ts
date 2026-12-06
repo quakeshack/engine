@@ -4,7 +4,7 @@ import type { GLTexture } from '../../GL.ts';
 export const DEFAULT_ROUGHNESS = 0.577;
 
 /** Reflectance at normal incidence of a dielectric (F0), what a material without its own `reflectivity` gets. */
-export const DEFAULT_REFLECTIVITY = 0.04;
+export const DEFAULT_REFLECTIVITY = 0.1;
 
 export enum MaterialFlags {
   MF_NONE = 0,

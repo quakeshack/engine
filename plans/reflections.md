@@ -2,12 +2,14 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule, created in Phase 1). Phase 0 is committed
-(`39750d98`); no browser pass for it yet (see its log). Phase 1 (probe set) implemented 2026-12-06, **uncommitted** in
-both repositories; no pixels change, so no browser pass is owed. **Next: Phase 2** (baking and world reflections), in a
-fresh session, after the developer has confirmed the Phase 1 commits (id1 first, then the pointer; see
-`submodule-aware-commit`). No open questions; two judgements are scheduled after Phase 2 (probe size 64 vs 128, leaf
-seams).
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 and 1 are committed (`39750d98`, `e3b53414`;
+id1 `b6cf81b`). Phase 2 (baking and world reflections) implemented 2026-12-06, **uncommitted** in the engine; the id1
+repository is untouched. A browser pass ran (software GL, hw_doom): bake, debug modes and console clean; handedness and
+the bloom glint are not confirmed (see the log). **Next: Phase 3** (models), in a fresh session, after the developer has
+confirmed the Phase 2 commit. Two judgements for the developer are still owed from Phase 2, with screenshots on a real
+GPU: probe size 64 vs 128, and whether leaf seams need probe blending. Frame cost of shading and bake cost per face are
+not measured yet (`gpu-bench.mjs` needs a real GPU and the developer's go). The developer ran Phase 2 on a real GPU: `env probes` section 0.02 ms, 64 texels is good enough (the 64 vs 128 judgement is settled: keep 64).
+**Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1.
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per session (`plan-first-workflow`).
@@ -650,3 +652,67 @@ None open. Two judgements are scheduled for after Phase 2 (see "Decisions made w
   `r_envprobe_list` in a browser console is the first thing to check in Phase 2.
 - **Docs:** new `docs/reflections.md`, linked from `docs/README.md`.
 - **Left open:** the commits (id1 first, then the pointer in the engine); the Phase 0 browser pass.
+
+### What actually shipped in Phase 2 (2026-12-06)
+
+- **Shipped** (uncommitted, engine branch `reflections`): `RenderTarget` color formats (`format: 'rgba16f'`) and
+  `attachColorCubeFace`; `DefaultTextures.blackCube`; `LightStyles.BakedValue/BeginBake/EndBake`;
+  `FrameUniforms.Upload(overrides)` with `ENV_PROBE_BAKE_UNIFORMS`; new `EnvProbeBaker.ts` (time-sliced bake: six faces
+  into a scratch cube, compose with the glow, GGX prefilter into the probe's mip chain; `baking`, `ENV_PROBE_FACE_ANGLES`,
+  `memoryBytes`); `EnvProbes.bind/resetBinds` and `EnvProbe.maxLod`; `R.DrawEntities` (split out of `DrawEntitiesOnList`),
+  `R.RenderProbeScene`, `EnvProbeBaker.Step()` at the start of `R.RenderView` (section `env probes`); the three `baking`
+  reads (`EntityLighting.CalculateLightValues`, `BrushModelRenderer._setupBrushShaderCommon`, `EnvProbes.bind`); probe
+  binding in `renderWorld` (per leaf), `renderWorldTransparentBatch` (per batch), `_renderOpaqueSurfaces` and
+  `_renderTransparentSurfaces` (per entity); shaders `include/envprobe.glsl`, `envprobe-compose.*`, `envprobe-filter.*`,
+  reflection and debug modes in `brush-shading.glsl`; `tEnvProbe` on unit 15 and the probe uniforms in `brush` and
+  `brush-refract`; cvars `r_envprobe_size`, `_strength`, `_emissive`, `_faces`, `_debug`; `r_envprobe_list` prints the
+  texture memory.
+- **Deviations:**
+  - **Liquids are not in a probe** (plan: "world liquids"). The turbulent pass reads refraction state and PostProcess
+    inputs; drawing it into a probe belongs with Phase 5, which needs that path anyway. Documented as a known limit.
+  - Only `brush` and `brush-refract` got `tEnvProbe`; `turbulent` (Phase 5) and the model programs (Phase 3) follow with
+    their phase. `r_envprobe_entities` arrives with Phase 3.
+  - `uProbeOrigin.w` carries the probe index plus one (not a plain 1), so debug mode 2 can tint by probe.
+  - Reflection on a surface without a normal map (`uPerformDotLighting` false) is weighted by 0: the specular map is only
+    sampled inside that branch, a stock texture reflects nothing, which is the decision. Debug modes 1 and 3 still show
+    the mirror there.
+  - The bake restores the camera, view leaf, target, viewport and four GL switches itself (`#save`/`#restore`), and
+    uploads the frame uniforms once at the end of a step, not per face.
+  - `Step()` takes `initial` (six faces a frame) from whether the probe had a cube map when its job started; the first
+    version read it after the texture was created and baked one face a frame (found by the baker test).
+- **Tests:** new `env-probe-faces.test.ts` (each face against the GL ES cube selection table through the real
+  `Camera.UpdateMatrices` and the vertex-shader projection, plus a negative control) and `env-probe-baker.test.ts`
+  (size and levels; six faces from the probe origin with the table's angles, camera/view leaf/baking restored, also when a
+  face throws; lightstyles bracket each face; rebake after size and glow changes); extended `light-styles`,
+  `render-target`, `frame-uniforms` (bake overrides and the unchanged default), `entity-lighting` (no dlights and no
+  smoothing while baking), `env-probes` (`bind`: cube and uniforms, black cube for none or unbaked or while baking,
+  repeat and reset), `shader-programs` (`tEnvProbe` on unit 15), `renderer-init` (cvar order);
+  `recordingContext` knows more constants. `npm test`: 3583 of 3584, only `test/physics/navigation.test.ts` fails on its
+  30 s limit in the full run, as in Phase 1 (passes alone). `npm run typecheck` zero, ESLint clean.
+- **Verification:** one headless Chromium run on software GL, `hw_doom` (hellwave on librequake), paused, camera moved
+  client-side only. 25 probes, all baked after about 3 s; `r_envprobe_debug 1` shows a coherent mirror of the room, upright,
+  walls where they are (`d1-pane.png`, `d1-spot.png`); `2` tints by probe, different per room; the normal picture is not
+  broken and `r_envprobe 0` gives the old one; no shader, GL or page errors in the console. **Not confirmed:** handedness
+  with an asymmetric landmark at a grazing mirror (the face test proves the table, a real scene would prove the shaders'
+  `faceDirection`), the lamp glint with `r_bloom 1` (no view showed one), the memory line of `r_envprobe_list` (scrolled
+  off), any timing (software GL). Sky reflections can blow out to white in debug 1 (probe sky plus the water-like normal
+  map on that material); not judged.
+- **Docs:** `docs/reflections.md` (baking, HDR, prefiltering, memory, reflections on surfaces, cvars, limits), `docs/README.md`,
+  `README.md` feature line. `docs/frame-profiling.md` lists no sections statically: untouched.
+- **Left open:** the commit; the 64 vs 128 comparison and the seam judgement (real GPU, screenshots); frame cost and bake
+  cost per face (`gpu-bench.mjs`); a look at the `r_envprobe_list` memory line and the bloom glint; handedness on a real scene.
+  Phase 3 starts from `EnvProbes.bind` and `include/envprobe.glsl`; the model programs need `tEnvProbe` on unit 15 (pad
+  their texture lists) and the uniforms.
+
+### Follow-up to Phase 2: leaf seams (2026-12-06)
+
+The developer judged the seams on a real GPU: rooms showed the cube map of other rooms (hw_doom, origin 941.1 -592.1 -7.3:
+the outside in a room with no connection to it). Measured on the map: the leaf took a coverage probe that sat in an 8 unit
+gap and had no line to it, because coverage only asked for "in the PVS", the assignment fell back to "nearest in the PVS"
+when the single traced point (the leaf's center) was blocked, and the grid has 3204 thin leafs of 4108. Changed
+(`EnvProbePlacement`, uncommitted): coverage needs a clear line, not just the PVS; coverage probes are centered in their room
+and skipped in gaps under 48 units; `AssignLeafs` traces three points per leaf and takes the probe that sees most of them
+among the eight nearest. hw_doom: 25 probes became 64 (the cap), no probe has a thin box, the leaf above takes a probe it
+sees; `NewMap` 100 ms became about 470 ms on that map. Tests in `env-probe-placement.test.ts`. Not done: blending two probes,
+and the check on a real GPU that the room in the screenshot is fixed. Leaf seams inside one big room remain a possible
+follow-up.

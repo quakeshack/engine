@@ -7,6 +7,11 @@ import { Face } from '../../source/engine/common/model/BaseModel.ts';
 import type { BrushModel, WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
 import { WorldRenderState } from '../../source/engine/common/model/WorldRenderState.ts';
 import EnvProbes, { BrushEnvProbeWorld, type EnvProbeCollision } from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
+import GL, { type GLCubeTexture, type GLProgramInfo } from '../../source/engine/client/GL.ts';
+import { eventBus } from '../../source/engine/common/EventBus.ts';
+import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
+import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
+import { publishGlReady } from '../support/glEvents.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
@@ -147,5 +152,135 @@ void describe('EnvProbes', () => {
 
     assert.equal(EnvProbes.probes.length, 0);
     assert.equal(EnvProbes.probeOfLeaf(0), -1);
+  });
+});
+
+void describe('EnvProbes.bind', () => {
+  const previousContext = GL.gl;
+  let calls: string[] = [];
+  let restores: Array<() => void> = [];
+
+  /**
+   * @param name What the cube is called in the calls.
+   * @returns A stand-in for a cube texture.
+   */
+  function fakeCube(name: string): GLCubeTexture {
+    return { bind: (unit: number) => { calls.push(`bind ${name} ${unit}`); }, free: () => {} } as unknown as GLCubeTexture;
+  }
+
+  const program = {
+    tEnvProbe: 15,
+    uProbeOrigin: 'origin',
+    uProbeBoxMins: 'mins',
+    uProbeBoxMaxs: 'maxs',
+    uProbeMaxLod: 'lod',
+    uEnvProbeStrength: 'strength',
+    uEnvProbeDebug: 'debug',
+  } as unknown as GLProgramInfo;
+
+  /**
+   * @param index Index the probe will have.
+   * @param baked Whether it has a cube map.
+   */
+  function addProbe(index: number, baked: boolean): void {
+    EnvProbes.probes.push({
+      origin: new Vector(10 * index, 0, 0),
+      leaf: 1,
+      boxMins: new Vector(-1, -2, -3),
+      boxMaxs: new Vector(4, 5, 6),
+      styleMask: new Uint32Array(2),
+      fromEntity: true,
+      texture: baked ? fakeCube(`probe${index}`) : null,
+      maxLod: 4,
+      baked,
+    });
+  }
+
+  beforeEach(() => {
+    calls = [];
+    GL.gl = {
+      uniform1f: (location: string, value: number) => { calls.push(`${location} ${value}`); },
+      uniform1i: (location: string, value: number) => { calls.push(`${location} ${value}`); },
+      uniform3fv: (location: string, value: Float32Array) => { calls.push(`${location} ${[...value]}`); },
+      uniform4f: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
+    } as unknown as WebGL2RenderingContext;
+    publishGlReady();
+    restores = [
+      patchMembers(DefaultTextures, { blackCube: fakeCube('black') }),
+      patchMembers(rendererCvars, { envProbe: createCvarStub(1), envProbeStrength: createCvarStub(0.5), envProbeDebug: createCvarStub(0) }),
+    ];
+    EnvProbes.Clear();
+    addProbe(0, true);
+    addProbe(1, true);
+    addProbe(2, false);
+  });
+
+  afterEach(() => {
+    EnvProbes.Clear();
+
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+  });
+
+  void test('gives a baked probe its cube map, origin with its index plus one, box and mip range', () => {
+    EnvProbes.bind(program, 1);
+
+    assert.deepEqual(calls, [
+      'bind probe1 15',
+      'origin 10,0,0,2',
+      'mins -1,-2,-3',
+      'maxs 4,5,6',
+      'lod 4',
+      'strength 0.5',
+      'debug 0',
+    ]);
+  });
+
+  void test('gives the black cube and a probe that is off to a draw without a probe, and one that is not baked yet', () => {
+    for (const index of [-1, 2, 7]) {
+      calls.length = 0;
+      EnvProbes.resetBinds();
+      EnvProbes.bind(program, index);
+
+      assert.deepEqual(calls, ['bind black 15', 'origin 0,0,0,0', 'strength 0', 'debug 0'], `probe ${index}`);
+    }
+  });
+
+  void test('gives no probe while a probe is baked, so that no probe reflects another', () => {
+    restores.push(patchMembers(EnvProbeBaker, { baking: true }));
+
+    EnvProbes.bind(program, 0);
+
+    assert.equal(calls[0], 'bind black 15');
+    assert.ok(calls.includes('origin 0,0,0,0'));
+  });
+
+  void test('gives no probe with r_envprobe 0', () => {
+    restores.push(patchMembers(rendererCvars, { envProbe: createCvarStub(0) }));
+
+    EnvProbes.bind(program, 0);
+
+    assert.equal(calls[0], 'bind black 15');
+  });
+
+  void test('writes the uniforms once for a repeat, the cube every time, and again after resetBinds or another probe', () => {
+    EnvProbes.bind(program, 0);
+    calls.length = 0;
+
+    EnvProbes.bind(program, 0);
+    assert.deepEqual(calls, ['bind probe0 15'], 'the cube is bound again, the uniforms stay');
+
+    calls.length = 0;
+    EnvProbes.bind(program, 1);
+    assert.equal(calls.filter((call) => call.startsWith('origin')).length, 1);
+
+    calls.length = 0;
+    EnvProbes.resetBinds();
+    EnvProbes.bind(program, 1);
+    assert.equal(calls.filter((call) => call.startsWith('origin')).length, 1);
   });
 });

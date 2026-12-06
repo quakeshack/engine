@@ -102,6 +102,21 @@ export class RendererCvars {
   /** `r_envprobe_spacing`: grid step of the automatic placement, in units. */
   envProbeSpacing: Cvar = null!;
 
+  /** `r_envprobe_size`: edge of a probe face in texels. */
+  envProbeSize: Cvar = null!;
+
+  /** `r_envprobe_strength`: scales every probe reflection. */
+  envProbeStrength: Cvar = null!;
+
+  /** `r_envprobe_emissive`: how much brighter glowing surfaces are in a probe than lit ones. */
+  envProbeEmissive: Cvar = null!;
+
+  /** `r_envprobe_faces`: faces a probe re-bake renders per frame. */
+  envProbeFaces: Cvar = null!;
+
+  /** `r_envprobe_debug`: shows the probes themselves instead of the lit surface, see `docs/reflections.md`. */
+  envProbeDebug: Cvar = null!;
+
   /**
    * Creates the variables, in the order `cvarlist` shows them. Called once by `R.Init()` when the renderer starts.
    */
@@ -143,6 +158,11 @@ export class RendererCvars {
     this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
     this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
     this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
+    this.envProbeSize = new Cvar('r_envprobe_size', '64', Cvar.FLAG.ARCHIVE, 'Edge of a reflection probe face in texels, 32 to 256, rounded to a power of two. Bakes every probe again when it changes.');
+    this.envProbeStrength = new Cvar('r_envprobe_strength', '1', Cvar.FLAG.ARCHIVE, 'Scales every reflection probe reflection.');
+    this.envProbeEmissive = new Cvar('r_envprobe_emissive', '3', Cvar.FLAG.ARCHIVE, 'How many times brighter glowing surfaces are in a reflection probe than in the lit scene. Bakes every probe again when it changes.');
+    this.envProbeFaces = new Cvar('r_envprobe_faces', '1', Cvar.FLAG.ARCHIVE, 'Faces of a reflection probe that are baked per frame once the map is baked.');
+    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection.');
   }
 }
 

@@ -35,6 +35,7 @@ import LightStyles from './renderer/lighting/LightStyles.ts';
 import Lightmaps from './renderer/lighting/Lightmaps.ts';
 import DynamicLights from './renderer/lighting/DynamicLights.ts';
 import EnvProbes from './renderer/lighting/EnvProbes.ts';
+import EnvProbeBaker from './renderer/lighting/EnvProbeBaker.ts';
 import rendererCvars from './renderer/resources/RendererCvars.ts';
 import Camera from './renderer/scene/Camera.ts';
 import Frame from './renderer/frame/Frame.ts';
@@ -61,10 +62,19 @@ eventBus.subscribe('gl.shutdown', () => {
  */
 class R {
   /**
-   * Draws the opaque entities, batched by the model renderer that handles their model. Blended entities are
-   * left to `TransparentPass`.
+   * Draws the opaque entities of the view, batched by the model renderer that handles their model. Blended entities
+   * are left to `TransparentPass`.
    */
   static DrawEntitiesOnList() {
+    R.DrawEntities(clientRuntimeState.clientEntities.getVisibleEntities());
+  }
+
+  /**
+   * Draws the opaque pass of a set of entities, batched by the model renderer that handles their model, into whatever
+   * target is bound with the camera as it is set.
+   * @param entities The entities to draw, entities without a model or fully transparent are skipped.
+   */
+  static DrawEntities(entities: Iterable<ClientEdict>): void {
     if (rendererCvars.drawentities.value === 0) {
       return;
     }
@@ -72,7 +82,7 @@ class R {
     // Group entities by renderer for batched rendering without numeric type dispatch.
     const entitiesByRenderer = new Map<ModelRenderer, ClientEdict[]>();
 
-    for (const entity of clientRuntimeState.clientEntities.getVisibleEntities()) {
+    for (const entity of entities) {
       if (entity.model === null || entity.alpha === 0.0) {
         continue;
       }
@@ -444,6 +454,7 @@ class R {
    */
   static RenderScene() {
     Camera.SetFrustum();
+    EnvProbes.resetBinds();
 
     // The top-down shadow's blocker pass draws the leafs revealed from this frame's view leaf.
     FrameProfiler.begin('mark leafs');
@@ -489,9 +500,33 @@ class R {
   }
 
   /**
+   * Draws what a reflection probe sees from the camera it is given: the sky, the opaque world and the opaque entities
+   * that are part of the map (see `EnvProbeBaker`). No liquids, translucent surfaces, sprites, particles, coronas or
+   * view model. The caller has set the camera, the visibility, the target and the frame uniforms.
+   * @param entities The entities to draw.
+   */
+  static RenderProbeScene(entities: Iterable<ClientEdict>): void {
+    gl.enable(gl.CULL_FACE);
+    SkyBox.Draw();
+
+    const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
+
+    if (worldEntity && worldEntity.model) {
+      modelRendererRegistry.getRendererForModelClass(BrushModel)!.render(worldEntity.model, worldEntity, 0);
+    }
+
+    R.DrawEntities(entities);
+  }
+
+  /**
    * Renders one frame of the 3D view, with the `r_speeds` bookkeeping around it.
    */
   static RenderView() {
+    // before anything of the frame is set up: the bake sets the camera and the target of its own and puts them back
+    FrameProfiler.begin('env probes');
+    EnvProbeBaker.Step();
+    FrameProfiler.end();
+
     FrameProfiler.begin('scene');
     RenderStats.Reset();
     gl.clear(gl.COLOR_BUFFER_BIT + gl.DEPTH_BUFFER_BIT);
@@ -572,6 +607,7 @@ class R {
     Particles.Clear();
     Decals.Clear();
     SkyBox.Clear();
+    EnvProbeBaker.Clear();
     EnvProbes.Clear();
   }
 

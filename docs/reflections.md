@@ -1,9 +1,10 @@
 # Reflections
 
-Surfaces that reflect their surroundings. This page describes what exists so far: **the probe set**, the places the
-reflections will be baked from. Nothing is drawn with it yet; baking and shading follow in later phases of
-`plans/reflections.md`, and this page grows with them. The roughness and reflectivity of a material, which the
-reflections will be scaled by, are in [qsmat-format.md](qsmat-format.md).
+Surfaces that reflect their surroundings. This page describes what exists so far: **the probe set** (where the
+reflections are baked from), **baking** and **reflections on world surfaces and brush entities**. Models, re-baking when
+a light is switched, liquids and screen-space reflections follow in later phases of `plans/reflections.md`, and this page
+grows with them. The roughness and reflectivity of a material, which the reflections are scaled by, are in
+[qsmat-format.md](qsmat-format.md).
 
 ## Reflection probes
 
@@ -22,9 +23,12 @@ probe it will take its reflection from.
 - **Automatic placement**, for a map without any. A grid over the map, `r_envprobe_spacing` units apart (512), keeps the
   points that are in the open (air or water) and have 24 units of free space to the six walls around them. When that
   makes more than `r_envprobe_max` (64), the grid grows 25% at a time, up to ten times, and then the first points are
-  kept. Finally every leaf with surfaces that no probe can see (its PVS) gets one at a point inside it, in leaf order,
-  while the budget lasts. The same map always gets the same probes. The worldspawn key `_qs_envprobe_spacing` overrides
-  the spacing for one map.
+  kept. Finally every leaf with surfaces that no probe sees along a clear line (the PVS alone is not enough: a room next
+to another is in its PVS through a door or window) gets one, in leaf order, while the budget lasts. The probe is moved to
+the middle of its room, and a gap narrower than 48 units (a vent, a slot between panels) gets none: its leafs take the
+probe of the room they open into. The same map always gets the same probes. The worldspawn key `_qs_envprobe_spacing`
+overrides the spacing for one map. A detailed map can use the whole budget (`hw_doom` reaches the default 64); raise
+`r_envprobe_max` if rooms still share a probe.
 
 ### What a probe knows
 
@@ -33,24 +37,78 @@ probe it will take its reflection from.
   approximation, nothing in the game asks the box where something is.
 - **Style mask:** 64 bits, one for every lightstyle on the surfaces the probe's leaf can see. A probe is baked again when
   one of them changes (a switched light).
-- **Its leaf, and whether it is baked** (not before the baking phase).
+- **Its leaf, its cube map and whether the cube map is the current bake.**
 
 ### Which probe a surface takes
 
-One probe per leaf, no blending: the probes whose leaf the surface's leaf is in the PVS of, nearest first, and the first
-with a clear line to the leaf wins. Distance only ranks what the PVS and a trace did not already rule out, so a probe
+One probe per leaf, no blending. Every leaf is a fragment of a room, so up to three points of it are traced from (a central
+one and points in front of its faces): among the eight nearest probes in its PVS, the one with a clear line to the most
+points wins, nearest first on a tie. Distance only ranks what the PVS and the traces did not already rule out, so a probe
 behind a wall is not taken just because it is near. Without a probe in the PVS the nearest one with a clear line wins,
 then the nearest. A translucent or liquid batch takes the probe of the lowest leaf that lists it; an entity the one of the
 leaf its light is sampled in (`EnvProbes.probeOfEntity`). Rock and sky leafs have none.
+
+## Baking
+
+`EnvProbeBaker` renders the map around each probe at runtime, in the browser; there is no tool step and nothing to ship
+with the map. It runs at the start of the frame's 3D view (`R.RenderView`, the `env probes` section of `r_speeds 2`), and
+is time-sliced: a new map bakes **one probe per frame** (its six faces), so a map with 30 probes has all its reflections
+about half a second after it loaded, nearest probes (and the ones the view can see) first. A later bake of a probe
+renders `r_envprobe_faces` faces a frame. The probe the shaders read is only replaced when its last face is done, so a
+half-baked probe is never seen.
+
+**What is in a probe:** the sky, the opaque world, the decorations that do not move (torches, flames: static entities
+with `MOVETYPE_NONE`) and the brush entities (doors, platforms) where they are at the time of the bake. **Not:** monsters,
+players, items, sprites, particles, decals, coronas, glass, liquids (they come with the liquid reflections), the view
+model.
+
+**How it is lit:** no dynamic lights, no shadows, no fog, gamma 1 (the reflection is added to the lit color before the
+frame's gamma). Every lightstyle is baked at the average of its string (`LightStyles.BakedValue`), so a flickering lamp is
+baked once at its mean brightness. `EnvProbeBaker.baking` is true while a face is rendered and is read in three places:
+`EntityLighting.CalculateLightValues` (no dynamic lights, no smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no
+dynamic lightmap) and `EnvProbes.bind` (no probe, so no probe reflects another).
+
+**HDR:** with `EXT_color_buffer_float` the faces are rendered as RGBA16F and a probe is stored as `R11F_G11F_B10F`. Each
+face is written as the lit color plus the glow of the surface again, `r_envprobe_emissive` times (3), so a lamp reflects
+brighter than the wall next to it, and what a reflection adds above 1 goes to the bloom like the specular highlights do.
+Without the extension everything is RGBA8 and lamps clip at 1; the console says so once.
+
+**Prefiltering:** the six faces are joined into a scratch cube, whose mip chain is then convolved with a GGX lobe into the
+mip levels of the probe, 32 importance-sampled reads per texel, one roughness per level: level 0 is the sharp image, the
+last level (4×4) roughness 1. A surface of roughness `r` reads level `r × (levels − 1)`.
+
+**Memory:** a probe is 6 × size² × 4 bytes × 4/3: 64 probes at 64 texels are about 8 MB, at 128 about 34 MB;
+`r_envprobe_list` prints the total with the bake resources.
+
+## Reflections on surfaces
+
+World surfaces and brush entities with a material that has a `specular` map (in a `.qsmat.json`, see
+[qsmat-format.md](qsmat-format.md)) reflect their probe. A stock texture has no specular map and looks as before. In the
+`brush` and `brush-refract` shaders (`include/brush-shading.glsl`, `include/envprobe.glsl`):
+
+```
+reflection = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
+           × fresnelSchlickRoughness(N·V, reflectivity, roughness) × specularMap.r × r_envprobe_strength
+```
+
+`reflectivity` is the F0 of the material, 0.04 when the qsmat does not say, so the reflection is faint head-on and strong
+at grazing angles; `0` turns it off. The reflection is added to the lit color, so a dark surface in front of a lit room
+shows the room. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound. Models (alias, mesh, skeletal,
+player) do not take probes yet.
 
 ### Cvars and commands
 
 | Name | Default | Meaning |
 | --- | --- | --- |
-| `r_envprobe` | `1` | Place probes; `0` places none. Takes effect on the next map. |
+| `r_envprobe` | `1` | Reflection probes; `0` places and bakes none and nothing reflects. Takes effect on the next map. |
 | `r_envprobe_max` | `64` | Most probes the automatic placement makes. Next map. |
 | `r_envprobe_spacing` | `512` | Grid step of the automatic placement, in units. Next map. |
-| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked. |
+| `r_envprobe_size` | `64` | Edge of a probe face in texels, 32 to 256, rounded to a power of two. Bakes everything again. |
+| `r_envprobe_strength` | `1` | Scales every probe reflection. |
+| `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
+| `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probe (checks the assignment). `3`: a mirror without box projection. |
+| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked; the texture memory. |
 
 The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps (hw_village, 2630 leafs, 37
 probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
@@ -60,10 +118,18 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - No blending between the probes of neighboring leafs: a large floor can show a seam where the probe changes. The box
   projection softens it.
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
+- A probe is not baked again when a light is switched (planned); until then it keeps the room as it was at the first bake,
+  with each lightstyle at its mean.
+- Liquids are not in a probe and do not reflect yet.
+- A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
 
 ## Code
 
 - `source/engine/client/renderer/lighting/EnvProbePlacement.ts`: the placement, plain logic over an `EnvProbeWorld`
   (queries on the map), tested without a renderer.
 - `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, the world adapter over a
-  `BrushModel` and the client's collision, `r_envprobe_list`.
+  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind` (the cube and uniforms of a draw).
+- `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
+  (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
+- `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
+  prefilter; `include/envprobe.glsl`: the lookup with box projection.

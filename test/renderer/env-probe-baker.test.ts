@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+
+import Vector from '../../source/shared/Vector.ts';
+import GL from '../../source/engine/client/GL.ts';
+import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
+import R from '../../source/engine/client/R.ts';
+import { eventBus } from '../../source/engine/common/EventBus.ts';
+import EnvProbeBaker, { ENV_PROBE_FACE_ANGLES } from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
+import EnvProbes from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
+import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
+import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
+import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
+import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
+import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
+import { publishGlReady } from '../support/glEvents.ts';
+import { patchMembers, useClientStateOf } from '../support/clientState.ts';
+import { createCvarStub } from '../support/cvarStub.ts';
+import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
+
+void describe('EnvProbeBaker.SizeOf and LevelsOf', () => {
+  void test('clamps the face size to 32..256 and rounds it to a power of two', () => {
+    assert.equal(EnvProbeBaker.SizeOf(64), 64);
+    assert.equal(EnvProbeBaker.SizeOf(1), 32);
+    assert.equal(EnvProbeBaker.SizeOf(1000), 256);
+    assert.equal(EnvProbeBaker.SizeOf(100), 128);
+    assert.equal(EnvProbeBaker.SizeOf(Number.NaN), 64);
+  });
+
+  void test('keeps mip levels down to 4 texels: five for 64, six for 128', () => {
+    assert.equal(EnvProbeBaker.LevelsOf(64), 5);
+    assert.equal(EnvProbeBaker.LevelsOf(128), 6);
+    assert.equal(EnvProbeBaker.LevelsOf(32), 4);
+  });
+});
+
+void describe('EnvProbeBaker.Step', () => {
+  const previousContext = GL.gl;
+  const previousPrograms = GL.programs;
+  let recording: RecordingContext = null!;
+  let restores: Array<() => void> = [];
+  let faces: { angles: number[]; origin: number[]; fov: number[]; viewleaf: number | null; baking: boolean; levelsCleared: boolean }[] = [];
+  let styleCalls: string[] = [];
+  let failInFace = -1;
+
+  const probeOrigin = new Vector(100, 200, 300);
+
+  beforeEach(() => {
+    recording = createRecordingContext();
+    GL.gl = recording.gl;
+    publishGlReady(recording.gl);
+    faces = [];
+    styleCalls = [];
+    failInFace = -1;
+
+    const program = new Proxy({}, { get: (_target, property) => (property === 'identifier' ? 'fake' : String(property)) }) as unknown as GLProgramInfo;
+
+    restores = [
+      useClientStateOf({
+        state: {
+          worldmodel: { getPvsByLeaf: () => ({ isRevealed: () => true }) },
+          clientEntities: { static_entities: [], entities: [], lightstyle: Array.from({ length: 64 }, () => '') },
+        },
+      }),
+      patchMembers(rendererCvars, {
+        envProbe: createCvarStub(1),
+        envProbeSize: createCvarStub(64),
+        envProbeEmissive: createCvarStub(3),
+        envProbeFaces: createCvarStub(1),
+        fullbright: createCvarStub(0),
+      }),
+      patchMembers(R, {
+        RenderProbeScene: () => {
+          faces.push({
+            angles: [...Camera.refdef.viewangles],
+            origin: [...Camera.refdef.vieworg],
+            fov: [Camera.refdef.fov_x, Camera.refdef.fov_y],
+            viewleaf: Visibility.viewleaf,
+            baking: EnvProbeBaker.baking,
+            levelsCleared: true,
+          });
+
+          if (faces.length - 1 === failInFace) {
+            throw new Error('a renderer failed');
+          }
+        },
+      }),
+      patchMembers(Visibility, { MarkLeafs: () => undefined }),
+      patchMembers(FrameUniforms, { Upload: () => undefined }),
+      patchMembers(LightStyles, { BeginBake: () => { styleCalls.push('begin'); }, EndBake: () => { styleCalls.push('end'); } }),
+      patchMembers(GL, { UseProgram: () => program, StreamFlush: () => undefined }),
+    ];
+
+    Camera.refdef.vieworg.setTo(1, 2, 3);
+    Camera.refdef.viewangles.setTo(10, 20, 0);
+    Camera.refdef.fov_x = 100;
+    Camera.refdef.fov_y = 75;
+    Camera.UpdateProjection(75, 1.5);
+    Visibility.viewleaf = 3;
+
+    EnvProbes.Clear();
+    EnvProbes.probes.push({
+      origin: probeOrigin,
+      leaf: 7,
+      boxMins: new Vector(0, 0, 0),
+      boxMaxs: new Vector(1, 1, 1),
+      styleMask: new Uint32Array(2),
+      fromEntity: true,
+      texture: null,
+      maxLod: 0,
+      baked: false,
+    });
+  });
+
+  afterEach(() => {
+    EnvProbeBaker.Clear();
+    EnvProbes.probes.length = 0;
+
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+    GL.programs = previousPrograms;
+  });
+
+  void test('renders the six faces of a new probe in one frame, from its origin, looking through each face', () => {
+    EnvProbeBaker.Step();
+
+    assert.equal(faces.length, 6);
+    assert.deepEqual(faces.map((face) => face.angles), ENV_PROBE_FACE_ANGLES.map((angles) => [...angles]));
+    assert.ok(faces.every((face) => face.origin.every((value, axis) => value === probeOrigin[axis])));
+    assert.ok(faces.every((face) => face.fov[0] === 90 && face.fov[1] === 90));
+    assert.ok(faces.every((face) => face.viewleaf === 7 && face.baking));
+
+    const [probe] = EnvProbes.probes;
+
+    assert.ok(probe.baked);
+    assert.notEqual(probe.texture, null);
+    assert.equal(probe.maxLod, 4, 'a 64 texel probe has five levels');
+  });
+
+  void test('leaves the camera, the view leaf and the baking flag as the frame had them', () => {
+    const projection = [Camera.perspective[0], Camera.perspective[5]];
+
+    EnvProbeBaker.Step();
+
+    assert.deepEqual([...Camera.refdef.vieworg], [1, 2, 3]);
+    assert.deepEqual([...Camera.refdef.viewangles], [10, 20, 0]);
+    assert.deepEqual([Camera.refdef.fov_x, Camera.refdef.fov_y], [100, 75]);
+    assert.deepEqual([Camera.perspective[0], Camera.perspective[5]], projection);
+    assert.equal(Visibility.viewleaf, 3);
+    assert.equal(Visibility.oldviewleaf, null, 'the view has to mark its own leafs again');
+    assert.equal(EnvProbeBaker.baking, false);
+  });
+
+  void test('puts everything back when a face fails, and does not bake the probe on', () => {
+    failInFace = 2;
+
+    assert.throws(() => { EnvProbeBaker.Step(); }, /a renderer failed/);
+
+    assert.deepEqual([...Camera.refdef.vieworg], [1, 2, 3]);
+    assert.equal(Visibility.viewleaf, 3);
+    assert.equal(EnvProbeBaker.baking, false);
+    assert.deepEqual(styleCalls.filter((call) => call === 'begin').length, styleCalls.filter((call) => call === 'end').length, 'the lightstyles were left baked');
+    assert.equal(EnvProbes.probes[0].baked, false);
+  });
+
+  void test('has nothing to do once every probe is baked', () => {
+    EnvProbeBaker.Step();
+    faces.length = 0;
+
+    EnvProbeBaker.Step();
+
+    assert.equal(faces.length, 0);
+  });
+
+  void test('bakes the lightstyles at their mean around every face', () => {
+    EnvProbeBaker.Step();
+
+    assert.deepEqual(styleCalls, ['begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end']);
+  });
+
+  void test('bakes again after the probe size changed, one face a frame for a probe that has a texture', () => {
+    EnvProbeBaker.Step();
+    faces.length = 0;
+
+    restores.push(patchMembers(rendererCvars, { envProbeSize: createCvarStub(128) }));
+    EnvProbeBaker.Step();
+
+    // the size change drops the old cube map, so this is a first bake again: all six faces
+    assert.equal(faces.length, 6);
+    assert.equal(EnvProbes.probes[0].maxLod, 5);
+
+    // a change of the glow factor keeps the cube map and bakes the faces over the next frames
+    faces.length = 0;
+    restores.push(patchMembers(rendererCvars, { envProbeEmissive: createCvarStub(5) }));
+    EnvProbeBaker.Step();
+    assert.equal(faces.length, 1);
+    assert.equal(EnvProbes.probes[0].baked, false, 'the old bake stays in use until the last face is done');
+    EnvProbeBaker.Step();
+    EnvProbeBaker.Step();
+    EnvProbeBaker.Step();
+    EnvProbeBaker.Step();
+    EnvProbeBaker.Step();
+    assert.equal(faces.length, 6);
+    assert.equal(EnvProbes.probes[0].baked, true);
+  });
+
+  void test('does nothing with r_envprobe 0', () => {
+    restores.push(patchMembers(rendererCvars, { envProbe: createCvarStub(0) }));
+
+    EnvProbeBaker.Step();
+
+    assert.equal(faces.length, 0);
+  });
+});

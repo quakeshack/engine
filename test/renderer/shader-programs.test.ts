@@ -140,4 +140,20 @@ void describe('ShaderPrograms.Init', () => {
 
     assert.deepEqual(offenders, []);
   });
+
+  // One unit for the probe cube in every program that reflects, so that it never meets a 2D sampler there: the
+  // brush programs bind it per leaf or entity, and the black cube stands in where there is no probe.
+  void test('tEnvProbe sits on unit 15 in every program that has it, with the uniforms of the probe listed', () => {
+    const withProbe = entries.filter((entry) => entry.textures.includes('tEnvProbe'));
+
+    assert.ok(withProbe.length >= 2, 'brush and brush-refract have it');
+
+    for (const entry of withProbe) {
+      assert.equal(entry.textures.indexOf('tEnvProbe'), 15, entry.identifier);
+
+      for (const uniform of ['uProbeOrigin', 'uProbeBoxMins', 'uProbeBoxMaxs', 'uProbeMaxLod', 'uEnvProbeStrength', 'uEnvProbeDebug']) {
+        assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
+      }
+    }
+  });
 });
