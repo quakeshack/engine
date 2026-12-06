@@ -6,6 +6,7 @@ import DefaultTextures from '../resources/DefaultTextures.ts';
 import Interpolation from '../scene/Interpolation.ts';
 import RenderStats from '../scene/RenderStats.ts';
 import { DEFAULT_REFLECTIVITY, DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
+import rendererCvars from '../resources/RendererCvars.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -173,6 +174,18 @@ class MaterialBinder {
 
     if (program.uReflectivity !== undefined) {
       gl.uniform1f(program.uReflectivity!, material.reflectivity ?? DEFAULT_REFLECTIVITY);
+    }
+
+    if (program.uEnvironmentLight !== undefined) {
+      gl.uniform1f(program.uEnvironmentLight!, material.environmentLight ?? Math.max(0.0, Math.min(rendererCvars.envProbeEnvironment.value, 1.0)));
+    }
+
+    if (program.uLightSpecular !== undefined) {
+      gl.uniform1f(program.uLightSpecular!, material.lightSpecular ?? 1.0);
+    }
+
+    if (program.uReflectionFloor !== undefined) {
+      gl.uniform1f(program.uReflectionFloor!, material.reflectionFloor ?? Math.max(0.0, Math.min(rendererCvars.envProbeReflectionFloor.value, 1.0)));
     }
   }
 

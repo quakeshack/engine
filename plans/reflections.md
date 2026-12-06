@@ -2,7 +2,7 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 10 are committed (Phase 7 `219c6193`, Phase 8 `f3d8ca32`, Phase 9 `6b6e0d13`, Phase 10 `f76e5e98`; the real-GPU looks of 7 and 8 are still owed). Phase 11 (light from the probes' surroundings and two material keys to tune with, designs O and P) was designed on 2026-12-06. **Next: Phase 11**, in a fresh session. Still open from Phase 10: the default of `r_envprobe_glints` from a live look (8 is too faint to see; try 32 to 128), whether lamp brightness needs to exceed the texture average, and the torch model sources on an id1 run. The PR comes after Phase 11, with the developer's go.
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 10 are committed (Phase 7 `219c6193`, Phase 8 `f3d8ca32`, Phase 9 `6b6e0d13`, Phase 10 `f76e5e98`; the real-GPU looks of 7 and 8 are still owed). **Phase 11 (ambient cube, `environmentLight`, `reflectionFloor`) is implemented and uncommitted in the working tree** (2026-12-06); what is left of it is the browser pass and the tuning session with the developer's go (see its log). **Next: Phase 12, parallax-corrected reflections** (designed 2026-12-06, section Q): today's box projection never applies to the floor and walls that bound the box, so their reflections slide with the camera. Start it in a fresh session once Phase 11 is committed. The PR comes after Phase 12, with the developer's go. Still open from Phase 10: the default of `r_envprobe_glints` from a live look (8 is too faint to see; try 32 to 128), whether lamp brightness needs to exceed the texture average, and the torch model sources on an id1 run.
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
 Phases 3 to 6 and 8 (a glossy floor, glass, a pool: nothing reflecting was in view in the one pass done), the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
 cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU. Settled on a real GPU: probe
@@ -231,6 +231,51 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - **Debug:** `r_envprobe_debug 4` shows the ambient cube along the normal on world surfaces; `r_envprobe_list` prints each
   probe's six colors and their average.
 
+### Decisions made with the developer for Phase 12 (2026-12-06)
+
+- **Problem:** a reflection must change with where the camera is, the way a mirror does: walk along a glossy floor and the
+  reflected wall stays attached to the real wall. Box projection (D) was meant to do that, but in practice it does not:
+  - `EnvProbePlacement.ProjectionBox` takes the box from six traces, and every client trace stops `DIST_EPSILON` (0.03125)
+    short of what it hits (`Hull.ts`, `BrushTrace`). The floor, the walls and the ceiling that bound the box lie just outside
+    it, and `boxProjectedDirection` returns the plain direction for any fragment outside the box. The surfaces that reflect
+    most, the floors, get no correction at all: their reflection behaves as if the room were infinitely far away and slides
+    with the camera.
+  - Six axis traces fit Quake rooms poorly: a pillar or a step in front of the probe on one axis shrinks the box to it.
+  - A leaf that takes a probe but lies outside its box (an alcove, the far end of an L-shaped room) gets no correction.
+- **Fix the box and add a distance cube.** The box gets a margin, a fit from more directions and grows to the leafs the
+  probe serves (Q). Each bake also stores how far from the probe each texel's surface is, and the shader refines the box's
+  guess against those distances, so the reflection lines up in rooms of any shape and for fragments outside the box. This
+  is the "distance impostor" of Szirmay-Kalos et al. ("Approximate Ray-Tracing on the GPU with Distance Impostors",
+  Eurographics 2005), the existing technique for localized cube map reflections; the box (Lagarde and Zanuttini's
+  parallax-corrected cube maps, 2012, as in Unreal's box reflection captures) stays as the first guess and as the fallback.
+
+### Decisions made while planning Phase 12 (veto if you disagree)
+
+- **The distance goes into the probe's alpha.** No sampler is free: `brush` samples exactly 16 textures, WebGL2's minimum.
+  So the probe becomes `RGBA16F` (color plus distance) instead of `R11F_G11F_B10F`: twice the memory per probe and per kept
+  bake (I). The distance is the same in every kept bake of one probe (lightstyles do not move walls); sharing it would need
+  a sampler, so the copies are accepted.
+- **Without `EXT_color_buffer_float`** (RGBA8 probes) there is no distance: box projection only, with the box fixes.
+  `EnvProbes.bind` then writes `uEnvProbeParallax` 0. Logged with the LDR message that already prints.
+- **Two refinement steps**, a fixed-point iteration (`PARALLAX_STEPS = 2`): two more cube reads per probe per fragment, four
+  in the blend band. Judged in the browser; 3 if edges still swim.
+- **Distance is read at mip 0** (`PARALLAX_LOD = 0`): sharp, so the seams of the room line up on a mirror. The filter
+  writes the lobe's mean distance into every other level as it does for the color, so reading at the color's level on
+  rough surfaces is a one-line change if edges tear there (browser judgement).
+- **The sky is infinitely far.** The sky is drawn into the probe with the depth of the sky brush faces; with that, it would
+  reflect as if painted on them. During a bake the sky draws without writing depth, so its texels keep the cleared depth
+  1, which the compose turns into `PROBE_DISTANCE_INFINITE`; the shader takes the plain direction there, which is right for
+  something infinitely far. Limit: world geometry behind a sky face (outside the sealed hull) then draws over the sky in the
+  probe; Quake maps rarely have any.
+- **Box fixes:** traced extents pushed out by `BOX_MARGIN = 1` unit; the box fitted from 26 directions (6 axes, 12 edges, 8
+  corners), each half axis taking the median along that axis of the 9 hits whose direction points that way, so one pillar
+  does not shrink it; then grown to contain the representative point of every leaf whose primary probe it is and that the
+  probe has a clear line to (a leaf assigned by the "nearest of all" fallback does not stretch it into another room).
+- **Cvar `r_envprobe_parallax`** (default 1): 0 = box only, today's shader with the box fixes. Debug mode 3 keeps meaning "no
+  correction at all"; new mode 5 shows the baked distance along the corrected direction as bands (below).
+- **Models, liquids and glass get it too:** they all sample through `sampleEnvProbe`. SSR is unchanged; its fallback lines
+  up better with what it found on screen.
+
 ### Decisions made while planning (veto if you disagree)
 
 - **One probe per leaf, no blending.** Like Source and FTE's `SURFENVMAP`: a surface takes the probe of its leaf,
@@ -275,6 +320,8 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - Models lit by their surroundings from every side, colored by what is around them (Phase 11).
 - Two qsmat keys to tune the world with: light from the surroundings (`environmentLight`) and a reflection that does not
   need a spec map (`reflectionFloor`), each with a cvar for materials without the key (Phase 11).
+- Reflections that move with the camera the way a mirror does, on floors and walls too and in rooms that are not boxes:
+  the reflected wall stays attached to the real one (Phase 12).
 - Works for every BSP format the engine loads (it only uses `BrushModel`, PVS and traces).
 - Every part can be switched off by a cvar; off = today's picture (Phase 0's highlight shape aside).
 
@@ -296,6 +343,9 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - Phase 11: qsmat keys on models (they keep per-kind constants and cvars); the ambient cube on liquids; spherical harmonics
   (six colors are enough at probe size 64); reshaping the lightmap by the cube on bumped surfaces (the lightmap stays the
   world's brightness); the ambient cube from dynamic lights.
+- Phase 12: showing what the probe cannot see (a surface hidden from the probe's origin reflects what the probe sees in
+  that direction); one distance shared by the kept bakes of a probe (needs a sampler); a secant or linear search with more
+  steps; parallax for the ambient cube; distances on LDR probes.
 
 ## Design
 
@@ -598,7 +648,7 @@ All in `RendererCvars`, archived, documented in `docs/reflections.md`:
 | `r_envprobe_emissive` | `3` | Extra brightness of glowing surfaces in probes and SSR. |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` = old static highlight. |
 | `r_envprobe_faces` | `1` | Faces re-baked per frame. |
-| `r_envprobe_debug` | `0` | See D; Phase 11 adds `4` (O). Cheat. |
+| `r_envprobe_debug` | `0` | See D; Phase 11 adds `4` (O), Phase 12 `5` (Q). Cheat. |
 | `r_envprobe_blend` | `0.15` | Phase 7: half width of the blend band between two probes (0 to 0.5, J); `0` = one probe per surface. |
 | `r_envprobe_occlusion` | `1` | Phase 7: strength of specular occlusion (K), 0 to 1; `0` = off. |
 | `r_ssr` | `1` | SSR on liquids and glass; from Phase 8 on every reflecting surface, from the last frame. `0` = probe reflection only. |
@@ -606,6 +656,7 @@ All in `RendererCvars`, archived, documented in `docs/reflections.md`:
 | `r_envprobe_ambient` | `1` | Phase 11: how much the ambient cube shapes a model's ambient light (0 to 1); `0` = flat, as before. |
 | `r_envprobe_environment` | `0` | Phase 11: `environmentLight` of world materials without the key (0 to 1). |
 | `r_envprobe_reflection_floor` | `0` | Phase 11: `reflectionFloor` of world materials without the key (0 to 1). |
+| `r_envprobe_parallax` | `1` | Phase 12: refine the box projection against the distances baked into each probe (Q); `0` = box only. No effect on LDR probes. |
 
 Commands: `r_envprobe_list`, `r_envprobe_rebake`, `r_envprobe_glint_list` (Phase 9). Worldspawn: `_qs_waterreflection`, `_qs_envprobe_spacing`.
 Entity: `env_cubemap` (`origin`; `size` ignored).
@@ -621,6 +672,11 @@ nothing per frame. Phase 7 adds no textures. Phase 8: the history is half the sc
 
 Phase 11: a 6 × 1 target (under 100 bytes), 72 bytes of colors per kept bake (at most 64 probes × 8 variants: 37 KB) and one
 96-byte pixel-pack buffer per readback in flight.
+
+Phase 12: probes are `RGBA16F` instead of `R11F_G11F_B10F` (the distance in alpha), so every probe and every kept bake
+doubles: at size 64 (five levels, 32,736 texels) 262 KB instead of 131 KB; 64 probes 16.8 MB instead of 8.4 MB, plus kept bakes
+(`r_envprobe_variants` 4: at most 67 MB instead of 33.5 MB, only on maps whose lights switch). The bake's depth renderbuffer
+becomes a texture of the same size (16 KB at 64). LDR probes do not change.
 
 ### J. Two-probe blending (Phase 7)
 
@@ -989,6 +1045,72 @@ lists them per probe and prints them; nothing is drawn differently.
 - **Cost:** the floor makes SSR march on every surface whose `fresnel × floor × strength` passes `SSR_MIN_WEIGHT` (0.02);
   with `DEFAULT_REFLECTIVITY` at 0.1 a floor of 0.2 already does, on the whole world. Measure with `gpu-bench` with the
   developer's go before giving the cvar a non-zero default.
+
+### Q. Parallax correction: box fixes and the distance cube (Phase 12)
+
+- **Box (`EnvProbePlacement`):**
+  - `ProjectionBox(world, origin, reach)` traces the 26 directions of `BOX_DIRECTIONS` (6 axes, 12 edges, 8 corners, unit
+    length), `reach` each. For each half axis (+X, −X, ...) it takes the hit points of the 9 directions with a positive
+    component that way and sets that side of the box to the median of their coordinates along the axis, pushed out by
+    `BOX_MARGIN = 1`. The median ignores one pillar or doorway; the margin covers `DIST_EPSILON` and float error, so the
+    surfaces the traces hit are inside the box. Still a shading proxy, not a map query (the decision in "Decisions made
+    while planning").
+  - New `GrowBoxes(world, probes, primary): EnvProbeBox[]` after `AssignLeafs`: each probe's box grows to contain the
+    representative point of every leaf whose primary it is and that has a clear line from the probe's origin
+    (`traceFraction === 1`). `EnvProbes.NewMap` computes the boxes after the assignment (today they come with the probe
+    records, before it); `EnvProbe.boxMins`/`boxMaxs` stay `readonly`, so build the records after the boxes.
+- **Bake (`EnvProbeBaker`):**
+  - `#probeFormat()` with HDR: `RGBA16F`, 8 bytes (was `R11F_G11F_B10F`, 4). `memoryBytes` follows. LDR unchanged (RGBA8,
+    alpha unused).
+  - `bakeTarget`'s depth becomes a texture (`{ storage: 'texture', filter: 'nearest' }`, as `PostProcess`'s scene), so the
+    compose can read it.
+  - `envprobe-compose.frag` gets `tDepth` and `uPerspective` (`include/depth.glsl`): `#compose` binds the depth texture and
+    uploads `Camera.perspective` itself, which at that point still holds the face's 90° projection (compose runs inside
+    `#renderFace`, before the restore). Alpha = the distance from the probe origin along the texel's ray:
+    `linearizeDepth(depth) * length(vec3(vTexCoord * 2.0 - 1.0, 1.0))` (90° faces: view depth times the length of the
+    ray through the texel at depth 1), `PROBE_DISTANCE_INFINITE` (65000, fits half floats) where `depth >= 1.0`, clamped to
+    65000. Check the sign of `linearizeDepth`'s result against the bake's projection (the view looks down −Z in GL terms).
+  - `R.RenderProbeScene`: `gl.depthMask(false)` around `SkyBox.Draw()` while baking (restore after), so sky texels keep the
+    cleared depth. Check that the world pass draws no sky faces of its own in the bake.
+  - `envprobe-filter.frag` carries alpha: level 0 copies `.a`; the other levels sum `vec4` instead of `vec3` (same weights),
+    so each level holds the lobe's mean distance. The `min(..., 65000)` clamp applies to all four channels.
+  - `envprobe-ambient.frag` reads `.rgb` only: unchanged (check).
+- **Shader (`envprobe.glsl`):**
+  ```glsl
+  // r_envprobe_parallax: 1 = refine the box's guess against the distances in the probe's alpha, 0 = box only (and LDR).
+  uniform int uEnvProbeParallax;
+  const int PARALLAX_STEPS = 2;
+  const float PARALLAX_LOD = 0.0;
+  // At or beyond this, a probe texel is the sky: infinitely far, no correction.
+  const float PROBE_DISTANCE_SKY = 60000.0;
+
+  vec3 parallaxCorrectedDirection(samplerCube probe, vec3 worldPos, vec3 R, vec3 origin, vec3 boxMins, vec3 boxMaxs) {
+    vec3 direction = boxProjectedDirection(worldPos, R, origin, boxMins, boxMaxs);   // plain R outside the box or debug 3
+    if (uEnvProbeParallax == 0 || uEnvProbeDebug == 3) { return direction; }
+    vec3 p = worldPos - origin;
+    float pDotR = dot(p, R);
+    float pDotP = dot(p, p);
+    for (int i = 0; i < PARALLAX_STEPS; i++) {
+      float seen = textureLod(probe, direction, PARALLAX_LOD).a;   // not `distance`: a GLSL built-in
+      if (seen >= PROBE_DISTANCE_SKY) { return R; }
+      // the point along the ray from worldPos whose distance from the origin is what the probe saw there
+      float discriminant = pDotR * pDotR - pDotP + seen * seen;
+      if (discriminant < 0.0) { break; }     // the ray never gets that close to the origin: keep the last guess
+      direction = p + R * (sqrt(discriminant) - pDotR);
+    }
+    return direction;
+  }
+  ```
+  `sampleEnvProbe` uses it for both probes, each with its own cube, origin and box. A fragment outside the box starts from
+  the plain `R`, which the first step turns into a real guess, so the "outside the box" case needs no branch of its own.
+  Debug mode 1 (mirror) goes through it; mode 3 turns off both box and distance; new **mode 5** shows
+  `fract(distance / 128.0)` of the primary probe along the corrected direction as gray bands, which stay on the reflected
+  walls while the camera moves when the correction is right.
+- **Binding (`EnvProbes.bind`):** `uEnvProbeParallax` = `r_envprobe_parallax` > 0 and `EnvProbeBaker.isHDR` (`EnvProbes`
+  already imports the baker), inside the cached part. Listed for the seven reflecting programs in `ShaderPrograms.ts`. One uniform vector more per
+  fragment shader; no sampler.
+- **Cost:** two `textureLod` per probe per fragment (four in the blend band), the depth texture instead of a renderbuffer
+  in the bake, and the probe memory doubled (I). Measure with `gpu-bench` with the developer's go.
 
 ## Phasing
 
@@ -1444,6 +1566,52 @@ Same conventions as Phase 9's steps.
     cvars, `AMBIENT_MAX_RATIO` if it changes) in the decisions, the cvars and the docs. Log the phase, rewrite `## Status`
     (the PR is next, with the developer's go) and ask about the commit.
 
+### Phase 12: parallax-corrected reflections
+
+Q. With `r_envprobe_parallax 0` the picture is Phase 11's except where the box fixes apply (floors, walls and alcoves now
+box-projected). Browser pass (with the developer's go, one run): on hw_doom, `r_envprobe_debug 1` on a glossy floor, the
+camera moved along it in a few steps (frozen views, `docs/browser-verification.md` §8): the reflected wall-floor seam stays
+on the real seam and door frames line up with the real ones; the same views with `r_envprobe_parallax 0` and with debug 3
+for comparison (3 should slide); a room with a pillar near its probe; mode 5 shows bands that stay on the reflected walls; the
+sky in a reflection does not shift with the camera; a model in a mirror-like spot (debug 1) shows the room where it is. Then
+the normal view: no new seams at the blend band, no tearing at door frames on rough surfaces (if there is, try the color's
+level for the distance, Q). With the developer's go: `gpu-bench` with `r_envprobe_parallax` 0 against 1, and the bake cost
+per face against Phase 11's.
+
+#### Phase 12 step by step
+
+Same conventions as Phase 9's steps. Facts below were checked against the code on 2026-12-06 (Phase 11 uncommitted in the
+tree); if a line moved, search for the quoted code.
+
+1. **Start.** `git checkout reflections`; Phase 11 must be committed first (ask if it is not). Read `## Status`, the Phase 11
+   log, Q and the Phase 12 decisions. Load `shader-chunks` and `writing-engine-tests`.
+2. **Box (Q, pure logic):** `lighting/EnvProbePlacement.ts`: `BOX_DIRECTIONS`, `BOX_MARGIN` (module constants with a JSDoc
+   line each), `ProjectionBox` by median, `GrowBoxes`. Update their JSDoc (the 26 directions, the median, the margin, why the
+   margin: the trace backs off `DIST_EPSILON`).
+3. **`lighting/EnvProbes.ts`, `NewMap`:** boxes after `AssignLeafs` (`ProjectionBox` per site, then `GrowBoxes` with the
+   primary assignment), then the `EnvProbe` records. `AssignLeafs` takes `EnvProbeAnchor`s (origin and leaf), so it can run
+   on anchors made from the sites before any record exists; today the records are pushed first and the assignment reads
+   them. Check that `r_envprobe_list`'s box size still prints the box the shader gets.
+4. **Bake (Q):** `EnvProbeBaker.ts`: `#probeFormat()` HDR → `RGBA16F`/8 bytes; the bake target's depth as a texture;
+   `#compose` binds `tDepth` and uploads `uPerspective` from `Camera.perspective` (the face's projection is still set).
+   `envprobe-compose.frag` (include `include/depth.glsl`, write the distance in alpha, `PROBE_DISTANCE_INFINITE`), its uniform
+   and texture lists in `ShaderPrograms.ts`. `envprobe-filter.frag` carries alpha. `R.RenderProbeScene` (`source/engine/client/R.ts`,
+   around `SkyBox.Draw()`): no depth writes for the sky while baking. **Traps:** whether `RenderTarget`'s texture depth
+   attachment is sampleable as is (it is for `PostProcess`'s scene, which uses the same descriptor); the depth texture must
+   not be bound while it is the attachment being drawn into (compose draws into `cubeTarget`, so it is not; keep it so).
+5. **Shader (Q):** `include/envprobe.glsl`: `uEnvProbeParallax`, the constants, `parallaxCorrectedDirection`, used by
+   `sampleEnvProbe` for A and B; debug mode 5 in `brush-shading.glsl` next to modes 1 to 4. Do not name a local `distance`
+   (a GLSL built-in).
+6. **Binding and cvar:** `RendererCvars.ts`: `envProbeParallax` (`r_envprobe_parallax`, `'1'`, archived) after
+   `envProbeReflectionFloor`, and in the same place in `test/renderer/renderer-init.test.ts`; the `r_envprobe_debug`
+   description names mode 5. `EnvProbes.bind` writes `uEnvProbeParallax`. Uniform lists of the seven reflecting programs in
+   `ShaderPrograms.ts`.
+7. **Tests:** the Phase 12 list in `## Testing`.
+8. **Docs:** the Phase 12 entry of `## Documentation`.
+9. **Check:** as Phase 9 step 10.
+10. **Browser pass** with the developer's go (above). Record the judgements (steps, the level the distance is read at) in
+    the decisions; log the phase, rewrite `## Status` (the PR is next, with the developer's go) and ask about the commit.
+
 ## Documentation
 
 - **Phase 0:** `docs/qsmat-format.md`: `roughness`, `reflectivity` (table rows, defaults, what F0 means, example).
@@ -1486,6 +1654,13 @@ Same conventions as Phase 9's steps.
   (models lit by their surroundings). JSDoc of `EnvProbe.ambient`, `EnvProbes.bind`, `EnvProbeVariantCache` (what it
   stores), `computeEntityLighting`, `BaseMaterial.environmentLight`/`reflectionFloor`, `MaterialDefinition`,
   `QSMatLoader.applySurfaceParameters`.
+- **Phase 12:** `docs/reflections.md`: the box projection part rewritten as "Parallax correction" (why a reflection must
+  depend on the camera's position, the box and how it is fitted now, the distance in the probe and the two refinement steps,
+  the sky as infinitely far, what it cannot show: a surface hidden from the probe reflects what the probe sees in that
+  direction; LDR probes keep the box only), `r_envprobe_parallax` in the cvar table, debug modes 3 and 5, the memory numbers
+  (probes doubled). `README.md` reflections feature line if it names box projection (parallax-corrected). JSDoc of
+  `EnvProbePlacement.ProjectionBox`/`GrowBoxes`, `EnvProbe.boxMins`/`boxMaxs` (what the box is now), `EnvProbes.bind`, the
+  probe format in `EnvProbeBaker`'s class comment, and the compose shader's header comment (what alpha holds).
 - No event added or changed (`docs/events.md` untouched): lightstyle changes are polled.
 - **Phase 1, id1:** the `QUAKED env_cubemap` comment is the mapper-facing definition; no other game docs.
 
@@ -1585,6 +1760,22 @@ Follow `writing-engine-tests`. Tests that would catch real bugs, not copies of t
   - `shader-programs.test.ts`: the ambient uniforms on the seven reflecting programs, `uEnvironmentLight` and
     `uReflectionFloor` on `brush` and `brush-refract`, `envprobe-ambient` registered. The uniform budget test covers the 13
     new vectors. `renderer-init.test.ts`: the cvar order.
+- **Phase 12:**
+  - `env-probe-placement.test.ts`: the fake world's trace must stop `DIST_EPSILON` short of the wall like the real one (today
+    it stops on it, which is why the existing ±1 tests never saw the bug); then a point on the floor and on each wall the
+    traces hit is inside the box. A pillar in front of the probe on +X does not move `maxs[0]` to the pillar. `GrowBoxes`:
+    a served leaf with a clear line stretches the box to its representative point; a served leaf behind a wall does not; a
+    leaf served by another probe does not.
+  - `env-probe-baker.test.ts`: HDR probes are allocated `RGBA16F` and `memoryBytes` counts 8 bytes per texel; LDR stays
+    RGBA8; the bake target's depth is a texture and `#compose` binds it as `tDepth` and uploads the face's projection (a test
+    that compares it to the view's projection after the restore would catch uploading the wrong one); the sky draws with
+    depth writes off while baking and the depth mask is restored after.
+  - `env-probes.test.ts`: `uEnvProbeParallax` 1 with the cvar on and HDR, 0 with the cvar 0, 0 on LDR; a cached bind writes
+    nothing.
+  - `shader-programs.test.ts`: `uEnvProbeParallax` on the seven reflecting programs, `tDepth` and `uPerspective` on
+    `envprobe-compose`. `shader-library.test.ts` compiles the changed chunks; the uniform budget test covers the new vector.
+    `renderer-init.test.ts`: the cvar order.
+  - The GLSL math has no unit test (a TypeScript copy would only test itself); the browser pass with debug 1 and 5 checks it.
 - **Browser:** see each phase. Shader compile errors only show in a browser: compile all programs there after every
   shader change (`renderer-init`), and say so if a pass could not run.
 
@@ -1594,7 +1785,8 @@ None open. Judgements scheduled for the browser passes: the width of the blend b
 (Phase 7), half against full resolution history (Phase 8), the default of `r_envprobe_glints` (Phase 10), and in Phase 11
 the defaults of `r_envprobe_ambient`, `r_envprobe_environment` and `r_envprobe_reflection_floor`, `AMBIENT_MAX_RATIO`, and
 whether glowing surfaces should count in the ambient cube at their `r_envprobe_emissive` boost (a lamp then turns the side
-of a model facing it brighter; without the boost would need a second scratch read of the color alone). Glints on
+of a model facing it brighter; without the boost would need a second scratch read of the color alone), and in Phase 12 the number of refinement steps
+and the level the distance is read at on rough surfaces. Glints on
 world surfaces, liquids and glass, and glints from dynamic lights and the sky, are for a later round once Phase 10 has been
 seen. The earlier two are settled: probe size 64 stays, and leaf
 seams get blending (Phase 7).
@@ -1998,3 +2190,18 @@ follow-up.
   - Not verified: monsters, flicker and a switched-off light, a glint through a wall, `r_envprobe_glints 0` equal to Phase 9's picture (only that the difference at 0 is the animation noise), the id1 torch model sources (needs an id1 build and server, not run).
 - **Docs:** `docs/reflections.md` (new "Glints" section, cvar row, code list, the Glint sources intro), `README.md` feature line. JSDoc of `computeEntityLighting` and `EnvProbes.bindEntity`.
 - **Left open:** the browser pass and the default of `r_envprobe_glints` above; the shader loop breaks on a uniform count (coherent per draw).
+
+### What actually shipped in Phase 11 (2026-12-06)
+
+- **Shipped** (uncommitted in the working tree of branch `reflections`):
+  - **Material keys (P):** `BaseMaterial.environmentLight` / `reflectionFloor` (`null` = the cvar), `MaterialDefinition`, `QSMatLoader.applySurfaceParameters` (clamp 0..1, skip non-finite), `MaterialBinder.#bindSurfaceParameters` (`uEnvironmentLight`, `uReflectionFloor`; key wins over cvar, also 0).
+  - **Cvars:** `r_envprobe_ambient` (1), `r_envprobe_environment` (0), `r_envprobe_reflection_floor` (0), all archived; `r_envprobe_debug` text names mode 4.
+  - **Shaders:** new chunk `include/cube-face.glsl` (`faceDirection`, moved out of `envprobe-filter.frag`, which includes it); new program `envprobe-ambient` (`.vert` copy of compose, `.frag` sums 8 x 8 texels of the six faces at mip `log2(size/8)` for each of six axes, divides by pi); `envprobe.glsl` (`uProbeAmbient[6]`, `uProbeAmbientB[6]`, `uEnvProbeAmbient`, `AMBIENT_MAX_RATIO` 4, `ambientCubeA/B`, `ambientAverageA/B`, `envProbeIrradiance`, `envProbeAmbientRatio`); `entity-lighting.glsl` (`N` and `V` moved up, ambient light scaled by the ratio); `brush-shading.glsl` (`max(reflectionAmount, uReflectionFloor)` outside the dot-lighting block, the `environmentLight` add-on before gamma and not in the emissive output, debug mode 4); uniforms in `brush-fragment-inputs.glsl`; uniform lists for all seven programs in `ShaderPrograms.ts`.
+  - **`lighting/EnvProbeAmbient.ts`:** `Measure(scratch, size, hdr, out)` (6 x 1 target, `readPixels` into a `PIXEL_PACK_BUFFER`, fence, `flush`), `Poll()` (never waits, returns whether anything landed), `Cancel()`, `Clear()`.
+  - **`EnvProbeBaker`:** `Poll` first in `Step` (resets the binds when something landed), `Measure` right after `#filter` in `#finishJob`, `Cancel` in `ForgetProbes` and `#markAll`, `probe.ambient` set in `#finishJob` and `#showKnownBake`. `EnvProbe.ambient` (18 floats), uploaded in `EnvProbes.bind` (zeros for no secondary), six colors in `r_envprobe_list`.
+- **Deviations:** (1) no `EnvProbeBake` record: the variant cache stays `EnvProbeVariantCache<GLCubeTexture>` and the baker keeps a `WeakMap<GLCubeTexture, Float32Array>` (`#ambientOf`), since a texture and its cube always go together; `probe.ambient` is that array itself, so a result landing later shows after `resetBinds` without reassignment. (2) `Measure` takes `hdr` as a parameter (the baker owns `isHDR`; importing it would be a cycle). (3) The no-probe branch of `bind` writes no `uEnvProbeAmbient` (the shader gates on `uProbeOrigin.w`).
+- **Tests:** new `env-probe-ambient.test.ts` (readback into a buffer, pack buffer unbound, nothing written before the fence, the six pixels in order, partial polls, RGBA8 divided by 255, `Cancel`); `env-probe-baker.test.ts` (measure after the sixth face into the probe's own array, kept bake shows its own cube, a landing readback resets binds also with `r_envprobe 0`); `env-probes.test.ts` (18 floats per array, zeros overwrite the previous probe's cube, the cvar clamp); `material-binder.test.ts`, `qsmat-surface-parameters.test.ts`, `shader-programs.test.ts`, `renderer-init.test.ts`. ESLint clean, `npm run typecheck` zero, glslang compiles and links every program (the uniform budget test passes). `npm test`: 3688 of 3689 on the first run, the one failure a timing test in `network-drivers.test.ts` (RTT smoothing) that passed twice on its own right after; renderer and qsmat tests 920 of 920.
+- **Verification:** **no browser pass and no `gpu-bench` yet**: the shaders are only compiled and linked under glslang, and the fake-GL tests do not show that the readback, the 6 x 1 draw or the face orientation of the cube are right on a real GPU. Owed with the developer's go (GPU runs heat the notebook, one at a time): the pass in the Phase 11 section above (`r_envprobe_debug 4` on hw_doom: floor shows the ceiling's color, wall the opposite wall's; models picking up a colored wall; `r_envprobe_ambient 0` equals Phase 10; `r_envprobe_list` with six colors per probe), then the tuning session and the `gpu-bench` comparisons. Watch especially: a swapped or mirrored axis (debug 4 shows it at once), and `INVALID_OPERATION` from `readPixels` with the pack buffer.
+- **Docs:** `docs/qsmat-format.md` (two rows, the `reflectivity` row), `docs/reflections.md` ("Light from the surroundings", cvar table, code list), `README.md` feature line; JSDoc of `EnvProbe.ambient`, `EnvProbes.bind`, `BaseMaterial`, `MaterialDefinition`, `QSMatLoader.applySurfaceParameters`, `computeEntityLighting`.
+- **Added on request after the log above:** qsmat key `lightSpecular` (0..1, default 1, no cvar) scales the highlights of lights (`specularColor` in `brush-shading.glsl`: baked styles and dynamic lights, not the probe reflection); `BaseMaterial.lightSpecular`, `uLightSpecular` on `brush` and `brush-refract`, tests in the qsmat, binder and shader-programs files, row in `docs/qsmat-format.md`.
+- **Left open:** the browser pass and tuning session, the defaults of the three cvars and `AMBIENT_MAX_RATIO` (decide from them, then record here), and whether glowing surfaces should count in the cube at their boost.

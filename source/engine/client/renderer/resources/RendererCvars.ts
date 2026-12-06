@@ -132,6 +132,15 @@ export class RendererCvars {
   /** `r_envprobe_glints`: brightness scale of the glints of glowing things on models. */
   envProbeGlints: Cvar = null!;
 
+  /** `r_envprobe_ambient`: how much the ambient cube shapes the ambient light of models. */
+  envProbeAmbient: Cvar = null!;
+
+  /** `r_envprobe_environment`: `environmentLight` of world materials without the key. */
+  envProbeEnvironment: Cvar = null!;
+
+  /** `r_envprobe_reflection_floor`: `reflectionFloor` of world materials without the key. */
+  envProbeReflectionFloor: Cvar = null!;
+
   /** `r_envprobe_debug`: shows the probes themselves instead of the lit surface, see `docs/reflections.md`. */
   envProbeDebug: Cvar = null!;
 
@@ -186,7 +195,10 @@ export class RendererCvars {
     this.envProbeBlend = new Cvar('r_envprobe_blend', '0.15', Cvar.FLAG.ARCHIVE, 'Half width (0 to 0.5) of the band around the plane equally far from two reflection probes where their reflections are blended; 0 = one probe per surface.');
     this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
     this.envProbeGlints = new Cvar('r_envprobe_glints', '8', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights). 0 = off.');
-    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection.');
+    this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probe) shapes its ambient light, 0 to 1. 0 = flat, the same from every side.');
+    this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without an environmentLight key.');
+    this.envProbeReflectionFloor = new Cvar('r_envprobe_reflection_floor', '0', Cvar.FLAG.ARCHIVE, 'The least world surfaces without a reflectionFloor key reflect their surroundings (0 to 1), whatever their specular map says.');
+    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection, 4 = the light around each surface (ambient cube).');
   }
 }
 

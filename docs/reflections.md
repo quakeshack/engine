@@ -277,6 +277,35 @@ reflectance of 0.04: a mirror-like surface looking straight at a lamp reflects i
   anyway; models only (not world surfaces, liquids or glass); static sources only (no dynamic lights, sky or sun); no glints
   without probes (`r_envprobe 0`) or while a probe bakes.
 
+## Light from the surroundings
+
+Everything above reflects along the mirror direction. A probe also tells a surface how much light comes from each side.
+
+- **The ambient cube.** Right after a probe is baked, a small pass (`envprobe-ambient`, `EnvProbeAmbient`) integrates the
+  picture over the hemisphere around each of +X, -X, +Y, -Y, +Z and -Z and gets six colors: the light a white surface
+  facing that way receives. They are in the units of the probe, so lamps count at their `r_envprobe_emissive` boost. The
+  GPU result is read back without waiting, so a probe's cube appears a few frames after its bake; until then the surface
+  looks as it did before probes (the ratio below is 1, the add-on 0). `r_envprobe_list` prints the six colors of each probe,
+  or "ambient not measured".
+- **Evaluated** along a normal as `N.x² · cube(x side) + N.y² · cube(y side) + N.z² · cube(z side)`, mixed between the two
+  probes of a surface by the same blend weight as the reflection.
+- **Models** (alias, mesh, player, skeletal, the view model) multiply their flat ambient light by the cube's color in the
+  direction of the normal divided by the cube's average (at most 4 times), so the side facing a red wall is red and the side
+  facing away from the light is darker, while the average stays the model's own ambient light. `r_envprobe_ambient` (0 to 1)
+  blends it in; `0` is the flat ambient light. Their highlight, glints and roughness stay as they were.
+- **World surfaces** add `texel color × cube(normal) × specular occlusion × environmentLight × r_envprobe_strength`, with
+  `environmentLight` a qsmat key ([qsmat-format.md](qsmat-format.md)) or `r_envprobe_environment`. It is opt-in because the
+  lightmap already holds the light of the compiled level: the add-on is for materials that should pick up the
+  colors of the room, such as a glossy floor under a colored lamp.
+- **The reflection floor.** `reflectionFloor` (qsmat key, or `r_envprobe_reflection_floor`) lifts the reflection weight of a
+  world surface to at least that value, so surfaces without a specular map reflect too. Everything after it, Fresnel,
+  occlusion and screen-space reflections, treats it like a specular map of that strength; with a floor above 0 the
+  screen-space march runs on every such surface.
+- **`r_envprobe_debug 4`** shows the light a white surface would get at each pixel's normal, to check the cube: a floor shows
+  the color of the ceiling, a wall the color of the opposite wall.
+- **Cost and memory:** six pixels once per bake, 384 texture reads each; 72 bytes per kept bake; 13 more fragment uniform
+  vectors per reflecting program. Nothing per frame but the uniforms.
+
 ## Cvars and commands
 
 | Name | Default | Meaning |
@@ -294,10 +323,13 @@ reflectance of 0.04: a mirror-like surface looking straight at a lamp reflects i
 | `r_envprobe_blend` | `0.15` | Half width of the band around the plane equally far from two probes where they are blended, 0 to 0.5. `0` = one probe per surface. |
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
 | `r_envprobe_glints` | `8` | Brightness scale of the glints of glowing things on models. `0` = off. |
+| `r_envprobe_ambient` | `1` | How much the ambient cube shapes the ambient light of models, 0 to 1. `0` = flat, the same from every side. |
+| `r_envprobe_environment` | `0` | `environmentLight` of world materials without the key, 0 to 1. |
+| `r_envprobe_reflection_floor` | `0` | `reflectionFloor` of world materials without the key, 0 to 1. |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
-| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection. |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection. `4`: the light around each surface (the ambient cube along its normal). |
 | `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
-| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked, how many glint sources it sees; the texture memory. |
+| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory. |
 
 The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps (hw_village, 2630 leafs, 37
 probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
@@ -334,5 +366,7 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   `entity-lighting.glsl` use it.
 - `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
   `LiquidReflectance` resolve its strength.
+- `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and
+  its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table the filter and the cube share.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
   prefilter; `include/envprobe.glsl`: the lookup with box projection.

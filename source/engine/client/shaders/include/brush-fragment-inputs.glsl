@@ -9,6 +9,12 @@ uniform float uBloomSpecularScale;
 // The material's GGX roughness and its reflectance at normal incidence (F0), see MaterialBinder.
 uniform float uRoughness;
 uniform float uReflectivity;
+// The material's environmentLight (light from the probe's surroundings added) and reflectionFloor (the least it
+// reflects them, whatever the specular map says), see MaterialBinder.
+uniform float uEnvironmentLight;
+uniform float uReflectionFloor;
+// The material's lightSpecular: how much the highlights of lights contribute, 0 to 1.
+uniform float uLightSpecular;
 
 uniform sampler2D tTextureA;
 uniform sampler2D tTextureB;

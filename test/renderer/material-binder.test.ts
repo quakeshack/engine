@@ -11,6 +11,7 @@ import RenderStats from '../../source/engine/client/renderer/scene/RenderStats.t
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { patchMembers, useClientStateOf } from '../support/clientState.ts';
+import { createCvarStub } from '../support/cvarStub.ts';
 
 type Binding = [name: string, unit: number];
 
@@ -129,6 +130,53 @@ void describe('MaterialBinder', () => {
       MaterialBinder.Bind(material, createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity' }));
 
       assert.deepEqual(uniformCalls, [['uRoughness', 0.2], ['uReflectivity', 0]]);
+    });
+
+    void test('takes environmentLight and reflectionFloor from the material, also 0 against a cvar above it', () => {
+      const restore = patchMembers(rendererCvars, { envProbeEnvironment: createCvarStub(0.5), envProbeReflectionFloor: createCvarStub(0.4) });
+
+      try {
+        const material = new PBRMaterial('brick', 64, 64);
+
+        material.environmentLight = 0;
+        material.reflectionFloor = 0.9;
+        MaterialBinder.Bind(material, createProgram({ uEnvironmentLight: 'uEnvironmentLight', uReflectionFloor: 'uReflectionFloor' }));
+
+        assert.deepEqual(uniformCalls, [['uEnvironmentLight', 0], ['uReflectionFloor', 0.9]]);
+      } finally {
+        restore();
+      }
+    });
+
+    void test('takes environmentLight and reflectionFloor of a material without the keys from the cvars, clamped to 0..1', () => {
+      const restore = patchMembers(rendererCvars, { envProbeEnvironment: createCvarStub(0.5), envProbeReflectionFloor: createCvarStub(7) });
+
+      try {
+        for (const material of [new PBRMaterial('brick', 64, 64), new QuakeMaterial('wall1', 64, 64)]) {
+          uniformCalls.length = 0;
+          MaterialBinder.Bind(material, createProgram({ uEnvironmentLight: 'uEnvironmentLight', uReflectionFloor: 'uReflectionFloor', uPerformDotLighting: 'uPerformDotLighting' }));
+
+          assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), [['uEnvironmentLight', 0.5], ['uReflectionFloor', 1]], material.constructor.name);
+        }
+      } finally {
+        restore();
+      }
+    });
+
+    void test('binds lightSpecular, 1 without the key and 0 when the material turns the highlights off', () => {
+      const material = new PBRMaterial('brick', 64, 64);
+
+      MaterialBinder.Bind(material, createProgram({ uLightSpecular: 'uLightSpecular' }));
+      material.lightSpecular = 0;
+      MaterialBinder.Bind(material, createProgram({ uLightSpecular: 'uLightSpecular' }));
+
+      assert.deepEqual(uniformCalls, [['uLightSpecular', 1], ['uLightSpecular', 0]]);
+    });
+
+    void test('writes no environment uniform to a program that does not have them', () => {
+      MaterialBinder.Bind(new PBRMaterial('brick', 64, 64), createProgram({ uRoughness: 'uRoughness' }));
+
+      assert.deepEqual(uniformCalls, [['uRoughness', DEFAULT_ROUGHNESS]]);
     });
 
     void test('defaults to dot lighting disabled when no deluxemap flag is passed', () => {

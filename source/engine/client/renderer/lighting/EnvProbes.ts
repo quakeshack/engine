@@ -30,6 +30,9 @@ eventBus.subscribe('gl.shutdown', () => {
 /** How far the walls around a probe are searched for, in units: the longest a Quake map is wide. */
 const PROJECTION_REACH = 4096;
 
+/** The ambient cube of a probe that is off or not there: six black colors. */
+const ZERO_AMBIENT = new Float32Array(18);
+
 /** A reflection probe: a point the surroundings are baked from, and what the shaders need to sample the bake. */
 export interface EnvProbe {
   /** Position the probe is baked from. */
@@ -61,6 +64,14 @@ export interface EnvProbe {
 
   /** Whether `texture` is the bake of the map as it is now; false while a (re)bake is due. */
   baked: boolean;
+
+  /**
+   * The ambient cube of the bake that is shown: six RGB colors (+X, -X, +Y, -Y, +Z, -Z) of the light a white surface
+   * facing that way receives from the probe's picture, in the units of the probe. All zero until measured, which the GPU
+   * finishes a few frames after a bake (`EnvProbeAmbient`); it is the array of the bake itself, so a result that lands
+   * later shows without being assigned again.
+   */
+  ambient: Float32Array;
 }
 
 /** What the world adapter asks of collision. */
@@ -220,6 +231,7 @@ export class EnvProbes {
         maxLod: 0,
         light: 0,
         baked: false,
+        ambient: new Float32Array(18),
       });
     }
 
@@ -269,7 +281,7 @@ export class EnvProbes {
 
   /**
    * Gives a program the two probes a draw reflects: the cube maps on the units of its `tEnvProbe` and `tEnvProbeB` and
-   * the uniforms of both. A probe that is not baked yet, no probe (-1) and every draw of a bake (so that no probe
+   * the uniforms of both, with the ambient cube of each (18 floats, zeros included, see {@link EnvProbe.ambient}). A probe that is not baked yet, no probe (-1) and every draw of a bake (so that no probe
    * reflects another, and a cube being rendered into is never sampled) get the black cube and a probe that is off. Without
    * a usable primary the secondary is off too.
    * @param program A program with `tEnvProbe` and `tEnvProbeB`, the brush and model programs.
@@ -314,9 +326,14 @@ export class EnvProbes {
     gl.uniform1i(program.uEnvProbeDebug!, rendererCvars.envProbeDebug.value);
     gl.uniform1f(program.uEnvProbeBlend!, Math.min(Math.max(rendererCvars.envProbeBlend.value, 0), 0.5));
     gl.uniform1f(program.uEnvProbeOcclusion!, Math.min(Math.max(rendererCvars.envProbeOcclusion.value, 0), 1));
+    gl.uniform1f(program.uEnvProbeAmbient!, Math.min(Math.max(rendererCvars.envProbeAmbient.value, 0), 1));
+    // both arrays are written on every bind, zeros included: skipping the zeros of a probe that is not measured yet would
+    // leave the cube of the previous probe in the uniforms
+    gl.uniform3fv(program['uProbeAmbient[0]']!, probe.ambient);
 
     if (probeB === undefined || cubeB === null) {
       gl.uniform4f(program.uProbeOriginB!, 0.0, 0.0, 0.0, 0.0);
+      gl.uniform3fv(program['uProbeAmbientB[0]']!, ZERO_AMBIENT);
 
       return;
     }
@@ -326,6 +343,7 @@ export class EnvProbes {
     gl.uniform3fv(program.uProbeBoxMaxsB!, probeB.boxMaxs);
     gl.uniform1f(program.uProbeMaxLodB!, probeB.maxLod);
     gl.uniform1f(program.uProbeLightB!, probeB.light);
+    gl.uniform3fv(program['uProbeAmbientB[0]']!, probeB.ambient);
   }
 
   /**
@@ -414,8 +432,10 @@ export class EnvProbes {
       const styles = EnvProbes.#styleList(probe.styleMask);
 
       const glints = Glints.listOf(index)?.length ?? 0;
+      const ambient = [...probe.ambient].map((value) => value.toFixed(2));
+      const ambientText = ambient.every((value) => value === '0.00') ? 'ambient not measured' : `ambient ${[0, 1, 2, 3, 4, 5].map((axis) => `(${ambient.slice(axis * 3, axis * 3 + 3).join(' ')})`).join(' ')}`;
 
-      Con.Print(`${index}: ${probe.fromEntity ? 'entity' : 'auto'} origin ${probe.origin[0].toFixed(0)} ${probe.origin[1].toFixed(0)} ${probe.origin[2].toFixed(0)}, leaf ${probe.leaf}, box ${size[0].toFixed(0)}x${size[1].toFixed(0)}x${size[2].toFixed(0)}, ${styles.length} styles${styles.length > 0 ? ` (${styles.join(' ')})` : ''}, ${glints} glint sources, ${probe.texture === null ? 'not baked' : (probe.baked ? 'baked' : 'baking again')}\n`);
+      Con.Print(`${index}: ${probe.fromEntity ? 'entity' : 'auto'} origin ${probe.origin[0].toFixed(0)} ${probe.origin[1].toFixed(0)} ${probe.origin[2].toFixed(0)}, leaf ${probe.leaf}, box ${size[0].toFixed(0)}x${size[1].toFixed(0)}x${size[2].toFixed(0)}, ${styles.length} styles${styles.length > 0 ? ` (${styles.join(' ')})` : ''}, ${glints} glint sources, ${ambientText}, ${probe.texture === null ? 'not baked' : (probe.baked ? 'baked' : 'baking again')}\n`);
     });
   }
 

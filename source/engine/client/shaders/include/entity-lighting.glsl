@@ -20,13 +20,19 @@ const float ENTITY_F0 = 0.04;
  * Lighting of one fragment of a lit entity.
  * @param specularRoughness GGX roughness, fixed per model kind.
  * @param specularIntensity Strength of the highlight at the peak of its lobe, fixed per model kind.
- * @param lighting Shadowed diffuse light, to multiply the base color with.
+ * @param lighting Shadowed diffuse light, to multiply the base color with. The ambient part is shaped by the ambient cube
+ *   of the probes (`r_envprobe_ambient`): brighter or colored on the sides that face light, the same average.
  * @param specular Shadowed highlight and reflection, to add to the lit color. With a reflection probe bound the
  *   highlight of the one nearest static light is replaced by what the probe reflects (light of every lamp it sees);
  *   the highlight of the dynamic light stays. The glints of the glowing things the probes see (lamps, glowing
  *   textures, torches) are added to it, not shadowed or occluded: a lamp the probe sees is a lamp.
  */
 void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular) {
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewVec);
+  // the ambient light, shaped by what is around the model: brighter or colored on the sides that face light
+  vec3 ambientLight = uAmbientLight * mix(vec3(1.0), envProbeAmbientRatio(vWorldPos, N), uEnvProbeAmbient);
+
   // Top-down shadow — fades smoothly to fully-lit at the coverage edge (no hard clip).
   float shadow = sampleLocalShadow(tShadowMap, vShadowCoord);
 
@@ -51,14 +57,12 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
 
   // Point shadow only occludes the dynamic light term — dlights are
   // additive, so it must never darken the base ambient/shade lighting.
-  lighting = ((vLightDot * uShadeLight + uAmbientLight)
+  lighting = ((vLightDot * uShadeLight + ambientLight)
             + vDynamicLightDot * uDynamicShadeLight * pointShadow) * shadow;
 
   // GGX specular, tinted by the light color rather than the diffuse
   // texture (a dielectric-style highlight), gated by the same shadow terms
   // as the matching diffuse contribution above.
-  vec3 N = normalize(vNormal);
-  vec3 V = normalize(vViewVec);
   float specDot = max(0.0, dot(N, normalize(vLightVec + V)));
   float dynamicSpecDot = max(0.0, dot(N, normalize(vDynamicLightVec + V)));
   vec3 dynamicSpecular = ggxLobe(dynamicSpecDot, specularRoughness) * uDynamicShadeLight * pointShadow * specularIntensity;

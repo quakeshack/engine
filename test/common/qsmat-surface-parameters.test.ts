@@ -20,6 +20,36 @@ function apply(definition: Parameters<typeof QSMatLoader.applySurfaceParameters>
   return material;
 }
 
+void describe('QSMatLoader.applySurfaceParameters environmentLight and reflectionFloor', () => {
+  void test('stay null without the keys, so the cvars stand in', () => {
+    const material = apply({});
+
+    assert.equal(material.environmentLight, null);
+    assert.equal(material.reflectionFloor, null);
+  });
+
+  void test('store an explicit 0 as 0, not as missing, so a material can switch a cvar off', () => {
+    const material = apply({ environmentLight: 0, reflectionFloor: 0 });
+
+    assert.equal(material.environmentLight, 0);
+    assert.equal(material.reflectionFloor, 0);
+  });
+
+  void test('lightSpecular stays null without the key, keeps 0, clamps and skips non-finite', () => {
+    assert.equal(apply({}).lightSpecular, null);
+    assert.equal(apply({ lightSpecular: 0 }).lightSpecular, 0);
+    assert.equal(apply({ lightSpecular: 5 }).lightSpecular, 1);
+    assert.equal(apply({ lightSpecular: Number.NaN }).lightSpecular, null);
+  });
+
+  void test('clamp to 0..1 and skip what is not a finite number', () => {
+    assert.equal(apply({ environmentLight: 4 }).environmentLight, 1);
+    assert.equal(apply({ reflectionFloor: -1 }).reflectionFloor, 0);
+    assert.equal(apply({ environmentLight: Number.NaN }).environmentLight, null);
+    assert.equal(apply({ reflectionFloor: Number.NEGATIVE_INFINITY }).reflectionFloor, null);
+  });
+});
+
 void describe('QSMatLoader.applySurfaceParameters roughness and reflectivity', () => {
   void test('leaves both unset, so the defaults apply, when the entry has neither', () => {
     const material = apply({});

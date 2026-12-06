@@ -17,6 +17,7 @@ import EnvProbes, { type EnvProbe } from './EnvProbes.ts';
 import LightSampler from './LightSampler.ts';
 import LightStyles from './LightStyles.ts';
 import EnvProbeSchedule from './EnvProbeSchedule.ts';
+import EnvProbeAmbient from './EnvProbeAmbient.ts';
 import EnvProbeVariantCache from './EnvProbeVariantCache.ts';
 
 let gl: WebGL2RenderingContext = null!;
@@ -123,6 +124,12 @@ export class EnvProbeBaker {
   static #job: BakeJob | null = null;
   static #schedule: EnvProbeSchedule | null = null;
   static readonly #variants = new EnvProbeVariantCache<GLCubeTexture>();
+
+  /**
+   * The ambient cube of each bake, by its cube map: a texture and its cube always go together, so a kept bake shows its
+   * own cube again when it comes back, and a texture baked over in place keeps its array (the new measurement lands in it).
+   */
+  static readonly #ambientOf = new WeakMap<GLCubeTexture, Float32Array>();
   static #emissiveScale = -1;
   static #fullbright = -1;
   static #entities: ClientEdict[] = [];
@@ -175,6 +182,10 @@ export class EnvProbeBaker {
    * frame is set: the camera, visibility and render target a bake takes over are put back before it returns.
    */
   static Step(): void {
+    if (EnvProbeAmbient.Poll()) {
+      EnvProbes.resetBinds();
+    }
+
     const worldmodel = clientRuntimeState.worldmodel;
 
     if (rendererCvars.envProbe.value === 0 || EnvProbes.probes.length === 0 || worldmodel === null || Visibility.viewleaf === null) {
@@ -244,6 +255,7 @@ export class EnvProbeBaker {
    */
   static ForgetProbes(): void {
     EnvProbeBaker.#abandonJob();
+    EnvProbeAmbient.Cancel();
 
     for (const texture of EnvProbeBaker.#variants.values()) {
       texture.free();
@@ -354,6 +366,7 @@ export class EnvProbeBaker {
     }
 
     EnvProbeBaker.#abandonJob();
+    EnvProbeAmbient.Cancel();
     EnvProbeBaker.#variants.invalidate();
     EnvProbeBaker.#schedule?.markAll();
   }
@@ -398,6 +411,7 @@ export class EnvProbeBaker {
     }
 
     probe.texture = known;
+    probe.ambient = EnvProbeBaker.#ambientCubeOf(known);
     probe.light = EnvProbeBaker.#lightAt(probe.origin);
     probe.maxLod = EnvProbeBaker.#levels - 1;
     EnvProbeBaker.#schedule!.clean(index);
@@ -412,6 +426,7 @@ export class EnvProbeBaker {
     const schedule = EnvProbeBaker.#schedule!;
 
     EnvProbeBaker.#filter(job.texture);
+    EnvProbeAmbient.Measure(EnvProbeBaker.#scratch!, EnvProbeBaker.#size, EnvProbeBaker.isHDR, EnvProbeBaker.#ambientCubeOf(job.texture));
     EnvProbeBaker.#job = null;
     EnvProbeBaker.#variants.store(job.index, job.signature, job.texture)?.free();
     schedule.finished(job.index, job.signature);
@@ -420,12 +435,28 @@ export class EnvProbeBaker {
 
     if (wanted || job.probe.texture === null) {
       job.probe.texture = job.texture;
+      job.probe.ambient = EnvProbeBaker.#ambientCubeOf(job.texture);
       job.probe.light = job.light;
       job.probe.maxLod = EnvProbeBaker.#levels - 1;
     }
 
     job.probe.baked = wanted;
     EnvProbes.resetBinds();
+  }
+
+  /**
+   * @param texture The cube map of a bake.
+   * @returns Its ambient cube, 18 floats, made (all zero) the first time it is asked for.
+   */
+  static #ambientCubeOf(texture: GLCubeTexture): Float32Array {
+    let ambient = EnvProbeBaker.#ambientOf.get(texture);
+
+    if (ambient === undefined) {
+      ambient = new Float32Array(18);
+      EnvProbeBaker.#ambientOf.set(texture, ambient);
+    }
+
+    return ambient;
   }
 
   /**

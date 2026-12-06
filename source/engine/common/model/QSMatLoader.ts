@@ -25,6 +25,15 @@ export interface MaterialDefinition {
   /** Reflectance at normal incidence (Fresnel F0), 0 to 1; 0 turns reflections off. Default 0.04. */
   readonly reflectivity?: number;
 
+  /** Light from the probe's surroundings added to a world surface, 0 to 1. Without it the `r_envprobe_environment` cvar. */
+  readonly environmentLight?: number;
+
+  /** The least a world surface reflects its surroundings, 0 to 1, whatever its specular map says. Without it the `r_envprobe_reflection_floor` cvar. */
+  readonly reflectionFloor?: number;
+
+  /** How much the highlights of lights contribute on a world surface, 0 to 1. Default 1. */
+  readonly lightSpecular?: number;
+
   /**
    * Optional explicit texel-space tiling dimensions, overriding whatever the
    * base texture (or the loaded diffuse image) would otherwise supply. Needed
@@ -56,9 +65,9 @@ export class QSMatLoader {
   }
 
   /**
-   * Applies the `alpha`, `refraction`, `roughness` and `reflectivity` of a material entry. A number that is missing
-   * or not finite is skipped, the rest is clamped: alpha to 0..1, refraction to 0 or more, roughness to 0.05..1,
-   * reflectivity to 0..1.
+   * Applies the `alpha`, `refraction`, `roughness`, `reflectivity`, `environmentLight`, `reflectionFloor` and
+   * `lightSpecular` of a material entry. A number that is missing or not finite is skipped, the rest is clamped: alpha to 0..1, refraction
+   * to 0 or more, roughness to 0.05..1, the others to 0..1.
    * @param material The material built from the entry.
    * @param definition The entry.
    * @param inheritedAlpha The alpha the replaced material already had (a BSP loader sets one for the Quake 2
@@ -82,6 +91,18 @@ export class QSMatLoader {
 
     if (Number.isFinite(definition.reflectivity)) {
       material.reflectivity = Math.max(0.0, Math.min(definition.reflectivity!, 1.0));
+    }
+
+    if (Number.isFinite(definition.environmentLight)) {
+      material.environmentLight = Math.max(0.0, Math.min(definition.environmentLight!, 1.0));
+    }
+
+    if (Number.isFinite(definition.reflectionFloor)) {
+      material.reflectionFloor = Math.max(0.0, Math.min(definition.reflectionFloor!, 1.0));
+    }
+
+    if (Number.isFinite(definition.lightSpecular)) {
+      material.lightSpecular = Math.max(0.0, Math.min(definition.lightSpecular!, 1.0));
     }
   }
 

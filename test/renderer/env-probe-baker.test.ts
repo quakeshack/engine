@@ -7,6 +7,7 @@ import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import R from '../../source/engine/client/R.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import EnvProbeBaker, { ENV_PROBE_FACE_ANGLES } from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
+import EnvProbeAmbient from '../../source/engine/client/renderer/lighting/EnvProbeAmbient.ts';
 import EnvProbes from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
 import LightSampler from '../../source/engine/client/renderer/lighting/LightSampler.ts';
 import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
@@ -45,6 +46,8 @@ void describe('EnvProbeBaker.Step', () => {
   let styleCalls: string[] = [];
   let failInFace = -1;
   let lightPointColor: [number, number, number] = [0, 0, 0];
+  let measured: { size: number; out: Float32Array; facesRenderedBefore: number }[] = [];
+  let readbackLands = false;
 
   const probeOrigin = new Vector(100, 200, 300);
 
@@ -54,6 +57,8 @@ void describe('EnvProbeBaker.Step', () => {
     publishGlReady(recording.gl);
     faces = [];
     styleCalls = [];
+    measured = [];
+    readbackLands = false;
     failInFace = -1;
     lightPointColor = [128, 128, 128];
 
@@ -91,6 +96,13 @@ void describe('EnvProbeBaker.Step', () => {
           }
         },
       }),
+      patchMembers(EnvProbeAmbient, {
+        Measure: (_scratch: unknown, size: number, _hdr: boolean, out: Float32Array) => {
+          measured.push({ size, out, facesRenderedBefore: faces.length });
+        },
+        Poll: () => readbackLands,
+        Cancel: () => undefined,
+      }),
       patchMembers(Visibility, { MarkLeafs: () => undefined }),
       patchMembers(FrameUniforms, { Upload: () => undefined }),
       patchMembers(LightStyles, { BeginBake: () => { styleCalls.push('begin'); }, EndBake: () => { styleCalls.push('end'); } }),
@@ -123,6 +135,7 @@ void describe('EnvProbeBaker.Step', () => {
       maxLod: 0,
       light: 0,
       baked: false,
+      ambient: new Float32Array(18),
     });
   });
 
@@ -333,6 +346,69 @@ void describe('EnvProbeBaker.Step', () => {
 
     assert.equal(probe.texture, first);
     assert.equal(probe.baked, true);
+  });
+
+  void test('measures the ambient cube of a bake once its six faces are rendered, into the cube the probe shows', () => {
+    EnvProbeBaker.Step();
+
+    assert.equal(measured.length, 1);
+    assert.equal(measured[0].facesRenderedBefore, 6, 'the scratch cube holds the probe only after the last face');
+    assert.equal(measured[0].size, 64);
+    assert.equal(EnvProbes.probes[0].ambient, measured[0].out, 'a result that lands later shows without being assigned again');
+  });
+
+  void test('shows the ambient cube of the kept bake when switching back, not the one measured last', () => {
+    const probe = EnvProbes.probes[0];
+    const lightstyle = clientRuntimeState.clientEntities.lightstyle;
+
+    probe.styleMask[0] = 1 << 4;
+    lightstyle[4] = 'm';
+    EnvProbeBaker.Step();
+
+    const lit = probe.ambient;
+
+    lightstyle[4] = 'a';
+    clientRuntimeState.time = 10;
+    EnvProbeBaker.Step();
+    clientRuntimeState.time = 11;
+
+    for (let frame = 0; frame < 6; frame++) {
+      EnvProbeBaker.Step();
+    }
+
+    const dark = probe.ambient;
+
+    assert.notEqual(dark, lit, 'each bake has a cube of its own');
+
+    lightstyle[4] = 'm';
+    clientRuntimeState.time = 12;
+    EnvProbeBaker.Step();
+    assert.equal(probe.ambient, lit);
+  });
+
+  void test('writes the probe uniforms again when a readback lands', () => {
+    EnvProbeBaker.Step();
+
+    let resets = 0;
+
+    restores.push(patchMembers(EnvProbes, { resetBinds: () => { resets++; } }));
+    EnvProbeBaker.Step();
+    assert.equal(resets, 0);
+
+    readbackLands = true;
+    EnvProbeBaker.Step();
+    assert.equal(resets, 1);
+  });
+
+  void test('collects readbacks also when r_envprobe is 0 or nothing is due', () => {
+    readbackLands = true;
+    restores.push(patchMembers(rendererCvars, { envProbe: createCvarStub(0) }));
+
+    let resets = 0;
+
+    restores.push(patchMembers(EnvProbes, { resetBinds: () => { resets++; } }));
+    EnvProbeBaker.Step();
+    assert.equal(resets, 1);
   });
 
   void test('does nothing with r_envprobe 0', () => {

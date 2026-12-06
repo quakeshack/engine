@@ -199,4 +199,27 @@ void describe('ShaderPrograms.Init', () => {
       }
     }
   });
+
+  void test('the seven reflecting programs list the ambient cube, the brush programs the material keys, and the measuring program exists', () => {
+    for (const identifier of ['alias', 'mesh', 'player', 'skeletal', 'brush', 'brush-refract', 'turbulent']) {
+      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
+
+      for (const uniform of ['uProbeAmbient[0]', 'uProbeAmbientB[0]', 'uEnvProbeAmbient']) {
+        assert.ok(entry.uniforms.includes(uniform), `${identifier} ${uniform}`);
+      }
+    }
+
+    for (const identifier of ['brush', 'brush-refract']) {
+      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
+
+      assert.ok(entry.uniforms.includes('uEnvironmentLight'), identifier);
+      assert.ok(entry.uniforms.includes('uReflectionFloor'), identifier);
+      assert.ok(entry.uniforms.includes('uLightSpecular'), identifier);
+    }
+
+    const measuring = entries.find((candidate) => candidate.identifier === 'envprobe-ambient')!;
+
+    assert.deepEqual(measuring.uniforms, ['uSourceLod']);
+    assert.deepEqual(measuring.textures, ['tSource']);
+  });
 });

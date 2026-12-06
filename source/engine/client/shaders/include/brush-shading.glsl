@@ -145,6 +145,9 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     dlightBump = (dot(styleWeight, styleBump) + 0.0001) / (dot(styleWeight, vec4(1.0)) + 0.0001);
   }
 
+  // Outside the block above on purpose: a Quake material without a deluxemap skips it and has no specular map bound.
+  reflectionAmount = max(reflectionAmount, uReflectionFloor);
+
   vec3 shadedLightmap = (vLightstyleBrightness * styleBump) * lightmapStyles;
   vec3 specularLightmap = (vLightstyleBrightness * styleSpecular) * lightmapStyles;
 
@@ -154,7 +157,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec3 emissiveMask = clamp(luminance.rgb + vec3(uBloomEmissiveScale), 0.0, 1.0);
   // Static specular is attenuated by the shadow maps; dynamic specular is
   // attenuated via surfaceDlight, which already has the point shadows baked in.
-  vec3 specularColor = specularLightmap * shadow + dynSpecFactor * surfaceDlight;
+  vec3 specularColor = (specularLightmap * shadow + dynSpecFactor * surfaceDlight) * uLightSpecular;
 
   // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the specular map, so a surface
   // without one reflects nothing. In the probe's units, which are those of the lit color, so it goes in before gamma.
@@ -176,15 +179,24 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     reflection = probeReflection * reflectionWeight;
   }
 
+  // The light of the surroundings, on top of the lightmap (which has it already, so this is opt-in per material); the
+  // irradiance is black without a probe.
+  vec3 environmentLight = vec3(0.0);
+
+  if (uEnvironmentLight > 0.0) {
+    environmentLight = texel.rgb * envProbeIrradiance(vWorldPos, reflectionNormal)
+      * envProbeOcclusion(vWorldPos, surfaceLight) * uEnvironmentLight * uEnvProbeStrength;
+  }
+
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;
-  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection;
+  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection + environmentLight;
 
   if (uEnvProbeDebug != 0 && uProbeOrigin.w > 0.5) {
-    // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color
+    // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color, 4: the light around the surface
     finalColor = uEnvProbeDebug == 2
       ? mix(probeDebugColor(uProbeOrigin.w), probeDebugColor(uProbeOriginB.w), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)))
-      : sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0);
+      : (uEnvProbeDebug == 4 ? envProbeIrradiance(vWorldPos, reflectionNormal) : sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0));
   }
 
   // Apply gamma correction using pow on vec3 (single operation instead of 3)

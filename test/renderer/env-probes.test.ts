@@ -182,6 +182,9 @@ void describe('EnvProbes.bind', () => {
     uProbeLightB: 'lightB',
     uEnvProbeBlend: 'blend',
     uEnvProbeOcclusion: 'occlusion',
+    uEnvProbeAmbient: 'ambientScale',
+    'uProbeAmbient[0]': 'ambient',
+    'uProbeAmbientB[0]': 'ambientB',
     uProbeBoxMins: 'mins',
     uProbeBoxMaxs: 'maxs',
     uProbeMaxLod: 'lod',
@@ -205,6 +208,7 @@ void describe('EnvProbes.bind', () => {
       maxLod: 4,
       light: 0.5 + index,
       baked,
+      ambient: new Float32Array(18).fill(index + 1),
     });
   }
 
@@ -219,7 +223,7 @@ void describe('EnvProbes.bind', () => {
     publishGlReady();
     restores = [
       patchMembers(DefaultTextures, { blackCube: fakeCube('black') }),
-      patchMembers(rendererCvars, { envProbe: createCvarStub(1), envProbeStrength: createCvarStub(0.5), envProbeDebug: createCvarStub(0), envProbeBlend: createCvarStub(0.15), envProbeOcclusion: createCvarStub(1) }),
+      patchMembers(rendererCvars, { envProbe: createCvarStub(1), envProbeStrength: createCvarStub(0.5), envProbeDebug: createCvarStub(0), envProbeBlend: createCvarStub(0.15), envProbeOcclusion: createCvarStub(1), envProbeAmbient: createCvarStub(1) }),
     ];
     EnvProbes.Clear();
     addProbe(0, true);
@@ -253,7 +257,10 @@ void describe('EnvProbes.bind', () => {
       'debug 0',
       'blend 0.15',
       'occlusion 1',
+      'ambientScale 1',
+      `ambient ${new Array(18).fill(2)}`,
       'originB 0,0,0,0',
+      `ambientB ${new Array(18).fill(0)}`,
     ]);
   });
 
@@ -267,6 +274,35 @@ void describe('EnvProbes.bind', () => {
     assert.ok(calls.includes('lodB 4'));
     assert.ok(calls.includes('light 0.5'));
     assert.ok(calls.includes('lightB 1.5'));
+  });
+
+  void test('uploads the ambient cube of each probe, 18 floats, and zeros for no secondary', () => {
+    EnvProbes.bind(program, 0, 1);
+
+    assert.ok(calls.includes(`ambient ${new Array(18).fill(1)}`));
+    assert.ok(calls.includes(`ambientB ${new Array(18).fill(2)}`));
+
+    // the trap: a probe whose cube is not measured yet (zeros) must overwrite the cube of the probe before it
+    EnvProbes.probes[2].texture = fakeCube('probe2');
+    EnvProbes.probes[2].ambient.fill(0);
+    calls.length = 0;
+    EnvProbes.bind(program, 2);
+
+    assert.ok(calls.includes(`ambient ${new Array(18).fill(0)}`));
+    assert.ok(calls.includes(`ambientB ${new Array(18).fill(0)}`));
+  });
+
+  void test('shows a measurement that lands later after resetBinds, and clamps r_envprobe_ambient to 0..1', () => {
+    restores.push(patchMembers(rendererCvars, { envProbeAmbient: createCvarStub(3) }));
+    EnvProbes.probes[0].ambient.fill(0);
+    EnvProbes.bind(program, 0);
+    EnvProbes.probes[0].ambient[0] = 0.75;
+    EnvProbes.resetBinds();
+    calls.length = 0;
+    EnvProbes.bind(program, 0);
+
+    assert.ok(calls.includes('ambientScale 1'));
+    assert.ok(calls.some((call) => call.startsWith('ambient 0.75,0,')));
   });
 
   void test('clamps the blend band to 0..0.5 and the occlusion to 0..1', () => {
@@ -421,6 +457,7 @@ void describe('EnvProbes.bindEntity', () => {
         envProbeEntities: createCvarStub(0.25),
         envProbeBlend: createCvarStub(0.15),
         envProbeOcclusion: createCvarStub(1),
+        envProbeAmbient: createCvarStub(1),
         envProbeGlints: createCvarStub(2),
       }),
     ];

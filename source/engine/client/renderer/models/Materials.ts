@@ -59,6 +59,24 @@ export class BaseMaterial {
    */
   reflectivity: number | null = null;
 
+  /**
+   * How much of the light around the surface (the ambient cube of the reflection probe) is added to a world surface,
+   * 0 to 1, `null` for the `r_envprobe_environment` cvar. The lightmap already has this light, so it is opt-in.
+   */
+  environmentLight: number | null = null;
+
+  /**
+   * The least a world surface reflects its surroundings, 0 to 1, `null` for the `r_envprobe_reflection_floor` cvar. The
+   * reflection weight is the larger of the specular map and this. `reflectivity` is unrelated: it stays the Fresnel F0.
+   */
+  reflectionFloor: number | null = null;
+
+  /**
+   * How much the highlights of lights (baked lightstyles and dynamic lights, shaped by the specular map and `roughness`)
+   * contribute to a world surface, 0 to 1, `null` for 1. Unrelated to the probe reflection.
+   */
+  lightSpecular: number | null = null;
+
   /** Current alpha value resolved per-draw. */
   currentAlpha = 1.0;
 
