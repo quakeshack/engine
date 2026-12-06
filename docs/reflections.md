@@ -1,7 +1,7 @@
 # Reflections
 
 Surfaces that reflect their surroundings. This page describes what exists so far: **the probe set** (where the
-reflections are baked from), **baking** and **reflections on world surfaces and brush entities**. Models, re-baking when
+reflections are baked from), **baking**, **reflections on world surfaces and brush entities** and **reflections on models**. Re-baking when
 a light is switched, liquids and screen-space reflections follow in later phases of `plans/reflections.md`, and this page
 grows with them. The roughness and reflectivity of a material, which the reflections are scaled by, are in
 [qsmat-format.md](qsmat-format.md).
@@ -93,8 +93,24 @@ reflection = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
 
 `reflectivity` is the F0 of the material, 0.04 when the qsmat does not say, so the reflection is faint head-on and strong
 at grazing angles; `0` turns it off. The reflection is added to the lit color, so a dark surface in front of a lit room
-shows the room. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound. Models (alias, mesh, skeletal,
-player) do not take probes yet.
+shows the room. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound.
+
+## Reflections on models
+
+Alias, mesh, skeletal and player models take the probe of the leaf their lighting point is in (`EnvProbes.bindEntity`,
+once per draw), the same point their light is sampled at. Models have no specular map, so every model reflects, like a
+dielectric: Fresnel F0 0.04 at the roughness the program already uses for its highlight (`include/entity-lighting.glsl`):
+
+```
+static highlight = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
+                 × fresnelSchlickRoughness(N·V, 0.04, roughness) × shadow × r_envprobe_strength × r_envprobe_entities
+```
+
+With a probe this **replaces** the highlight of the one nearest static light: the model shines with the light of every
+lamp the probe saw, not just one. The highlight of the strongest dynamic light stays as it was. Without a probe (not
+baked yet, no probe in the leaf, `r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is
+used, so those cases look as before probes. Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
+`r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection) also applies to models.
 
 ### Cvars and commands
 
@@ -106,6 +122,7 @@ player) do not take probes yet.
 | `r_envprobe_size` | `64` | Edge of a probe face in texels, 32 to 256, rounded to a power of two. Bakes everything again. |
 | `r_envprobe_strength` | `1` | Scales every probe reflection. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
+| `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probe (checks the assignment). `3`: a mirror without box projection. |
 | `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked; the texture memory. |

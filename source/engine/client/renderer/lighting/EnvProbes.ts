@@ -285,6 +285,17 @@ export class EnvProbes {
   }
 
   /**
+   * Gives a model program the probe of the entity it draws: {@link EnvProbes.bind} with the probe of the leaf of the
+   * entity's lighting point, and the `r_envprobe_entities` scale the model programs multiply the reflection with.
+   * @param program A model program with `tEnvProbe` and `uEnvProbeEntities`.
+   * @param entity The entity about to be drawn.
+   */
+  static bindEntity(program: GLProgramInfo, entity: ClientEdict): void {
+    EnvProbes.bind(program, EnvProbes.probeOfEntity(entity));
+    gl.uniform1f(program.uEnvProbeEntities!, rendererCvars.envProbeEntities.value);
+  }
+
+  /**
    * @param leaf Index of a leaf of the world.
    * @returns The probe the leaf takes its reflection from, -1 for none.
    */

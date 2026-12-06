@@ -7,6 +7,7 @@ import type { ClientEdict } from '../../ClientEntities.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import GL, { ATTRIB_LOCATIONS, type GLProgramInfo } from '../../GL.ts';
 import EntityLighting from '../lighting/EntityLighting.ts';
+import EnvProbes from '../lighting/EnvProbes.ts';
 import ShadowMap from '../lighting/ShadowMap.ts';
 import { getEntityBloomEmissiveScale } from '../postprocess/BloomEffect.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
@@ -188,6 +189,7 @@ export class SkeletalModelRenderer extends ModelRenderer {
     gl.uniform3fv(program.uDynamicLightVec!, dynamicLightPosition);
     gl.uniform1f(program.uAlpha!, entity.alpha);
     gl.uniform1f(program.uBloomEmissiveScale!, getEntityBloomEmissiveScale(entity.effects));
+    EnvProbes.bindEntity(program, entity);
     SkeletalModelRenderer.#uploadPlayerColors(program.uShirtColor!, program.uPantsColor!, entity);
 
     SkeletalModelRenderer.#bindShadowTextures(program);

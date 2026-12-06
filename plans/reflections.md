@@ -3,13 +3,13 @@
 ## Status
 
 Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 and 1 are committed (`39750d98`, `e3b53414`;
-id1 `b6cf81b`). Phase 2 (baking and world reflections) implemented 2026-12-06, **uncommitted** in the engine; the id1
-repository is untouched. A browser pass ran (software GL, hw_doom): bake, debug modes and console clean; handedness and
-the bloom glint are not confirmed (see the log). **Next: Phase 3** (models), in a fresh session, after the developer has
-confirmed the Phase 2 commit. Two judgements for the developer are still owed from Phase 2, with screenshots on a real
-GPU: probe size 64 vs 128, and whether leaf seams need probe blending. Frame cost of shading and bake cost per face are
-not measured yet (`gpu-bench.mjs` needs a real GPU and the developer's go). The developer ran Phase 2 on a real GPU: `env probes` section 0.02 ms, 64 texels is good enough (the 64 vs 128 judgement is settled: keep 64).
-**Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1.
+id1 `b6cf81b`). Phase 2 (baking and world reflections, with the leaf-seam follow-up) and Phase 3 (models, 2026-12-06) are
+implemented and **uncommitted** in the engine; the id1 repository is untouched. **Next: Phase 4** (re-bake on lightstyle
+changes), in a fresh session, after the developer has confirmed the commit of Phases 2 and 3. Phase 3 has **no browser
+pass yet** (GPU browser runs wait for the developer's go); Phase 2's handedness and bloom glint are also unconfirmed
+(see the logs). Settled on a real GPU: probe size 64 stays; the `env probes` section measured 0.02 ms. Still owed: frame cost
+of shading and bake cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU.
+**Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.)
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 is Phase 7. One phase per session (`plan-first-workflow`).
@@ -716,3 +716,27 @@ among the eight nearest. hw_doom: 25 probes became 64 (the cap), no probe has a 
 sees; `NewMap` 100 ms became about 470 ms on that map. Tests in `env-probe-placement.test.ts`. Not done: blending two probes,
 and the check on a real GPU that the room in the screenshot is fixed. Leaf seams inside one big room remain a possible
 follow-up.
+
+### What actually shipped in Phase 3 (2026-12-06)
+
+- **Shipped** (uncommitted, engine branch `reflections`): `include/entity-lighting.glsl` includes `envprobe.glsl`; with a
+  probe bound and `uEnvProbeEntities > 0` the static highlight is replaced by
+  `sampleEnvProbe(...) * fresnelSchlickRoughness(NdotV, ENTITY_F0 = 0.04, roughness) * shadow * uEnvProbeStrength *
+  uEnvProbeEntities`; the dynamic highlight stays, the old static highlight is the fallback. `tEnvProbe` on unit 15 and the
+  probe uniforms (plus `uEnvProbeEntities`) in `alias`, `mesh`, `player`, `skeletal` (`ShaderPrograms.ts`, lists padded with
+  `null`; `skeletal` already had 15 entries). `EnvProbes.bindEntity(program, entity)` (probe of the lighting point's leaf
+  plus the scale) called by `AliasModelRenderer` (alias and player), `MeshModelRenderer`, `SkeletalModelRenderer`. Cvar
+  `r_envprobe_entities` (default 1).
+- **Deviations:** none. The scale uniform is written on every `bindEntity`, because `bind` skips repeats per program and the
+  cvar is not part of its cache key. Debug modes 1 and 2 are not implemented for models (they are for surfaces); mode 3 works.
+- **Tests:** `env-probes.test.ts` (`bindEntity`: the probe of the leaf the entity stands in, black cube and a probe that is
+  off in a leaf without one, scale written on a repeat); `shader-programs.test.ts` (model programs have `tEnvProbe` at 15 and
+  `uEnvProbeEntities`); `renderer-init.test.ts` (cvar order); `skeletal-model-renderer.test.ts` mocks `bindEntity`.
+  `npm run typecheck` zero, ESLint clean, `npm test` 3590 of 3591 (only `test/physics/navigation.test.ts` at its 30 s limit
+  in the full run, as before). `shader-library.test.ts` compiles and links all programs with glslangValidator.
+- **Verification:** **no browser pass.** Shaders compile in glslang only. Still to look at, with the developer's go: a monster
+  under a lamp and in the dark (reflection of the lamps, not just one highlight), the view model, `r_envprobe_entities 0`
+  against today's look, and that a model in a leaf without a probe looks as before.
+- **Docs:** `docs/reflections.md` (models section, `r_envprobe_entities`, wording of the limits).
+- **Left open:** the browser pass above; the commits; at F0 0.04 the reflection on models may be too faint to notice on
+  matte skins, which is a tuning call for the developer (a per-model strength is not planned).

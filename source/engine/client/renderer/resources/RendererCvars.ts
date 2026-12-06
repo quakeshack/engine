@@ -111,6 +111,9 @@ export class RendererCvars {
   /** `r_envprobe_emissive`: how much brighter glowing surfaces are in a probe than lit ones. */
   envProbeEmissive: Cvar = null!;
 
+  /** `r_envprobe_entities`: scales the probe reflection on models, 0 keeps their highlight of the nearest static light. */
+  envProbeEntities: Cvar = null!;
+
   /** `r_envprobe_faces`: faces a probe re-bake renders per frame. */
   envProbeFaces: Cvar = null!;
 
@@ -161,6 +164,7 @@ export class RendererCvars {
     this.envProbeSize = new Cvar('r_envprobe_size', '64', Cvar.FLAG.ARCHIVE, 'Edge of a reflection probe face in texels, 32 to 256, rounded to a power of two. Bakes every probe again when it changes.');
     this.envProbeStrength = new Cvar('r_envprobe_strength', '1', Cvar.FLAG.ARCHIVE, 'Scales every reflection probe reflection.');
     this.envProbeEmissive = new Cvar('r_envprobe_emissive', '3', Cvar.FLAG.ARCHIVE, 'How many times brighter glowing surfaces are in a reflection probe than in the lit scene. Bakes every probe again when it changes.');
+    this.envProbeEntities = new Cvar('r_envprobe_entities', '1', Cvar.FLAG.ARCHIVE, 'Scales the reflection probe reflection on models; 0 = the highlight of the nearest static light, as before probes.');
     this.envProbeFaces = new Cvar('r_envprobe_faces', '1', Cvar.FLAG.ARCHIVE, 'Faces of a reflection probe that are baked per frame once the map is baked.');
     this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection.');
   }

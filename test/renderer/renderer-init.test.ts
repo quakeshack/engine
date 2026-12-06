@@ -126,6 +126,7 @@ void describe('R.Init', () => {
       'r_envprobe_size',
       'r_envprobe_strength',
       'r_envprobe_emissive',
+      'r_envprobe_entities',
       'r_envprobe_faces',
       'r_envprobe_debug',
     ]);

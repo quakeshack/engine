@@ -156,4 +156,13 @@ void describe('ShaderPrograms.Init', () => {
       }
     }
   });
+
+  void test('the lit model programs have the probe, its uniforms and the model scale', () => {
+    for (const identifier of ['alias', 'mesh', 'player', 'skeletal']) {
+      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
+
+      assert.equal(entry.textures.indexOf('tEnvProbe'), 15, identifier);
+      assert.ok(entry.uniforms.includes('uEnvProbeEntities'), identifier);
+    }
+  });
 });

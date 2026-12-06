@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import { content } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { Face } from '../../source/engine/common/model/BaseModel.ts';
+import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import type { BrushModel, WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
 import { WorldRenderState } from '../../source/engine/common/model/WorldRenderState.ts';
 import EnvProbes, { BrushEnvProbeWorld, type EnvProbeCollision } from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
@@ -282,5 +283,93 @@ void describe('EnvProbes.bind', () => {
     EnvProbes.resetBinds();
     EnvProbes.bind(program, 1);
     assert.equal(calls.filter((call) => call.startsWith('origin')).length, 1);
+  });
+});
+
+void describe('EnvProbes.bindEntity', () => {
+  const previousContext = GL.gl;
+  let calls: string[] = [];
+  let restores: Array<() => void> = [];
+
+  const program = {
+    tEnvProbe: 15,
+    uProbeOrigin: 'origin',
+    uProbeBoxMins: 'mins',
+    uProbeBoxMaxs: 'maxs',
+    uProbeMaxLod: 'lod',
+    uEnvProbeStrength: 'strength',
+    uEnvProbeDebug: 'debug',
+    uEnvProbeEntities: 'entities',
+  } as unknown as GLProgramInfo;
+
+  /**
+   * @param x Position along the plane normal of the test world: in front of the plane is the open leaf, behind it rock.
+   * @returns An entity standing there.
+   */
+  function entityAt(x: number): ClientEdict {
+    return { lerp: { origin: new Vector(x, 64, 64) }, model: null } as unknown as ClientEdict;
+  }
+
+  beforeEach(() => {
+    calls = [];
+    GL.gl = {
+      uniform1f: (location: string, value: number) => { calls.push(`${location} ${value}`); },
+      uniform1i: (location: string, value: number) => { calls.push(`${location} ${value}`); },
+      uniform3fv: () => {},
+      uniform4f: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
+    } as unknown as WebGL2RenderingContext;
+    publishGlReady();
+
+    const cube = { bind: (unit: number) => { calls.push(`bind probe ${unit}`); }, free: () => {} } as unknown as GLCubeTexture;
+    const black = { bind: (unit: number) => { calls.push(`bind black ${unit}`); } } as unknown as GLCubeTexture;
+
+    restores = [
+      patchMembers(DefaultTextures, { blackCube: black }),
+      patchMembers(rendererCvars, {
+        envProbe: createCvarStub(1),
+        envProbeMax: createCvarStub(8),
+        envProbeSpacing: createCvarStub(128),
+        envProbeStrength: createCvarStub(1),
+        envProbeDebug: createCvarStub(0),
+        envProbeEntities: createCvarStub(0.25),
+      }),
+    ];
+    EnvProbes.NewMap(createWorld('{ "classname" "worldspawn" } { "classname" "env_cubemap" "origin" "64 64 64" }'), OPEN_COLLISION);
+    EnvProbes.probes[0].texture = cube;
+  });
+
+  afterEach(() => {
+    EnvProbes.Clear();
+
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+  });
+
+  void test('gives an entity the probe of the leaf it stands in and the r_envprobe_entities scale', () => {
+    EnvProbes.bindEntity(program, entityAt(32));
+
+    assert.equal(calls[0], 'bind probe 15');
+    assert.ok(calls.includes('origin 64,64,64,1'));
+    assert.ok(calls.includes('entities 0.25'));
+  });
+
+  void test('gives an entity in a leaf without a probe no reflection, but still the scale', () => {
+    EnvProbes.bindEntity(program, entityAt(-32));
+
+    assert.equal(calls[0], 'bind black 15');
+    assert.ok(calls.includes('origin 0,0,0,0'), 'the shader falls back to the highlight of the static light');
+    assert.ok(calls.includes('entities 0.25'));
+  });
+
+  void test('writes the scale on every call, also when the probe uniforms are skipped as a repeat', () => {
+    EnvProbes.bindEntity(program, entityAt(32));
+    calls.length = 0;
+    EnvProbes.bindEntity(program, entityAt(40));
+
+    assert.deepEqual(calls, ['bind probe 15', 'entities 0.25']);
   });
 });

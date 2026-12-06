@@ -8,6 +8,7 @@ import type { ClientEdict } from '../../ClientEntities.ts';
 import type { BaseModel } from '../../../common/model/BaseModel.ts';
 import Con from '../../../common/Console.ts';
 import EntityLighting from '../lighting/EntityLighting.ts';
+import EnvProbes from '../lighting/EnvProbes.ts';
 import ShadowMap from '../lighting/ShadowMap.ts';
 import Camera from '../scene/Camera.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
@@ -133,6 +134,7 @@ export class MeshModelRenderer extends ModelRenderer {
     gl.uniform3fv(program.uDynamicShadeLight!, dynamicShadeLight);
     gl.uniform3fv(program.uDynamicLightVec!, dynamicLightPosition);
     gl.uniform1f(program.uBloomEmissiveScale!, getEntityBloomEmissiveScale(e.effects));
+    EnvProbes.bindEntity(program, e);
 
     // Bind texture
     if (clmodel.texture) {
