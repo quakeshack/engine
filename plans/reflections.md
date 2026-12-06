@@ -2,13 +2,13 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 and 1 are committed (`39750d98`, `e3b53414`;
-id1 `b6cf81b`). Phase 2 (baking and world reflections, with the leaf-seam follow-up) and Phase 3 (models, 2026-12-06) are
-implemented and **uncommitted** in the engine; the id1 repository is untouched. **Next: Phase 4** (re-bake on lightstyle
-changes), in a fresh session, after the developer has confirmed the commit of Phases 2 and 3. Phase 3 has **no browser
-pass yet** (GPU browser runs wait for the developer's go); Phase 2's handedness and bloom glint are also unconfirmed
-(see the logs). Settled on a real GPU: probe size 64 stays; the `env probes` section measured 0.02 ms. Still owed: frame cost
-of shading and bake cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU.
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 3 are committed (`39750d98`, `e3b53414`,
+`74f2c501`, `870901f9`; id1 `b6cf81b`). Phase 4 (re-bake on lightstyle changes, with kept bakes per light state,
+2026-12-06) is implemented and **uncommitted**. **Next: Phase 5** (liquid reflections), in a fresh session, after the
+developer has confirmed the Phase 4 commit. **No browser pass yet for Phases 3 and 4** (GPU browser runs wait for the
+developer's go); Phase 2's handedness and bloom glint are also unconfirmed (see the logs). Settled on a real GPU: probe size
+64 stays; the `env probes` section measured 0.02 ms. Still owed: frame cost of shading and bake cost per face
+(`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU.
 **Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.)
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
@@ -740,3 +740,35 @@ follow-up.
 - **Docs:** `docs/reflections.md` (models section, `r_envprobe_entities`, wording of the limits).
 - **Left open:** the browser pass above; the commits; at F0 0.04 the reflection on models may be too faint to notice on
   matte skins, which is a tuning call for the developer (a per-model strength is not planned).
+
+### What actually shipped in Phase 4 (2026-12-06)
+
+- **Shipped** (uncommitted, engine branch `reflections`): `EnvProbeSchedule.ts` (pure: dirty probes, settle time, priority,
+  signatures), `EnvProbeVariantCache.ts` (pure, generic: kept bakes per probe by light state, LRU), wired into
+  `EnvProbeBaker` (`Step` notes the lightstyles each frame, shows a kept bake at once or queues a bake; one job holds the
+  cube map it bakes into, which is not shown until done and still wanted); `EnvProbeBaker.ForgetProbes()` (called by
+  `EnvProbes.Clear`) and `RebakeAll()`; command `r_envprobe_rebake`; cvar `r_envprobe_variants` (default 4, 1 to 8);
+  `memoryBytes` counts every variant.
+- **Deviations / decisions:**
+  - **Kept bakes** (the developer's request: some lightstyles cycle, so do not bake again for a state seen before). A probe's
+    state is the *signature* of the baked brightness (`LightStyles.BakedValue`) of the styles in its mask; a bake is kept per
+    signature in its own cube map. Returning to a kept state costs nothing and ignores the settle time.
+  - The schedule compares **baked values, not strings** (plan: "strings compare by value"): a new string with the same mean
+    does not change the bake, so it dirties nothing.
+  - Style masks are the probe's PVS styles (Phase 1); styles outside a probe's mask do not enter its signature.
+  - `markAll` (size, emissive, `r_fullbright`, `r_envprobe_rebake`) invalidates the kept bakes (they stay as cube maps to
+    bake over) and rebakes in place, at `r_envprobe_faces` per frame, as before.
+  - A bake finished for a state that is no longer wanted is kept but not shown, unless the probe had nothing to show.
+- **Tests:** new `env-probe-schedule.test.ts` (schedule: dirty only the probes with the bit, second word, settle, flicker and
+  same-mean strings, re-dirty during a bake, `clean`, `markAll`, priority; variant cache: lookup, LRU, shown bake last to
+  go, lowered limit, replaced value, `invalidate`); `env-probe-baker.test.ts` (a switched light waits for the settle time,
+  re-bakes one face a frame keeping the old picture, switching back shows the kept cube map with no face rendered; one
+  variant rewrites the shown cube map); `renderer-init` cvar order. `npm run typecheck` zero, ESLint clean, `npm test` 3607
+  of 3607.
+- **Verification:** **no browser pass.** To do with the developer's go: a map with a switched light (`light` with
+  `targetname` and `START_OFF`, button or trigger): toggle it, the reflection follows after about a quarter second and
+  toggling back is instant; `r_speeds 2` section `env probes` shows no spike beyond one face; `r_envprobe_list` memory with
+  variants. The cost of a face was not measured here.
+- **Docs:** `docs/reflections.md` (new "Re-baking" section, cvars and command, limits, code list).
+- **Left open:** the browser pass above; the commit. Doors and platforms are baked where they are at bake time and do not
+  trigger a re-bake (not planned).

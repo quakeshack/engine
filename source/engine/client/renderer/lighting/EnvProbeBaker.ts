@@ -15,6 +15,8 @@ import FrameUniforms, { ENV_PROBE_BAKE_UNIFORMS } from '../scene/FrameUniforms.t
 import Visibility from '../scene/Visibility.ts';
 import EnvProbes, { type EnvProbe } from './EnvProbes.ts';
 import LightStyles from './LightStyles.ts';
+import EnvProbeSchedule from './EnvProbeSchedule.ts';
+import EnvProbeVariantCache from './EnvProbeVariantCache.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -75,9 +77,20 @@ interface SavedView {
   readonly depthMask: boolean;
 }
 
+/** Most bakes of different light states kept per probe, and the least `r_envprobe_variants` is clamped to. */
+const MAX_VARIANTS = 8;
+
 /** The probe that is being baked and the faces that are done. */
 interface BakeJob {
+  /** Index into {@link EnvProbes.probes}. */
+  readonly index: number;
   readonly probe: EnvProbe;
+
+  /** The light state the bake is made for ({@link EnvProbeSchedule.signatureOf} at the start). */
+  readonly signature: string;
+
+  /** The cube map the bake is written to; it is not shown until the bake is done and still wanted. */
+  readonly texture: GLCubeTexture;
 
   /** Whether the probe had no cube map when the job started: the first bake renders all faces in one frame. */
   readonly initial: boolean;
@@ -90,6 +103,10 @@ interface BakeJob {
  * roughness. It is time-sliced: the first bake of the map bakes one probe a frame (six faces), later bakes
  * `r_envprobe_faces` faces a frame, and the probe the shaders read is only replaced when the last face is done.
  *
+ * A probe is baked again when a lightstyle it sees changes its baked brightness (`EnvProbeSchedule`). The bakes of the
+ * last `r_envprobe_variants` light states of each probe are kept (`EnvProbeVariantCache`), so a light that is switched
+ * or cycles through a few states shows a bake it already has, in the frame the style changes, without rendering.
+ *
  * What a bake leaves out and why is in `docs/reflections.md`.
  */
 export class EnvProbeBaker {
@@ -100,6 +117,8 @@ export class EnvProbeBaker {
   static #cubeTarget: RenderTarget | null = null;
   static #scratch: GLCubeTexture | null = null;
   static #job: BakeJob | null = null;
+  static #schedule: EnvProbeSchedule | null = null;
+  static readonly #variants = new EnvProbeVariantCache<GLCubeTexture>();
   static #emissiveScale = -1;
   static #fullbright = -1;
   static #entities: ClientEdict[] = [];
@@ -128,8 +147,19 @@ export class EnvProbeBaker {
     }
 
     const probeTexel = EnvProbeBaker.#probeFormat().bytes;
-    const baked = EnvProbes.probes.filter((probe) => probe.texture !== null).length;
-    const probes = baked * FACE_COUNT * EnvProbeBaker.#levelTexels(EnvProbeBaker.#levels) * probeTexel;
+    const textures = new Set<GLCubeTexture>(EnvProbeBaker.#variants.values());
+
+    for (const probe of EnvProbes.probes) {
+      if (probe.texture !== null) {
+        textures.add(probe.texture);
+      }
+    }
+
+    if (EnvProbeBaker.#job !== null) {
+      textures.add(EnvProbeBaker.#job.texture);
+    }
+
+    const probes = textures.size * FACE_COUNT * EnvProbeBaker.#levelTexels(EnvProbeBaker.#levels) * probeTexel;
     const scratch = FACE_COUNT * EnvProbeBaker.#levelTexels(Math.log2(size) + 1) * EnvProbeBaker.#bakeFormat().bytes;
     const bakeTarget = size * size * (EnvProbeBaker.#bakeFormat().bytes * 2 + 4);
 
@@ -149,14 +179,21 @@ export class EnvProbeBaker {
 
     EnvProbeBaker.#checkSettings();
 
-    if (EnvProbeBaker.#job === null) {
-      const probe = EnvProbeBaker.#nextProbe();
+    const schedule = EnvProbeBaker.#ensureSchedule();
+    const now = clientRuntimeState.time;
 
-      if (probe === null) {
+    for (const index of schedule.noteLightstyles(clientRuntimeState.clientEntities.lightstyle, now)) {
+      EnvProbeBaker.#showKnownBake(index);
+    }
+
+    if (EnvProbeBaker.#job === null) {
+      const index = schedule.next(now, (index) => EnvProbeBaker.#priority(index));
+
+      if (index === null) {
         return;
       }
 
-      EnvProbeBaker.#startJob(probe);
+      EnvProbeBaker.#startJob(index);
     }
 
     const job = EnvProbeBaker.#job!;
@@ -169,10 +206,7 @@ export class EnvProbeBaker {
     }
 
     if (job.nextFace >= FACE_COUNT) {
-      EnvProbeBaker.#filter(job.probe);
-      job.probe.baked = true;
-      EnvProbeBaker.#job = null;
-      EnvProbes.resetBinds();
+      EnvProbeBaker.#finishJob(job);
     }
 
     // the programs hold the uniforms of the last face, the frame writes its own again in R.SetupGL; the passes before it
@@ -187,17 +221,39 @@ export class EnvProbeBaker {
    * themselves are freed by `EnvProbes.Clear`.
    */
   static Clear(): void {
+    EnvProbeBaker.ForgetProbes();
     EnvProbeBaker.#bakeTarget?.free();
     EnvProbeBaker.#cubeTarget?.free();
     EnvProbeBaker.#scratch?.free();
     EnvProbeBaker.#bakeTarget = null;
     EnvProbeBaker.#cubeTarget = null;
     EnvProbeBaker.#scratch = null;
-    EnvProbeBaker.#job = null;
     EnvProbeBaker.#size = 0;
     EnvProbeBaker.#emissiveScale = -1;
     EnvProbeBaker.#fullbright = -1;
     EnvProbeBaker.#entities.length = 0;
+  }
+
+  /**
+   * Frees the kept bakes and forgets the schedule and a bake in progress, because the probes are gone (a new map, a
+   * disconnect). The textures the probes show are freed by `EnvProbes.Clear`, which calls this.
+   */
+  static ForgetProbes(): void {
+    EnvProbeBaker.#abandonJob();
+
+    for (const texture of EnvProbeBaker.#variants.values()) {
+      texture.free();
+    }
+
+    EnvProbeBaker.#variants.clear();
+    EnvProbeBaker.#schedule = null;
+  }
+
+  /**
+   * Bakes every probe again, for `r_envprobe_rebake`: what is shown stays until the new bake of a probe is done.
+   */
+  static RebakeAll(): void {
+    EnvProbeBaker.#markAll();
   }
 
   /**
@@ -293,7 +349,89 @@ export class EnvProbeBaker {
       probe.baked = false;
     }
 
+    EnvProbeBaker.#abandonJob();
+    EnvProbeBaker.#variants.invalidate();
+    EnvProbeBaker.#schedule?.markAll();
+  }
+
+  /**
+   * Drops the bake in progress, and its texture when it is not one that is shown or kept.
+   */
+  static #abandonJob(): void {
+    const job = EnvProbeBaker.#job;
+
     EnvProbeBaker.#job = null;
+
+    if (job !== null && job.probe.texture !== job.texture) {
+      job.texture.free();
+    }
+  }
+
+  /**
+   * @returns The schedule of the current probes, made when the map's probes were placed.
+   */
+  static #ensureSchedule(): EnvProbeSchedule {
+    if (EnvProbeBaker.#schedule === null) {
+      EnvProbeBaker.#schedule = new EnvProbeSchedule(EnvProbes.probes.map((probe) => probe.styleMask), (style) => LightStyles.BakedValue(style));
+    }
+
+    return EnvProbeBaker.#schedule;
+  }
+
+  /**
+   * The lightstyles of a probe changed: shows the bake of the new state when one is kept, else the probe waits for its
+   * turn and keeps showing the old one.
+   * @param index Index of the probe.
+   */
+  static #showKnownBake(index: number): void {
+    const probe = EnvProbes.probes[index];
+    const known = EnvProbeBaker.#variants.find(index, EnvProbeBaker.#schedule!.signatureOf(index));
+
+    probe.baked = known !== null;
+
+    if (known === null) {
+      return;
+    }
+
+    probe.texture = known;
+    probe.maxLod = EnvProbeBaker.#levels - 1;
+    EnvProbeBaker.#schedule!.clean(index);
+    EnvProbes.resetBinds();
+  }
+
+  /**
+   * Stores the bake that is done, shows it when it is what the probe has to show (or all it has), and looks at the next.
+   * @param job The job whose faces are all rendered.
+   */
+  static #finishJob(job: BakeJob): void {
+    const schedule = EnvProbeBaker.#schedule!;
+
+    EnvProbeBaker.#filter(job.texture);
+    EnvProbeBaker.#job = null;
+    EnvProbeBaker.#variants.store(job.index, job.signature, job.texture)?.free();
+    schedule.finished(job.index, job.signature);
+
+    const wanted = schedule.signatureOf(job.index) === job.signature;
+
+    if (wanted || job.probe.texture === null) {
+      job.probe.texture = job.texture;
+      job.probe.maxLod = EnvProbeBaker.#levels - 1;
+    }
+
+    job.probe.baked = wanted;
+    EnvProbes.resetBinds();
+  }
+
+  /**
+   * Ranks a dirty probe for the schedule: the ones the view can see first, then the nearest.
+   * @param index Index of the probe.
+   * @returns The rank, lowest first.
+   */
+  static #priority(index: number): number {
+    const probe = EnvProbes.probes[index];
+    const visibility = clientRuntimeState.worldmodel!.getPvsByLeaf(Visibility.viewleaf!);
+
+    return probe.origin.distanceTo(Camera.refdef.vieworg) + (visibility.isRevealed(probe.leaf) ? 0 : 1e6);
   }
 
   /**
@@ -301,13 +439,13 @@ export class EnvProbeBaker {
    * @param size The edge of a face.
    */
   static #createResources(size: number): void {
-    EnvProbeBaker.Clear();
-
     for (const probe of EnvProbes.probes) {
       probe.texture?.free();
       probe.texture = null;
       probe.baked = false;
     }
+
+    EnvProbeBaker.Clear();
 
     const format = EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8';
 
@@ -333,45 +471,28 @@ export class EnvProbeBaker {
   }
 
   /**
-   * The probe to bake next: the ones the view can see first, then the nearest.
-   * @returns The probe, `null` when every probe is baked.
+   * Starts the bake of a probe for its current light state: takes the cube map to bake into (the least recently used
+   * kept bake once the probe is at its limit, else a new one) and collects the entities its faces draw.
+   * @param index Index of the probe.
    */
-  static #nextProbe(): EnvProbe | null {
-    const worldmodel = clientRuntimeState.worldmodel!;
-    const visibility = worldmodel.getPvsByLeaf(Visibility.viewleaf!);
-    let best: EnvProbe | null = null;
-    let bestRank = Infinity;
+  static #startJob(index: number): void {
+    const probe = EnvProbes.probes[index];
+    const limit = Math.min(MAX_VARIANTS, Math.max(1, Math.floor(rendererCvars.envProbeVariants.value)));
+    const { reuse, discard } = EnvProbeBaker.#variants.spare(index, probe.texture, limit);
 
-    for (const probe of EnvProbes.probes) {
-      if (probe.baked) {
-        continue;
-      }
-
-      const rank = probe.origin.distanceTo(Camera.refdef.vieworg) + (visibility.isRevealed(probe.leaf) ? 0 : 1e6);
-
-      if (rank < bestRank) {
-        bestRank = rank;
-        best = probe;
-      }
-    }
-
-    return best;
-  }
-
-  /**
-   * Starts the bake of a probe: allocates its cube map when it has none and collects the entities its faces draw.
-   * @param probe The probe.
-   */
-  static #startJob(probe: EnvProbe): void {
-    const initial = probe.texture === null;
-
-    if (probe.texture === null) {
-      probe.texture = EnvProbeBaker.#createProbeTexture();
-      probe.maxLod = EnvProbeBaker.#levels - 1;
+    for (const texture of discard) {
+      texture.free();
     }
 
     EnvProbeBaker.#collectEntities();
-    EnvProbeBaker.#job = { probe, initial, nextFace: 0 };
+    EnvProbeBaker.#job = {
+      index,
+      probe,
+      signature: EnvProbeBaker.#schedule!.signatureOf(index),
+      texture: reuse ?? EnvProbeBaker.#createProbeTexture(),
+      initial: probe.texture === null,
+      nextFace: 0,
+    };
   }
 
   /**
@@ -583,9 +704,9 @@ export class EnvProbeBaker {
   /**
    * Prefilters the six faces of the scratch cube into the mip chain of a probe, one roughness per level, and
    * writes it in one go so a half-baked probe is never seen.
-   * @param probe The probe whose faces were all rendered.
+   * @param target The cube map of the bake, whose faces were all rendered into the scratch cube.
    */
-  static #filter(probe: EnvProbe): void {
+  static #filter(target: GLCubeTexture): void {
     const saved = EnvProbeBaker.#save();
     const cubeTarget = EnvProbeBaker.#cubeTarget!;
     const levels = EnvProbeBaker.#levels;
@@ -612,7 +733,7 @@ export class EnvProbeBaker {
         gl.uniform1f(program.uRoughness!, level / (levels - 1));
 
         for (let face = 0; face < FACE_COUNT; face++) {
-          cubeTarget.attachColorCubeFace(probe.texture!.texture, face, level);
+          cubeTarget.attachColorCubeFace(target.texture, face, level);
           gl.uniform1i(program.uFace!, face);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
         }

@@ -175,6 +175,7 @@ export class EnvProbes {
    */
   static Init(): void {
     Cmd.AddCommand('r_envprobe_list', EnvProbes.List_f);
+    Cmd.AddCommand('r_envprobe_rebake', EnvProbes.Rebake_f);
   }
 
   /**
@@ -233,6 +234,7 @@ export class EnvProbes {
     }
 
     EnvProbes.probes.length = 0;
+    EnvProbeBaker.ForgetProbes();
     EnvProbes.#worldmodel = null;
     EnvProbes.#leafProbes = new Int16Array(0);
     EnvProbes.#batchProbes.clear();
@@ -323,6 +325,12 @@ export class EnvProbes {
     }
 
     return EnvProbes.probeOfLeaf(worldmodel.getLeafIndexForPoint(EntityLighting.GetEntityLightSamplePoint(entity)));
+  }
+
+  /** `r_envprobe_rebake`: bakes every probe again; what is shown stays until the new bake of a probe is done. */
+  static Rebake_f(this: void): void {
+    EnvProbeBaker.RebakeAll();
+    Con.Print(`Baking ${EnvProbes.probes.length} env probes again\n`);
   }
 
   /** `r_envprobe_list`: prints every probe with its leaf, box and styles. */

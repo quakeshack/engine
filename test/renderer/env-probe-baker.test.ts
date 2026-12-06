@@ -14,6 +14,7 @@ import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
 import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
 import { publishGlReady } from '../support/glEvents.ts';
+import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { patchMembers, useClientStateOf } from '../support/clientState.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
 import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
@@ -58,6 +59,7 @@ void describe('EnvProbeBaker.Step', () => {
     restores = [
       useClientStateOf({
         state: {
+          time: 0,
           worldmodel: { getPvsByLeaf: () => ({ isRevealed: () => true }) },
           clientEntities: { static_entities: [], entities: [], lightstyle: Array.from({ length: 64 }, () => '') },
         },
@@ -67,6 +69,7 @@ void describe('EnvProbeBaker.Step', () => {
         envProbeSize: createCvarStub(64),
         envProbeEmissive: createCvarStub(3),
         envProbeFaces: createCvarStub(1),
+        envProbeVariants: createCvarStub(4),
         fullbright: createCvarStub(0),
       }),
       patchMembers(R, {
@@ -206,6 +209,79 @@ void describe('EnvProbeBaker.Step', () => {
     EnvProbeBaker.Step();
     assert.equal(faces.length, 6);
     assert.equal(EnvProbes.probes[0].baked, true);
+  });
+
+  void test('re-bakes a probe whose light was switched, after the settle time and one face a frame; switching back shows the kept bake without rendering', () => {
+    const probe = EnvProbes.probes[0];
+    const lightstyle = clientRuntimeState.clientEntities.lightstyle;
+
+    probe.styleMask[0] = 1 << 4;
+    lightstyle[4] = 'm';
+    EnvProbeBaker.Step();
+
+    const lit = probe.texture;
+
+    assert.notEqual(lit, null);
+    faces.length = 0;
+
+    lightstyle[4] = 'a';
+    clientRuntimeState.time = 10;
+    EnvProbeBaker.Step();
+    assert.equal(faces.length, 0, 'waits for the style to settle');
+    assert.equal(probe.texture, lit, 'the old bake is shown meanwhile');
+    assert.equal(probe.baked, false);
+
+    clientRuntimeState.time = 10.3;
+
+    for (let frame = 0; frame < 6; frame++) {
+      EnvProbeBaker.Step();
+      assert.equal(faces.length, frame + 1, 'one face a frame, no spike');
+    }
+
+    const dark = probe.texture;
+
+    assert.notEqual(dark, lit, 'the new state got its own cube map');
+    assert.equal(probe.baked, true);
+
+    faces.length = 0;
+    lightstyle[4] = 'm';
+    clientRuntimeState.time = 11;
+    EnvProbeBaker.Step();
+
+    assert.equal(probe.texture, lit, 'the kept bake is back in the frame the style changed');
+    assert.equal(probe.baked, true);
+    assert.equal(faces.length, 0);
+
+    lightstyle[4] = 'a';
+    clientRuntimeState.time = 12;
+    EnvProbeBaker.Step();
+    assert.equal(probe.texture, dark);
+    assert.equal(faces.length, 0);
+  });
+
+  void test('with one variant a switched light bakes into the shown cube map again', () => {
+    restores.push(patchMembers(rendererCvars, { envProbeVariants: createCvarStub(1) }));
+
+    const probe = EnvProbes.probes[0];
+    const lightstyle = clientRuntimeState.clientEntities.lightstyle;
+
+    probe.styleMask[0] = 1 << 4;
+    lightstyle[4] = 'm';
+    EnvProbeBaker.Step();
+
+    const first = probe.texture;
+
+    lightstyle[4] = 'a';
+    clientRuntimeState.time = 10;
+    EnvProbeBaker.Step();
+    clientRuntimeState.time = 11;
+
+    for (let frame = 0; frame < 6; frame++) {
+      EnvProbeBaker.Step();
+    }
+
+    assert.equal(probe.texture, first);
+    assert.equal(probe.baked, true);
   });
 
   void test('does nothing with r_envprobe 0', () => {

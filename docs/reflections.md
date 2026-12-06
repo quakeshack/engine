@@ -57,6 +57,28 @@ about half a second after it loaded, nearest probes (and the ones the view can s
 renders `r_envprobe_faces` faces a frame. The probe the shaders read is only replaced when its last face is done, so a
 half-baked probe is never seen.
 
+### Re-baking
+
+A probe is baked again when a lightstyle it sees (`probe.styleMask`, see `r_envprobe_list`) changes its **baked
+brightness**, the mean of the style string. So a switched light (`START_OFF`, a button) re-bakes the probes that see it, a
+flickering light that keeps its string does not, and neither does a new string with the same mean. `EnvProbeSchedule`
+(plain logic, no GL) compares the styles every frame and tells which probes are dirty.
+
+- **Settle time:** a probe waits 0.25 s after its last style change, so a mod that animates a light by sending new
+  strings bakes once the light is still, not at every step.
+- **One face a frame** (`r_envprobe_faces`), the probe being baked is chosen like the first bake (in view first, then
+  nearest), and the old reflection stays until the new one is complete: a switch shows up about a quarter second plus six
+  frames later, with no frame spike beyond one face.
+- **Kept bakes:** each probe keeps the last `r_envprobe_variants` light states it was baked for
+  (`EnvProbeVariantCache`, least recently used first out), each in its own cube map. When the styles go back to a state
+  that is kept (a lamp that is toggled, a light that cycles through a few strings), the probe shows that bake **in the
+  frame the style changed**, with no settle time and no rendering. Only probes that actually changed state hold more than
+  one cube map, so the memory of the extra variants is small (`r_envprobe_list` counts them).
+- A change of `r_envprobe_size`, `r_envprobe_emissive` or `r_fullbright` makes every kept bake unusable; they are baked
+  again and their cube maps reused. `r_envprobe_rebake` does the same by hand.
+- Styles the probe does not see do not matter for its state; they are baked at whatever they are when its faces are
+  rendered. Doors and platforms are baked where they are then and do not trigger a re-bake.
+
 **What is in a probe:** the sky, the opaque world, the decorations that do not move (torches, flames: static entities
 with `MOVETYPE_NONE`) and the brush entities (doors, platforms) where they are at the time of the bake. **Not:** monsters,
 players, items, sprites, particles, decals, coronas, glass, liquids (they come with the liquid reflections), the view
@@ -124,6 +146,8 @@ used, so those cases look as before probes. Monsters, players and items are not 
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
+| `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
+| `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probe (checks the assignment). `3`: a mirror without box projection. |
 | `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked; the texture memory. |
 
@@ -135,8 +159,7 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - No blending between the probes of neighboring leafs: a large floor can show a seam where the probe changes. The box
   projection softens it.
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
-- A probe is not baked again when a light is switched (planned); until then it keeps the room as it was at the first bake,
-  with each lightstyle at its mean.
+- A flickering light is baked at the mean of its string; the reflection does not flicker with it.
 - Liquids are not in a probe and do not reflect yet.
 - A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
 
@@ -146,6 +169,8 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   (queries on the map), tested without a renderer.
 - `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, the world adapter over a
   `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind` (the cube and uniforms of a draw).
+- `source/engine/client/renderer/lighting/EnvProbeSchedule.ts` and `EnvProbeVariantCache.ts`: which probe is dirty and
+  when, and the kept bakes by light state; plain logic, tested without GL.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
   (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
