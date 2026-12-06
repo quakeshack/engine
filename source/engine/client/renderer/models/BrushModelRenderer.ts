@@ -198,6 +198,14 @@ export class BrushModelRenderer extends ModelRenderer {
    */
   #refractionFade = 1.0;
 
+  /**
+   * Whether the transparent pass being drawn lets liquids and glass reflect what is on screen (`r_ssr`, with probes on):
+   * the pass copies the scene color and emissive before such an item. Set by
+   * {@link BrushModelRenderer.prepareRefraction} for the pass and back to false after it, so nothing outside the pass
+   * samples a scene copy that was not made for it.
+   */
+  #screenSpaceReflection = false;
+
   // ─── Static methods ───────────────────────────────────────────────
 
   /**
@@ -634,6 +642,74 @@ export class BrushModelRenderer extends ModelRenderer {
       : 0.0;
     this.#refractionScale = active ? Math.max(0.0, rendererCvars.refraction.value) : 0.0;
     this.#refractionFade = 1.0;
+    this.#screenSpaceReflection = active && rendererCvars.ssr.value !== 0 && rendererCvars.envProbe.value !== 0;
+  }
+
+  /**
+   * Whether a liquid material reflects what is on screen in this pass, which takes the scene copied with its emissive
+   * before it. It does when the liquid reflects at all, see {@link BrushModelRenderer.#liquidReflectionOf}.
+   * @returns True when it does.
+   */
+  #reflectsLiquid(material: BaseMaterial): boolean {
+    return this.#screenSpaceReflection
+      && (material.flags & MaterialFlags.MF_TURBULENT) !== 0
+      && this.#liquidReflectionOf(material) > 0.0;
+  }
+
+  /**
+   * Whether a glass material reflects what is on screen in this pass: it is drawn by `brush-refract` (it refracts at
+   * this distance) and has a specular map, which is what makes a brush surface reflect.
+   * @returns True when it does.
+   */
+  #reflectsGlass(material: BaseMaterial): boolean {
+    return this.#screenSpaceReflection
+      && material instanceof PBRMaterial
+      && material.specular !== null
+      && this.#refractionOf(material) > 0.0;
+  }
+
+  /**
+   * Whether a turbulent chain of the world reflects what is on screen in this pass, so the scene (color and emissive)
+   * has to be copied before it.
+   * @returns True when it does.
+   */
+  reflectsWorldTurbulentChain(clmodel: BrushModel, chain: WorldSurfaceBatch): boolean {
+    return this.#reflectsLiquid(clmodel.textures[chain.texture] as BaseMaterial);
+  }
+
+  /**
+   * Whether a translucent world batch reflects what is on screen in this pass.
+   * @returns True when it does.
+   */
+  reflectsWorldBatch(clmodel: BrushModel, batch: WorldSurfaceBatch): boolean {
+    return this.#reflectsGlass(clmodel.textures[batch.texture] as BaseMaterial);
+  }
+
+  /**
+   * Whether a brush entity reflects what is on screen in this pass: one of its liquids, or its glass that is drawn
+   * by `brush-refract`.
+   * @returns True when it does.
+   */
+  reflectsEntity(model: BaseModel, entity: ClientEdict): boolean {
+    if (!(model instanceof BrushModel) || !this.#screenSpaceReflection) {
+      return false;
+    }
+
+    const liquids = rendererCvars.drawturbulents.value !== 0;
+
+    for (let i = 0; i < model.chains.length; i++) {
+      const material = model.textures[model.chains[i][0]] as BaseMaterial;
+
+      if ((material.flags & MaterialFlags.MF_SKIP) !== 0) {
+        continue;
+      }
+
+      if ((liquids && this.#reflectsLiquid(material)) || (this.#reflectsGlass(material) && this.#refractsGlassChain(material, entity))) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -778,7 +854,9 @@ export class BrushModelRenderer extends ModelRenderer {
   #bindRefractionInputs(program: GLProgramInfo): void {
     PostProcess.depthCopy!.depthTexture!.bind(program.tDepth!);
     PostProcess.colorCopy!.colorTexture(0).bind(program.tSceneColor!);
+    PostProcess.emissiveCopy!.colorTexture(0).bind(program.tSceneEmissive!);
     gl.uniform2f(program.uScreenSize!, PostProcess.width, PostProcess.height);
+    gl.uniform1f(program.uSSREmissive!, rendererCvars.envProbeEmissive.value);
   }
 
   /**
@@ -793,6 +871,10 @@ export class BrushModelRenderer extends ModelRenderer {
 
     if (program.uRefraction !== undefined) {
       gl.uniform1f(program.uRefraction, this.#refractionOf(material));
+    }
+
+    if (program.uSSR !== undefined) {
+      gl.uniform1f(program.uSSR, this.#reflectsGlass(material) ? 1.0 : 0.0);
     }
   }
 
@@ -833,13 +915,16 @@ export class BrushModelRenderer extends ModelRenderer {
     if (!PostProcess.active) {
       DefaultTextures.null_texture.bind(program.tDepth!);
       DefaultTextures.null_texture.bind(program.tSceneColor!);
+      DefaultTextures.null_texture.bind(program.tSceneEmissive!);
       gl.uniform2f(program.uScreenSize!, 1.0, 1.0);
       return;
     }
 
     PostProcess.sceneDepthCopy().bind(program.tDepth!);
     PostProcess.colorCopy!.colorTexture(0).bind(program.tSceneColor!);
+    PostProcess.emissiveCopy!.colorTexture(0).bind(program.tSceneEmissive!);
     gl.uniform2f(program.uScreenSize!, PostProcess.width, PostProcess.height);
+    gl.uniform1f(program.uSSREmissive!, rendererCvars.envProbeEmissive.value);
   }
 
   /**
@@ -855,6 +940,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
     DefaultTextures.null_texture.bind(program.tDepth!);
     DefaultTextures.null_texture.bind(program.tSceneColor!);
+    DefaultTextures.null_texture.bind(program.tSceneEmissive!);
   }
 
   /**
@@ -885,6 +971,7 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uWaterFogDensity!, translucent && waterfogEnabled ? 0.01 : 0.0);
     gl.uniform1f(program.uRefraction!, translucent ? this.#refractionOf(material) : 0.0);
     gl.uniform1f(program.uReflection!, this.#liquidReflectionOf(material));
+    gl.uniform1f(program.uSSR!, this.#reflectsLiquid(material) ? 1.0 : 0.0);
   }
 
   // ─── Shadow rendering ────────────────────────────────────────────

@@ -120,6 +120,7 @@ void describe('R.Init', () => {
       'r_underwater_fog_density',
       'r_refraction',
       'r_refraction_distance',
+      'r_ssr',
       'r_envprobe',
       'r_envprobe_max',
       'r_envprobe_spacing',

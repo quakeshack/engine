@@ -6,6 +6,17 @@
 #include "hash.glsl"
 
 /**
+ * What the surface reflects, given the probe's reflection: the program decides whether something on screen replaces it
+ * (screen-space reflections, only where the scene has been copied). Defined by every program that includes this chunk.
+ * @param probeReflection The probe's reflection in the units of the lit color.
+ * @param worldPos The surface point.
+ * @param N The surface normal.
+ * @param V The unit vector from the surface to the eye.
+ * @param roughness Perceptual roughness.
+ */
+vec3 refineReflection(vec3 probeReflection, vec3 worldPos, vec3 N, vec3 V, float roughness);
+
+/**
  * Light of a point light at this fragment, before any shadow: the linear falloff and 2.0/255.0 scale reproduce the
  * brightness curve of the baked surface dlight (see R.AddDynamicLights: byte = clamp((radius - dist) * 2 * color, 0,
  * 255)), evaluated per fragment against the true 3D distance. Radius is floored like the cube shadow floors it
@@ -152,7 +163,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the specular map, so a surface
   // without one reflects nothing. In the probe's units, which are those of the lit color, so it goes in before gamma.
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
-  vec3 reflection = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * (reflectionFresnel * reflectionAmount * uEnvProbeStrength);
+  vec3 reflection = refineReflection(sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness), vWorldPos, reflectionNormal, reflectionView, uRoughness) * (reflectionFresnel * reflectionAmount * uEnvProbeStrength);
 
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;

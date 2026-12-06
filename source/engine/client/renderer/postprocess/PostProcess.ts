@@ -59,6 +59,13 @@ export default class PostProcess {
    */
   static colorCopy: RenderTarget | null = null;
 
+  /**
+   * Color target whose texture holds a copy of the emissive output drawn into the scene so far, made by
+   * {@link PostProcess.copySceneColor} for the passes that reflect what is on screen, which add the glow of what they
+   * hit. Only copied when asked for.
+   */
+  static emissiveCopy: RenderTarget | null = null;
+
   /** Current scene FBO width in pixels. */
   static width = 0;
 
@@ -286,6 +293,13 @@ export default class PostProcess {
       depth: null,
     });
 
+    // Where the emissive of the scene is copied to for the passes that reflect it, see copySceneColor().
+    PostProcess.emissiveCopy = new RenderTarget({
+      name: 'scene-emissive-copy',
+      color: [{ storage: 'texture', filter: 'linear' }],
+      depth: null,
+    });
+
     // Turbulent boundary depth target — depth-only, resized in resize().
     PostProcess.turbulentBoundary = new RenderTarget({
       name: 'turbulent-boundary',
@@ -316,6 +330,7 @@ export default class PostProcess {
     PostProcess.scene!.resize(width, height);
     PostProcess.depthCopy!.resize(width, height);
     PostProcess.colorCopy!.resize(width, height);
+    PostProcess.emissiveCopy!.resize(width, height);
     PostProcess.turbulentBoundary!.resize(width, height);
 
     // Multisampled renderbuffers (if enabled)
@@ -468,16 +483,18 @@ export default class PostProcess {
    * again. Put another texture on the unit the copy was bound to when the pass is done if a later draw expects
    * something of its own there.
    *
-   * The emissive is not copied: a refracting surface blends its own over it unshifted, which bloom blurs anyway, and
-   * a second full-screen blit per copy is what made refraction expensive.
+   * The emissive is only copied when `withEmissive` asks for it: a refracting surface blends its own over it unshifted,
+   * which bloom blurs anyway, and a second full-screen blit per copy is what made refraction expensive. A surface
+   * that reflects what is on screen adds the glow of what it hits and needs it, into {@link PostProcess.emissiveCopy}.
    *
    * Only `rect` is copied, a little more for filtering. Outside of it the copy still holds whatever was there before,
    * an older copy or the last frame, so a pass must not sample beyond the rectangle it asked for: it has to include
    * what the pass can reach by shifting.
    * @param rect The part of the scene that is sampled, the whole of it when left out.
+   * @param withEmissive Whether the emissive is copied too, over the same part.
    * @returns The target whose `colorTexture(0)` holds the color.
    */
-  static copySceneColor(rect: ScreenRect | null = null): RenderTarget {
+  static copySceneColor(rect: ScreenRect | null = null, withEmissive = false): RenderTarget {
     const source = RenderTarget.bound;
     const copy = PostProcess.colorCopy!;
     const width = PostProcess.width;
@@ -492,19 +509,42 @@ export default class PostProcess {
     console.assert(source !== null && (source === PostProcess.scene || source === PostProcess.msaaTarget), 'the scene is the target while its color is copied');
 
     // a multisampled scene has its color in renderbuffers, which are not textures and not inputs of the pass
-    Frame.beginPass('scene-color-copy', copy, source === PostProcess.scene ? PostProcess.colorTexture : null);
-    source!.bindForRead();
-    copy.bindForDraw();
+    const sampled = source === PostProcess.scene;
 
-    // the read buffer is state of the source framebuffer, and resolveMSAA() leaves the emissive selected
-    gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    gl.blitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    Frame.endPass();
-    RenderStats.c_scene_color_copies++;
+    PostProcess.#blitSceneAttachment('scene-color-copy', source!, copy, gl.COLOR_ATTACHMENT0, sampled ? PostProcess.colorTexture : null, x0, y0, x1, y1);
+
+    if (withEmissive) {
+      PostProcess.#blitSceneAttachment('scene-emissive-copy', source!, PostProcess.emissiveCopy!, gl.COLOR_ATTACHMENT1, sampled ? PostProcess.emissiveTexture : null, x0, y0, x1, y1);
+    }
 
     source!.bind();
 
     return copy;
+  }
+
+  /**
+   * Blits a rectangle of one color attachment of the bound scene target into a copy target, resolving it when the
+   * scene is multisampled.
+   * @param name Name of the pass.
+   * @param source The scene target that is drawn into.
+   * @param copy The target to write.
+   * @param readAttachment The attachment of the scene to read.
+   * @param input The scene texture the pass reads, `null` when the scene is multisampled.
+   * @param x0 Left edge of the rectangle in pixels.
+   * @param y0 Bottom edge.
+   * @param x1 Right edge.
+   * @param y1 Top edge.
+   */
+  static #blitSceneAttachment(name: string, source: RenderTarget, copy: RenderTarget, readAttachment: GLenum, input: GLRenderTexture | null, x0: number, y0: number, x1: number, y1: number): void {
+    Frame.beginPass(name, copy, input);
+    source.bindForRead();
+    copy.bindForDraw();
+
+    // the read buffer is state of the source framebuffer, and resolveMSAA() leaves the emissive selected
+    gl.readBuffer(readAttachment);
+    gl.blitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    Frame.endPass();
+    RenderStats.c_scene_color_copies++;
   }
 
   /**
@@ -766,6 +806,8 @@ export default class PostProcess {
     PostProcess.depthCopy = null;
     PostProcess.colorCopy?.free();
     PostProcess.colorCopy = null;
+    PostProcess.emissiveCopy?.free();
+    PostProcess.emissiveCopy = null;
     PostProcess.scene?.free();
     PostProcess.scene = null;
 

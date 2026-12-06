@@ -149,8 +149,11 @@ void describe('ShaderLibrary', () => {
         }
       }
 
-      // Functions that are deliberately different per program would be listed here, with the reason.
-      const duplicated = [...definitions].filter(([, files]) => files.length > 1).map(([name, files]) => `${name}: ${files.join(', ')}`);
+      // Functions that are deliberately different per program, with the reason.
+      // refineReflection: the hook of brush-shading.glsl, `brush` keeps the probe, `brush-refract` traces the screen
+      // (it has the scene copies, `brush` has no sampler units left for them).
+      const differsPerProgram = new Set(['refineReflection']);
+      const duplicated = [...definitions].filter(([name, files]) => files.length > 1 && !differsPerProgram.has(name)).map(([name, files]) => `${name}: ${files.join(', ')}`);
 
       assert.deepEqual(duplicated, []);
     });

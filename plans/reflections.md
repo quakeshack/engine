@@ -2,13 +2,13 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 4 are committed (`39750d98`, `e3b53414`,
-`74f2c501`, `870901f9`, `407e45ba`; id1 `b6cf81b`). Phase 5 (liquid reflections, 2026-12-06) is implemented and
-**uncommitted**. **Next: Phase 6** (SSR on liquids and glass), in a fresh session, after the developer has confirmed the
-Phase 5 commit. **No browser pass yet for Phases 3, 4 and 5** (GPU browser runs wait for the developer's go); Phase 2's
-handedness and bloom glint are also unconfirmed (see the logs). Settled on a real GPU: probe size 64 stays; the `env
-probes` section measured 0.02 ms. Still owed: frame cost of shading and bake cost per face (`gpu-bench.mjs`), and whether
-the seam fix of the follow-up holds on a real GPU.
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 5 are committed (`39750d98`, `e3b53414`,
+`74f2c501`, `870901f9`, `407e45ba`, `241bce27`; id1 `b6cf81b`). Phase 6 (SSR on liquids and glass, 2026-12-06) is implemented
+and **uncommitted**; it is the last phase of the plan (Phase 7 is parked). **Next:** the developer's browser pass for
+Phases 3 to 6 and the `gpu-bench` cost of `r_ssr` (both wait for the developer's go: GPU runs heat the notebook), the commit
+of Phase 6, then the PR. Phase 2's handedness and bloom glint are also unconfirmed (see the logs). Settled on a real GPU:
+probe size 64 stays; the `env probes` section measured 0.02 ms. Still owed: frame cost of shading and bake cost per face
+(`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU.
 **Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 × `_qs_waterreflection` unless the material sets one.
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
@@ -811,3 +811,49 @@ follow-up.
   `docs/qsmat-format.md` (`reflectivity` on liquids).
 - **Left open:** the browser pass; the commit; Phase 6 starts from the `turbulent` reflection (it will take the SSR color
   where a ray hits, the probe elsewhere).
+
+### What actually shipped in Phase 6 (2026-12-06)
+
+- **Shipped** (uncommitted, engine branch `reflections`): `include/ssr.glsl` (`traceScreenSpaceReflection`: 24 growing
+  world-space steps, 4 binary refinements, `SSR_THICKNESS` 32, confidence from the screen edges, march progress, facing and
+  the thickness of the hit; owns `tDepth`, `tSceneEmissive`, `uScreenSize`, `uViewOrigin`, `uViewAngles`, `uSSR`,
+  `uSSREmissive`); `turbulent.frag` mixes the probe with the hit by its confidence; `brush-refract.frag` does the same for glass
+  through a new hook, `refineReflection`, declared in `brush-shading.glsl` and defined in `brush.frag` (the probe, unchanged)
+  and `brush-refract.frag`; `PostProcess.emissiveCopy` and `copySceneColor(rect, withEmissive)` (the emissive blitted from
+  attachment 1 into its own target, only when asked); `TransparentPass`: an item that reflects needs a copy like a
+  refracting one (`#needsSceneCopy`), over the whole screen (`PlanCopyRects(..., reflects)`), with the emissive
+  (`PlanEmissiveCopies`); `BrushModelRenderer`: `reflectsWorldTurbulentChain`, `reflectsWorldBatch`, `reflectsEntity`, the
+  `uSSR`/`uSSREmissive` uniforms, `tSceneEmissive` bound and unbound with the other scene inputs; `ShaderPrograms.ts`
+  (`tSceneEmissive` on unit 13 of `brush-refract` and 9 of `turbulent`, `uSSR`, `uSSREmissive`); cvar `r_ssr` (default 1).
+- **Deviations:**
+  - `brush` cannot sample the scene (its 14 sampler units plus three more would pass 16), so the glass hook is a function
+    declared by the chunk and defined per program; `shader-library.test.ts` lists `refineReflection` as deliberately
+    defined twice.
+  - Glass reflects the screen only where it already refracts (`brush-refract`, at the distance where it still refracts) and
+    has a specular map; translucent glass drawn by `brush` keeps the probe.
+  - Glass fades out of SSR with roughness (sharp below 0.1, gone at 0.4); a liquid is always sharp.
+  - The hit is in display units (the scene is gamma'd); the glass hook converts it back with `pow(c, 1 / uGamma)` because
+    the brush shader adds its reflection before gamma, the liquid shader mixes after.
+  - Brush entities' liquids and glass reflect the screen only in the transparent pass (translucent entities); the opaque
+    entity pass has no copies. `TransparentPass.Render` now also clears the pass's refraction and reflection state when
+    there are no items (it stayed set before).
+  - No `r_ssr_*` tuning cvars: the constants are in `ssr.glsl`.
+- **Tests:** `transparent-sorting.test.ts` (a reflecting-only item is copied for; its copy covers the whole screen, a
+  refracting-only one keeps the grown rectangle; which copies include the emissive), `post-process-color-copy.test.ts` (the
+  emissive blit reads attachment 1 into its own target and only when asked, multisampled too), `brush-model-renderer.test.ts`
+  (`r_ssr`, the liquid's own reflectivity and being outside the pass decide `reflects...`; the draw's `uSSR` agrees with it),
+  `shader-library.test.ts` (allowed duplicate), `renderer-init.test.ts` (cvar order). `npm test` 3623 of 3623,
+  `npm run typecheck` zero, ESLint clean; `shader-library.test.ts` compiles and links every program in glslang.
+- **Verification:** **no browser pass and no timing.** Shaders compile and link in glslang only. To do with the developer's go:
+  a lamp next to a pool (`_qs_waterreflection "1"`) reflects at its place on screen and keeps reflecting (probe) when it
+  leaves the screen, no seam at the edge fade; glass with a specular map; `r_ssr 0` gives the probe alone; the emissive
+  blit of a multisampled frame (browsers can be picky about blits from attachment 1); `gpu-bench` with and without
+  `r_ssr` at MSAA 4, 1080p for the cost to record here.
+- **Docs:** `docs/reflections.md` (new "Screen-space reflections" section, `r_ssr`, limits, code), `docs/refraction.md`
+  (copies for reflecting items), `README.md` feature line.
+- **Left open:** the browser pass and the cost measurement above; the commit; fogged hits over-brighten (the emissive of a
+  fogged pixel holds the fog color); particles are not in the depth copy so they are not reflected. Then the PR (engine and
+  id1 branches, cross-linked), and the parked Phase 7.
+- **Follow-up (2026-12-06, after the developer's look: "pretty good, a bit blurrier"):** `LIQUID_ROUGHNESS` 0.08 to 0.2 (the probe
+  part and Fresnel), and the SSR hit is five taps whose radius grows with the travelled distance (`SSR_BLUR_*` in `ssr.glsl`).
+  Not re-checked in a browser; shaders compile and link in glslang.

@@ -16,12 +16,9 @@ uniform sampler2D tTexture;
 uniform sampler2D tLuminance;
 uniform sampler2DArray tLightmap;
 uniform sampler2D tDlight;
-uniform sampler2D tDepth;
-#include "depth.glsl"
-#include "refraction.glsl"
+#include "ssr.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
-uniform vec2 uScreenSize;
 uniform float uWaterFogDensity;
 uniform float uCameraInside;
 uniform float uBloomSpecularScale;
@@ -30,7 +27,7 @@ uniform float uBloomSpecularScale;
 uniform float uReflection;
 
 // A liquid is a smooth surface: the probe's reflection stays sharp, and the waves tilt the normal by this much.
-const float LIQUID_ROUGHNESS = 0.08;
+const float LIQUID_ROUGHNESS = 0.2;
 const float WAVE_NORMAL_TILT = 0.15;
 
 in vec4 vTexCoord;
@@ -119,6 +116,13 @@ void main(void) {
     float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
     // baked at gamma 1, shown at the display's
     vec3 reflection = pow(sampleEnvProbe(vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength, vec3(uGamma));
+
+    // what is on screen replaces the probe's picture where the ray meets it; the scene color is display color already
+    if (uSSR > 0.0) {
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-viewDirection, waveNormal));
+
+      reflection = mix(reflection, hit.rgb, hit.a);
+    }
 
     // over what is behind: alpha' = 1 - (1 - alpha) * (1 - F), the color weighted so the blend or the refraction
     // composition below gives (surface * alpha * (1 - F) + reflection * F) over what is behind
