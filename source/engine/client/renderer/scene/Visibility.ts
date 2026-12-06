@@ -118,16 +118,6 @@ class Visibility {
     Visibility.skyVisible = false;
     state.visibleLeafs.length = 0;
     Visibility.#walkMarkedNodes(worldmodel, state, 0);
-    // the passes draw in leaf order, as they did when they scanned every leaf
-    state.visibleLeafs.sort(Visibility.#byIndex);
-  }
-
-  /**
-   * Orders leaf indices ascending.
-   * @returns Sort comparator result.
-   */
-  static #byIndex(this: void, leafA: number, leafB: number): number {
-    return leafA - leafB;
   }
 
   /**
@@ -173,7 +163,10 @@ class Visibility {
 
   /**
    * Stamps the leafs that were marked in this marking with the current frame count, lists them in `visibleLeafs`
-   * and notes whether one of them has sky surfaces.
+   * and notes whether one of them has sky surfaces. The child on the side of the view origin comes first, so the list
+   * runs front to back and the depth test rejects most of what is hidden before its fragments shade (the screen-space
+   * march of a reflecting surface is the expensive part). The order is that of the origin at marking time, which is
+   * all the depth rejection needs.
    */
   static #walkMarkedNodes(worldmodel: BrushModel, state: WorldRenderState, reference: number): void {
     if (reference < 0) {
@@ -197,8 +190,11 @@ class Visibility {
       return;
     }
 
-    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2]);
-    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2 + 1]);
+    const plane = worldmodel.planes[worldmodel.nodeTable.planeNums[reference]];
+    const near = Camera.refdef.vieworg.dot(plane.normal) - plane.dist > 0 ? 0 : 1;
+
+    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2 + near]);
+    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2 + 1 - near]);
   }
 }
 

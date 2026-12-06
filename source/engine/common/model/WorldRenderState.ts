@@ -19,8 +19,11 @@ export class WorldRenderState {
   readonly visframes: Int32Array;
 
   /**
-   * The leafs the last marking revealed, in leaf order: the ones whose `visframes` entry is the current marking. The
-   * passes of a frame walk this instead of every leaf of the map. It changes only when the view leaf does.
+   * The leafs the last marking revealed, front to back as seen from the view origin when it
+   * was marked (the nearer child of every node first): the ones whose `visframes` entry is the current marking. The
+   * passes of a frame walk this instead of every leaf of the map, and the depth test rejects hidden fragments early
+   * because of the order. It changes only when the view leaf does, so the order is only approximate while the view moves
+   * inside it; nothing may depend on it being exact or on it being by leaf index.
    */
   readonly visibleLeafs: number[] = [];
 

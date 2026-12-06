@@ -4,6 +4,7 @@
 #include "entity-varyings-in.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
+#include "ssr.glsl"
 
 uniform vec3 uAmbientLight;
 uniform vec3 uShadeLight;
@@ -63,9 +64,18 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
 
   if (uProbeOrigin.w > 0.5 && uEnvProbeEntities > 0.0) {
     float NdotV = max(dot(N, V), 0.0);
-    staticSpecular = sampleEnvProbe(vWorldPos, N, V, specularRoughness)
-      * envProbeOcclusion(vWorldPos, dot(uAmbientLight, LUMINANCE_WEIGHTS))
-      * fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness) * shadow * uEnvProbeStrength * uEnvProbeEntities;
+    float fresnel = fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness);
+    vec3 probeReflection = sampleEnvProbe(vWorldPos, N, V, specularRoughness)
+      * envProbeOcclusion(vWorldPos, dot(uAmbientLight, LUMINANCE_WEIGHTS));
+
+    // what is on screen replaces the probe's picture where the ray meets it, mostly at grazing angles
+    if (uSSR > 0.5 && fresnel * uEnvProbeStrength * uEnvProbeEntities > SSR_MIN_WEIGHT) {
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-V, N), specularRoughness);
+
+      probeReflection = mix(probeReflection, hit.rgb, hit.a);
+    }
+
+    staticSpecular = probeReflection * fresnel * shadow * uEnvProbeStrength * uEnvProbeEntities;
   } else {
     staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity;
   }

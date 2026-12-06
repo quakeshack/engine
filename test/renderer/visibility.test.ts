@@ -126,13 +126,25 @@ void describe('Visibility.MarkLeafs', () => {
     assert.notEqual(world.state.visframes[2], Visibility.visframecount);
   });
 
-  void test('lists the leafs it stamps, for the passes that walk only the visible ones', () => {
-    world.revealedLeafs.add(1);
-    world.revealedLeafs.add(2);
+  void test('lists the leafs it stamps front to back, the side of the view origin first', () => {
+    const previousOrigin = Camera.refdef.vieworg.copy();
 
-    Visibility.MarkLeafs();
+    try {
+      world.revealedLeafs.add(1);
+      world.revealedLeafs.add(2);
 
-    assert.deepEqual(world.state.visibleLeafs, [1, 2]);
+      // in front of the plane x = 0 is leaf 1, behind it leaf 2
+      Camera.refdef.vieworg.setTo(10.0, 0.0, 0.0);
+      Visibility.MarkLeafs();
+      assert.deepEqual(world.state.visibleLeafs, [1, 2]);
+
+      Camera.refdef.vieworg.setTo(-10.0, 0.0, 0.0);
+      Visibility.oldviewleaf = null;
+      Visibility.MarkLeafs();
+      assert.deepEqual(world.state.visibleLeafs, [2, 1]);
+    } finally {
+      Camera.refdef.vieworg.set(previousOrigin);
+    }
   });
 
   void test('lists only the leafs of the latest marking after the view moved', () => {

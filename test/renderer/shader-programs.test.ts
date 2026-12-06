@@ -160,6 +160,21 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
+  void test('every program that reflects has the history of the last frame on unit 17 and what marches through it', () => {
+    const withHistory = entries.filter((entry) => entry.textures.includes('tReflectionHistory'));
+
+    assert.deepEqual(withHistory.map((entry) => entry.identifier).sort(), ['alias', 'brush', 'brush-refract', 'mesh', 'player', 'skeletal', 'turbulent']);
+
+    for (const entry of withHistory) {
+      assert.equal(entry.textures.indexOf('tReflectionHistory'), 17, entry.identifier);
+      assert.equal(entry.textures.indexOf('tEnvProbeB'), 16, entry.identifier);
+
+      for (const uniform of ['uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR']) {
+        assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
+      }
+    }
+  });
+
   void test('the liquid program has what its reflection reads, and the face normal as its bitangent', () => {
     const entry = entries.find((candidate) => candidate.identifier === 'turbulent')!;
 

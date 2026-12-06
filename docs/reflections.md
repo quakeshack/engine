@@ -171,37 +171,45 @@ Blended over what is behind it, or composed with the refraction copy, this is `m
 column. The reflection also goes to the emissive output (`r_bloom_specular_strength`), like the highlights. A liquid in a
 leaf without a baked probe does not reflect and is drawn as before.
 
-## Screen-space reflections (liquids and glass)
+## Screen-space reflections
 
-A liquid that reflects (see above) and glass that reflects (a material with a `specular` map that refracts, drawn by
-`brush-refract`) show what is on screen where their reflected ray meets it, and the probe where it does not. `r_ssr 0`
-gives the probe alone. Both are drawn in the transparent pass, which makes the copies the march reads:
+Every surface that reflects (see above: world and brush entity surfaces with a specular map, liquids, glass and models)
+shows what is on screen where its reflected ray meets it, and the probe where it does not. `r_ssr 0` gives the probe alone.
+The shader marches the **picture of the last frame**, not the current one, so it works in the opaque pass and needs no
+second set of attachments:
 
+- **The history** (`postprocess/ReflectionHistory.ts`): right after the scene is resolved (`ScreenFrame.#resolve`, before
+  the effects, the game's stack and the HUD) the `reflection-history` program halves it into an RGBA16F texture with mips.
+  The color is in the units of the probes (display gamma undone, glow added again at `r_envprobe_emissive`, so a lamp
+  reflects as bright as in a probe), the alpha is the linear view depth of the nearest source texel, and 0 where only the
+  view model is ("no data", never a hit). It keeps the camera it was captured with (`viewOrigin`, `viewAngles`,
+  `perspective`) and the shaders project with that one, so camera motion and teleports need no detection: a ray that
+  leaves the old view misses. The history is on unit 17 of every program that reflects (`tReflectionHistory`; black until
+  there is a frame). It exists only with `r_ssr`, `r_envprobe` and a context that renders to float textures
+  (`EXT_color_buffer_float`); without that there is no SSR and the probes alone reflect. A map change, a resize, turning
+  `r_ssr` off and a GL restart forget it.
 - **The march** (`include/ssr.glsl`, `traceScreenSpaceReflection`): from the surface along the reflected view
-  direction in world space, 24 steps of 8 units growing by 1.15 (about 1500 units), each projected the way the vertex
-  shaders do and compared with the linear depth of the scene copy (`PostProcess.sceneDepthCopy`). A point counts as a
-  hit when it is behind the depth by less than `SSR_THICKNESS` (32 units; this also ignores the view model, which is
-  drawn at `depthRange(0, 0.3)`), then four binary steps narrow it down. Thin things smaller than a step can be missed.
-- **Confidence** fades to 0 over the last 10% of the screen toward its edges, over the last part of the march and for rays
-  pointing back at the eye, and the result is `mix(probe, screen, confidence)`. Glass fades out with roughness
-  (sharp below 0.1, gone at 0.4), a rough surface does not show a sharp picture. Liquids are soft (0.2).
-- **Blur:** the hit is the average of five taps (center and four around it) whose radius grows with the distance the ray
-  travelled, from 0.4% to 1.6% of the screen height (`SSR_BLUR_NEAR`, `SSR_BLUR_FAR` in `ssr.glsl`), so far things are
-  blurrier than near ones.
-- **What is shown at the hit** is the scene color plus its emissive times `r_envprobe_emissive`, so a lamp on screen
-  reflects as bright as in a probe (and goes to bloom through the reflection's emissive output).
+  direction in world space, 24 steps of 8 units growing by 1.15 (about 1500 units), each projected with the history's
+  camera and compared with the history's depth. A point counts as a hit when it is behind the depth by less than
+  `SSR_THICKNESS` (32 units), then four binary steps narrow it down. Thin things smaller than a step can be missed.
+- **Confidence** fades to 0 over the last 10% of the picture toward its edges, over the last part of the march, for rays
+  pointing back at the eye and with roughness (full below 0.4, gone at 0.7). The reflection is
+  `mix(probe × occlusion, screen, confidence)`, in lit units, before gamma, everywhere the same.
+- **Blur:** a cone by roughness and travelled distance picks the mip of the history (`SSR_CONE_SPREAD`), so a rough or far
+  reflection is blurrier than a sharp or near one.
+- **Where it runs:** `brush-shading.glsl` (world, brush entities, glass), `turbulent.frag` (liquids, mixed before gamma),
+  `entity-lighting.glsl` (models, at F0 0.04 mostly grazing fragments). A fragment marches only where its reflection
+  weight (Fresnel × specular map × strength) exceeds `SSR_MIN_WEIGHT` (0.02). A probe bake has no SSR (`uSSR` 0).
 - **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects: the screen is only ever the
   refinement of the probe.
-- **Copies:** an item that reflects needs the scene copied before it like a refracting one (`TransparentPass.PlanSceneCopies`),
-  over the **whole screen** (`PlanCopyRects`: the ray can end anywhere) and with the **emissive** copied too
-  (`PostProcess.copySceneColor(rect, true)`, into `PostProcess.emissiveCopy`; `PlanEmissiveCopies` says which copies).
-  The copy is shared by a run of items of one owner, like refraction's. `BrushModelRenderer` decides per item
-  (`reflectsWorldTurbulentChain`, `reflectsWorldBatch`, `reflectsEntity`) with the same predicates the draw uses for
-  `uSSR`, so a draw only samples a copy that was made for it. Brush entities' liquids and glass reflect the screen when
-  they are drawn in the transparent pass (translucent entities); the opaque pass has no copies.
-- **Cost:** one more full-screen color blit and one emissive blit per copy on top of refraction's (the depth copy is
-  shared); the march is 24 depth reads and one color and emissive read per reflecting fragment, only on surfaces that
-  reflect. Not measured on a real GPU yet (see the plan).
+- **What the history holds:** the whole last frame, transparent surfaces, particles and sprites included (they get
+  reflected, unlike in a probe); moving things one frame late; what this frame newly uncovers is not in it and falls to
+  the probe. The reflecting surface itself is in it, but the first point of the march lies in front of its depth, so it
+  does not hit itself.
+- **Front to back:** `Visibility` lists the visible leafs of the world front to back, so the depth test rejects most hidden
+  fragments before they march.
+- **Cost:** a half-resolution full-screen draw and a mip chain per frame (`r_speeds 2`, section `reflection history`), and
+  the march of the reflecting fragments: 24 history reads. Not measured on a real GPU yet (see the plan).
 
 ## Reflections on models
 
@@ -230,7 +238,7 @@ used, so those cases look as before probes. Monsters, players and items are not 
 | `r_envprobe_size` | `64` | Edge of a probe face in texels, 32 to 256, rounded to a power of two. Bakes everything again. |
 | `r_envprobe_strength` | `1` | Scales every probe reflection. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
-| `r_ssr` | `1` | Screen-space reflections on liquids and glass that reflect; `0` = probe only. |
+| `r_ssr` | `1` | Screen-space reflections on everything that reflects, from the last frame; `0` = probe only. |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
 | `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
@@ -250,9 +258,9 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - Specular occlusion compares the static light only; a surface lit by a dynamic light still reflects dimmed.
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
-- Screen-space reflections show only what is in the opaque scene copy: nothing behind the camera or off screen (the probe
-  takes over there), no particles, and fogged surfaces over-brighten, because the emissive of a fogged pixel holds the fog
-  color.
+- Screen-space reflections show only what was on screen last frame: nothing behind the camera or off screen (the probe
+  takes over there), moving things a frame late, and fogged surfaces over-brighten, because the emissive of a fogged pixel
+  holds the fog color. No SSR in a context without float render targets.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
 
@@ -266,8 +274,10 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   when, and the kept bakes by light state; plain logic, tested without GL.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
   (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
-- `source/engine/client/shaders/include/ssr.glsl`: the march; `turbulent.frag` and `brush-refract.frag` (`refineReflection`,
-  the hook of `brush-shading.glsl` that `brush` leaves as the probe) use it.
+- `source/engine/client/renderer/postprocess/ReflectionHistory.ts` and `shaders/reflection-history.*`: the picture of the
+  last frame and its camera.
+- `source/engine/client/shaders/include/ssr.glsl`: the march; `brush-shading.glsl`, `turbulent.frag` and
+  `entity-lighting.glsl` use it.
 - `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
   `LiquidReflectance` resolve its strength.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX

@@ -1,6 +1,7 @@
 import { eventBus } from '../../../common/EventBus.ts';
 import GL from '../../GL.ts';
 import ShadowMap from '../lighting/ShadowMap.ts';
+import ReflectionHistory from '../postprocess/ReflectionHistory.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera from './Camera.ts';
 
@@ -29,10 +30,13 @@ export interface FrameUniformOverrides {
 
   /** `false` writes a radius of 0 for the three point lights. */
   readonly pointLights: boolean;
+
+  /** `false` turns screen-space reflections off. */
+  readonly ssr: boolean;
 }
 
-/** The overrides of a probe bake: linear light, no fog, no shadows and no dynamic point lights. */
-export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: false, pointLights: false };
+/** The overrides of a probe bake: linear light, no fog, no shadows and no dynamic point lights and no screen-space reflections. */
+export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: false, pointLights: false, ssr: false };
 
 /**
  * The uniforms that have one value per frame and are the same for every draw: the view, the gamma, the global
@@ -84,6 +88,21 @@ class FrameUniforms {
       }
       if (program.uPerspective !== undefined) {
         gl.uniformMatrix4fv(program.uPerspective, false, Camera.perspective);
+      }
+      if (program.uSSR !== undefined) {
+        gl.uniform1f(program.uSSR, overrides?.ssr === false || !ReflectionHistory.usable ? 0.0 : 1.0);
+      }
+      if (program.uHistoryViewOrigin !== undefined) {
+        gl.uniform3fv(program.uHistoryViewOrigin, ReflectionHistory.viewOrigin);
+      }
+      if (program.uHistoryViewAngles !== undefined) {
+        gl.uniformMatrix3fv(program.uHistoryViewAngles, false, ReflectionHistory.viewAngles);
+      }
+      if (program.uHistoryPerspective !== undefined) {
+        gl.uniformMatrix4fv(program.uHistoryPerspective, false, ReflectionHistory.perspective);
+      }
+      if (program.uHistoryMaxLod !== undefined) {
+        gl.uniform1f(program.uHistoryMaxLod, ReflectionHistory.maxLod);
       }
       if (program.uGamma !== undefined) {
         gl.uniform1f(program.uGamma, overrides?.gamma ?? rendererCvars.gamma.value);

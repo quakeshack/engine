@@ -3,13 +3,10 @@
 ## Status
 
 Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 6 are committed (`39750d98`, `e3b53414`,
-`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`), and so is Phase 7 (two-probe blending and specular occlusion, `219c6193`; its real-GPU look at the occlusion curve is still owed). Phase 8 was designed with the developer on 2026-12-06 (decisions below, design L). **Next: Phase 8** (SSR on every
-reflecting surface from a history of the last frame), in a fresh session, following "Phase 8 step by step". After it,
-Phases 9 and 10 (glints: glowing surfaces as small lights that models reflect sharply, designs M and N, designed on
-2026-12-06), each in its own session, following their "step by step". The PR follows Phase 10, or earlier if the
+`74f2c501`, `870901f9`, `407e45ba`, `241bce27`, `b3b2d6f8`; id1 `b6cf81b`), and so is Phase 7 (two-probe blending and specular occlusion, `219c6193`; its real-GPU look at the occlusion curve is still owed). Phase 8 (SSR on every reflecting surface from the last frame) is implemented but **uncommitted**, awaiting the developer's go to commit. **Next: Phase 9** (glint sources, design M), in a fresh session, following "Phase 9 step by step", then Phase 10 (design N). The PR follows Phase 10, or earlier if the
 developer calls the branch ready.
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
-Phases 3 to 6, the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
+Phases 3 to 6 and 8 (a glossy floor, glass, a pool: nothing reflecting was in view in the one pass done), the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
 cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU. Settled on a real GPU: probe
 size 64 stays; the `env probes` section measured 0.02 ms.
 **Temporary:** `DEFAULT_REFLECTIVITY` is 0.5 (was 0.04) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness 0.1 and reflectivity 0.1. (Models use their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 × `_qs_waterreflection` unless the material sets one.
@@ -1695,3 +1692,41 @@ follow-up.
   strongest on dim surfaces, not visible by eye on these red surfaces, and **no dark corner against lit middle pair was found**,
   so the strength and the curve are not judged. Not checked: models walking between probes, lightstyle re-bakes, other rooms.
   Real-GPU look still wanted for the occlusion judgement.
+
+### What actually shipped in Phase 8 (2026-12-06)
+
+- **Shipped** (uncommitted, branch `reflections`):
+  - `postprocess/ReflectionHistory.ts` (static facade: `wanted()`, `usable`, `capture()`, `bindForFrame()`, `invalidate()`,
+    `Shutdown()`, `Forget()`, and the capture camera `viewOrigin`/`viewAngles`/`perspective`, `maxLod`), the program
+    `reflection-history` (`.vert` copied from `envprobe-compose`, `.frag` averages the 2×2 source texels to lit units, alpha =
+    nearest linear depth, 0 for the view model), registered in `ShaderPrograms.ts`. Target RGBA16F, half size, mipped, `persistent`.
+  - Wiring: `ScreenFrame.#resolve` captures right after `PostProcess.end()` when the scene was drawn (profiled as
+    `reflection history`); `R.PreRenderScene` ORs `ReflectionHistory.wanted()` into the one `requestSceneCapture` call;
+    `R.SetupGL` binds the history to unit 17; `R.NewMap` and `R.ClearAll` invalidate; `FrameUniforms.Upload` writes
+    `uHistoryViewOrigin/ViewAngles/Perspective/MaxLod` and `uSSR` (`FrameUniformOverrides.ssr`, `false` in the bake).
+  - `ssr.glsl` rewritten against the history (mip by cone, roughness fade 0.4 to 0.7, `SSR_MIN_WEIGHT` gate); composition in
+    `brush-shading.glsl` (probe × occlusion, mixed with the hit, then weighted), `turbulent.frag` (mixed in lit units before
+    gamma), `entity-lighting.glsl`. `tDepth` and `uScreenSize` moved into `refraction.glsl`; `brush-refract.frag` includes it itself.
+    The seven reflecting programs got `tReflectionHistory` on unit 17 and the history uniforms.
+  - Removed (Phase 6's reverse patch, `git show b3b2d6f8`): `refineReflection`, reflect-only scene copies and rectangles
+    (`TransparentPass`), `PlanEmissiveCopies`, `PostProcess.emissiveCopy`/`withEmissive`, `tSceneEmissive`, `uSSREmissive`,
+    `BrushModelRenderer.reflects*` and every per-draw `uSSR` write. Kept from Phase 6: the `prepareRefraction(null)` for an empty pass.
+  - `Visibility.#walkMarkedNodes` walks the near child first and the `visibleLeafs.sort` is gone, so the list is front to back.
+- **Deviations:** (1) the sort by leaf index had to go for the front-to-back order to survive; the readers (`renderWorld`, sky,
+  `ShadowMap`, transparent collection) only loop, none needs index order. (2) The surface reflection in `brush-shading.glsl` is now
+  skipped entirely where the specular map is 0 (the weight was 0 anyway). (3) `ReflectionHistory.Forget()` on `gl.shutdown`
+  instead of freeing: `RenderTarget`'s own shutdown handler runs first and nulls its context.
+- **Tests:** new `reflection-history.test.ts` (half size, mip, own camera copy, forgets while off, no probe no draw, resize,
+  unit 17); `frame-uniforms.test.ts` (`uSSR` follows the history, none in a bake, history camera vs frame camera);
+  `shader-programs.test.ts` (unit 17 and uniforms in the seven programs); `visibility.test.ts` (front to back both ways);
+  `shader-library.test.ts` (the duplicate allowance is gone); the Phase 6 tests of the removed behavior left with it.
+  `npm test` 3640 of 3640, `npm run typecheck` zero, ESLint clean, glslang compiles and links every program, `brush` is at 16 samplers.
+- **Verification:** one browser pass (headless Chromium, software GL, hw_doom spawn room, `r_ssr 0` and `1`): renders, no shader
+  compile/link or GL errors in about 107 console messages. **No reflecting surface was in view**, so no reflection was seen: the
+  glossy floor, glass and pool checks of the Phase 8 browser pass, the history's lag, the edge fade, models and the view model
+  still need a look (use `scripts/renderer-capture/capture.mjs` or `gpu-bench.mjs` with `views/hw_doom-glass.json`). No timing:
+  `gpu-bench` with and without `r_ssr`, the capture's own cost (`r_speeds 2`), half against full resolution, still owed (the
+  developer's go).
+- **Docs:** `docs/reflections.md` (SSR section rewritten, cvar row, limits, code), `docs/refraction.md`, `README.md`, JSDoc of
+  `WorldRenderState.visibleLeafs`, `FrameUniformOverrides`.
+- **Left open:** the commit; the real look and the cost above; tuning of `SSR_CONE_SPREAD`/`SSR_ROUGH_START`. No events changed.

@@ -15,6 +15,7 @@ import { MeshModel } from '../common/model/MeshModel.ts';
 import { SpriteModel } from '../common/model/SpriteModel.ts';
 import { IQMModel } from '../common/model/IQMModel.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
+import ReflectionHistory from './renderer/postprocess/ReflectionHistory.ts';
 import BloomEffect from './renderer/postprocess/BloomEffect.ts';
 import ColorGradeEffect from './renderer/postprocess/ColorGradeEffect.ts';
 import BlurEffect from './renderer/postprocess/BlurEffect.ts';
@@ -304,6 +305,7 @@ class R {
     }
     Camera.UpdateMatrices();
     FrameUniforms.Upload();
+    ReflectionHistory.bindForFrame();
     gl.enable(gl.DEPTH_TEST);
   }
 
@@ -350,7 +352,8 @@ class R {
     // volumes, underwater fog or refracting materials are active so shaders can sample scene depth and color.
     PostProcess.requestSceneCapture(rendererCvars.drawturbulents.value !== 0 || worldmodel.fogVolumes.length > 0
       || (waterfogEnabled && isUnderwater && rendererCvars.drawturbulents.value !== 0)
-      || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel)));
+      || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel))
+      || ReflectionHistory.wanted());
   }
 
   /**
@@ -590,6 +593,7 @@ class R {
     Visibility.Reset();
 
     Fog.NewMap();
+    ReflectionHistory.invalidate();
     SkyBox.Make();
     EnvProbes.NewMap(clientRuntimeState.worldmodel!); // after PrepareModels: batches are assigned from the display lists
   }
@@ -609,6 +613,7 @@ class R {
     SkyBox.Clear();
     EnvProbeBaker.Clear();
     EnvProbes.Clear();
+    ReflectionHistory.invalidate();
   }
 
   /**

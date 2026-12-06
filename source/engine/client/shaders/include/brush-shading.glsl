@@ -3,23 +3,13 @@
 #include "brush-fragment-inputs.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
+#include "ssr.glsl"
 #include "hash.glsl"
 
 /** A color that tells probes apart in the debug view; black for none (index 0). */
 vec3 probeDebugColor(float probeNumber) {
   return probeNumber < 0.5 ? vec3(0.0) : vec3(hash2D(vec2(probeNumber, 1.0)), hash2D(vec2(probeNumber, 2.0)), hash2D(vec2(probeNumber, 3.0)));
 }
-
-/**
- * What the surface reflects, given the probe's reflection: the program decides whether something on screen replaces it
- * (screen-space reflections, only where the scene has been copied). Defined by every program that includes this chunk.
- * @param probeReflection The probe's reflection in the units of the lit color.
- * @param worldPos The surface point.
- * @param N The surface normal.
- * @param V The unit vector from the surface to the eye.
- * @param roughness Perceptual roughness.
- */
-vec3 refineReflection(vec3 probeReflection, vec3 worldPos, vec3 N, vec3 V, float roughness);
 
 /**
  * Light of a point light at this fragment, before any shadow: the linear falloff and 2.0/255.0 scale reproduce the
@@ -169,7 +159,22 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the specular map, so a surface
   // without one reflects nothing. In the probe's units, which are those of the lit color, so it goes in before gamma.
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
-  vec3 reflection = refineReflection(sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(vWorldPos, surfaceLight), vWorldPos, reflectionNormal, reflectionView, uRoughness) * (reflectionFresnel * reflectionAmount * uEnvProbeStrength);
+  vec3 reflection = vec3(0.0);
+
+  if (reflectionAmount > 0.0) {
+    float reflectionWeight = reflectionFresnel * reflectionAmount * uEnvProbeStrength;
+    vec3 probeReflection = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(vWorldPos, surfaceLight);
+
+    // what is on screen replaces the probe's picture where the ray meets it; without a probe there is no
+    // screen-space reflection either
+    if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && reflectionWeight > SSR_MIN_WEIGHT) {
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-reflectionView, reflectionNormal), uRoughness);
+
+      probeReflection = mix(probeReflection, hit.rgb, hit.a);
+    }
+
+    reflection = probeReflection * reflectionWeight;
+  }
 
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;

@@ -13,6 +13,7 @@ import R from '../R.ts';
 import S from '../Sound.ts';
 import Frame from '../renderer/frame/Frame.ts';
 import PostProcess from '../renderer/postprocess/PostProcess.ts';
+import ReflectionHistory from '../renderer/postprocess/ReflectionHistory.ts';
 import rendererCvars from '../renderer/resources/RendererCvars.ts';
 import Camera from '../renderer/scene/Camera.ts';
 import FrameBenchmark from '../FrameBenchmark.ts';
@@ -199,7 +200,15 @@ export default class ScreenFrame {
       return;
     }
 
+    const drawn = PostProcess.active;
+
     PostProcess.end();
+    if (drawn) {
+      // the picture of this frame, before the effects and the HUD, for the reflections of the next one
+      FrameProfiler.begin('reflection history');
+      ReflectionHistory.capture();
+      FrameProfiler.end();
+    }
     console.assert(PostProcess.colorTexture !== null, 'PostProcess color texture is not set');
     if (PostProcess.hasGameplayStack()) {
       PostProcess.resolveGameplayStack();

@@ -16,6 +16,7 @@ uniform sampler2D tTexture;
 uniform sampler2D tLuminance;
 uniform sampler2DArray tLightmap;
 uniform sampler2D tDlight;
+#include "refraction.glsl"
 #include "ssr.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
@@ -114,15 +115,17 @@ void main(void) {
     vec3 waveNormal = normalize(faceNormal + waveTangent * slope.x + waveBitangent * slope.y);
 
     float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
-    // baked at gamma 1, shown at the display's
-    vec3 reflection = pow(sampleEnvProbe(vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength, vec3(uGamma));
+    vec3 reflection = sampleEnvProbe(vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
 
-    // what is on screen replaces the probe's picture where the ray meets it; the scene color is display color already
-    if (uSSR > 0.0) {
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-viewDirection, waveNormal));
+    // what is on screen replaces the probe's picture where the ray meets it, both in lit units
+    if (uSSR > 0.5 && fresnel > SSR_MIN_WEIGHT) {
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-viewDirection, waveNormal), LIQUID_ROUGHNESS);
 
       reflection = mix(reflection, hit.rgb, hit.a);
     }
+
+    // baked at gamma 1, shown at the display's
+    reflection = pow(reflection, vec3(uGamma));
 
     // over what is behind: alpha' = 1 - (1 - alpha) * (1 - F), the color weighted so the blend or the refraction
     // composition below gives (surface * alpha * (1 - F) + reflection * F) over what is behind
