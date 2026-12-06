@@ -19,6 +19,12 @@ export interface MaterialDefinition {
   /** How strongly the surface refracts what is behind it, 0 or more, and it makes the material `MF_REFRACT`. */
   readonly refraction?: number;
 
+  /** GGX roughness, 0.05 (sharp) to 1 (matte). Values outside are clamped. Default 0.577. */
+  readonly roughness?: number;
+
+  /** Reflectance at normal incidence (Fresnel F0), 0 to 1; 0 turns reflections off. Default 0.04. */
+  readonly reflectivity?: number;
+
   /**
    * Optional explicit texel-space tiling dimensions, overriding whatever the
    * base texture (or the loaded diffuse image) would otherwise supply. Needed
@@ -50,8 +56,9 @@ export class QSMatLoader {
   }
 
   /**
-   * Applies the `alpha` and `refraction` of a material entry. A number that is missing or not finite is skipped, the
-   * rest is clamped: alpha to 0..1, refraction to 0 or more.
+   * Applies the `alpha`, `refraction`, `roughness` and `reflectivity` of a material entry. A number that is missing
+   * or not finite is skipped, the rest is clamped: alpha to 0..1, refraction to 0 or more, roughness to 0.05..1,
+   * reflectivity to 0..1.
    * @param material The material built from the entry.
    * @param definition The entry.
    * @param inheritedAlpha The alpha the replaced material already had (a BSP loader sets one for the Quake 2
@@ -67,6 +74,14 @@ export class QSMatLoader {
     if (Number.isFinite(definition.refraction)) {
       material.refraction = Math.max(0.0, definition.refraction!);
       material.flags |= MaterialFlags.MF_REFRACT;
+    }
+
+    if (Number.isFinite(definition.roughness)) {
+      material.roughness = Math.max(0.05, Math.min(definition.roughness!, 1.0));
+    }
+
+    if (Number.isFinite(definition.reflectivity)) {
+      material.reflectivity = Math.max(0.0, Math.min(definition.reflectivity!, 1.0));
     }
   }
 

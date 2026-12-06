@@ -6,6 +6,9 @@ uniform float uAlpha;
 uniform float uBloomEmissiveScale;
 uniform float uBloomDlightScale;
 uniform float uBloomSpecularScale;
+// The material's GGX roughness and its reflectance at normal incidence (F0), see MaterialBinder.
+uniform float uRoughness;
+uniform float uReflectivity;
 
 uniform sampler2D tTextureA;
 uniform sampler2D tTextureB;

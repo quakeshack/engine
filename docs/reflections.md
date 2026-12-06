@@ -1,0 +1,274 @@
+# Reflections
+
+Surfaces that reflect their surroundings. This page describes what exists so far: **the probe set** (where the
+reflections are baked from), **baking**, **reflections on world surfaces and brush entities**, **reflections on models**, re-baking when a light is switched and
+**liquid reflections**. Screen-space reflections follow in a later phase of `plans/reflections.md`, and this page
+grows with them. The roughness and reflectivity of a material, which the reflections are scaled by, are in
+[qsmat-format.md](qsmat-format.md).
+
+## Reflection probes
+
+A probe is a point in a map. Later, the surroundings are rendered from there into a cube map that nearby surfaces
+reflect. Every map has a set of them, made when the map loads (`EnvProbes.NewMap`, called from `R.NewMap` after the
+display lists exist), and every leaf of the map, every translucent or liquid batch and every entity is assigned the
+probe it will take its reflection from.
+
+### Where probes are placed
+
+- **`env_cubemap` entities.** A map editor places one in the middle of each room or area with reflective surfaces, about
+  eye height and away from walls. The only key used is `origin`; `size` (which other engines read as the resolution of the
+  cube map) is ignored, the engine uses its own resolution. A map with at least one `env_cubemap` gets exactly these
+  probes. The game module needs no code for it: an entity class the game does not know is dropped by the server, and the
+  client reads the lump. id1 defines the entity (`QUAKED env_cubemap`), so editors that read the comments offer it.
+- **Automatic placement**, for a map without any. A grid over the map, `r_envprobe_spacing` units apart (512), keeps the
+  points that are in the open (air or water) and have 24 units of free space to the six walls around them. When that
+  makes more than `r_envprobe_max` (64), the grid grows 25% at a time, up to ten times, and then the first points are
+  kept. Finally every leaf with surfaces that no probe sees along a clear line (the PVS alone is not enough: a room next
+to another is in its PVS through a door or window) gets one, in leaf order, while the budget lasts. The probe is moved to
+the middle of its room, and a gap narrower than 48 units (a vent, a slot between panels) gets none: its leafs take the
+probe of the room they open into. The same map always gets the same probes. The worldspawn key `_qs_envprobe_spacing`
+overrides the spacing for one map. A detailed map can use the whole budget (`hw_doom` reaches the default 64); raise
+`r_envprobe_max` if rooms still share a probe.
+
+### What a probe knows
+
+- **Projection box:** the walls found by six traces of up to 4096 units from the probe. A reflection is projected onto this
+  box, so a floor reflects the room where it is and not a room at infinity (parallax correction). It is a shading
+  approximation, nothing in the game asks the box where something is.
+- **Style mask:** 64 bits, one for every lightstyle on the surfaces the probe's leaf can see. A probe is baked again when
+  one of them changes (a switched light).
+- **Its leaf, its cube map and whether the cube map is the current bake.**
+
+### Which probe a surface takes
+
+Every leaf has a pair of probes, a primary and a secondary. Every leaf is a fragment of a room, so up to three points of it are traced from (a central
+one and points in front of its faces): among the eight nearest probes in its PVS, the one with a clear line to the most
+points wins, nearest first on a tie. Distance only ranks what the PVS and the traces did not already rule out, so a probe
+behind a wall is not taken just because it is near. Without a probe in the PVS the nearest one with a clear line wins,
+then the nearest. The **secondary** is the nearest other probe in the PVS with a clear line to at least two of the three
+points: a probe that barely sees the leaf would bring back reflections of other rooms. Many leafs have none (one probe in
+the room). A translucent or liquid batch takes the pair of the lowest leaf that lists it; an entity the pair of the leaf
+its light is sampled in (`EnvProbes.leafOfEntity`). Rock and sky leafs have none.
+
+### Blending two probes
+
+A surface with a pair blends the two reflections by its distances `dA` and `dB` to the probe origins:
+`weightB = smoothstep(0.5 - w, 0.5 + w, dA / (dA + dB))`, `w` = `r_envprobe_blend` (0 to 0.5). The weight is 0.5 on the
+plane equally far from both probes and depends on nothing else, so two leafs that carry the same pair (usually swapped
+primary and secondary) agree at their border, and a large floor shows a gradient where it used to show an edge. Each probe
+is box-projected with its own box. Outside the band the shader reads one cube map. `r_envprobe_blend 0` gives one probe
+per surface again. A seam is left only where the band meets a third probe: leafs whose pairs differ.
+
+### Specular occlusion
+
+A probe is baked at its origin, so a dark corner or the underside of a ledge would reflect the lit room as brightly as the
+middle of it. Each bake stores the luminance of the static light at the probe (`EnvProbe.light`, measured at the baked
+lightstyle values and kept with the bake). The reflection of the probe is multiplied by
+`mix(1, clamp(surfaceLight / probeLight, 0, 1), r_envprobe_occlusion)`: surfaces on brush models use the luminance of their
+lightmap at the current lightstyles, models the luminance of their static light; both without dynamic lights. It only
+dims. Screen-space hits and liquids are not occluded. `r_envprobe_occlusion 0` turns it off.
+
+## Baking
+
+`EnvProbeBaker` renders the map around each probe at runtime, in the browser; there is no tool step and nothing to ship
+with the map. It runs at the start of the frame's 3D view (`R.RenderView`, the `env probes` section of `r_speeds 2`), and
+is time-sliced: a new map bakes **one probe per frame** (its six faces), so a map with 30 probes has all its reflections
+about half a second after it loaded, nearest probes (and the ones the view can see) first. A later bake of a probe
+renders `r_envprobe_faces` faces a frame. The probe the shaders read is only replaced when its last face is done, so a
+half-baked probe is never seen.
+
+### Re-baking
+
+A probe is baked again when a lightstyle it sees (`probe.styleMask`, see `r_envprobe_list`) changes its **baked
+brightness**, the mean of the style string. So a switched light (`START_OFF`, a button) re-bakes the probes that see it, a
+flickering light that keeps its string does not, and neither does a new string with the same mean. `EnvProbeSchedule`
+(plain logic, no GL) compares the styles every frame and tells which probes are dirty.
+
+- **Settle time:** a probe waits 0.25 s after its last style change, so a mod that animates a light by sending new
+  strings bakes once the light is still, not at every step.
+- **One face a frame** (`r_envprobe_faces`), the probe being baked is chosen like the first bake (in view first, then
+  nearest), and the old reflection stays until the new one is complete: a switch shows up about a quarter second plus six
+  frames later, with no frame spike beyond one face.
+- **Kept bakes:** each probe keeps the last `r_envprobe_variants` light states it was baked for
+  (`EnvProbeVariantCache`, least recently used first out), each in its own cube map. When the styles go back to a state
+  that is kept (a lamp that is toggled, a light that cycles through a few strings), the probe shows that bake **in the
+  frame the style changed**, with no settle time and no rendering. Only probes that actually changed state hold more than
+  one cube map, so the memory of the extra variants is small (`r_envprobe_list` counts them).
+- A change of `r_envprobe_size`, `r_envprobe_emissive` or `r_fullbright` makes every kept bake unusable; they are baked
+  again and their cube maps reused. `r_envprobe_rebake` does the same by hand.
+- Styles the probe does not see do not matter for its state; they are baked at whatever they are when its faces are
+  rendered. Doors and platforms are baked where they are then and do not trigger a re-bake.
+
+**What is in a probe:** the sky, the opaque world, the decorations that do not move (torches, flames: static entities
+with `MOVETYPE_NONE`) and the brush entities (doors, platforms) where they are at the time of the bake. **Not:** monsters,
+players, items, sprites, particles, decals, coronas, glass, liquids (a liquid does not reflect another liquid), the view
+model.
+
+**How it is lit:** no dynamic lights, no shadows, no fog, gamma 1 (the reflection is added to the lit color before the
+frame's gamma). Every lightstyle is baked at the average of its string (`LightStyles.BakedValue`), so a flickering lamp is
+baked once at its mean brightness. `EnvProbeBaker.baking` is true while a face is rendered and is read in three places:
+`EntityLighting.CalculateLightValues` (no dynamic lights, no smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no
+dynamic lightmap) and `EnvProbes.bind` (no probe, so no probe reflects another).
+
+**HDR:** with `EXT_color_buffer_float` the faces are rendered as RGBA16F and a probe is stored as `R11F_G11F_B10F`. Each
+face is written as the lit color plus the glow of the surface again, `r_envprobe_emissive` times (3), so a lamp reflects
+brighter than the wall next to it, and what a reflection adds above 1 goes to the bloom like the specular highlights do.
+Without the extension everything is RGBA8 and lamps clip at 1; the console says so once.
+
+**Prefiltering:** the six faces are joined into a scratch cube, whose mip chain is then convolved with a GGX lobe into the
+mip levels of the probe, 32 importance-sampled reads per texel, one roughness per level: level 0 is the sharp image, the
+last level (4×4) roughness 1. A surface of roughness `r` reads level `r × (levels − 1)`.
+
+**Memory:** a probe is 6 × size² × 4 bytes × 4/3: 64 probes at 64 texels are about 8 MB, at 128 about 34 MB;
+`r_envprobe_list` prints the total with the bake resources.
+
+## Reflections on surfaces
+
+World surfaces and brush entities with a material that has a `specular` map (in a `.qsmat.json`, see
+[qsmat-format.md](qsmat-format.md)) reflect their probe. A stock texture has no specular map and looks as before. In the
+`brush` and `brush-refract` shaders (`include/brush-shading.glsl`, `include/envprobe.glsl`):
+
+```
+reflection = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
+           × fresnelSchlickRoughness(N·V, reflectivity, roughness) × specularMap.r × r_envprobe_strength
+```
+
+`reflectivity` is the F0 of the material, 0.04 when the qsmat does not say, so the reflection is faint head-on and strong
+at grazing angles; `0` turns it off. The reflection is added to the lit color, so a dark surface in front of a lit room
+shows the room. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound.
+
+## Reflections on liquids
+
+Liquids (water, slime, lava, teleporters; in the world and in brush entities) reflect their probe when the map or the
+material asks for it, the way refraction is opt-in (see [refraction.md](refraction.md)). Set `_qs_waterreflection` on
+`worldspawn` to a strength:
+
+```
+{
+"classname" "worldspawn"
+"_qs_waterreflection" "1"
+}
+```
+
+- The strength scales the Fresnel F0 of water, 0.02: `1` is the default, `2` doubles it. `0`, a negative value,
+  anything that is not a number or no key at all turns it off.
+- A liquid material can set its own `reflectivity` in a `.qsmat.json` (the F0 itself, 0 to 1). It replaces the map's
+  choice for that liquid and works on a map without the key; `"reflectivity": 0` keeps one liquid from reflecting.
+  Materials without one take the map's strength.
+- Opaque liquids reflect too, translucent and refracting ones as well. `r_envprobe 0` turns every liquid reflection off.
+
+The `turbulent` shader weights the probe with Fresnel, so looking straight down shows the bottom and a grazing angle shows
+the room. The face normal (the bitangent slot of the vertex, which liquids do not otherwise use) is tilted by the slope
+of the waves that warp the texture (`WAVE_NORMAL_TILT` 0.15), and the probe is read at a roughness of 0.2, slightly soft.
+With `F = fresnelSchlickRoughness(N·V, F0, 0.2)` the surface becomes more opaque and mirrors:
+
+```
+alpha' = 1 - (1 - alpha) × (1 - F)
+color' = (color × alpha × (1 - F) + reflection × F) / alpha'
+```
+
+Blended over what is behind it, or composed with the refraction copy, this is `mix(behind, reflection, F)` for the water
+column. The reflection also goes to the emissive output (`r_bloom_specular_strength`), like the highlights. A liquid in a
+leaf without a baked probe does not reflect and is drawn as before.
+
+## Screen-space reflections (liquids and glass)
+
+A liquid that reflects (see above) and glass that reflects (a material with a `specular` map that refracts, drawn by
+`brush-refract`) show what is on screen where their reflected ray meets it, and the probe where it does not. `r_ssr 0`
+gives the probe alone. Both are drawn in the transparent pass, which makes the copies the march reads:
+
+- **The march** (`include/ssr.glsl`, `traceScreenSpaceReflection`): from the surface along the reflected view
+  direction in world space, 24 steps of 8 units growing by 1.15 (about 1500 units), each projected the way the vertex
+  shaders do and compared with the linear depth of the scene copy (`PostProcess.sceneDepthCopy`). A point counts as a
+  hit when it is behind the depth by less than `SSR_THICKNESS` (32 units; this also ignores the view model, which is
+  drawn at `depthRange(0, 0.3)`), then four binary steps narrow it down. Thin things smaller than a step can be missed.
+- **Confidence** fades to 0 over the last 10% of the screen toward its edges, over the last part of the march and for rays
+  pointing back at the eye, and the result is `mix(probe, screen, confidence)`. Glass fades out with roughness
+  (sharp below 0.1, gone at 0.4), a rough surface does not show a sharp picture. Liquids are soft (0.2).
+- **Blur:** the hit is the average of five taps (center and four around it) whose radius grows with the distance the ray
+  travelled, from 0.4% to 1.6% of the screen height (`SSR_BLUR_NEAR`, `SSR_BLUR_FAR` in `ssr.glsl`), so far things are
+  blurrier than near ones.
+- **What is shown at the hit** is the scene color plus its emissive times `r_envprobe_emissive`, so a lamp on screen
+  reflects as bright as in a probe (and goes to bloom through the reflection's emissive output).
+- **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects: the screen is only ever the
+  refinement of the probe.
+- **Copies:** an item that reflects needs the scene copied before it like a refracting one (`TransparentPass.PlanSceneCopies`),
+  over the **whole screen** (`PlanCopyRects`: the ray can end anywhere) and with the **emissive** copied too
+  (`PostProcess.copySceneColor(rect, true)`, into `PostProcess.emissiveCopy`; `PlanEmissiveCopies` says which copies).
+  The copy is shared by a run of items of one owner, like refraction's. `BrushModelRenderer` decides per item
+  (`reflectsWorldTurbulentChain`, `reflectsWorldBatch`, `reflectsEntity`) with the same predicates the draw uses for
+  `uSSR`, so a draw only samples a copy that was made for it. Brush entities' liquids and glass reflect the screen when
+  they are drawn in the transparent pass (translucent entities); the opaque pass has no copies.
+- **Cost:** one more full-screen color blit and one emissive blit per copy on top of refraction's (the depth copy is
+  shared); the march is 24 depth reads and one color and emissive read per reflecting fragment, only on surfaces that
+  reflect. Not measured on a real GPU yet (see the plan).
+
+## Reflections on models
+
+Alias, mesh, skeletal and player models take the probe of the leaf their lighting point is in (`EnvProbes.bindEntity`,
+once per draw), the same point their light is sampled at. Models have no specular map, so every model reflects, like a
+dielectric: Fresnel F0 0.04 at the roughness the program already uses for its highlight (`include/entity-lighting.glsl`):
+
+```
+static highlight = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
+                 × fresnelSchlickRoughness(N·V, 0.04, roughness) × shadow × r_envprobe_strength × r_envprobe_entities
+```
+
+With a probe this **replaces** the highlight of the one nearest static light: the model shines with the light of every
+lamp the probe saw, not just one. The highlight of the strongest dynamic light stays as it was. Without a probe (not
+baked yet, no probe in the leaf, `r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is
+used, so those cases look as before probes. Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
+`r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection) also applies to models.
+
+### Cvars and commands
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `r_envprobe` | `1` | Reflection probes; `0` places and bakes none and nothing reflects. Takes effect on the next map. |
+| `r_envprobe_max` | `64` | Most probes the automatic placement makes. Next map. |
+| `r_envprobe_spacing` | `512` | Grid step of the automatic placement, in units. Next map. |
+| `r_envprobe_size` | `64` | Edge of a probe face in texels, 32 to 256, rounded to a power of two. Bakes everything again. |
+| `r_envprobe_strength` | `1` | Scales every probe reflection. |
+| `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
+| `r_ssr` | `1` | Screen-space reflections on liquids and glass that reflect; `0` = probe only. |
+| `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
+| `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
+| `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
+| `r_envprobe_blend` | `0.15` | Half width of the band around the plane equally far from two probes where they are blended, 0 to 0.5. `0` = one probe per surface. |
+| `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
+| `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection. |
+| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked; the texture memory. |
+
+The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps (hw_village, 2630 leafs, 37
+probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
+
+### Known limits
+
+- Two probes at most: a seam is left where the blend band meets a third probe. A model that walks between probes blends
+  smoothly, but a re-baked probe still swaps instantly.
+- Specular occlusion compares the static light only; a surface lit by a dynamic light still reflects dimmed.
+- Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
+- A flickering light is baked at the mean of its string; the reflection does not flicker with it.
+- Screen-space reflections show only what is in the opaque scene copy: nothing behind the camera or off screen (the probe
+  takes over there), no particles, and fogged surfaces over-brighten, because the emissive of a fogged pixel holds the fog
+  color.
+- Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
+- A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
+
+## Code
+
+- `source/engine/client/renderer/lighting/EnvProbePlacement.ts`: the placement, plain logic over an `EnvProbeWorld`
+  (queries on the map), tested without a renderer.
+- `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, the world adapter over a
+  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf` and `bindBatch` (the cubes and uniforms of a draw).
+- `source/engine/client/renderer/lighting/EnvProbeSchedule.ts` and `EnvProbeVariantCache.ts`: which probe is dirty and
+  when, and the kept bakes by light state; plain logic, tested without GL.
+- `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
+  (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
+- `source/engine/client/shaders/include/ssr.glsl`: the march; `turbulent.frag` and `brush-refract.frag` (`refineReflection`,
+  the hook of `brush-shading.glsl` that `brush` leaves as the probe) use it.
+- `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
+  `LiquidReflectance` resolve its strength.
+- `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
+  prefilter; `include/envprobe.glsl`: the lookup with box projection.

@@ -223,3 +223,56 @@ void describe('TransparentPass.PlanCopyRects', () => {
     assert.equal(Number(/const float REFRACTION_MAX_SHIFT = ([\d.]+);/.exec(chunk)![1]), REFRACTION_MAX_SHIFT);
   });
 });
+
+void describe('TransparentPass copies for reflecting items', () => {
+  interface Planned {
+    readonly refracts: boolean;
+    readonly reflects: boolean;
+  }
+
+  const items: Planned[] = [
+    { refracts: false, reflects: false },
+    { refracts: true, reflects: false },
+    { refracts: false, reflects: true },
+    { refracts: false, reflects: false },
+    { refracts: false, reflects: true },
+  ];
+  const sorted = items.map((planned, i) => ({ ...planned, dist: 100 - i, kind: TransparentKind.Turbulent }));
+
+  void test('an item that only reflects is copied for, like one that refracts', () => {
+    const copyBefore = TransparentPass.PlanSceneCopies(sorted, (planned) => planned.refracts || planned.reflects, []);
+
+    assert.deepEqual(copyBefore, [false, true, false, false, true]);
+  });
+
+  void test('a copy for a reflecting item covers the whole screen, a refracting-only one keeps its grown rectangle', () => {
+    const bounds: ScreenRect = { x0: 0.4, y0: 0.4, x1: 0.5, y1: 0.5 };
+    const rects: ScreenRect[] = [];
+
+    // the copy before the second item is shared with the reflecting third one, the one before the fifth is its own
+    TransparentPass.PlanCopyRects(sorted, [false, true, false, false, true], (planned) => (planned.refracts ? 1 : 0), (_planned, out) => Object.assign(out, bounds), rects, (planned) => planned.reflects);
+
+    assert.deepEqual(rects[0], { x0: 0, y0: 0, x1: 1, y1: 1 });
+    assert.deepEqual(rects[1], { x0: 0, y0: 0, x1: 1, y1: 1 });
+
+    const refractingOnly: ScreenRect[] = [];
+
+    TransparentPass.PlanCopyRects(sorted.slice(0, 2), [false, true], (planned) => (planned.refracts ? 1 : 0), (_planned, out) => Object.assign(out, bounds), refractingOnly, () => false);
+
+    assertNear(refractingOnly[0].x0, 0.4 - REFRACTION_MAX_SHIFT);
+    assertNear(refractingOnly[0].x1, 0.5 + REFRACTION_MAX_SHIFT);
+  });
+
+  void test('only the copies a reflecting item uses include the emissive', () => {
+    const withEmissive: boolean[] = [];
+
+    TransparentPass.PlanEmissiveCopies(sorted, [false, true, false, false, true], (planned) => planned.reflects, withEmissive);
+
+    // the first copy serves the refracting item and the reflecting one after it
+    assert.deepEqual(withEmissive, [true, true]);
+
+    TransparentPass.PlanEmissiveCopies(sorted.slice(0, 2), [false, true], (planned) => planned.reflects, withEmissive);
+
+    assert.deepEqual(withEmissive, [false]);
+  });
+});

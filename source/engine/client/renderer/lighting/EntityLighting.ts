@@ -6,6 +6,7 @@ import Host from '../../../common/Host.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import LightSampler from './LightSampler.ts';
+import EnvProbeBaker from './EnvProbeBaker.ts';
 
 /** Ambient light, shade light, nearest light origin, dynamic shade light and dynamic light origin of an entity. */
 export type EntityLightValues = [Vector, Vector, Vector, Vector, Vector];
@@ -54,8 +55,11 @@ export class EntityLighting {
     const dynamicLightOrigin = new Vector(0.0, 0.0, 0.0);
     let maxAdd = 0.0;
 
+    // a reflection probe is baked with the static light only: a dynamic light would stay in it until the next bake
+    const dynamicLightCount = EnvProbeBaker.baking ? 0 : Def.limits.dlights;
+
     // add dynamic lights
-    for (let i = 0; i < Def.limits.dlights; i++) {
+    for (let i = 0; i < dynamicLightCount; i++) {
       const dl = clientRuntimeState.clientEntities.dlights[i];
 
       if (dl.isFree()) {
@@ -109,6 +113,11 @@ export class EntityLighting {
     ambientlight.multiply(0.0078125); // / 128.0
     shadelight.multiply(0.0078125); // / 128.0
     dynamicShadeLight.multiply(0.0078125);
+
+    // the smoothing is advanced once per frame and entity; a bake must not advance it a second time
+    if (EnvProbeBaker.baking) {
+      return [ambientlight, shadelight, lightOrigin, dynamicShadeLight, dynamicLightOrigin];
+    }
 
     return EntityLighting.SmoothLightValues(e, ambientlight, shadelight, lightOrigin, dynamicShadeLight, dynamicLightOrigin);
   }

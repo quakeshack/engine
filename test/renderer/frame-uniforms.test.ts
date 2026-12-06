@@ -9,7 +9,7 @@ import type Cvar from '../../source/engine/common/Cvar.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
-import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
+import FrameUniforms, { ENV_PROBE_BAKE_UNIFORMS } from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
 import { assertNear } from '../support/assertions.ts';
 
 type Call = [string, string, ...unknown[]];
@@ -259,5 +259,38 @@ void describe('FrameUniforms.Upload', () => {
     ShadowMap.pointLightActiveCount = 2;
     FrameUniforms.Upload();
     assert.deepEqual(calls.at(-1), ['uniform1f', 'uPointShadowEnabled', 1.0]);
+  });
+
+  void test('a probe bake writes gamma 1, no fog, no shadows and no point lights, whatever the cvars say', () => {
+    GL.programs = [fakeProgram('uGamma', 'uFogParams', 'uShadowEnabled', 'uPointShadowEnabled', 'uPointLightRadius0', 'uPointLightRadius1', 'uPointLightRadius2')];
+    rendererCvars.gamma = fakeCvar(0.7);
+    ShadowMap.pointLightActiveCount = 2;
+    ShadowMap.pointLightRadii[0] = 300;
+    ShadowMap.pointLightRadii[2] = 150;
+
+    FrameUniforms.Upload(ENV_PROBE_BAKE_UNIFORMS);
+
+    const written = Object.fromEntries(calls.slice(1).map(([, location, ...values]) => [location, values]));
+
+    assert.deepEqual(written.uGamma, [1]);
+    assert.deepEqual(written.uFogParams, [128, 4096, 0.01, -1]);
+    assert.deepEqual(written.uShadowEnabled, [0]);
+    assert.deepEqual(written.uPointShadowEnabled, [0]);
+    assert.deepEqual([written.uPointLightRadius0, written.uPointLightRadius1, written.uPointLightRadius2], [[0], [0], [0]]);
+  });
+
+  void test('without overrides the cvars and the frame lights are written, as before', () => {
+    GL.programs = [fakeProgram('uGamma', 'uFogParams', 'uPointLightRadius0')];
+    rendererCvars.gamma = fakeCvar(0.7);
+    ShadowMap.pointLightRadii[0] = 300;
+
+    FrameUniforms.Upload();
+
+    const written = Object.fromEntries(calls.slice(1).map(([, location, ...values]) => [location, values]));
+
+    assert.deepEqual(written.uGamma, [0.7]);
+    assert.equal(written.uFogParams[3], 1);
+    assert.deepEqual(written.uPointLightRadius0, [300]);
+    ShadowMap.pointLightRadii[0] = 0;
   });
 });

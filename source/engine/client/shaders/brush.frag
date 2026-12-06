@@ -11,6 +11,11 @@ layout(location = 1) out vec4 fragEmissive;
 
 #include "brush-shading.glsl"
 
+// Only `brush-refract` reflects what is on screen, see refineReflection there: the probe's reflection stays.
+vec3 refineReflection(vec3 probeReflection, vec3 worldPos, vec3 N, vec3 V, float roughness) {
+  return probeReflection;
+}
+
 // Shadow mapping
 #include "shadow-topdown.glsl"
 

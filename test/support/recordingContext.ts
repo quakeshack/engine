@@ -26,6 +26,8 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   CLAMP_TO_EDGE: 0x812F,
   RGBA: 0x1908,
   RGBA8: 0x8058,
+  RGBA16F: 0x881a,
+  HALF_FLOAT: 0x140b,
   DEPTH_COMPONENT: 0x1902,
   DEPTH_COMPONENT24: 0x81A6,
   UNSIGNED_BYTE: 0x1401,
@@ -48,6 +50,11 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   ELEMENT_ARRAY_BUFFER: 0x8893,
   UNSIGNED_SHORT: 0x1403,
   FLOAT: 0x1406,
+  R11F_G11F_B10F: 0x8C3A,
+  DEPTH: 0x1801,
+  DEPTH_WRITEMASK: 0x0B72,
+  LINEAR_MIPMAP_LINEAR: 0x2703,
+  TEXTURE_MAX_LEVEL: 0x813D,
 };
 
 /** What `createRecordingContext` returns. */

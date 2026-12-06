@@ -99,6 +99,9 @@ class TransparentPass {
   /** Where the scene is copied for the refracting items of the frame being drawn, see `PlanSceneCopies()`. */
   static readonly #copyBefore: boolean[] = [];
 
+  /** Whether each copy of the frame being drawn includes the emissive, see `PlanEmissiveCopies()`. */
+  static readonly #copyEmissive: boolean[] = [];
+
   /** What each copy of the frame being drawn has to cover, see `PlanCopyRects()`. Reused, it only holds numbers. */
   static readonly #copyRects: ScreenRect[] = [];
 
@@ -147,33 +150,33 @@ class TransparentPass {
   }
 
   /**
-   * Decides before which items of a sorted pass the scene color is copied for the items that refract what is behind
-   * them. A refracting item replaces its pixels with the copy, so everything drawn before it has to be in the copy,
-   * or it vanishes behind it. A copy is made before the first item of every run of refracting items, and again within
-   * a run where the owner changes (`sharesCopy`), such as a glass wall in front of a pool. Within one owner the copy
-   * is shared: a full-screen blit per refracting item would be too much on maps full of liquid, and the price is that
-   * a refracting item does not see another one of its owner behind it.
+   * Decides before which items of a sorted pass the scene color is copied for the items that sample what is behind
+   * them: the ones that refract it and the ones that reflect what is on screen. A refracting item replaces its pixels
+   * with the copy, so everything drawn before it has to be in the copy, or it vanishes behind it. A copy is made before
+   * the first item of every run of such items, and again within a run where the owner changes (`sharesCopy`), such as a
+   * glass wall in front of a pool. Within one owner the copy is shared: a full-screen blit per item would be too much
+   * on maps full of liquid, and the price is that an item does not see another one of its owner behind it.
    * @param items The items in drawing order.
-   * @param isRefractive Whether an item refracts.
+   * @param needsSceneCopy Whether an item samples the scene: it refracts or reflects what is on screen.
    * @param copyBefore Filled with one entry per item, true where the copy is made before drawing it.
-   * @param sharesCopy Whether a refracting item can do with the copy made for the refracting item drawn right before it.
+   * @param sharesCopy Whether an item can do with the copy made for the item drawn right before it.
    * @returns `copyBefore`.
    */
   static PlanSceneCopies<T extends SortKindDistance>(
     items: readonly T[],
-    isRefractive: (item: T) => boolean,
+    needsSceneCopy: (item: T) => boolean,
     copyBefore: boolean[],
     sharesCopy: (previous: T, item: T) => boolean = () => true,
   ): boolean[] {
-    let previousRefractive = false;
+    let previousNeedsCopy = false;
 
     copyBefore.length = items.length;
 
     for (let i = 0; i < items.length; i++) {
-      const refractive = isRefractive(items[i]);
+      const needsCopy = needsSceneCopy(items[i]);
 
-      copyBefore[i] = refractive && (!previousRefractive || !sharesCopy(items[i - 1], items[i]));
-      previousRefractive = refractive;
+      copyBefore[i] = needsCopy && (!previousNeedsCopy || !sharesCopy(items[i - 1], items[i]));
+      previousNeedsCopy = needsCopy;
     }
 
     return copyBefore;
@@ -182,12 +185,14 @@ class TransparentPass {
   /**
    * Works out what each copy of a plan from `PlanSceneCopies` has to cover: the screen bounds of the refracting items
    * that use it, each grown by how far it can shift. Strength has no upper limit, it comes from the map, the material
-   * and `r_refraction`, so the shift is taken from the strength of the item.
+   * and `r_refraction`, so the shift is taken from the strength of the item. A copy that an item reflecting what is
+   * on screen uses covers the whole screen, because its ray can end anywhere.
    * @param items The items in drawing order.
    * @param copyBefore The plan.
    * @param strengthOf How strongly an item refracts, 0 when it does not.
    * @param boundsOf Fills in the screen bounds of an item.
    * @param rects Receives one rectangle per copy, in drawing order. Reused, and only as long as it has to be.
+   * @param reflects Whether an item reflects what is on screen.
    */
   static PlanCopyRects<T>(
     items: readonly T[],
@@ -195,6 +200,7 @@ class TransparentPass {
     strengthOf: (item: T) => number,
     boundsOf: (item: T, out: ScreenRect) => void,
     rects: ScreenRect[],
+    reflects: (item: T) => boolean = () => false,
   ): void {
     const bounds = TransparentPass.#itemBounds;
     let copies = 0;
@@ -217,6 +223,14 @@ class TransparentPass {
         continue;
       }
 
+      if (reflects(items[i])) {
+        rect.x0 = 0.0;
+        rect.y0 = 0.0;
+        rect.x1 = 1.0;
+        rect.y1 = 1.0;
+        continue;
+      }
+
       const strength = strengthOf(items[i]);
 
       if (strength <= 0.0) {
@@ -230,6 +244,35 @@ class TransparentPass {
       rect.y0 = Math.min(rect.y0, bounds.y0 - shift);
       rect.x1 = Math.max(rect.x1, bounds.x1 + shift);
       rect.y1 = Math.max(rect.y1, bounds.y1 + shift);
+    }
+  }
+
+  /**
+   * Works out which copies of a plan from `PlanSceneCopies` need the emissive too: the ones an item reflecting what is
+   * on screen uses, which adds the glow of what it hits.
+   * @param items The items in drawing order.
+   * @param copyBefore The plan.
+   * @param reflects Whether an item reflects what is on screen.
+   * @param withEmissive Receives one entry per copy, in drawing order.
+   */
+  static PlanEmissiveCopies<T>(
+    items: readonly T[],
+    copyBefore: readonly boolean[],
+    reflects: (item: T) => boolean,
+    withEmissive: boolean[],
+  ): void {
+    let copies = 0;
+
+    withEmissive.length = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      if (copyBefore[i]) {
+        withEmissive[copies++] = false;
+      }
+
+      if (copies > 0 && reflects(items[i])) {
+        withEmissive[copies - 1] = true;
+      }
     }
   }
 
@@ -386,6 +429,7 @@ class TransparentPass {
     RenderStats.c_transparent_items = items.length;
 
     if (items.length === 0) {
+      TransparentPass.#brushRenderer?.prepareRefraction(null);
       return;
     }
 
@@ -394,11 +438,13 @@ class TransparentPass {
     // the opaque geometry was drawn since any copy of the depth that may have been made
     PostProcess.invalidateSceneDepthCopy();
 
-    const copyBefore = TransparentPass.PlanSceneCopies(items, TransparentPass.#isRefractive, TransparentPass.#copyBefore, TransparentPass.SharesCopy);
+    const copyBefore = TransparentPass.PlanSceneCopies(items, TransparentPass.#needsSceneCopy, TransparentPass.#copyBefore, TransparentPass.SharesCopy);
     const copyRects = TransparentPass.#copyRects;
+    const copyEmissive = TransparentPass.#copyEmissive;
     let copies = 0;
 
-    TransparentPass.PlanCopyRects(items, copyBefore, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, copyRects);
+    TransparentPass.PlanCopyRects(items, copyBefore, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, copyRects, TransparentPass.#reflectsOnScreen);
+    TransparentPass.PlanEmissiveCopies(items, copyBefore, TransparentPass.#reflectsOnScreen, copyEmissive);
 
     gl.depthMask(false);
 
@@ -422,7 +468,8 @@ class TransparentPass {
       if (copyBefore[i]) {
         FrameProfiler.begin('scene copies');
         PostProcess.sceneDepthCopy();
-        PostProcess.copySceneColor(copyRects[copies++]);
+        PostProcess.copySceneColor(copyRects[copies], copyEmissive[copies]);
+        copies++;
         FrameProfiler.end();
       }
 
@@ -448,6 +495,7 @@ class TransparentPass {
     // do not keep the frame's entities and particles alive
     items.length = 0;
     copyBefore.length = 0;
+    copyEmissive.length = 0;
     TransparentPass.#worldmodel = null;
     TransparentPass.#brushRenderer = null;
     TransparentPass.#spriteRenderer = null;
@@ -455,11 +503,42 @@ class TransparentPass {
   }
 
   /**
-   * Whether an item refracts what is behind it, so the scene has to be copied before it is drawn.
-   * @returns True for the liquids and glass that refract in this pass at the distance of the item.
+   * Whether an item samples the scene, so it has to be copied before the item is drawn.
+   * @returns True for the liquids and glass that refract in this pass at the distance of the item, and for those that
+   * reflect what is on screen.
    */
-  static #isRefractive(this: void, item: TransparentItem): boolean {
-    return TransparentPass.#refractionOf(item) > 0.0;
+  static #needsSceneCopy(this: void, item: TransparentItem): boolean {
+    return TransparentPass.#refractionOf(item) > 0.0 || TransparentPass.#reflectsOnScreen(item);
+  }
+
+  /**
+   * Whether an item reflects what is on screen (`r_ssr`): its ray is marched through the copies of the scene color,
+   * emissive and depth.
+   * @returns True for the liquids and glass that do in this pass, at the distance of the item.
+   */
+  static #reflectsOnScreen(this: void, item: TransparentItem): boolean {
+    const brushRenderer = TransparentPass.#brushRenderer;
+    const worldmodel = TransparentPass.#worldmodel;
+
+    if (brushRenderer === null) {
+      return false;
+    }
+
+    // glass reflects where it refracts, which fades with the distance
+    brushRenderer.setRefractionDistance(item.dist);
+
+    switch (item.kind) {
+      case TransparentKind.RefractiveWorldSurface:
+        return worldmodel !== null && brushRenderer.reflectsWorldBatch(worldmodel, item.data as WorldSurfaceBatch);
+      case TransparentKind.Turbulent:
+        return worldmodel !== null && brushRenderer.reflectsWorldTurbulentChain(worldmodel, item.data as WorldSurfaceBatch);
+      case TransparentKind.Entity: {
+        const entity = item.data as ClientEdict;
+        return entity.model !== null && brushRenderer.reflectsEntity(entity.model, entity);
+      }
+      default:
+        return false;
+    }
   }
 
   /**

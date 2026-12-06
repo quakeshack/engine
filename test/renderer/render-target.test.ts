@@ -200,7 +200,38 @@ void describe('RenderTarget', () => {
     });
   });
 
+  void describe('color formats', () => {
+    void test('a half float texture is allocated as RGBA16F and a renderbuffer as RGBA16F storage', () => {
+      const target = new RenderTarget({
+        name: 'bake',
+        color: [{ storage: 'texture', format: 'rgba16f' }, { storage: 'texture' }],
+        depth: { storage: 'renderbuffer' },
+      });
+      const multisampled = new RenderTarget({ name: 'ms', color: [{ storage: 'renderbuffer', format: 'rgba16f' }], depth: null });
+
+      target.resize(64, 64);
+      multisampled.resize(64, 64, 4);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 64, 64, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 0, RGBA, 64, 64, 0, RGBA, UNSIGNED_BYTE, null)',
+      ]);
+      assert.deepEqual(recording.calls('renderbufferStorageMultisample'), ['renderbufferStorageMultisample(RENDERBUFFER, 4, RGBA16F, 64, 64)']);
+    });
+  });
+
   void describe('cube faces', () => {
+    void test('attaches a face and level of a cube texture as the only color attachment', () => {
+      const target = new RenderTarget({ name: 'cube', color: [], depth: null });
+      const cube = { label: 'cube' } as unknown as WebGLTexture;
+
+      recording.log.length = 0;
+      target.attachColorCubeFace(cube, 5, 2);
+
+      // NEGATIVE_Z is 34074
+      assert.deepEqual(recording.log, ['framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, 34074, cube, 2)', 'drawBuffers([COLOR_ATTACHMENT0])']);
+    });
+
     void test('attaches the face of a cube texture as the depth attachment', () => {
       const target = new RenderTarget({ name: 'shadow-point', color: [], depth: null });
       const cube = { label: 'cube' } as unknown as WebGLTexture;

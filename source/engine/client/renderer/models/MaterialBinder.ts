@@ -5,7 +5,7 @@ import GL, { type GLProgramInfo, type GLTexture } from '../../GL.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import Interpolation from '../scene/Interpolation.ts';
 import RenderStats from '../scene/RenderStats.ts';
-import { MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
+import { DEFAULT_REFLECTIVITY, DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -121,6 +121,7 @@ class MaterialBinder {
     const luminanceTexture = resolveMaterialLuminanceTexture(material.flags, material.currentLuminanceTexture, currentTexture, DefaultTextures.blacktexture);
 
     gl.uniform1i(program.uPerformDotLighting!, hasDeluxemap ? 1 : 0);
+    MaterialBinder.#bindSurfaceParameters(material, program);
     MaterialBinder.#bindInterpolation(program);
     MaterialBinder.#bindPrimaryTextures(program, currentTexture, nextTexture);
     MaterialBinder.#bindLuminance(program, luminanceTexture);
@@ -148,6 +149,7 @@ class MaterialBinder {
       gl.uniform1i(program.uPerformDotLighting!, 1);
     }
 
+    MaterialBinder.#bindSurfaceParameters(material, program);
     MaterialBinder.#bindInterpolation(program);
     MaterialBinder.#bindPrimaryTextures(program, currentTexture, currentTexture);
 
@@ -162,6 +164,16 @@ class MaterialBinder {
     }
 
     MaterialBinder.#bindLuminance(program, luminanceTexture);
+  }
+
+  static #bindSurfaceParameters(material: BaseMaterial, program: GLProgramInfo): void {
+    if (program.uRoughness !== undefined) {
+      gl.uniform1f(program.uRoughness!, material.roughness ?? DEFAULT_ROUGHNESS);
+    }
+
+    if (program.uReflectivity !== undefined) {
+      gl.uniform1f(program.uReflectivity!, material.reflectivity ?? DEFAULT_REFLECTIVITY);
+    }
   }
 
   static #bindInterpolation(program: GLProgramInfo): void {

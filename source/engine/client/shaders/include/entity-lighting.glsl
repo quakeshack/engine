@@ -1,20 +1,29 @@
 // Lighting of the lit entity programs (alias, mesh, player): top-down and point-light shadows, the shade and
-// dynamic light terms, and a Blinn-Phong specular highlight. The program keeps its texturing, fog and emissive output.
+// dynamic light terms, and a GGX specular highlight. The program keeps its texturing, fog and emissive output.
 #include "shadow-entity.glsl"
 #include "entity-varyings-in.glsl"
+#include "specular.glsl"
+#include "envprobe.glsl"
 
 uniform vec3 uAmbientLight;
 uniform vec3 uShadeLight;
 uniform vec3 uDynamicShadeLight;
+// r_envprobe_entities: scales the probe reflection on models, 0 keeps the highlight of the nearest static light.
+uniform float uEnvProbeEntities;
+
+// Fresnel reflectance at normal incidence of a dielectric, what a model's probe reflection is weighted with.
+const float ENTITY_F0 = 0.04;
 
 /**
  * Lighting of one fragment of a lit entity.
- * @param specularShininess Blinn-Phong exponent, fixed per model kind.
- * @param specularIntensity Strength of the highlight, fixed per model kind.
+ * @param specularRoughness GGX roughness, fixed per model kind.
+ * @param specularIntensity Strength of the highlight at the peak of its lobe, fixed per model kind.
  * @param lighting Shadowed diffuse light, to multiply the base color with.
- * @param specular Shadowed highlight, to add to the lit color.
+ * @param specular Shadowed highlight and reflection, to add to the lit color. With a reflection probe bound the
+ *   highlight of the one nearest static light is replaced by what the probe reflects (light of every lamp it sees);
+ *   the highlight of the dynamic light stays.
  */
-void computeEntityLighting(float specularShininess, float specularIntensity, out vec3 lighting, out vec3 specular) {
+void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular) {
   // Top-down shadow — fades smoothly to fully-lit at the coverage edge (no hard clip).
   float shadow = sampleLocalShadow(tShadowMap, vShadowCoord);
 
@@ -42,13 +51,24 @@ void computeEntityLighting(float specularShininess, float specularIntensity, out
   lighting = ((vLightDot * uShadeLight + uAmbientLight)
             + vDynamicLightDot * uDynamicShadeLight * pointShadow) * shadow;
 
-  // Blinn-Phong specular, tinted by the light color rather than the diffuse
+  // GGX specular, tinted by the light color rather than the diffuse
   // texture (a dielectric-style highlight), gated by the same shadow terms
   // as the matching diffuse contribution above.
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vViewVec);
   float specDot = max(0.0, dot(N, normalize(vLightVec + V)));
   float dynamicSpecDot = max(0.0, dot(N, normalize(vDynamicLightVec + V)));
-  specular = (pow(specDot, specularShininess) * uShadeLight * shadow
-                 + pow(dynamicSpecDot, specularShininess) * uDynamicShadeLight * pointShadow) * specularIntensity;
+  vec3 dynamicSpecular = ggxLobe(dynamicSpecDot, specularRoughness) * uDynamicShadeLight * pointShadow * specularIntensity;
+  vec3 staticSpecular;
+
+  if (uProbeOrigin.w > 0.5 && uEnvProbeEntities > 0.0) {
+    float NdotV = max(dot(N, V), 0.0);
+    staticSpecular = sampleEnvProbe(vWorldPos, N, V, specularRoughness)
+      * envProbeOcclusion(vWorldPos, dot(uAmbientLight, LUMINANCE_WEIGHTS))
+      * fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness) * shadow * uEnvProbeStrength * uEnvProbeEntities;
+  } else {
+    staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity;
+  }
+
+  specular = staticSpecular + dynamicSpecular;
 }

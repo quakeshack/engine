@@ -21,8 +21,8 @@ uniform float uBloomEmissiveScale;
 // non-metallic highlight rather than a per-material property. Ambient light
 // is intentionally excluded since it is non-directional and produces no
 // highlight.
-const float kAliasSpecularShininess = 64.0;
-const float kAliasSpecularIntensity = 0.125;
+const float kAliasSpecularRoughness = 0.417;
+const float kAliasSpecularIntensity = 0.034;
 
 void main(void){
   vec4 texel = texture(tTexture, vTexCoord);
@@ -30,7 +30,7 @@ void main(void){
 
   vec3 lighting;
   vec3 specular;
-  computeEntityLighting(kAliasSpecularShininess, kAliasSpecularIntensity, lighting, specular);
+  computeEntityLighting(kAliasSpecularRoughness, kAliasSpecularIntensity, lighting, specular);
 
   fragColor = vec4(texel.rgb * mix(vec3(1.0), lighting, texel.a) + specular * texel.a, uAlpha);
   fragColor.rgb = pow(fragColor.rgb, vec3(uGamma));

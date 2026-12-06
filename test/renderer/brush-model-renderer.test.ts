@@ -487,13 +487,45 @@ void describe('BrushModelRenderer.ResolveLiquidRefraction', () => {
   });
 });
 
+void describe('BrushModelRenderer.ResolveLiquidReflection and LiquidReflectance', () => {
+  const material = (reflectivity: number | null): BaseMaterial => ({ reflectivity }) as BaseMaterial;
+
+  void test('is off for a map that does not ask for it, or a value that is not a positive number', () => {
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection(undefined, 1.0), 0.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('0', 1.0), 0.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('-1', 1.0), 0.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('water', 1.0), 0.0);
+  });
+
+  void test('takes the strength of the map, off with the scale 0', () => {
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('2', 1.0), 2.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('1', 0.0), 0.0);
+  });
+
+  void test('the map strength scales the F0 of water', () => {
+    assert.equal(BrushModelRenderer.LiquidReflectance(material(null), 1.0, true), 0.02);
+    assert.equal(BrushModelRenderer.LiquidReflectance(material(null), 2.0, true), 0.04);
+    assert.equal(BrushModelRenderer.LiquidReflectance(material(null), 0.0, true), 0.0);
+  });
+
+  void test('a material reflectivity replaces the map, 0 turns it off even for a map that asks', () => {
+    assert.equal(BrushModelRenderer.LiquidReflectance(material(0.3), 0.0, true), 0.3);
+    assert.equal(BrushModelRenderer.LiquidReflectance(material(0.3), 1.0, true), 0.3);
+    assert.equal(BrushModelRenderer.LiquidReflectance(material(0.0), 1.0, true), 0.0);
+  });
+
+  void test('nothing reflects when probes are off', () => {
+    assert.equal(BrushModelRenderer.LiquidReflectance(material(0.3), 1.0, false), 0.0);
+  });
+});
+
 void describe('BrushModelRenderer liquids of brush entities', () => {
   const worldspawn = { model: null, alpha: 1.0 } as unknown as ClientEdict;
   let restores: Array<() => void> = [];
 
   beforeEach(() => {
     restores = [
-      patchMembers(rendererCvars, { refraction: { value: 1 }, drawturbulents: { value: 1 } }),
+      patchMembers(rendererCvars, { ssr: { value: 0 }, refraction: { value: 1 }, drawturbulents: { value: 1 } }),
       patchMembers(clientRuntimeState, { clientEntities: { getEntity: () => worldspawn } }),
       patchMembers(PostProcess, { active: true }),
       patchMembers(Camera, { CullBox: () => false }),
@@ -666,9 +698,10 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
 
 void describe('BrushModelRenderer world liquids listed by several leafs', () => {
   const previousContext = GL.gl;
+  let recording = createRecordingContext();
 
   beforeEach(() => {
-    const recording = createRecordingContext();
+    recording = createRecordingContext();
     GL.gl = recording.gl;
     publishGlReady(recording.gl);
   });
@@ -720,6 +753,23 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
 
     return model;
   }
+
+  void test('every liquid vertex carries the face normal in the bitangent slot, after the dlight coordinates', () => {
+    buildWorld();
+
+    const data = recording.invocations('bufferData').map((call) => call[1]).find((value) => value instanceof Float32Array) as Float32Array;
+    const strideFloats = 20;
+
+    assert.equal(data.length, 6 * strideFloats);
+
+    for (let vertex = 0; vertex < 6; vertex++) {
+      const base = vertex * strideFloats;
+
+      // tangent slot: dlight coordinates and the lightmap flag, bitangent slot: the face normal
+      assert.deepEqual([...data.subarray(base + 14, base + 17)], [0, 0, 0]);
+      assert.deepEqual([...data.subarray(base + 17, base + 20)], [0, 0, 1]);
+    }
+  });
 
   void test('a face listed by two leafs is packed once, and both leafs refer to the same batch', () => {
     const state = WorldRenderState.of(buildWorld());
@@ -776,7 +826,7 @@ void describe('BrushModelRenderer translucent world surfaces', () => {
     GL.gl = recording.gl;
     publishGlReady(recording.gl);
     restores = [
-      patchMembers(rendererCvars, { refraction: { value: 1 } }),
+      patchMembers(rendererCvars, { ssr: { value: 0 }, refraction: { value: 1 } }),
       patchMembers(PostProcess, { active: true }),
       patchMembers(Camera, { CullBox: () => false }),
     ];
@@ -886,7 +936,7 @@ void describe('BrushModelRenderer translucent world surfaces', () => {
     const renderer = new BrushModelRenderer();
     const window = WorldRenderState.of(model).transparentBatches[0][1];
 
-    restores.push(patchMembers(rendererCvars, { refraction: { value: 0 } }));
+    restores.push(patchMembers(rendererCvars, { ssr: { value: 0 }, refraction: { value: 0 } }));
     renderer.prepareRefraction(model);
 
     assert(!renderer.refractionOfWorldBatch(model, window));
@@ -898,7 +948,7 @@ void describe('BrushModelRenderer glass of brush entities', () => {
 
   beforeEach(() => {
     restores = [
-      patchMembers(rendererCvars, { refraction: { value: 1 }, drawturbulents: { value: 1 } }),
+      patchMembers(rendererCvars, { ssr: { value: 0 }, refraction: { value: 1 }, drawturbulents: { value: 1 } }),
       patchMembers(PostProcess, { active: true }),
     ];
   });
@@ -1042,7 +1092,7 @@ function createWaterWorld(material: BaseMaterial): BrushModel {
 void describe('BrushModelRenderer refraction asked for by a material', () => {
   const previousContext = GL.gl;
   const worldspawn = { model: null, alpha: 1.0 } as unknown as ClientEdict;
-  const program = { uAlpha: 'uAlpha', uWaterFogDensity: 'uWaterFogDensity', uRefraction: 'uRefraction' } as unknown as GLProgramInfo;
+  const program = { uAlpha: 'uAlpha', uWaterFogDensity: 'uWaterFogDensity', uRefraction: 'uRefraction', uReflection: 'uReflection', uSSR: 'uSSR' } as unknown as GLProgramInfo;
   let recording = createRecordingContext();
   let restores: Array<() => void> = [];
 
@@ -1057,7 +1107,7 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
     const renderer = new BrushModelRenderer();
 
     world.worldspawnInfo._qs_waterrefraction = waterrefraction;
-    restores.push(patchMembers(rendererCvars, { refraction: { value: scale }, drawturbulents: { value: 1 }, refractionDistance: { value: 1024 } }));
+    restores.push(patchMembers(rendererCvars, { ssr: { value: 0 }, refraction: { value: scale }, drawturbulents: { value: 1 }, refractionDistance: { value: 1024 }, envProbe: { value: 1 } }));
     renderer.prepareRefraction(world);
 
     return renderer;
@@ -1110,6 +1160,95 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
     }
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;
+  });
+
+  /**
+   * Draws a liquid of a map and reads the reflectance the shader got.
+   * @param waterreflection The map's `_qs_waterreflection`, `undefined` for none.
+   * @param reflectivity The material's own reflectivity.
+   * @param probes The `r_envprobe` value.
+   * @returns F0, `null` when none was set.
+   */
+  function drawReflectance(waterreflection: string | undefined, reflectivity: number | null, probes = 1): number | null {
+    const world = new BrushModel('maps/test.bsp');
+    const material = createMaterial(MaterialFlags.MF_TURBULENT, 1.0, null);
+
+    world.worldspawnInfo._qs_waterreflection = waterreflection;
+    material.reflectivity = reflectivity;
+    restores.push(patchMembers(clientRuntimeState, { worldmodel: world }));
+    restores.push(patchMembers(rendererCvars, { envProbe: { value: probes } }));
+    MaterialBinder.Emit(material, worldspawn);
+    recording.log.length = 0;
+    new BrushModelRenderer()._setTurbulentDrawUniforms(program, material, 1.0);
+
+    const calls = recording.calls('uniform1f').filter((call) => call.includes('uReflection'));
+
+    return calls.length === 0 ? null : Number.parseFloat(calls[0].split(',')[1]);
+  }
+
+  void test('a liquid reflects only where the map or its material asks, and not with probes off', () => {
+    assert.equal(drawReflectance(undefined, null), 0.0);
+    assert.equal(drawReflectance('1', null), 0.02);
+    assert.equal(drawReflectance(undefined, 0.1), 0.1);
+    assert.equal(drawReflectance('1', 0.0), 0.0);
+    assert.equal(drawReflectance('1', 0.1, 0), 0.0);
+  });
+
+  /**
+   * Starts a pass on a map whose water reflects, with the screen-space reflection cvar set.
+   * @param ssr The `r_ssr` value.
+   * @returns The renderer, in the pass.
+   */
+  function beginReflectingPass(ssr: number): BrushModelRenderer {
+    const world = new BrushModel('maps/test.bsp');
+    const renderer = new BrushModelRenderer();
+
+    world.worldspawnInfo._qs_waterreflection = '1';
+    restores.push(patchMembers(rendererCvars, { refraction: { value: 1 }, ssr: { value: ssr }, envProbe: { value: 1 }, drawturbulents: { value: 1 }, refractionDistance: { value: 1024 } }));
+    restores.push(patchMembers(clientRuntimeState, { worldmodel: world }));
+    renderer.prepareRefraction(world);
+
+    return renderer;
+  }
+
+  void test('a liquid reflects the screen in the pass only when r_ssr is on and the liquid reflects at all', () => {
+    const water = createWaterWorld(createMaterial(MaterialFlags.MF_TURBULENT, 1.0, null));
+    const dry = createMaterial(MaterialFlags.MF_TURBULENT, 1.0, null);
+
+    dry.reflectivity = 0.0;
+
+    assert(beginReflectingPass(1).reflectsWorldTurbulentChain(water, CHAIN));
+    assert(!beginReflectingPass(0).reflectsWorldTurbulentChain(water, CHAIN));
+    assert(!beginReflectingPass(1).reflectsWorldTurbulentChain(createWaterWorld(dry), CHAIN));
+  });
+
+  void test('nothing reflects the screen outside the transparent pass, whose copies it would sample stale', () => {
+    const water = createWaterWorld(createMaterial(MaterialFlags.MF_TURBULENT, 1.0, null));
+    const renderer = beginReflectingPass(1);
+
+    renderer.prepareRefraction(null);
+
+    assert(!renderer.reflectsWorldTurbulentChain(water, CHAIN));
+  });
+
+  void test('the draw asks the shader for the screen exactly where the pass copied it', () => {
+    const material = createMaterial(MaterialFlags.MF_TURBULENT, 1.0, null);
+    const world = createWaterWorld(material);
+    const renderer = beginReflectingPass(1);
+    const drawn = (): string[] => {
+      MaterialBinder.Emit(material, worldspawn);
+      recording.log.length = 0;
+      renderer._setTurbulentDrawUniforms(program, material, 1.0);
+
+      return recording.calls('uniform1f').filter((call) => call.includes('uSSR'));
+    };
+
+    assert(renderer.reflectsWorldTurbulentChain(world, CHAIN));
+    assert.equal(Number.parseFloat(drawn()[0].split(',')[1]), 1);
+
+    renderer.prepareRefraction(null);
+
+    assert.equal(Number.parseFloat(drawn()[0].split(',')[1]), 0);
   });
 
   void test('a liquid takes the strength of the map, scaled by the player', () => {

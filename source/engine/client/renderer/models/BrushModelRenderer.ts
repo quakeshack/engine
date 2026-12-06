@@ -19,6 +19,8 @@ import Lightmaps, { LIGHTMAP_BLOCK_SIZE } from '../lighting/Lightmaps.ts';
 import ShadowMap from '../lighting/ShadowMap.ts';
 import LightSampler from '../lighting/LightSampler.ts';
 import EntityLighting from '../lighting/EntityLighting.ts';
+import EnvProbes from '../lighting/EnvProbes.ts';
+import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Host from '../../../common/Host.ts';
 import Camera, { type ScreenRect } from '../scene/Camera.ts';
@@ -50,6 +52,9 @@ const TURBULENT_FALLBACK_NEIGHBOR_GAIN = 1.4;
 const TURBULENT_FALLBACK_MAX_BOOST = 1.3;
 const TURBULENT_FALLBACK_SCALE = 0.0078125;
 const TURBULENT_FALLBACK_EPSILON = 0.0001;
+
+// Fresnel F0 of water at a `_qs_waterreflection` strength of 1.
+const LIQUID_REFLECTANCE = 0.02;
 // Position quantization factor for the vertex-light averaging map (1/16 Quake unit precision).
 const TURBULENT_FALLBACK_POS_QUANT = 16.0;
 // Fraction of the model's own average sampled turbulent light used as a per-vertex minimum,
@@ -193,6 +198,14 @@ export class BrushModelRenderer extends ModelRenderer {
    */
   #refractionFade = 1.0;
 
+  /**
+   * Whether the transparent pass being drawn lets liquids and glass reflect what is on screen (`r_ssr`, with probes on):
+   * the pass copies the scene color and emissive before such an item. Set by
+   * {@link BrushModelRenderer.prepareRefraction} for the pass and back to false after it, so nothing outside the pass
+   * samples a scene copy that was not made for it.
+   */
+  #screenSpaceReflection = false;
+
   // ─── Static methods ───────────────────────────────────────────────
 
   /**
@@ -226,6 +239,38 @@ export class BrushModelRenderer extends ModelRenderer {
     const strength = Number.parseFloat(value) * scale;
 
     return Number.isFinite(strength) && strength > 0.0 ? strength : 0.0;
+  }
+
+  /**
+   * How strongly a map's liquids reflect their surroundings.
+   * @param value The worldspawn `_qs_waterreflection` value: a strength, `"1"` being the default one.
+   * @param scale 0 when reflection probes are off (`r_envprobe 0`), otherwise 1.
+   * @returns The strength, 0 when the map does not ask for reflections or the value is not a number.
+   */
+  static ResolveLiquidReflection(value: string | undefined, scale: number): number {
+    if (value === undefined) {
+      return 0.0;
+    }
+
+    const strength = Number.parseFloat(value) * scale;
+
+    return Number.isFinite(strength) && strength > 0.0 ? strength : 0.0;
+  }
+
+  /**
+   * The Fresnel reflectance F0 of a liquid looking straight at it: the `reflectivity` of its material, which wins over
+   * the map (0 turns it off), otherwise water's 0.02 scaled by the map's `_qs_waterreflection`.
+   * @param material The liquid's material.
+   * @param mapStrength The map's strength, see {@link BrushModelRenderer.ResolveLiquidReflection}.
+   * @param enabled False when reflection probes are off.
+   * @returns F0, 0 when the liquid does not reflect.
+   */
+  static LiquidReflectance(material: BaseMaterial, mapStrength: number, enabled: boolean): number {
+    if (!enabled) {
+      return 0.0;
+    }
+
+    return material.reflectivity ?? mapStrength * LIQUID_REFLECTANCE;
   }
 
   /**
@@ -597,6 +642,74 @@ export class BrushModelRenderer extends ModelRenderer {
       : 0.0;
     this.#refractionScale = active ? Math.max(0.0, rendererCvars.refraction.value) : 0.0;
     this.#refractionFade = 1.0;
+    this.#screenSpaceReflection = active && rendererCvars.ssr.value !== 0 && rendererCvars.envProbe.value !== 0;
+  }
+
+  /**
+   * Whether a liquid material reflects what is on screen in this pass, which takes the scene copied with its emissive
+   * before it. It does when the liquid reflects at all, see {@link BrushModelRenderer.#liquidReflectionOf}.
+   * @returns True when it does.
+   */
+  #reflectsLiquid(material: BaseMaterial): boolean {
+    return this.#screenSpaceReflection
+      && (material.flags & MaterialFlags.MF_TURBULENT) !== 0
+      && this.#liquidReflectionOf(material) > 0.0;
+  }
+
+  /**
+   * Whether a glass material reflects what is on screen in this pass: it is drawn by `brush-refract` (it refracts at
+   * this distance) and has a specular map, which is what makes a brush surface reflect.
+   * @returns True when it does.
+   */
+  #reflectsGlass(material: BaseMaterial): boolean {
+    return this.#screenSpaceReflection
+      && material instanceof PBRMaterial
+      && material.specular !== null
+      && this.#refractionOf(material) > 0.0;
+  }
+
+  /**
+   * Whether a turbulent chain of the world reflects what is on screen in this pass, so the scene (color and emissive)
+   * has to be copied before it.
+   * @returns True when it does.
+   */
+  reflectsWorldTurbulentChain(clmodel: BrushModel, chain: WorldSurfaceBatch): boolean {
+    return this.#reflectsLiquid(clmodel.textures[chain.texture] as BaseMaterial);
+  }
+
+  /**
+   * Whether a translucent world batch reflects what is on screen in this pass.
+   * @returns True when it does.
+   */
+  reflectsWorldBatch(clmodel: BrushModel, batch: WorldSurfaceBatch): boolean {
+    return this.#reflectsGlass(clmodel.textures[batch.texture] as BaseMaterial);
+  }
+
+  /**
+   * Whether a brush entity reflects what is on screen in this pass: one of its liquids, or its glass that is drawn
+   * by `brush-refract`.
+   * @returns True when it does.
+   */
+  reflectsEntity(model: BaseModel, entity: ClientEdict): boolean {
+    if (!(model instanceof BrushModel) || !this.#screenSpaceReflection) {
+      return false;
+    }
+
+    const liquids = rendererCvars.drawturbulents.value !== 0;
+
+    for (let i = 0; i < model.chains.length; i++) {
+      const material = model.textures[model.chains[i][0]] as BaseMaterial;
+
+      if ((material.flags & MaterialFlags.MF_SKIP) !== 0) {
+        continue;
+      }
+
+      if ((liquids && this.#reflectsLiquid(material)) || (this.#reflectsGlass(material) && this.#refractsGlassChain(material, entity))) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -741,7 +854,9 @@ export class BrushModelRenderer extends ModelRenderer {
   #bindRefractionInputs(program: GLProgramInfo): void {
     PostProcess.depthCopy!.depthTexture!.bind(program.tDepth!);
     PostProcess.colorCopy!.colorTexture(0).bind(program.tSceneColor!);
+    PostProcess.emissiveCopy!.colorTexture(0).bind(program.tSceneEmissive!);
     gl.uniform2f(program.uScreenSize!, PostProcess.width, PostProcess.height);
+    gl.uniform1f(program.uSSREmissive!, rendererCvars.envProbeEmissive.value);
   }
 
   /**
@@ -756,6 +871,10 @@ export class BrushModelRenderer extends ModelRenderer {
 
     if (program.uRefraction !== undefined) {
       gl.uniform1f(program.uRefraction, this.#refractionOf(material));
+    }
+
+    if (program.uSSR !== undefined) {
+      gl.uniform1f(program.uSSR, this.#reflectsGlass(material) ? 1.0 : 0.0);
     }
   }
 
@@ -796,13 +915,16 @@ export class BrushModelRenderer extends ModelRenderer {
     if (!PostProcess.active) {
       DefaultTextures.null_texture.bind(program.tDepth!);
       DefaultTextures.null_texture.bind(program.tSceneColor!);
+      DefaultTextures.null_texture.bind(program.tSceneEmissive!);
       gl.uniform2f(program.uScreenSize!, 1.0, 1.0);
       return;
     }
 
     PostProcess.sceneDepthCopy().bind(program.tDepth!);
     PostProcess.colorCopy!.colorTexture(0).bind(program.tSceneColor!);
+    PostProcess.emissiveCopy!.colorTexture(0).bind(program.tSceneEmissive!);
     gl.uniform2f(program.uScreenSize!, PostProcess.width, PostProcess.height);
+    gl.uniform1f(program.uSSREmissive!, rendererCvars.envProbeEmissive.value);
   }
 
   /**
@@ -818,12 +940,28 @@ export class BrushModelRenderer extends ModelRenderer {
 
     DefaultTextures.null_texture.bind(program.tDepth!);
     DefaultTextures.null_texture.bind(program.tSceneColor!);
+    DefaultTextures.null_texture.bind(program.tSceneEmissive!);
+  }
+
+  /**
+   * The reflectance of a liquid of the world or of an entity, from the map's `_qs_waterreflection` and the material.
+   * @returns F0 for the draw, 0 when it does not reflect.
+   */
+  #liquidReflectionOf(material: BaseMaterial): number {
+    const worldmodel = clientRuntimeState.worldmodel;
+    const enabled = rendererCvars.envProbe.value !== 0;
+    const mapStrength = worldmodel === null || !enabled
+      ? 0.0
+      : BrushModelRenderer.ResolveLiquidReflection(worldmodel.worldspawnInfo._qs_waterreflection, 1.0);
+
+    return BrushModelRenderer.LiquidReflectance(material, mapStrength, enabled);
   }
 
   /**
    * Sets the uniforms of one turbulent draw that depend on its alpha: the alpha, the depth fog of translucent liquids
    * when the map opted in with `_qs_waterfog`, and the refraction of translucent liquids when it opted in with
    * `_qs_waterrefraction` or its material asked for it. Opaque liquids rely on PVS, get no absorption and do not refract.
+   * Every liquid reflects when the map opted in with `_qs_waterreflection` or its material has a `reflectivity`.
    */
   _setTurbulentDrawUniforms(program: GLProgramInfo, material: BaseMaterial, alpha: number): void {
     const translucent = PostProcess.active && alpha < 1.0;
@@ -832,6 +970,8 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uAlpha!, alpha);
     gl.uniform1f(program.uWaterFogDensity!, translucent && waterfogEnabled ? 0.01 : 0.0);
     gl.uniform1f(program.uRefraction!, translucent ? this.#refractionOf(material) : 0.0);
+    gl.uniform1f(program.uReflection!, this.#liquidReflectionOf(material));
+    gl.uniform1f(program.uSSR!, this.#reflectsLiquid(material) ? 1.0 : 0.0);
   }
 
   // ─── Shadow rendering ────────────────────────────────────────────
@@ -905,6 +1045,8 @@ export class BrushModelRenderer extends ModelRenderer {
       if (Camera.CullBox(BrushModelRenderer.#leafMins, BrushModelRenderer.#leafMaxs)) {
         continue;
       }
+
+      EnvProbes.bindLeaf(program, leaf);
 
       for (let j = 0; j < state.skychains[leaf]; j++) {
         const cmds = state.cmds[leaf][j];
@@ -1013,6 +1155,7 @@ export class BrushModelRenderer extends ModelRenderer {
     RenderStats.c_brush_tris += batch.vertexCount / 3;
 
     MaterialBinder.Emit(material, worldspawn);
+    EnvProbes.bindBatch(this._worldTransparentProgram!, batch);
     this.#setGlassDrawUniforms(this._worldTransparentProgram!, material, 1.0);
     MaterialBinder.Bind(material, this._worldTransparentProgram!, this._worldTransparentHasDeluxemap);
     BrushModelRenderer.#bindGlassNormal(material, this._worldTransparentProgram!);
@@ -1107,6 +1250,7 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniform1f(program.uBloomEmissiveScale!, 0.0);
     gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
+    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
 
     this._bindTurbulentSceneInputs(program);
 
@@ -1123,6 +1267,7 @@ export class BrushModelRenderer extends ModelRenderer {
    * Must be called between `beginWorldTurbulentPass` and `endWorldTurbulentPass`.
    */
   renderWorldTurbulentChain(clmodel: BrushModel, chain: WorldSurfaceBatch): void {
+    EnvProbes.bindBatch(this._worldTurbulentProgram!, chain);
     this._renderWorldTurbulentBatch(clmodel, chain.texture, chain.firstVertex, chain.vertexCount);
   }
 
@@ -1478,7 +1623,8 @@ export class BrushModelRenderer extends ModelRenderer {
       Lightmaps.lightmap_texture.bind(program.tLightmap!);
     }
 
-    if (rendererCvars.flashblend.value === 0 && (isWorld || clmodel.submodel)) {
+    // a reflection probe is baked without dynamic lights, see EnvProbeBaker.baking
+    if (rendererCvars.flashblend.value === 0 && (isWorld || clmodel.submodel) && !EnvProbeBaker.baking) {
       Lightmaps.dlightmap_rgba_texture.bind(program.tDlight!);
     } else {
       DefaultTextures.null_texture.bind(program.tDlight!);
@@ -1523,6 +1669,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       return;
@@ -1568,6 +1715,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
 
     if (refractive) {
       this.#bindRefractionInputs(program);
@@ -1630,11 +1778,13 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniform1f(program.uBloomEmissiveScale!, getEntityBloomEmissiveScale(e.effects));
     gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
+    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
 
     this._setupBrushShaderCommon(program, clmodel, false);
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     this._bindTurbulentSceneInputs(program);
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       this._unbindSceneInputs(program);
@@ -2053,7 +2203,8 @@ export class BrushModelRenderer extends ModelRenderer {
           cmds.push(vert[3], vert[4], dlightTexCoordS, dlightTexCoordT);
           cmds.push(styles[0], styles[1], styles[2], styles[3]);
           cmds.push(fallbackLight[0], fallbackLight[1], fallbackLight[2]);
-          cmds.push(dlightTexCoordS, dlightTexCoordT, hasLightmap ? 1.0 : 0.0, 0.0, 0.0, 0.0);
+          // tangent slot: dlight coordinates and the lightmap flag; bitangent slot: the face normal, for liquid reflections
+          cmds.push(dlightTexCoordS, dlightTexCoordT, hasLightmap ? 1.0 : 0.0, surf.normal[0], surf.normal[1], surf.normal[2]);
         }
       }
       if (chain[2] !== 0) {
@@ -2279,7 +2430,8 @@ export class BrushModelRenderer extends ModelRenderer {
             cmds.push(vert[3], vert[4], dlightTexCoordS, dlightTexCoordT);
             cmds.push(styles[0], styles[1], styles[2], styles[3]);
             cmds.push(fallbackLight[0], fallbackLight[1], fallbackLight[2]);
-            cmds.push(dlightTexCoordS, dlightTexCoordT, hasLightmap ? 1.0 : 0.0, 0.0, 0.0, 0.0);
+            // tangent slot: dlight coordinates and the lightmap flag; bitangent slot: the face normal, for liquid reflections
+            cmds.push(dlightTexCoordS, dlightTexCoordT, hasLightmap ? 1.0 : 0.0, surf.normal[0], surf.normal[1], surf.normal[2]);
           }
         }
         if (chain[2] !== 0) {

@@ -16,6 +16,7 @@ interface ProgramEntry {
   readonly identifier: string;
   readonly uniforms: readonly string[];
   readonly textures: ReadonlyArray<string | null>;
+  readonly attributes: ReadonlyArray<readonly [string, number, number]>;
 }
 
 /**
@@ -65,8 +66,8 @@ void describe('ShaderPrograms.Init', () => {
     // Init reads only the attribute type constants of the context.
     GL.gl = { FLOAT: 0x1406, UNSIGNED_BYTE: 0x1401 } as unknown as WebGL2RenderingContext;
     publishGlReady(GL.gl);
-    mock.method(GL, 'CreateProgram', (identifier: string, uniforms: string[], _attribs: unknown, textures: Array<string | null>) => {
-      entries.push({ identifier, uniforms, textures });
+    mock.method(GL, 'CreateProgram', (identifier: string, uniforms: string[], attributes: Array<[string, number, number]>, textures: Array<string | null>) => {
+      entries.push({ identifier, uniforms, textures, attributes });
 
       return {} as GLProgramInfo;
     });
@@ -139,5 +140,44 @@ void describe('ShaderPrograms.Init', () => {
     }
 
     assert.deepEqual(offenders, []);
+  });
+
+  // One unit for the probe cube in every program that reflects, so that it never meets a 2D sampler there: the
+  // brush programs bind it per leaf or entity, and the black cube stands in where there is no probe.
+  void test('tEnvProbe sits on unit 15 in every program that has it, with the uniforms of the probe listed', () => {
+    const withProbe = entries.filter((entry) => entry.textures.includes('tEnvProbe'));
+
+    assert.ok(withProbe.length >= 2, 'brush and brush-refract have it');
+
+    for (const entry of withProbe) {
+      assert.equal(entry.textures.indexOf('tEnvProbe'), 15, entry.identifier);
+
+      assert.equal(entry.textures.indexOf('tEnvProbeB'), 16, `${entry.identifier} has the second probe on unit 16`);
+
+      for (const uniform of ['uProbeOrigin', 'uProbeBoxMins', 'uProbeBoxMaxs', 'uProbeMaxLod', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uProbeOriginB', 'uProbeBoxMinsB', 'uProbeBoxMaxsB', 'uProbeMaxLodB', 'uProbeLight', 'uProbeLightB', 'uEnvProbeBlend', 'uEnvProbeOcclusion']) {
+        assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
+      }
+    }
+  });
+
+  void test('the liquid program has what its reflection reads, and the face normal as its bitangent', () => {
+    const entry = entries.find((candidate) => candidate.identifier === 'turbulent')!;
+
+    assert.equal(entry.textures.indexOf('tEnvProbe'), 15);
+
+    for (const uniform of ['uReflection', 'uBloomSpecularScale', 'uProbeOrigin', 'uEnvProbeStrength']) {
+      assert.ok(entry.uniforms.includes(uniform), uniform);
+    }
+
+    assert.ok(entry.attributes.some(([name]) => name === 'aBitangent'));
+  });
+
+  void test('the lit model programs have the probe, its uniforms and the model scale', () => {
+    for (const identifier of ['alias', 'mesh', 'player', 'skeletal']) {
+      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
+
+      assert.equal(entry.textures.indexOf('tEnvProbe'), 15, identifier);
+      assert.ok(entry.uniforms.includes('uEnvProbeEntities'), identifier);
+    }
   });
 });

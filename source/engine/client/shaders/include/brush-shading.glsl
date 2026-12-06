@@ -1,6 +1,25 @@
 // The shading of a brush surface, shared by `brush` and `brush-refract`: textures, lightstyles, lightmap, bump and
 // specular lighting, dynamic lights, gamma and fog. The program supplies the shadows.
 #include "brush-fragment-inputs.glsl"
+#include "specular.glsl"
+#include "envprobe.glsl"
+#include "hash.glsl"
+
+/** A color that tells probes apart in the debug view; black for none (index 0). */
+vec3 probeDebugColor(float probeNumber) {
+  return probeNumber < 0.5 ? vec3(0.0) : vec3(hash2D(vec2(probeNumber, 1.0)), hash2D(vec2(probeNumber, 2.0)), hash2D(vec2(probeNumber, 3.0)));
+}
+
+/**
+ * What the surface reflects, given the probe's reflection: the program decides whether something on screen replaces it
+ * (screen-space reflections, only where the scene has been copied). Defined by every program that includes this chunk.
+ * @param probeReflection The probe's reflection in the units of the lit color.
+ * @param worldPos The surface point.
+ * @param N The surface normal.
+ * @param V The unit vector from the surface to the eye.
+ * @param roughness Perceptual roughness.
+ */
+vec3 refineReflection(vec3 probeReflection, vec3 worldPos, vec3 N, vec3 V, float roughness);
 
 /**
  * Light of a point light at this fragment, before any shadow: the linear falloff and 2.0/255.0 scale reproduce the
@@ -36,6 +55,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec4 lightmapG = texture(tLightmap, vec3(vTexCoord.zw, 1.0));
   vec4 lightmapB = texture(tLightmap, vec3(vTexCoord.zw, 2.0));
   mat3x4 lightmapStyles = mat3x4(lightmapR, lightmapG, lightmapB);
+  float surfaceLight = dot(vLightstyleBrightness * lightmapStyles, LUMINANCE_WEIGHTS);
 
   vec3 surfaceDlight = texture(tDlight, vTexCoord.zw).rgb + pointDlight;
 
@@ -47,6 +67,11 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec4 styleSpecular = vec4(0.0);
   float dlightBump = 1.0;
   float dynSpecFactor = 0.0;
+
+  // What the reflection is taken along: the surface itself until the normal map is read.
+  vec3 reflectionNormal = normalize(vNormal);
+  vec3 reflectionView = normalize(vViewVec);
+  float reflectionAmount = 0.0;
 
   if (uPerformDotLighting) {
     float dynamicStrength = clamp(max(uDynamicShadeLight.r, max(uDynamicShadeLight.g, uDynamicShadeLight.b)), 0.0, 1.0);
@@ -70,6 +95,9 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // Build TBN transform and apply to normal
     vec3 N = normalize(t * normalMap.x + b * normalMap.y + n * normalMap.z);
     vec3 V = normalize(vViewVec);
+
+    reflectionNormal = N;
+    reflectionAmount = specIntensity;
 
     // Per-style light directions in the face's texture space (s, -t, normal),
     // the basis ericw-tools writes the LIGHTINGDIR lump in. Without a
@@ -99,7 +127,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // Add dynamic light contribution
     float dynLightDot = max(dot(N, vDynamicLightVec), 0.0) * dynamicStrength;
     vec3 dynH = normalize(vDynamicLightVec + V);
-    dynSpecFactor = specIntensity * pow(max(dot(N, dynH), 0.0), 16.0) * dynamicStrength;
+    dynSpecFactor = specIntensity * ggxLobe(dot(N, dynH), uRoughness) * dynamicStrength;
 
     // The lightmap already holds the cosine against the flat surface, so the
     // bumped normal only rescales it by how much more or less it faces the
@@ -118,7 +146,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // still letting the bump mapping show.
     const float minAmbient = 0.5;
     styleBump = minAmbient + (1.0 - minAmbient) * pow(styleGain + dynLightDot, vec4(0.7));
-    styleSpecular = specIntensity * pow(max(styleNdotH, 0.0), vec4(16.0));
+    styleSpecular = specIntensity * ggxLobe4(styleNdotH, uRoughness);
 
     // Dynamic lights have no direction here, so they take the bump shading of
     // the baked lights, weighted by how bright each style was baked rather
@@ -138,9 +166,21 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // attenuated via surfaceDlight, which already has the point shadows baked in.
   vec3 specularColor = specularLightmap * shadow + dynSpecFactor * surfaceDlight;
 
+  // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the specular map, so a surface
+  // without one reflects nothing. In the probe's units, which are those of the lit color, so it goes in before gamma.
+  float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
+  vec3 reflection = refineReflection(sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(vWorldPos, surfaceLight), vWorldPos, reflectionNormal, reflectionView, uRoughness) * (reflectionFresnel * reflectionAmount * uEnvProbeStrength);
+
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;
-  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor;
+  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection;
+
+  if (uEnvProbeDebug != 0 && uProbeOrigin.w > 0.5) {
+    // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color
+    finalColor = uEnvProbeDebug == 2
+      ? mix(probeDebugColor(uProbeOrigin.w), probeDebugColor(uProbeOriginB.w), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)))
+      : sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0);
+  }
 
   // Apply gamma correction using pow on vec3 (single operation instead of 3)
   finalColor = pow(finalColor, vec3(uGamma));
@@ -152,7 +192,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   alpha = texel.a * uAlpha;
 
   emissiveColor += texel.rgb * surfaceDlight * uBloomDlightScale;
-  emissiveColor += specularColor * uBloomSpecularScale;
+  emissiveColor += (specularColor + reflection) * uBloomSpecularScale;
   emissiveColor = pow(emissiveColor, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   emissive = emissiveColor;

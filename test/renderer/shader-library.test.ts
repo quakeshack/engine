@@ -134,6 +134,16 @@ void describe('ShaderLibrary', () => {
       }
     });
 
+    // WebGL2 guarantees 16 fragment samplers; glslang's default limits would not catch a 17th.
+    void test('no fragment shader samples more than 16 textures', () => {
+      for (const identifier of realLibrary.programIdentifiers) {
+        const { fragment } = realLibrary.build(identifier);
+        const samplers = fragment.source.match(/^\s*uniform\s+(?:(?:highp|mediump|lowp)\s+)?sampler\w+\s+\w+/gm) ?? [];
+
+        assert.ok(samplers.length <= 16, `${identifier} declares ${samplers.length} samplers`);
+      }
+    });
+
     void test('no function is defined in more than one shader file, a shared routine belongs in a chunk', () => {
       const sources = {
         ...readSources(SHADER_DIRECTORY, ['.vert', '.frag']),
@@ -149,8 +159,11 @@ void describe('ShaderLibrary', () => {
         }
       }
 
-      // Functions that are deliberately different per program would be listed here, with the reason.
-      const duplicated = [...definitions].filter(([, files]) => files.length > 1).map(([name, files]) => `${name}: ${files.join(', ')}`);
+      // Functions that are deliberately different per program, with the reason.
+      // refineReflection: the hook of brush-shading.glsl, `brush` keeps the probe, `brush-refract` traces the screen
+      // (it has the scene copies, `brush` has no sampler units left for them).
+      const differsPerProgram = new Set(['refineReflection']);
+      const duplicated = [...definitions].filter(([name, files]) => files.length > 1 && !differsPerProgram.has(name)).map(([name, files]) => `${name}: ${files.join(', ')}`);
 
       assert.deepEqual(duplicated, []);
     });

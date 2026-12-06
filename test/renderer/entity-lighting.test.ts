@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import EntityLighting from '../../source/engine/client/renderer/lighting/EntityLighting.ts';
+import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import LightSampler from '../../source/engine/client/renderer/lighting/LightSampler.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import * as Def from '../../source/engine/common/Def.ts';
@@ -180,6 +181,23 @@ void describe('EntityLighting', () => {
       assertNear(dynamicShade[1], 50 * 0.0078125);
       assertNear(dynamicShade[2], 25 * 0.0078125);
       assert.deepEqual([...dynamicOrigin], [50, 0, 0]);
+    });
+
+    // A probe keeps what it was baked with: a dynamic light would stay in the reflection until the next bake, and the
+    // smoothing of an entity would advance a second time in the frame.
+    void test('while a probe is baked it adds no dynamic light and leaves the smoothing of the entity alone', () => {
+      const entity = new ClientEdict(5);
+
+      entity.lerp.origin.setTo(0, 0, 0);
+      dlights[3] = { isFree: () => false, radius: 150, origin: new Vector(50, 0, 0), color: new Vector(1, 1, 1) };
+      restores.push(patchMembers(EnvProbeBaker, { baking: true }));
+
+      const [ambient, , , dynamicShade, dynamicOrigin] = EntityLighting.CalculateLightValues(entity);
+
+      assert.deepEqual([...ambient], [0.5, 0.25, 0.125]);
+      assert.deepEqual([...dynamicShade], [0, 0, 0]);
+      assert.deepEqual([...dynamicOrigin], [0, 0, 0]);
+      assert.equal(entity.smoothedAmbientLight, null);
     });
 
     void test('ignores dynamic lights that do not reach the entity', () => {

@@ -93,6 +93,45 @@ export class RendererCvars {
   /** `r_refraction_distance`: how far away liquids and glass still refract, 0 for no limit. */
   refractionDistance: Cvar = null!;
 
+  /** `r_ssr`: whether liquids and glass reflect what is on screen, with the reflection probe where the ray misses. */
+  ssr: Cvar = null!;
+
+  /** `r_envprobe`: reflection probes; 0 places none. */
+  envProbe: Cvar = null!;
+
+  /** `r_envprobe_max`: most probes the automatic placement makes. */
+  envProbeMax: Cvar = null!;
+
+  /** `r_envprobe_spacing`: grid step of the automatic placement, in units. */
+  envProbeSpacing: Cvar = null!;
+
+  /** `r_envprobe_size`: edge of a probe face in texels. */
+  envProbeSize: Cvar = null!;
+
+  /** `r_envprobe_strength`: scales every probe reflection. */
+  envProbeStrength: Cvar = null!;
+
+  /** `r_envprobe_emissive`: how much brighter glowing surfaces are in a probe than lit ones. */
+  envProbeEmissive: Cvar = null!;
+
+  /** `r_envprobe_entities`: scales the probe reflection on models, 0 keeps their highlight of the nearest static light. */
+  envProbeEntities: Cvar = null!;
+
+  /** `r_envprobe_faces`: faces a probe re-bake renders per frame. */
+  envProbeFaces: Cvar = null!;
+
+  /** `r_envprobe_variants`: bakes of different light states kept per probe. */
+  envProbeVariants: Cvar = null!;
+
+  /** `r_envprobe_blend`: half width of the blend band between two probes. */
+  envProbeBlend: Cvar = null!;
+
+  /** `r_envprobe_occlusion`: strength of specular occlusion on the probe reflection. */
+  envProbeOcclusion: Cvar = null!;
+
+  /** `r_envprobe_debug`: shows the probes themselves instead of the lit surface, see `docs/reflections.md`. */
+  envProbeDebug: Cvar = null!;
+
   /**
    * Creates the variables, in the order `cvarlist` shows them. Called once by `R.Init()` when the renderer starts.
    */
@@ -130,6 +169,20 @@ export class RendererCvars {
 
     this.refraction = new Cvar('r_refraction', '1', Cvar.FLAG.ARCHIVE, 'Refraction of translucent liquids and glass that opt in: 0 = off, other values scale its strength.');
     this.refractionDistance = new Cvar('r_refraction_distance', '1024', Cvar.FLAG.ARCHIVE, 'Distance in units up to which liquids and glass refract, fading out before it; farther ones are blended, which saves a copy of the scene. 0 = no limit.');
+
+    this.ssr = new Cvar('r_ssr', '1', Cvar.FLAG.ARCHIVE, 'Screen-space reflections on liquids and glass that reflect: what is on screen is reflected where the ray meets it, the reflection probe elsewhere. 0 = probe only.');
+    this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
+    this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
+    this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
+    this.envProbeSize = new Cvar('r_envprobe_size', '64', Cvar.FLAG.ARCHIVE, 'Edge of a reflection probe face in texels, 32 to 256, rounded to a power of two. Bakes every probe again when it changes.');
+    this.envProbeStrength = new Cvar('r_envprobe_strength', '1', Cvar.FLAG.ARCHIVE, 'Scales every reflection probe reflection.');
+    this.envProbeEmissive = new Cvar('r_envprobe_emissive', '3', Cvar.FLAG.ARCHIVE, 'How many times brighter glowing surfaces are in a reflection probe than in the lit scene. Bakes every probe again when it changes.');
+    this.envProbeEntities = new Cvar('r_envprobe_entities', '1', Cvar.FLAG.ARCHIVE, 'Scales the reflection probe reflection on models; 0 = the highlight of the nearest static light, as before probes.');
+    this.envProbeFaces = new Cvar('r_envprobe_faces', '1', Cvar.FLAG.ARCHIVE, 'Faces of a reflection probe that are baked per frame once the map is baked.');
+    this.envProbeVariants = new Cvar('r_envprobe_variants', '4', Cvar.FLAG.ARCHIVE, 'Bakes of different light states kept per reflection probe (1 to 8), so a switched or cycling light shows a kept bake instead of baking again. 1 keeps none.');
+    this.envProbeBlend = new Cvar('r_envprobe_blend', '0.15', Cvar.FLAG.ARCHIVE, 'Half width (0 to 0.5) of the band around the plane equally far from two reflection probes where their reflections are blended; 0 = one probe per surface.');
+    this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
+    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection.');
   }
 }
 

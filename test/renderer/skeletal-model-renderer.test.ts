@@ -8,6 +8,7 @@ import GL, { type GLProgramInfo, type GLTexture } from '../../source/engine/clie
 import type { ShadowRenderContext } from '../../source/engine/client/renderer/models/ModelRenderer.ts';
 import { SkeletalModelRenderer } from '../../source/engine/client/renderer/models/SkeletalModelRenderer.ts';
 import EntityLighting from '../../source/engine/client/renderer/lighting/EntityLighting.ts';
+import EnvProbes from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
@@ -224,6 +225,7 @@ void describe('SkeletalModelRenderer', () => {
       return culled;
     });
     mock.method(EntityLighting, 'CalculateLightValues', () => [new Vector(), new Vector(), new Vector(), new Vector(), new Vector()]);
+    mock.method(EnvProbes, 'bindEntity', () => {});
     skinning = mock.method(SkeletalAnimation, 'skinMeshInto');
   });
 

@@ -120,4 +120,32 @@ void describe('PostProcess.copySceneColor', () => {
 
     assert(!PostProcess.scene!.isAttached(copy.colorTexture(0)));
   });
+
+  void test('copies the emissive only when asked, from its own attachment into its own target', () => {
+    beginScene(0);
+
+    PostProcess.copySceneColor({ x0: 0.25, y0: 0.25, x1: 0.5, y1: 0.5 });
+    assert.equal(recording.calls('blitFramebuffer').length, 1);
+
+    recording.log.length = 0;
+    PostProcess.copySceneColor({ x0: 0.25, y0: 0.25, x1: 0.5, y1: 0.5 }, true);
+
+    const log = recording.log.filter((call) => call.startsWith('readBuffer') || call.startsWith('blitFramebuffer'));
+    const blit = 'blitFramebuffer(159, 119, 321, 241, 159, 119, 321, 241, COLOR_BUFFER_BIT, NEAREST)';
+
+    // the color from attachment 0, then the emissive from attachment 1, over the same pixels
+    assert.deepEqual(log, ['readBuffer(COLOR_ATTACHMENT0)', blit, 'readBuffer(COLOR_ATTACHMENT1)', blit]);
+    assert.equal(RenderTarget.bound, PostProcess.scene);
+    assert(!PostProcess.scene!.isAttached(PostProcess.emissiveCopy!.colorTexture(0)));
+  });
+
+  void test('copies the emissive of a multisampled scene by resolving its second renderbuffer', () => {
+    beginScene(4);
+
+    PostProcess.copySceneColor(null, true);
+
+    assert.equal(recording.calls('blitFramebuffer').length, 2);
+    assert.equal(recording.calls('readBuffer').at(-1), 'readBuffer(COLOR_ATTACHMENT1)');
+    assert.equal(RenderTarget.bound, PostProcess.msaaTarget);
+  });
 });

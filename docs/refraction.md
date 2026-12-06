@@ -34,6 +34,8 @@ Refraction is opt-in per map. Set `_qs_waterrefraction` on `worldspawn` to a str
   "refraction": 0.6
 }
 ```
+- A liquid can also reflect its surroundings with `_qs_waterreflection` (see [reflections.md](reflections.md)); the
+  reflection is weighted by Fresnel and mixed over the refracted view: `mix(refracted, reflection, F)`.
 - It works seen from above and from inside the liquid. Together with `_qs_waterfog` (see
   [Volumetric Fog](volumetric-fog.md)) the depth absorption follows the shifted bottom.
 
@@ -97,6 +99,9 @@ At 1024 units the shift is a pixel or two at 1080p. `0` means no limit.
 - The depth copy is shared by the whole transparent pass (`PostProcess.sceneDepthCopy`) and made again only after an
   opaque liquid wrote depth. A full-screen copy costs a blit, a resolve when multisampled; on an integrated GPU at
   1080p about 0.2 to 0.5 ms, and copies are most of what refraction costs.
+- Items that reflect what is on screen (`r_ssr`, see [reflections.md](reflections.md)) are copied for like refracting ones,
+  over the whole screen and with the emissive (`PostProcess.copySceneColor(rect, true)`), so a map with reflecting water
+  and no refraction still makes the copies.
 - `TransparentPass` tells the brush renderer the distance of each item before it checks or draws it
   (`setRefractionDistance`), so the copy plan and the strength in the shader follow `r_refraction_distance` alike.
 - Refraction needs the scene capture; without it nothing refracts. `R.PreRenderScene` requests it for liquids and fog
