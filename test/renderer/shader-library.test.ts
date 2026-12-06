@@ -144,6 +144,39 @@ void describe('ShaderLibrary', () => {
       }
     });
 
+    // WebGL2 guarantees 224 fragment uniform vectors; glslang's default limits would not catch more. Without the
+    // packing a driver does this overcounts, which is the safe side.
+    void test('no fragment shader declares more than 224 uniform vectors', () => {
+      const widths: Record<string, number> = { mat2: 2, mat3: 3, mat4: 4 };
+
+      for (const identifier of realLibrary.programIdentifiers) {
+        const source = realLibrary.build(identifier).fragment.source;
+        const constants = new Map<string, number>();
+
+        for (const [, name, value] of source.matchAll(/^\s*const\s+int\s+(\w+)\s*=\s*(\d+)\s*;/gm)) {
+          constants.set(name, Number(value));
+        }
+
+        let vectors = 0;
+
+        for (const [, type, names] of source.matchAll(/^\s*uniform\s+(?:(?:highp|mediump|lowp)\s+)?(\w+)\s+([^;]+);/gm)) {
+          if (type.startsWith('sampler')) {
+            continue;
+          }
+
+          for (const declaration of names.split(',')) {
+            const length = /\[\s*(\w+)\s*\]/.exec(declaration)?.[1];
+            const count = length === undefined ? 1 : (constants.get(length) ?? Number(length));
+
+            assert.ok(Number.isInteger(count), `${identifier}: unknown array length in "${declaration.trim()}"`);
+            vectors += (widths[type] ?? 1) * count;
+          }
+        }
+
+        assert.ok(vectors <= 224, `${identifier} declares ${vectors} uniform vectors`);
+      }
+    });
+
     void test('no function is defined in more than one shader file, a shared routine belongs in a chunk', () => {
       const sources = {
         ...readSources(SHADER_DIRECTORY, ['.vert', '.frag']),

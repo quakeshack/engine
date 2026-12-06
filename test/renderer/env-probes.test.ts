@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { afterEach, beforeEach, describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 
 import { content } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
@@ -10,6 +10,7 @@ import { WorldRenderState } from '../../source/engine/common/model/WorldRenderSt
 import EnvProbes, { BrushEnvProbeWorld, type EnvProbeCollision } from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
 import GL, { type GLCubeTexture, type GLProgramInfo } from '../../source/engine/client/GL.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
+import { GlintSources } from '../../source/engine/client/renderer/lighting/GlintSources.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import { publishGlReady } from '../support/glEvents.ts';
@@ -382,6 +383,9 @@ void describe('EnvProbes.bindEntity', () => {
     uEnvProbeStrength: 'strength',
     uEnvProbeDebug: 'debug',
     uEnvProbeEntities: 'entities',
+    uGlintCount: 'glintCount',
+    'uGlintPosition[0]': 'glintPosition',
+    'uGlintRadiance[0]': 'glintRadiance',
   } as unknown as GLProgramInfo;
 
   /**
@@ -398,6 +402,7 @@ void describe('EnvProbes.bindEntity', () => {
       uniform1f: (location: string, value: number) => { calls.push(`${location} ${value}`); },
       uniform1i: (location: string, value: number) => { calls.push(`${location} ${value}`); },
       uniform3fv: () => {},
+      uniform4fv: (location: string, value: Float32Array) => { calls.push(`${location} ${value.length} ${value[0]} ${value[4]}`); },
       uniform4f: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
     } as unknown as WebGL2RenderingContext;
     publishGlReady();
@@ -416,6 +421,7 @@ void describe('EnvProbes.bindEntity', () => {
         envProbeEntities: createCvarStub(0.25),
         envProbeBlend: createCvarStub(0.15),
         envProbeOcclusion: createCvarStub(1),
+        envProbeGlints: createCvarStub(2),
       }),
     ];
     EnvProbes.NewMap(createWorld('{ "classname" "worldspawn" } { "classname" "env_cubemap" "origin" "64 64 64" }'), OPEN_COLLISION);
@@ -454,6 +460,85 @@ void describe('EnvProbes.bindEntity', () => {
     calls.length = 0;
     EnvProbes.bindEntity(program, entityAt(40));
 
-    assert.deepEqual(calls, ['bind probe 15', 'bind black 16', 'entities 0.25']);
+    assert.deepEqual(calls, ['bind probe 15', 'bind black 16', 'glintCount 0', 'entities 0.25']);
+  });
+
+  /**
+   * Replaces the selection with two glints of known radiance, as if two sources were seen.
+   * @returns The arguments `Select` was called with.
+   */
+  function stubSelect(count: number): { points: number[][]; asked: number } {
+    const recorded = { points: [] as number[][], asked: 0 };
+
+    const stub = mock.method(GlintSources, 'Select', (_sources: unknown, _lists: unknown, point: Vector, _styles: unknown, out: { positions: Float32Array; radiance: Float32Array }) => {
+      recorded.asked++;
+      recorded.points.push([...point]);
+      out.positions.set([10, 0, 0, 5, 20, 0, 0, 5]);
+      out.radiance.set([1, 0, 0, 0, 3, 0, 0, 0]);
+
+      return count;
+    });
+
+    restores.push(() => { stub.mock.restore(); });
+
+    return recorded;
+  }
+
+  void test('uploads the glints of the entity with the radiance scaled by r_envprobe_glints', () => {
+    stubSelect(2);
+    EnvProbes.bindEntity(program, entityAt(32));
+
+    assert.ok(calls.includes('glintPosition 32 10 20'), 'positions are not scaled');
+    assert.ok(calls.includes('glintRadiance 32 2 6'), 'radiance of both glints is multiplied by 2');
+    assert.ok(calls.includes('glintCount 2'));
+  });
+
+  void test('hands Select the lighting point and the lighting point of each draw', () => {
+    const recorded = stubSelect(0);
+
+    EnvProbes.bindEntity(program, entityAt(32));
+    EnvProbes.bindEntity(program, entityAt(40));
+
+    assert.deepEqual(recorded.points, [[32, 64, 64], [40, 64, 64]]);
+  });
+
+  void test('writes count 0 and no arrays for an entity without a probe, with glints off, with probes off and while baking', () => {
+    const recorded = stubSelect(2);
+    const cases: Array<[string, () => void, () => void]> = [
+      ['no probe', () => {}, () => {}],
+      ['glints 0', () => { rendererCvars.envProbeGlints = createCvarStub(0); }, () => {}],
+      ['probes off', () => { rendererCvars.envProbe = createCvarStub(0); }, () => {}],
+    ];
+
+    for (const [name, arrange] of cases) {
+      calls.length = 0;
+      EnvProbes.resetBinds();
+      arrange();
+      EnvProbes.bindEntity(program, entityAt(name === 'no probe' ? -32 : 32));
+      assert.ok(calls.includes('glintCount 0'), name);
+      assert.ok(!calls.some((call) => call.startsWith('glintPosition')), name);
+      rendererCvars.envProbe = createCvarStub(1);
+      rendererCvars.envProbeGlints = createCvarStub(2);
+    }
+
+    assert.equal(recorded.asked, 0, 'Select is not even asked');
+
+    const baking = mock.getter(EnvProbeBaker, 'baking', () => true);
+
+    calls.length = 0;
+    EnvProbes.bindEntity(program, entityAt(32));
+    baking.mock.restore();
+    assert.ok(calls.includes('glintCount 0'), 'a bake draw never inherits the count of the last draw');
+  });
+
+  void test('a later draw with fewer glints writes the smaller count', () => {
+    stubSelect(2);
+    EnvProbes.bindEntity(program, entityAt(32));
+    mock.restoreAll();
+    stubSelect(1);
+    calls.length = 0;
+    EnvProbes.bindEntity(program, entityAt(40));
+
+    assert.ok(calls.includes('glintCount 1'));
   });
 });

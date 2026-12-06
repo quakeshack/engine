@@ -129,6 +129,9 @@ export class RendererCvars {
   /** `r_envprobe_occlusion`: strength of specular occlusion on the probe reflection. */
   envProbeOcclusion: Cvar = null!;
 
+  /** `r_envprobe_glints`: brightness scale of the glints of glowing things on models. */
+  envProbeGlints: Cvar = null!;
+
   /** `r_envprobe_debug`: shows the probes themselves instead of the lit surface, see `docs/reflections.md`. */
   envProbeDebug: Cvar = null!;
 
@@ -182,6 +185,7 @@ export class RendererCvars {
     this.envProbeVariants = new Cvar('r_envprobe_variants', '4', Cvar.FLAG.ARCHIVE, 'Bakes of different light states kept per reflection probe (1 to 8), so a switched or cycling light shows a kept bake instead of baking again. 1 keeps none.');
     this.envProbeBlend = new Cvar('r_envprobe_blend', '0.15', Cvar.FLAG.ARCHIVE, 'Half width (0 to 0.5) of the band around the plane equally far from two reflection probes where their reflections are blended; 0 = one probe per surface.');
     this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
+    this.envProbeGlints = new Cvar('r_envprobe_glints', '8', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights). 0 = off.');
     this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection.');
   }
 }

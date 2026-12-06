@@ -233,8 +233,7 @@ used, so those cases look as before probes. Monsters, players and items are not 
 A lamp is hundreds of times brighter than the wall around it, but a probe holds it at about 4 against 0.5, and the
 prefilter spreads a small lamp over the whole roughness lobe. So the glowing things of a map are also found as **glint
 sources**: small spheres (center, radius, emission, lightstyle, brightness factor) that models can reflect with a GGX
-lobe, sharp on smooth surfaces and wide on rough ones. This section is what finds them; how models show them is "Glints"
-once that ships, and until then nothing draws a source, only `r_envprobe_glint_list` shows them.
+lobe, sharp on smooth surfaces and wide on rough ones. This section is what finds them; how models show them is "Glints".
 
 - **What glows:** world faces whose material has a luminance map or `MF_FULLBRIGHT` (fullbright texels), and static
   decorations (`svc_spawnstatic`) that are alias models and glow: `EF_FULLBRIGHT` makes the whole skin glow (the id1 torch
@@ -259,6 +258,25 @@ once that ships, and until then nothing draws a source, only `r_envprobe_glint_l
 `r_envprobe_glint_list` prints every source with its kind, name, center, radius, emission, style, factor and the number of
 probes that list it; `r_envprobe_list` adds the number of sources per probe. `developer 1` prints the time it took.
 
+## Glints
+
+Models (alias, mesh, player and skeletal, the view model included) add the glints of the sources their two probes list
+to their specular. Per draw the CPU picks the 8 strongest for the entity's lighting point (brighter, nearer, bigger and
+facing the entity score higher; a face lights only its front side) and uploads their centers, radii and radiance
+(`GlintSources.Select`, `Glints.bind`, called from `EnvProbes.bindEntity`). The fragment shader
+(`shaders/include/glints.glsl`) treats each as a sphere light with a GGX lobe at the model's fixed roughness and a
+reflectance of 0.04: a mirror-like surface looking straight at a lamp reflects its radiance, a rough one smears it wide.
+
+- **Flicker:** a glint follows the current value of its lightstyle every frame, so a flickering lamp flickers in the
+  reflection and a switched-off lamp has none (a baked probe cannot do that).
+- **Not shadowed:** a glint is not dimmed by the top-down shadow, specular occlusion or `r_envprobe_entities`: a lamp the
+  probe sees is a lamp. `r_envprobe_glints` scales it (0 = off).
+- **Cost:** up to 8 sphere lights per model fragment, the view model being the largest; it is 17 more fragment uniform
+  vectors per model program (a test keeps every program under WebGL2's guaranteed 224).
+- **Limits:** visibility comes from the probes, so an entity the probe's origin sees past a pillar gets the glint
+  anyway; models only (not world surfaces, liquids or glass); static sources only (no dynamic lights, sky or sun); no glints
+  without probes (`r_envprobe 0`) or while a probe bakes.
+
 ## Cvars and commands
 
 | Name | Default | Meaning |
@@ -275,6 +293,7 @@ probes that list it; `r_envprobe_list` adds the number of sources per probe. `de
 | `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
 | `r_envprobe_blend` | `0.15` | Half width of the band around the plane equally far from two probes where they are blended, 0 to 0.5. `0` = one probe per surface. |
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
+| `r_envprobe_glints` | `8` | Brightness scale of the glints of glowing things on models. `0` = off. |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection. |
 | `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
@@ -308,7 +327,7 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
 - `source/engine/client/renderer/lighting/GlintSources.ts`: merging, linking and per-probe lists of glint sources and the
   per-draw selection, plain logic over a small world interface. `Glints.ts` reads the map into it; `EmissionMeter.ts` and
-  `shaders/emission-measure.*` measure how much a texture glows.
+  `shaders/emission-measure.*` measure how much a texture glows. `Glints.bind` uploads the selection, `shaders/include/glints.glsl` shades it.
 - `source/engine/client/renderer/postprocess/ReflectionHistory.ts` and `shaders/reflection-history.*`: the picture of the
   last frame and its camera.
 - `source/engine/client/shaders/include/ssr.glsl`: the march; `brush-shading.glsl`, `turbulent.frag` and

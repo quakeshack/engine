@@ -160,6 +160,9 @@ export class BrushEnvProbeWorld implements EnvProbeWorld {
   }
 }
 
+/** Scratch copy of the point `bindEntity` lights an entity at. */
+const entityPoint = new Vector();
+
 /**
  * The reflection probes of the current map: where they are, which one each leaf, batch and entity takes its reflection
  * from, and which lightstyles each one sees. Placement is plain logic (`EnvProbePlacement`); this is the state of the
@@ -345,12 +348,18 @@ export class EnvProbes {
 
   /**
    * Gives a model program the probes of the entity it draws: {@link EnvProbes.bindLeaf} with the leaf of the entity's
-   * lighting point, and the `r_envprobe_entities` scale the model programs multiply the reflection with.
+   * lighting point, the `r_envprobe_entities` scale the model programs multiply the reflection with, and the glints
+   * of the glowing things those probes see ({@link Glints.bind}).
    * @param program A model program with `tEnvProbe`, `tEnvProbeB` and `uEnvProbeEntities`.
    * @param entity The entity about to be drawn.
    */
   static bindEntity(program: GLProgramInfo, entity: ClientEdict): void {
-    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(entity));
+    entityPoint.set(EntityLighting.GetEntityLightSamplePoint(entity));
+
+    const leaf = EnvProbes.#leafOfPoint(entityPoint);
+
+    EnvProbes.bindLeaf(program, leaf);
+    Glints.bind(program, entityPoint, EnvProbes.probeOfLeaf(leaf), EnvProbes.#leafSecondary[leaf] ?? -1);
     gl.uniform1f(program.uEnvProbeEntities!, rendererCvars.envProbeEntities.value);
   }
 
@@ -383,13 +392,11 @@ export class EnvProbes {
    * @returns The leaf its light is sampled in, -1 without a world.
    */
   static leafOfEntity(entity: ClientEdict): number {
-    const worldmodel = EnvProbes.#worldmodel;
+    return EnvProbes.#leafOfPoint(EntityLighting.GetEntityLightSamplePoint(entity));
+  }
 
-    if (worldmodel === null) {
-      return -1;
-    }
-
-    return worldmodel.getLeafIndexForPoint(EntityLighting.GetEntityLightSamplePoint(entity));
+  static #leafOfPoint(point: Vector): number {
+    return EnvProbes.#worldmodel?.getLeafIndexForPoint(point) ?? -1;
   }
 
   /** `r_envprobe_rebake`: bakes every probe again; what is shown stays until the new bake of a probe is done. */

@@ -5,18 +5,37 @@ import { AliasModel } from '../../../common/model/AliasModel.ts';
 import type { BrushModel } from '../../../common/model/BSP.ts';
 import { clientRuntimeState, clientStaticState } from '../../ClientState.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
-import type { GLTexture } from '../../GL.ts';
+import GL, { type GLProgramInfo, type GLTexture } from '../../GL.ts';
+import { eventBus } from '../../../common/EventBus.ts';
 import { BaseMaterial, MaterialFlags, PBRMaterial, QuakeMaterial } from '../models/Materials.ts';
 import { resolveMaterialLuminanceTexture } from '../models/MaterialBinder.ts';
 import { getEntityBloomEmissiveScale } from '../postprocess/BloomEffect.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import EmissionMeter from './EmissionMeter.ts';
+import rendererCvars from '../resources/RendererCvars.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
+import LightStyles from './LightStyles.ts';
 import type { EnvProbeAnchor } from './EnvProbePlacement.ts';
-import { GlintSources, MIN_EMISSION, type GlintFace, type GlintLight, type GlintSource, type GlintWorld } from './GlintSources.ts';
+import { GlintSelection, GlintSources, MAX_GLINTS, MIN_EMISSION, type GlintFace, type GlintLight, type GlintSource, type GlintWorld } from './GlintSources.ts';
 
 /** Smallest radius of a model source, in units. */
 const MIN_MODEL_RADIUS = 2;
+
+let gl: WebGL2RenderingContext = null!;
+
+eventBus.subscribe('gl.ready', () => {
+  gl = GL.gl;
+});
+
+eventBus.subscribe('gl.shutdown', () => {
+  gl = null!;
+});
+
+/** The radiance of the selection scaled by `r_envprobe_glints`, what is uploaded. */
+const scaledRadiance = new Float32Array(MAX_GLINTS * 4);
+
+/** What {@link Glints.bind} selected for the draw. */
+const selection = new GlintSelection();
 
 /** A model's emission as `[red, green, blue]`. */
 type Emission = readonly [number, number, number];
@@ -95,6 +114,42 @@ export class Glints {
     Glints.#rebuildLists();
 
     Con.DPrint(`Glint sources: ${Glints.#modelSources.length} models in ${(performance.now() - started).toFixed(1)} ms\n`);
+  }
+
+  /**
+   * Gives a model program the glints of one draw: the strongest {@link MAX_GLINTS} sources of the entity's two probes,
+   * seen from `point`, with their current lightstyle value, as `uGlintPosition`, `uGlintRadiance` and `uGlintCount`.
+   * The radiance is scaled by `r_envprobe_glints` in a copy, `selection` stays unscaled. Count 0 (nothing else written)
+   * while baking, with `r_envprobe_glints` or `r_envprobe` at 0 and without a primary probe, so a count of an earlier
+   * draw never survives into one of those.
+   * @param program A model program with the glint uniforms.
+   * @param point The point the entity is lit at.
+   * @param primary Index of the probe the entity mostly reflects, -1 for none.
+   * @param secondary Index of the second probe, -1 for none.
+   */
+  static bind(program: GLProgramInfo, point: Vector, primary: number, secondary: number): void {
+    const scale = rendererCvars.envProbeGlints.value;
+
+    if (EnvProbeBaker.baking || scale <= 0 || rendererCvars.envProbe.value === 0 || primary < 0) {
+      gl.uniform1i(program.uGlintCount!, 0);
+
+      return;
+    }
+
+    const count = GlintSources.Select(Glints.#sources, [Glints.listOf(primary), Glints.listOf(secondary)], point, LightStyles.lightstylevalue_a, selection);
+
+    if (count > 0) {
+      const used = count * 4;
+
+      for (let index = 0; index < used; index++) {
+        scaledRadiance[index] = selection.radiance[index] * scale;
+      }
+
+      gl.uniform4fv(program['uGlintPosition[0]']!, selection.positions);
+      gl.uniform4fv(program['uGlintRadiance[0]']!, scaledRadiance);
+    }
+
+    gl.uniform1i(program.uGlintCount!, count);
   }
 
   /**

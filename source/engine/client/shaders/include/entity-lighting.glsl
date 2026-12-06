@@ -5,6 +5,7 @@
 #include "specular.glsl"
 #include "envprobe.glsl"
 #include "ssr.glsl"
+#include "glints.glsl"
 
 uniform vec3 uAmbientLight;
 uniform vec3 uShadeLight;
@@ -22,7 +23,8 @@ const float ENTITY_F0 = 0.04;
  * @param lighting Shadowed diffuse light, to multiply the base color with.
  * @param specular Shadowed highlight and reflection, to add to the lit color. With a reflection probe bound the
  *   highlight of the one nearest static light is replaced by what the probe reflects (light of every lamp it sees);
- *   the highlight of the dynamic light stays.
+ *   the highlight of the dynamic light stays. The glints of the glowing things the probes see (lamps, glowing
+ *   textures, torches) are added to it, not shadowed or occluded: a lamp the probe sees is a lamp.
  */
 void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular) {
   // Top-down shadow — fades smoothly to fully-lit at the coverage edge (no hard clip).
@@ -80,5 +82,5 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
     staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity;
   }
 
-  specular = staticSpecular + dynamicSpecular;
+  specular = staticSpecular + dynamicSpecular + computeGlints(vWorldPos, N, V, specularRoughness, ENTITY_F0);
 }

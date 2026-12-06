@@ -132,6 +132,7 @@ void describe('R.Init', () => {
       'r_envprobe_variants',
       'r_envprobe_blend',
       'r_envprobe_occlusion',
+      'r_envprobe_glints',
       'r_envprobe_debug',
     ]);
   });

@@ -193,6 +193,10 @@ void describe('ShaderPrograms.Init', () => {
 
       assert.equal(entry.textures.indexOf('tEnvProbe'), 15, identifier);
       assert.ok(entry.uniforms.includes('uEnvProbeEntities'), identifier);
+
+      for (const uniform of ['uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount']) {
+        assert.ok(entry.uniforms.includes(uniform), `${identifier} ${uniform}`);
+      }
     }
   });
 });
