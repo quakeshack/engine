@@ -2,12 +2,22 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 11 are committed (Phase 11 `5a243cc0`; the real-GPU looks of 7, 8 and 11 are still owed). **Phase 12 (parallax-corrected reflections: box fixes, distance cube, `r_envprobe_parallax`) is implemented and uncommitted in the working tree** (2026-12-07); what is left of it is the browser pass and the `gpu-bench` comparison with the developer's go (see its log). **Next:** the PR, with the developer's go, once the browser passes are done. Still open from Phase 10: the default of `r_envprobe_glints` from a live look (8 is too faint to see; try 32 to 128), whether lamp brightness needs to exceed the texture average, and the torch model sources on an id1 run.
-Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser pass for
-Phases 3 to 6 and 8 (a glossy floor, glass, a pool: nothing reflecting was in view in the one pass done), the `gpu-bench` cost of `r_ssr`, Phase 2's handedness and bloom glint, the frame cost of shading and the bake
-cost per face (`gpu-bench.mjs`), and whether the seam fix of the follow-up holds on a real GPU. Settled on a real GPU: probe
-size 64 stays; the `env probes` section measured 0.02 ms.
-**Temporary:** `DEFAULT_REFLECTIVITY` is 0.1 (was 0.04, for a while 0.5) so the effect is easy to see; the developer will pick the final value once the later phases run. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in `data/hellwave/materials/test.qsmat.json` has its own roughness and reflectivity, which the developer tunes. (Models use their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 × `_qs_waterreflection` unless the material sets one.
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 12 are committed (Phase 12 `ae557fcf`).
+On 2026-12-07 the developer asked for a review and polish round in four steps: analyze, propose fixes in this plan, fix,
+then tune the materials to the new features. **The analysis and the proposal are done** ("Review of Phases 0 to 12"
+under Context, design R to U, Phases 13 to 16); that session changed no code. **Next: Phase 13 (the small fixes the review
+found)**, then Phase 14 (probe atlas), Phase 15 (probe weights per vertex: the fix of the zigzag on rough floors), Phase 16
+(tuning session with the developer in the browser). The PR comes after Phase 16, with the developer's go.
+Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser passes of
+Phases 3 to 8 and 10 to 12 (a glossy floor, glass, a pool, a monster between probes, the view model's glints, debug 4 and
+5), the `gpu-bench` costs of `r_ssr` and `r_envprobe_parallax`, Phase 2's handedness and bloom glint, the bake cost per
+face, the torch model sources on an id1 run. Phase 16 folds them into one session. Settled on a real GPU: probe size 64
+stays; the `env probes` section measured 0.02 ms.
+**Temporary:** `DEFAULT_REFLECTIVITY` is 0.1 (was 0.04, for a while 0.5) so the effect is easy to see; the final value is
+picked in Phase 16. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in
+`data/hellwave/materials/test.qsmat.json` has its own roughness and reflectivity, which the developer tunes. (Models use
+their own constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use `DEFAULT_REFLECTIVITY`: their F0 is 0.02 ×
+`_qs_waterreflection` unless the material sets one.
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 (a G-buffer) was the parked Phase 7, replaced on 2026-12-06 by Phase 8's
@@ -276,6 +286,117 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - **Models, liquids and glass get it too:** they all sample through `sampleEnvProbe`. SSR is unchanged; its fallback lines
   up better with what it found on screen.
 
+### Review of Phases 0 to 12 (2026-12-07)
+
+Read against the code (the shaders, `lighting/`, `ReflectionHistory`, `MaterialBinder`, the display-list builders) and
+measured offline: a scratch script loaded the BSPs in Node, ran the real `EnvProbePlacement` with the real client collision
+(no GPU) and compared probe assignments. Phase 15 turns it into `scripts/measure-probe-seams.mts` (T). Findings, most
+visible first:
+
+1. **The zigzag on rough floors and walls is a probe seam along the BSP's cuts.** Every leaf binds its own pair (J). qbsp
+   splits faces along node planes, so one floor is many fragments in different leafs, and the pairs of neighboring leafs
+   differ. The metric: for every edge shared by two faces on the same plane and side, the weights (probe → weight, with
+   the shader's blend function) of both sides at the edge's midpoint, half their L1 distance (the *jump*: 0 = the same
+   probes, 1 = completely different ones). hw_doom (64 probes, 10,513 such edges): 8,512 under 0.05, 143 up to 0.25, 309 up
+   to 0.75, **1,495 at 0.75 or more**; lqdm1 (41 probes, 3,787 edges): 374 at 0.75 or more. On 2,276 of hw_doom's
+   differing edges one side has no secondary at all (`SECONDARY_MIN_CLEAR`). Rough surfaces show it most because their
+   reflection is a smooth color, and another probe is another color. That is why Phase 12's two follow-ups (distance at
+   the color's level, flattening the normal) changed nothing. On screen, `r_envprobe_debug 2` at the screenshot's spot
+   should show the zigzag as color changes (not checked: no GPU run in that session).
+   Alternatives measured with the same metric on hw_doom (edges with a jump of 0.75 or more / 0.25 to 0.75):
+
+   | Assignment | Hard | Soft |
+   | --- | ---: | ---: |
+   | today: a pair per leaf, blended by distance | 1,495 | 309 |
+   | per face, the two nearest probes with a clear line from the face | 571 | 1,560 |
+   | box influence (a weight that fades over 64 units inside each side of the probe's box), 2 probes per face | 193 | 1,126 |
+   | box influence, 4 probes per face | 25 | 635 |
+   | box influence, every probe per pixel | 10 | 87 |
+   | weights per vertex, interpolated by the rasterizer (T) | 0 by construction, except at T-junctions | |
+
+   Box influence ignores walls. The share of weight that comes from probes without a clear line to the face (one trace
+   from 4 units in front of the face's center: strict, so only good for comparing) rises from 43% today to 65% on hw_doom
+   and from 15% to 39% on lqdm1, and Phase 12's projection boxes reach through doorways (lqdm1: a median of 26 probes
+   would overlap a leaf). Box influence would bring back the other-room reflections of the Phase 2 follow-up. Weights per
+   vertex take visibility from a trace per vertex and stay continuous: measured per leaf, the union of its vertices'
+   probes (3 per vertex) is a median of 2 (hw_doom) to 5 (lqdm1), p99 8 to 13, max 16. The load cost in Node, without a
+   PVS filter, 12 candidates per vertex: 0.6 s (lqdm1) to 2.6 s (hw_doom).
+2. **A face listed by several leafs is drawn once per leaf**, and with the depth test `LESS` the first leaf of the
+   front-to-back walk wins, so the pair a face takes depends on where the camera is: 1,910 of hw_doom's 11,979 faces are
+   listed by more than one leaf, 999 of them by leafs with different pairs (lqdm1: 788 and 485). The draw layout predates
+   this plan (`_buildWorldModelDisplayLists` pushes a face once per leaf that lists it); per-leaf probes made it visible.
+   T fixes it with 1: the weights belong to the vertex, not to the leaf.
+3. **Coverage on hw_doom.** With the automatic placement at its cap of 64, 32% of the vertices of hw_doom's faces see no
+   probe at all (a trace from 8 units in front of the vertex, nudged 8 units toward the face's center); 11% with 128 probes
+   (about 6% of those start points are in solid, a flaw of the scratch nudge). lqdm1: 2%. Such surfaces reflect the nearest
+   probe through a wall today.
+4. **`reflectivity 0` does not turn a world surface's reflection off.** `fresnelSchlickRoughness` rises to
+   `max(1 - roughness, F0)` at grazing angles, 0.42 at the default roughness whatever F0 is, and `brush-shading.glsl`
+   has no gate on F0 (liquids have one, `uReflection > 0.0`). The JSDoc of `BaseMaterial.reflectivity` and
+   `docs/qsmat-format.md` promise it; SSR marches there too.
+5. **Models march SSR on every fragment.** The gate is `fresnel × strength × r_envprobe_entities > SSR_MIN_WEIGHT` (0.02),
+   and the Fresnel of `ENTITY_F0` never drops below 0.04: every model fragment, the view model's included, runs 24 steps
+   and 4 refinements. `docs/reflections.md` says "mostly grazing fragments". World surfaces march where
+   `roughness ≥ SSR_MAX_ROUGHNESS` (0.7) too, where the hit's confidence is 0.
+6. **A bumped normal can mirror into the surface.** `reflect(-V, N)` with the normal map's N points below the face's
+   plane at grazing views. The probe is then read below the floor, and SSR's first step lies behind the floor's own depth,
+   within `SSR_THICKNESS`: the surface reflects itself from the last frame, sparkle on bumpy floors at grazing angles.
+7. **Highlights and reflections are boosted like glow.** The probe compose and the history add `emissive ×
+   r_envprobe_emissive`, but the emissive output also carries `specular × r_bloom_specular_strength` and `dlight ×
+   r_bloom_dlight_strength` (0.33 each, written with `r_bloom 0` too), and in the history the reflection itself. With
+   `r_envprobe_emissive 3` the highlights baked into a probe reflect about twice as bright as they are, and in SSR so do
+   reflections and dynamically lit surfaces, so the hit and the probe disagree at the SSR fade.
+8. **Glints are too faint to see** (the Phase 10 pass), partly by calibration. A source's radiance is its texture's
+   average emission (LITE4: 0.37, the glowing texels averaged with the frame) over a sphere of the whole face's area, so a
+   lamp where a tenth of the texels glow becomes a big dim sphere instead of a small bright one of the same power. And the
+   lobe is not Karis' normalization: `sphereLightSpecular` evaluates D at the widened alpha, a second widening on top of
+   the representative point, which equals `D(α) × (α / α')²` only at the peak (N claims it always does); the glint is
+   blurrier than designed.
+9. **Docs and status:** `## Status` called Phase 12 uncommitted; `docs/reflections.md` says models march "mostly grazing
+   fragments" (5); the docs say `DEFAULT_REFLECTIVITY` is 0.04 (the code's 0.1 is temporary, Phase 16 settles it).
+
+Checked and found sound: the cube face table and `faceDirection`, the filter's pdf and level choice, the ambient cube's
+solid angles, the lifetimes of kept bakes and of the ambient readbacks, the bind cache (reset per frame, per bake and per
+landed readback), the parallax fixed point, the box fixes, the zero trap of `EnvProbes.bind`.
+
+Seen and left alone (recorded): rough probe levels average the sky's 65000 with wall distances, so the correction near
+the sky fades to about the plain direction (harmless); the history's 2 × 2 average bleeds the view model's color into the
+texel next to it; `EnvProbeBaker.#priority` decompresses a PVS per due probe per frame (only while probes are due, around a
+map load); a liquid seen from below may take the probe of the air above (a batch takes its lowest leaf's): check in Phase 16.
+
+### Decisions made with the developer (2026-12-07)
+
+- **Four steps:** analyze, propose the fixes in this plan, fix, then tune the materials to the new features (Phase 16).
+- **The seam fix is a probe atlas with as many probes per pixel as the spot needs**, not per-face pairs (they only soften
+  the seams: 193 hard and 1,126 soft) and not leaving the seams. The developer chose it on the box-influence numbers;
+  the leak measurement that followed (finding 1) moved the weights from boxes to vertices (T). Same storage, same goal.
+  Veto if you disagree.
+
+### Decisions made while planning Phases 13 to 16 (veto if you disagree)
+
+- **Order:** Phase 13 the small fixes (4 to 9, each a few lines), Phase 14 the atlas (storage only, still the pair per
+  leaf: the picture as before), Phase 15 the weights per vertex (the seam fix), Phase 16 tuning. The atlas comes first so
+  that a wrong octahedral mapping shows on its own, not mixed up with new weights.
+- **The atlas is one `TEXTURE_2D_ARRAY` of octahedral maps, a layer per probe.** WebGL2 has no cube map arrays; GLSL ES
+  3.00 indexes sampler arrays with constant expressions only, so a loop cannot pick a cube; six layers per probe (cube
+  faces) would pass the 256 layers WebGL2 guarantees at 43 probes and seam at every face edge. An octahedral map is one
+  layer and seams only where the lower hemisphere folds (S).
+- **Weights per vertex, from traces at load:** continuous across shared vertices whatever rule makes them, and the rule
+  can respect walls (finding 1).
+- **Per-probe data in an RGBA32F data texture** read with `texelFetch` by index: no uniform blocks in `GL.CreateProgram`
+  yet, and per-draw uniform arrays for 8 probes would be about 80 vectors per draw change. The lightstyle textures are the
+  precedent. Units: atlas 15, data 16, history 17; `brush` stays at 16 fragment samplers.
+- **Models and brush entities take weights per draw from the CPU**, from the same function a vertex uses, at their
+  lighting point.
+- **Horizon (6): Russell's horizon occlusion** (Jeff Russell, Marmoset, "Horizon Occlusion for Normal Mapped
+  Reflections", 2015): the reflection fades by `clamp(1 + HORIZON_FADE × dot(R, geometric normal), 0, 1)²`, and SSR marches
+  along R bent just above the plane.
+- **Glow boost (7):** the bake writes no bloom specular or dlight terms (exact). The history keeps them, documented: the
+  emissive output cannot tell glow from highlight without a third attachment.
+- **Glint sources by coverage (8):** the emission meter also returns the share of texels that glow; a source's area is
+  scaled by it and its emission divided by it (the same power, a smaller and brighter sphere). The shader takes Karis'
+  normalization. `r_envprobe_glints`' default is Phase 16's.
+
 ### Decisions made while planning (veto if you disagree)
 
 - **One probe per leaf, no blending.** Like Source and FTE's `SURFENVMAP`: a surface takes the probe of its leaf,
@@ -322,6 +443,11 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
   need a spec map (`reflectionFloor`), each with a cvar for materials without the key (Phase 11).
 - Reflections that move with the camera the way a mirror does, on floors and walls too and in rooms that are not boxes:
   the reflected wall stays attached to the real one (Phase 12).
+- No seams between probes along the BSP's cuts of a surface, and a face reflects the same from every camera position
+  (Phases 14 and 15).
+- The review's small fixes: `reflectivity 0` is off, SSR marches only where it can show, bumped normals do not mirror into
+  the surface, probes and glints at their true brightness (Phase 13).
+- Defaults and the Hellwave materials tuned in one session with the developer (Phase 16).
 - Works for every BSP format the engine loads (it only uses `BrushModel`, PVS and traces).
 - Every part can be switched off by a cvar; off = today's picture (Phase 0's highlight shape aside).
 
@@ -346,6 +472,9 @@ last-frame history (L). One phase per session (`plan-first-workflow`).
 - Phase 12: showing what the probe cannot see (a surface hidden from the probe's origin reflects what the probe sees in
   that direction); one distance shared by the kept bakes of a probe (needs a sampler); a secant or linear search with more
   steps; parallax for the ambient cube; distances on LDR probes.
+- Phases 13 to 16: influence volumes placed by mappers (a box key on `env_cubemap`); visibility per pixel; the
+  T-junction cracks of the per-vertex weights (the only seams left, measured by the script); separating glow from highlight
+  in the history (a third attachment); colored F0 for metals.
 
 ## Design
 
@@ -658,6 +787,9 @@ All in `RendererCvars`, archived, documented in `docs/reflections.md`:
 | `r_envprobe_reflection_floor` | `0` | Phase 11: `reflectionFloor` of world materials without the key (0 to 1). |
 | `r_envprobe_parallax` | `1` | Phase 12: refine the box projection against the distances baked into each probe (Q); `0` = box only. No effect on LDR probes. |
 
+Phase 15 removes `r_envprobe_blend` (the per-vertex weights replace the band, T) and may raise `r_envprobe_max` to 128
+(coverage, finding 3). Phase 16 settles the defaults of the table.
+
 Commands: `r_envprobe_list`, `r_envprobe_rebake`, `r_envprobe_glint_list` (Phase 9). Worldspawn: `_qs_waterreflection`, `_qs_envprobe_spacing`.
 Entity: `env_cubemap` (`origin`; `size` ignored).
 
@@ -917,7 +1049,8 @@ lists them per probe and prints them; nothing is drawn differently.
   float NdotH = clamp(dot(N, H), 0.0, 1.0);
   float alpha = max(roughness * roughness, 0.002);
   float alphaWide = clamp(alpha + radius / (2.0 * distance), 0.0, 1.0);
-  float a2 = alphaWide * alphaWide;     // D with the widened alpha = D(alpha) × (alpha / alphaWide)²
+  float a2 = alphaWide * alphaWide;     // D with the widened alpha; equals D(alpha) × (alpha / alphaWide)² only at
+                                        // the peak (review finding 8: Phase 13 switches to the latter)
   float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
   float D = a2 / (PI * d * d);
   float visibility = 0.5 / (NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2) + NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2));
@@ -1111,6 +1244,144 @@ lists them per probe and prints them; nothing is drawn differently.
   fragment shader; no sampler.
 - **Cost:** two `textureLod` per probe per fragment (four in the blend band), the depth texture instead of a renderbuffer
   in the bake, and the probe memory doubled (I). Measure with `gpu-bench` with the developer's go.
+
+### R. The review's small fixes (Phase 13)
+
+The numbers refer to the findings of "Review of Phases 0 to 12".
+
+- **F0 0 is off (4).** `brush-shading.glsl`: the reflection block runs only `if (reflectionAmount > 0.0 && uReflectivity >
+  0.0)`. Nothing else changes; the JSDoc and `docs/qsmat-format.md` already say it.
+- **SSR gates (5).** New in `ssr.glsl`: `bool ssrWorthMarching(float weight, float roughness)`, true when `weight × (1 -
+  smoothstep(SSR_ROUGH_START, SSR_MAX_ROUGHNESS, roughness)) > SSR_MIN_WEIGHT`, so a surface too rough to show a hit never
+  marches. The three callers use it. Models pass `fresnel - ENTITY_F0` scaled by strength and `r_envprobe_entities` as the
+  weight, with their own threshold `SSR_MIN_WEIGHT_ENTITY = 0.04`: at the model roughnesses that is the rim where the Fresnel
+  has risen to about twice F0 (N·V under about 0.4), which is what the docs promised. The constant is judged in
+  Phase 16 with `gpu-bench`.
+- **Horizon (6).** `brush-shading.glsl`, where the reflection is computed: `vec3 R = reflect(-reflectionView,
+  reflectionNormal)`, `float horizon = clamp(1.0 + HORIZON_FADE * dot(R, normalize(vNormal)), 0.0, 1.0); horizon *=
+  horizon;` (`HORIZON_FADE = 1.3`, Russell's value, in `specular.glsl` with a comment and the source); `reflectionWeight
+  *= horizon`; SSR marches along `R` bent above the plane: `R + n × max(0.0, 0.02 - dot(R, n))`, normalized, and only when
+  `horizon > 0`. `turbulent.frag` needs none (its normal is tilted 0.15 at most) and models have no normal maps.
+- **No bloom terms in a bake (7).** The six sites in `BrushModelRenderer` that set `uBloomDlightScale` and
+  `uBloomSpecularScale` from `r_bloom_dlight_strength` and `r_bloom_specular_strength` go through two exported functions
+  next to `resolveBrushBloomContributionStrength` (`brushBloomDlightScale()`, `brushBloomSpecularScale()`), which return 0
+  while `EnvProbeBaker.baking`. Add them to the list of `baking` readers in the JSDoc of `EnvProbeBaker.baking`. The model
+  programs write only glow to their emissive output (`alias.frag`): nothing to do there. `ReflectionHistory`'s class
+  comment and `docs/reflections.md` say what the history over-brightens (highlights, reflections and dynamic light at
+  1 + 0.33 × `r_envprobe_emissive`) and why it stays.
+- **Glints by coverage (8).**
+  - `EmissionMeter.Measure` returns `{ emission, coverage }` (a readonly record, cached as today): `coverage` = the share
+    of the 1,024 read texels whose emission luminance is above `GLOW_TEXEL_THRESHOLD = 0.02` (a module constant with a
+    JSDoc line), at least 1 / 1024 when any glows and 0 when none does; `emission` = the mean over the glowing texels only
+    (the old mean ÷ coverage, the same power). A texture that does not glow keeps `MIN_EMISSION` dropping it.
+  - `GlintFace` gets `coverage`; `MergeFaces` sums `area × coverage` (the glowing area) and weights the emission by it, so
+    `radius = √(glowing area / π)`. Model sources: `radius × √coverage`, at least 2. `r_envprobe_glint_list` prints the
+    coverage.
+  - `glints.glsl`: D at the material's alpha with the representative point's N·H, times `(alpha / alphaWide)²` (Karis'
+    normalization); the visibility term keeps `alphaWide`. The calibration comment stays true (at the peak both are `1 /
+    (π alphaWide²)`); correct N's claim in this plan.
+- **Docs and status (9).** `docs/reflections.md`: what marches SSR (5), the horizon fade (6), the history's limit (7),
+  coverage (8).
+
+### S. The probe atlas (Phase 14)
+
+Storage only: draws still bind the pair of their leaf, the picture stays (apart from the octahedral resampling).
+
+- **`lighting/EnvProbeAtlas.ts`** (new, static facade, GL): one `TEXTURE_2D_ARRAY`, edge `2 × size` (`r_envprobe_size`
+  stays the bake's cube face size: 128 at 64), levels down to 8 × 8 (5 at 128, the cube's 4 × 4 face), one layer per
+  probe, the probe format of today (`RGBA16F` with the distance in alpha, `RGBA8` on LDR), `LINEAR_MIPMAP_LINEAR`,
+  `CLAMP_TO_EDGE`. Created by `EnvProbes.NewMap` for the probe count, recreated when the size changes, freed by `Clear`
+  and on `gl.shutdown`. The placement's cap is clamped to `MAX_ARRAY_TEXTURE_LAYERS` (at least 256).
+- **Octahedral mapping**, new chunk `include/octahedral.glsl` (`vec2 octahedralEncode(vec3 direction)` to 0..1 and `vec3
+  octahedralDecode(vec2 uv)`), in Quake axes with the fold on −Z: the upper hemisphere fills the inner diamond, so floors,
+  which reflect upward, never read near a fold. `CLAMP_TO_EDGE` and trilinear: across a fold, bilinear filtering is off by
+  half a texel at most, which the blur of the rough levels hides. If a seam shows on a smooth ceiling in debug 1, add a
+  one-texel gutter per level with two manual `textureLod` per read (record the decision).
+- **Filter:** `envprobe-filter.frag` takes the texel's direction from `octahedralDecode(vTexCoord)` instead of
+  `faceDirection`, one draw per level into the layer: `RenderTarget.attachColorLayer(texture, layer, level)` (new, next to
+  `attachColorCubeFace`, `framebufferTextureLayer`). The bake's six faces, the scratch cube, the compose and the ambient
+  measurement stay as they are.
+- **Kept bakes:** the layer holds the bake that is shown; `EnvProbeVariantCache` keeps the others as 2D octahedral
+  textures of the same size, levels and format. Before a finished bake is filtered into a layer whose current bake the
+  cache keeps, that bake is copied out into a texture of the cache (a spare or a new one); showing a kept bake swaps it
+  with the layer (`copyTexSubImage3D`/`copyTexSubImage2D` per level through a read framebuffer). No bake is held twice;
+  with `r_envprobe_variants 1` nothing is copied. A bake in progress renders into the scratch cube only, as today.
+- **Probe data texture** (`EnvProbeAtlas` owns it): `RGBA32F`, a row per probe of `PROBE_DATA_TEXELS` texels: origin and
+  max lod, box mins and light, box maxs and whether the probe is shown (0 = black), the six ambient colors. A row is
+  written (`texSubImage2D`) when its probe's bake, light or ambient changes (`#finishJob`, `#showKnownBake`, a landed
+  readback), never per draw. Float textures are sampleable in core WebGL2 with `NEAREST`; `texelFetch` only.
+- **Binding:** `EnvProbes.bind(program, primary, secondary)` writes `uProbeSlots` (`ivec2`: the two indices, -1 for none)
+  and the frame-wide switches (strength, debug, blend, occlusion, ambient, parallax) instead of the per-probe uniform sets;
+  the atlas is on unit 15 (`tEnvProbes`), the data on 16 (`tEnvProbeData`), the history on 17, in the seven reflecting
+  programs. `DefaultTextures.blackCube` becomes a one-layer black array for no probe. Removed: `uProbeOrigin[B]`,
+  `uProbeBoxMins[B]`/`Maxs[B]`, `uProbeMaxLod[B]`, `uProbeLight[B]`, `uProbeAmbient[B][0]`, `tEnvProbeB`: about 22 uniform
+  vectors less per program.
+- **Shaders:** `envprobe.glsl` reads a probe by index (`probeOrigin(index)`, `probeBoxMins(index)`, ...), and
+  `sampleProbe(int index, vec3 worldPos, vec3 R, float lod)` does the parallax and the atlas read; `sampleEnvProbe` blends
+  the two slots as today.
+- **Memory (I):** at size 64, 128² × 8 bytes × 4/3 = 175 KB per probe (the cube: 262 KB), 64 probes 11 MB instead of
+  17 MB; the data texture is under 40 KB. `r_envprobe_list` prints the layer.
+
+### T. Probe weights per vertex (Phase 15)
+
+- **`lighting/EnvProbeWeights.ts`** (new, pure, no GL, tested on `test/support/bspTree.ts` worlds like
+  `EnvProbePlacement`): `AtPoint(world, probes, point, leaf, fallback, out): number` writes up to `PROBES_PER_POINT` (3)
+  pairs of probe index and weight into `out` and returns the count. Candidates are the probes whose leaf the point's leaf
+  reveals, nearest first; at most `MAX_WEIGHT_TRACES` (8) traces; the first 3 with a clear line weigh `1 / max(distance,
+  MIN_WEIGHT_DISTANCE = 32)²`, normalized. Without one: `fallback` (the leaf's primary from `AssignLeafs`, which has its
+  own fallbacks) at weight 1. A face vertex's point: the vertex + the face normal × 8 + up to 8 units toward the face's
+  center (at most half the way); in solid, the face's center + normal × 8. Cached per (position, normal), so every copy
+  of a vertex gets the same weights.
+- **World vertices:** a second vertex buffer parallel to the brush VBO (the same vertex order), 8 bytes a vertex: 8
+  normalized `UNSIGNED_BYTE` weights, attributes `aProbeWeights0`/`aProbeWeights1` at locations 11 and 12
+  (`ATTRIB_LOCATIONS`). The display-list builders record per vertex its face and per draw range its leaf or batch; after
+  the placement, `EnvProbes.NewMap` computes the weights, gives each draw range a **probe list** (at most
+  `PROBE_LIST_SIZE` = 8: the union of its vertices' probes, strongest by summed weight; more drops the weakest and
+  renormalizes per vertex, counted in the `DPrint` line), writes every vertex's weights into the slots of its range's
+  list and uploads the buffer. The VAOs (`opaqueVAO`, `turbulentVAO`) take the two attributes from it. A vertex listed by
+  two leafs gets the same weights in both (finding 2).
+- **Brush entities and models:** `AtPoint` at the lighting point once per entity, cached per entity, again when it moved
+  more than 8 units, a map change or a new placement; the list is its probes. Brush entities draw with the weight
+  attributes disabled and the values set with `gl.vertexAttrib4f(11, ...)` and `(12, ...)` before the draw; the model
+  programs (`alias`, `mesh`, `player`, `skeletal`) take `uProbeWeights[2]` uniforms. The view model as today, at the
+  camera's lighting point.
+- **Draws:** `EnvProbes.bindLeaf`/`bindBatch`/`bindEntity` write `uProbeList` (two `ivec4`: indices, -1 unused), cached
+  per program by list. `bind(primary, secondary)` and the pair go; `probeOfLeaf` stays (listing, tests, fallback).
+- **Shader (`envprobe.glsl`):** the weights arrive as two `vec4` (brush and turbulent vertex shaders pass the attributes
+  on; the model programs from the uniforms). `sampleEnvProbe` loops over the 8 slots, skips weights under 0.004, reads
+  index, data, parallax and atlas, and divides by the sum of the weights it used. `envProbeOcclusion` takes the weighted
+  probe light, `envProbeIrradiance` and the ambient ratio the weighted cubes. `envProbeBlendWeight` and `r_envprobe_blend`
+  go. Debug mode 2 tints by the weighted probe colors.
+- **Glints:** `Glints.bind` takes the entity's list (the sources of up to 3 probes) instead of the pair.
+- **Placement:** `AssignLeafs` keeps the primary; the secondary, `SECONDARY_MIN_CLEAR` and the pair types go.
+- **Coverage:** `r_envprobe_max` goes to 128 if `NewMap` stays under about 1 s on hw_doom and the atlas memory is
+  acceptable (22 MB at 128): the script prints the share of vertices without a visible probe (32% at 64, 11% at 128).
+- **Load cost:** with the PVS filter and 8 traces the weights must take under 1 s on hw_doom; if not, they are computed
+  over frames like the bake (until a range is done it uses its leaf's primary at weight 1). Record which.
+- **`scripts/measure-probe-seams.mts`** (dev tool like `measure-bsp-memory.mts`, built first in the phase): loads a BSP,
+  runs the placement and the weights in Node and prints the jump at shared coplanar edges (finding 1's metric; per vertex
+  only T-junctions can jump), the share of vertices without a visible probe, the list sizes and overflows, and the time.
+  Baseline: finding 1.
+
+### U. Tuning (Phase 16)
+
+- **One session with the developer in the browser** (the developer's go; one run at a time, no build next to it). The
+  browser passes owed since Phase 3 come with it, on hw_doom, and an id1 map with torches if a build is at hand. Frozen
+  views (`docs/browser-verification.md` §8, `scripts/renderer-capture/views/hw_doom-glass.json` plus new views: a glossy
+  floor, a bumpy floor at a grazing angle, a row of lamps with the view model under them, a pool, a smooth ceiling).
+- **Defaults to settle**, each with its reason in the log: `DEFAULT_REFLECTIVITY` (0.1 temporary, 0.04 physical),
+  `r_envprobe_glints` (after R's coverage), `r_envprobe_ambient`, `r_envprobe_environment`, `r_envprobe_reflection_floor`,
+  `r_envprobe_emissive`, `r_envprobe_occlusion` and its curve, `AMBIENT_MAX_RATIO`, `LIQUID_ROUGHNESS`, `SSR_CONE_SPREAD`,
+  `SSR_ROUGH_START`, `SSR_MIN_WEIGHT_ENTITY`, the model kinds' roughness, `ENTITY_F0`.
+- **Materials:** every material of `data/hellwave/materials/doom.qsmat.json` and `test.qsmat.json` with a specular map
+  or a reflection key gets its `roughness`, `reflectivity`, `environmentLight`, `reflectionFloor` and `lightSpecular` set
+  on purpose (a table in the log: before, after, why). Guide: F0 0.02 to 0.05 for stone, plaster, plastic and paint,
+  0.04 to 0.08 with a low roughness for wet or polished surfaces; metals 0.5 to 1 (F0 is gray here, see Non-goals). Some
+  current values are metal-like (`FLAT_FLAT5_4` 0.67, `STARTAN3`/`STARG3`/`METAL`/`SUPPORT3` 0.33): check first whether
+  they were raised to make up for what Phases 13 to 15 fix (4, 6, 7, the seams).
+- **Costs** with the developer's go (`gpu-bench`, MSAA 4): `r_ssr` 0 against 1, `r_envprobe_parallax` 0 against 1, the
+  atlas loop against Phase 12's build (a worktree, never swapped files: the watch build picks them up).
+- **Docs:** a short "Tuning reflections" section in `docs/qsmat-format.md` (ranges, which key shows how on screen).
 
 ## Phasing
 
@@ -1612,6 +1883,80 @@ tree); if a line moved, search for the quoted code.
 10. **Browser pass** with the developer's go (above). Record the judgements (steps, the level the distance is read at) in
     the decisions; log the phase, rewrite `## Status` (the PR is next, with the developer's go) and ask about the commit.
 
+### Phase 13: the review's small fixes
+
+R. Pixels change only where something was wrong: no reflection at F0 0, no sparkle at grazing views of bumpy floors, probe
+highlights at their true brightness, sharper and brighter glints, fewer SSR marches. Browser pass with the developer's go,
+or folded into Phase 16 if the developer prefers (say which in the log): a bumpy floor at a grazing angle, a material set
+to `reflectivity 0`, the view model under a lamp (glints), `r_speeds` with the view model filling the screen.
+
+#### Phase 13 step by step
+
+Facts checked against the code on 2026-12-07 at `ae557fcf`; if a line moved, search for the quoted code.
+
+1. **Start.** `git checkout reflections` (engine and id1). Read `## Status`, the review and its decisions, and R. Load
+   `shader-chunks` and `writing-engine-tests`.
+2. **F0 gate:** `include/brush-shading.glsl`: `if (reflectionAmount > 0.0)` (before `reflectionWeight`) also tests
+   `uReflectivity > 0.0`.
+3. **Horizon:** `HORIZON_FADE` in `include/specular.glsl`; the fade and the bent SSR direction in `brush-shading.glsl`
+   (the geometric normal is `normalize(vNormal)`, already computed as `reflectionNormal`'s start value).
+4. **SSR gates:** `ssrWorthMarching` and `SSR_MIN_WEIGHT_ENTITY` in `include/ssr.glsl`; callers in `brush-shading.glsl`
+   (`uSSR > 0.5 && uProbeOrigin.w > 0.5 && reflectionWeight > SSR_MIN_WEIGHT`), `include/entity-lighting.glsl` (`fresnel *
+   uEnvProbeStrength * uEnvProbeEntities > SSR_MIN_WEIGHT`), `turbulent.frag` (`fresnel > SSR_MIN_WEIGHT`).
+5. **Bloom terms in the bake:** `brushBloomDlightScale()`/`brushBloomSpecularScale()` next to
+   `resolveBrushBloomContributionStrength` (`models/BrushModelRenderer.ts`, around line 71); the six pairs of
+   `gl.uniform1f(program.uBloomDlightScale!, ...)`/`uBloomSpecularScale` (around lines 933, 1008, 1165, 1578, 1624, 1693)
+   use them; the `baking` JSDoc lists the new reader.
+6. **Glints:** `EmissionMeter.Measure` (`{ emission, coverage }`, `GLOW_TEXEL_THRESHOLD`) and its two callers in
+   `Glints.ts` (around lines 268 and 291); `GlintFace.coverage`, `MergeFaces`, the model source radius, `List_f`;
+   `sphereLightSpecular` in `include/glints.glsl`.
+7. **Docs** (the Phase 13 entry of `## Documentation`), **tests** (the Phase 13 entry of `## Testing`), then ESLint,
+   `npm run typecheck`, `npm test`. Log the phase, rewrite `## Status` (next: Phase 14), ask about the commit.
+
+### Phase 14: the probe atlas
+
+S. The picture stays except for the octahedral resampling. Browser pass with the developer's go: `r_envprobe_debug 1`
+on a floor, a wall and a smooth ceiling (the fold), the normal view against the same frozen views captured from
+Phase 13's commit (in a worktree, never by swapping files), debug 5's bands, a switched light (a kept bake swapped in and back), `r_envprobe_list`'s memory line.
+
+#### Phase 14 step by step
+
+1. **Start** as Phase 13. Phase 13 committed first (ask if not).
+2. **`RenderTarget.attachColorLayer`** and its test; the 2D-array texture class if `GLTextureArray` (RGBA8 only, filled
+   from layer data) does not fit: a float, renderable, mipped array allocated with `texStorage3D`, without data.
+3. **`include/octahedral.glsl`**, `envprobe-filter.frag` on octahedral texels, `EnvProbeAtlas` (array and data texture),
+   the filter writing a layer, `EnvProbeVariantCache` holding 2D textures and the swaps.
+4. **Binding and shaders:** `EnvProbes.bind` (slots, data rows), `envprobe.glsl` by index, `ShaderPrograms.ts` (units
+   15 to 17, uniforms removed), `DefaultTextures`. The ambient measurement still reads the scratch cube: check it does.
+5. **Docs and tests** (their Phase 14 entries); the check; log; `## Status` (next: Phase 15); ask about the commit.
+
+### Phase 15: probe weights per vertex
+
+T. The fix of the zigzag. Browser pass with the developer's go: the spot of the developer's zigzag screenshot (ask for
+its position if the log does not have it) in the normal view and in debug 2; hw_doom at 941 -592 -7 (no other room); a
+large floor between probes (debug 2 a gradient); a monster walking between probes (no pop); the load time (`developer
+1`, the `Env probes:` line).
+
+#### Phase 15 step by step
+
+1. **Start** as Phase 13. Phase 14 committed first.
+2. **`scripts/measure-probe-seams.mts`** first, with today's leaf pairs, and check it reproduces finding 1's baseline.
+3. **`EnvProbeWeights`** and its tests; add it to the script, which must then show no jumps but at T-junctions.
+4. **Builders:** record faces per vertex and leaf or batch per range; the weight buffer, the attributes, the VAOs;
+   `EnvProbes.NewMap` fills and uploads; the lists.
+5. **Binding and shaders:** `uProbeList`, the weights in the vertex shaders and the model uniforms, the loop in
+   `envprobe.glsl`, occlusion, ambient, glints, debug 2; brush entities' constant attributes; the pair and
+   `r_envprobe_blend` removed.
+6. **Coverage and load time** measured with the script and in the browser; `r_envprobe_max` and the time-slicing decided
+   and recorded.
+7. **Docs and tests**; the check; log; `## Status` (next: Phase 16); ask about the commit.
+
+### Phase 16: tuning
+
+U. A session with the developer at the browser: the developer looks and decides, the session sets values, captures the
+frozen views and records every choice. Ends with the defaults and materials committed (with the developer's go), the
+owed passes logged as done or not, and the PR offered.
+
 ## Documentation
 
 - **Phase 0:** `docs/qsmat-format.md`: `roughness`, `reflectivity` (table rows, defaults, what F0 means, example).
@@ -1661,6 +2006,18 @@ tree); if a line moved, search for the quoted code.
   (probes doubled). `README.md` reflections feature line if it names box projection (parallax-corrected). JSDoc of
   `EnvProbePlacement.ProjectionBox`/`GrowBoxes`, `EnvProbe.boxMins`/`boxMaxs` (what the box is now), `EnvProbes.bind`, the
   probe format in `EnvProbeBaker`'s class comment, and the compose shader's header comment (what alpha holds).
+- **Phase 13:** `docs/reflections.md` (which surfaces march SSR, the horizon fade, what the history over-brightens and why,
+  glint sources by coverage and the coverage column of `r_envprobe_glint_list`); JSDoc of `EmissionMeter.Measure`,
+  `GlintFace`, `EnvProbeBaker.baking` (the new reader), the comment of `sphereLightSpecular`.
+- **Phase 14:** `docs/reflections.md` (storage rewritten: the atlas, octahedral layers and the fold, the data texture, kept
+  bakes swapped in and out, memory, units 15 to 17, `r_envprobe_list`); JSDoc of `RenderTarget.attachColorLayer`,
+  `EnvProbeAtlas`, `EnvProbeVariantCache` (what it holds now), `EnvProbes.bind`.
+- **Phase 15:** `docs/reflections.md` ("Blending two probes" rewritten as weights per vertex: visibility per vertex, lists
+  of 8, entities, the T-junction limit, coverage and `r_envprobe_max`, debug 2; `r_envprobe_blend` removed from the cvar
+  table; the code list with `EnvProbeWeights` and the script); JSDoc of `EnvProbeWeights`, `EnvProbes.bindLeaf`/
+  `bindBatch`/`bindEntity`, `ATTRIB_LOCATIONS`, `EnvProbePlacement.AssignLeafs` (primary only).
+- **Phase 16:** `docs/qsmat-format.md` ("Tuning reflections", the default of `reflectivity`), `docs/reflections.md` (the
+  defaults), `README.md` only if a feature line changes.
 - No event added or changed (`docs/events.md` untouched): lightstyle changes are polled.
 - **Phase 1, id1:** the `QUAKED env_cubemap` comment is the mapper-facing definition; no other game docs.
 
@@ -1776,12 +2133,44 @@ Follow `writing-engine-tests`. Tests that would catch real bugs, not copies of t
     `envprobe-compose`. `shader-library.test.ts` compiles the changed chunks; the uniform budget test covers the new vector.
     `renderer-init.test.ts`: the cvar order.
   - The GLSL math has no unit test (a TypeScript copy would only test itself); the browser pass with debug 1 and 5 checks it.
+- **Phase 13:**
+  - `glint-sources.test.ts`: a face with coverage 0.1 becomes a source of radius `√(0.1 × area / π)` with ten times the
+    emission (the same power); two faces of one material merge by their glowing areas.
+  - `glints.test.ts` (fake GL whose `readPixels` fills the scratch): a quarter of the texels glowing gives coverage 0.25
+    and the glowing texels' mean; nothing glowing gives coverage 0 and no source; the cache returns the same record.
+  - `brush-model-renderer.test.ts`: a world draw while `EnvProbeBaker.baking` writes 0 to `uBloomDlightScale` and
+    `uBloomSpecularScale`, outside a bake the cvar values (would catch a seventh site that reads the cvar directly).
+  - The GLSL changes (F0 gate, horizon, SSR gates, Karis) only compile in `shader-library.test.ts`; the browser pass
+    checks them.
+- **Phase 14:** `render-target.test.ts`: `attachColorLayer` calls `framebufferTextureLayer` with the layer and level.
+  New `env-probe-atlas.test.ts` (recording GL): the array has a layer per probe, the probe format and 5 levels at size 64;
+  a data row holds origin, box, light and the six ambient colors at the documented texels and is written when a bake
+  finishes, a kept bake is shown and a readback lands, never by a draw. `env-probe-baker.test.ts`: the filter draws one quad
+  per level into the probe's layer; a finished bake over a kept one copies the kept one out first; showing a kept bake
+  swaps; with one variant nothing is copied; `memoryBytes` counts the array and the kept textures once each.
+  `env-probes.test.ts`: `bind` writes the two slots and binds the atlas and data on 15 and 16, black for none.
+  `shader-programs.test.ts`: units 15 to 17 in the seven programs, the removed uniforms gone; the sampler and uniform
+  budget tests pass. The octahedral math has no unit test (a TypeScript copy would only test itself): debug 1 checks it.
+- **Phase 15:** new `env-probe-weights.test.ts` on `bspTree` worlds: a point in a room weighs its probe 1; two visible
+  probes weigh by inverse squared distance; a probe behind a wall gets nothing; a probe the point's leaf does not reveal
+  is never traced; no visible probe gives the fallback; a start point in solid moves to the face's center; the cache gives
+  both copies of a vertex the same weights. List building (pure): the union of a range's vertices, overflow keeps the
+  strongest and renormalizes, slots match the list. `brush-model-renderer.test.ts`: the weight buffer has 8 bytes per
+  vertex in the VBO's order, a face drawn by two leafs has the same weights in both; a brush entity draws with the weight
+  attributes disabled and its weights as constant values. `env-probes.test.ts`: `bindLeaf`/`bindBatch`/`bindEntity` write
+  the list, cached; an entity that moved less than 8 units is not traced again. `env-probe-placement.test.ts`: the
+  secondary tests go with the secondary. `renderer-init.test.ts`: the cvar order without `r_envprobe_blend`.
+- **Phase 16:** the changed defaults in `renderer-init.test.ts` and the materials' tests if any read their values.
 - **Browser:** see each phase. Shader compile errors only show in a browser: compile all programs there after every
   shader change (`renderer-init`), and say so if a pass could not run.
 
 ## Open questions
 
-None open. Judgements scheduled for the browser passes: the width of the blend band and the curve of specular occlusion
+None open for Phases 13 to 15. Phase 16 settles the defaults listed in U. Before that, from the review: whether the
+developer can confirm the zigzag in `r_envprobe_debug 2` at the screenshot's spot (finding 1 predicts color changes along
+the same lines).
+
+Older notes: Judgements scheduled for the browser passes: the width of the blend band and the curve of specular occlusion
 (Phase 7), half against full resolution history (Phase 8), the default of `r_envprobe_glints` (Phase 10), and in Phase 11
 the defaults of `r_envprobe_ambient`, `r_envprobe_environment` and `r_envprobe_reflection_floor`, `AMBIENT_MAX_RATIO`, and
 whether glowing surfaces should count in the ambient cube at their `r_envprobe_emissive` boost (a lamp then turns the side
@@ -2219,3 +2608,14 @@ follow-up.
 - **Docs:** `docs/reflections.md` (box part rewritten, new section "Parallax correction", HDR format, memory numbers doubled, cvar table, debug modes 3 and 5, code list), `README.md` feature line; JSDoc of `ProjectionBox`, `GrowBoxes`, `EnvProbe.boxMins`/`boxMaxs`, `EnvProbes.bind`, the baker's probe format, the compose shader header.
 - **Follow-up (2026-12-07), from a screenshot of a zigzag wobble on rough floors and walls:** the distance is now read at the color's mip level (`lod * maxLod`), not at level 0 (`PARALLAX_LOD` removed; debug mode 5 still reads level 0). Not confirmed on a GPU: if the pattern stays, check `r_envprobe_parallax 0`; if it vanishes the refinement is still at fault (try one step), if not it is the surface's normal map.
 - **Follow-up 2 (2026-12-07), reverted:** flattening the reflection normal toward the surface normal (`r_envprobe_bump`) did not change the zigzag. It follows the polygon edges, so the cause is not the normal map's content; still open.
+
+### Review and planning of Phases 13 to 16 (2026-12-07)
+
+- **Shipped:** no code. The review (Context, "Review of Phases 0 to 12"), the decisions, design R to U, Phases 13 to 16 and
+  their documentation and testing entries; `## Status` rewritten. The plan change is uncommitted unless the log below says
+  otherwise.
+- **How:** reading the code, and a scratch script (session scratchpad, not in the repo) that runs `EnvProbePlacement` and
+  `BrushEnvProbeWorld` with a `ClientCollision` over the loaded BSP in Node: the seam metric, shared faces, coverage, the
+  leak share and list sizes of the alternatives. Phase 15 rebuilds it as `scripts/measure-probe-seams.mts`.
+- **Verification:** no browser run and no GPU (none asked for in that session). The zigzag's cause is inferred from the
+  measurements; `r_envprobe_debug 2` at the screenshot's spot would confirm it.
