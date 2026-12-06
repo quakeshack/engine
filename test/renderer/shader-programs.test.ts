@@ -204,7 +204,7 @@ void describe('ShaderPrograms.Init', () => {
     for (const identifier of ['alias', 'mesh', 'player', 'skeletal', 'brush', 'brush-refract', 'turbulent']) {
       const entry = entries.find((candidate) => candidate.identifier === identifier)!;
 
-      for (const uniform of ['uProbeAmbient[0]', 'uProbeAmbientB[0]', 'uEnvProbeAmbient']) {
+      for (const uniform of ['uProbeAmbient[0]', 'uProbeAmbientB[0]', 'uEnvProbeAmbient', 'uEnvProbeParallax']) {
         assert.ok(entry.uniforms.includes(uniform), `${identifier} ${uniform}`);
       }
     }
@@ -216,6 +216,11 @@ void describe('ShaderPrograms.Init', () => {
       assert.ok(entry.uniforms.includes('uReflectionFloor'), identifier);
       assert.ok(entry.uniforms.includes('uLightSpecular'), identifier);
     }
+
+    const compose = entries.find((candidate) => candidate.identifier === 'envprobe-compose')!;
+
+    assert.ok(compose.textures.includes('tDepth'));
+    assert.ok(compose.uniforms.includes('uPerspective'));
 
     const measuring = entries.find((candidate) => candidate.identifier === 'envprobe-ambient')!;
 

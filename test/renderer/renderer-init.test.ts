@@ -136,6 +136,7 @@ void describe('R.Init', () => {
       'r_envprobe_ambient',
       'r_envprobe_environment',
       'r_envprobe_reflection_floor',
+      'r_envprobe_parallax',
       'r_envprobe_debug',
     ]);
   });

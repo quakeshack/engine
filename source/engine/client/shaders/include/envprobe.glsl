@@ -1,5 +1,7 @@
 // Reflection probes: the baked cube map of the room a surface is in, sampled along the reflected view direction. The
-// cube is prefiltered, one mip level per roughness step, and box-projected so a floor reflects the walls where they are.
+// cube is prefiltered, one mip level per roughness step. Its alpha holds how far from the probe each texel's surface is,
+// which, with the box the room fits in, lets a reflection stay on the walls it shows while the camera moves (parallax
+// correction).
 precision highp samplerCube;
 
 uniform samplerCube tEnvProbe;
@@ -26,6 +28,8 @@ uniform int uEnvProbeDebug;
 uniform float uEnvProbeBlend;
 // r_envprobe_occlusion.
 uniform float uEnvProbeOcclusion;
+// r_envprobe_parallax and HDR probes: 1 = refine the box's guess against the distances in the probe's alpha, 0 = box only.
+uniform int uEnvProbeParallax;
 // The ambient cube of each probe: the light a white surface facing +X, -X, +Y, -Y, +Z, -Z receives from the probe's
 // picture, all zero until measured.
 uniform vec3 uProbeAmbient[6];
@@ -35,6 +39,11 @@ uniform float uEnvProbeAmbient;
 
 // The most the light from a side may exceed the average of the six: a model next to a lamp is not blown out.
 const float AMBIENT_MAX_RATIO = 4.0;
+
+// How often the box's guess is refined against the distances of the probe.
+const int PARALLAX_STEPS = 2;
+// At or beyond this a probe texel is the sky: infinitely far, so no correction applies.
+const float PROBE_DISTANCE_SKY = 60000.0;
 
 const vec3 LUMINANCE_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
 
@@ -60,6 +69,55 @@ vec3 boxProjectedDirection(vec3 worldPos, vec3 R, vec3 origin, vec3 boxMins, vec
   float distanceToWall = min(farthest.x, min(farthest.y, farthest.z));
 
   return worldPos + R * distanceToWall - origin;
+}
+
+/**
+ * The direction to sample a probe in so that what it shows lines up with where it is, seen from the surface: the box's
+ * guess, refined against the distances the probe baked. Each step moves along the reflected ray to the point whose
+ * distance from the probe is what the probe saw in the current direction (a fixed-point iteration, after Szirmay-Kalos
+ * et al., distance impostors). A fragment outside the box starts from the plain direction.
+ * @param probe The probe's cube; its alpha holds the distances.
+ * @param worldPos The surface point.
+ * @param R The reflected view direction.
+ * @param origin Where the cube was baked.
+ * @param boxMins Minimum corner of the box.
+ * @param boxMaxs Maximum corner of the box.
+ * @param lod The mip level the distances are read at: the level the color is read at, so a rough surface sees smooth
+ * distances (sharp ones step with the texels of the probe and make a rough floor's reflection zigzag).
+ * @param seen Receives the distance the probe saw along the result, 0 when no correction ran.
+ */
+vec3 parallaxCorrectedDirection(samplerCube probe, vec3 worldPos, vec3 R, vec3 origin, vec3 boxMins, vec3 boxMaxs, float lod, out float seen) {
+  vec3 direction = boxProjectedDirection(worldPos, R, origin, boxMins, boxMaxs);
+
+  seen = 0.0;
+
+  if (uEnvProbeParallax == 0 || uEnvProbeDebug == 3) {
+    return direction;
+  }
+
+  vec3 fromOrigin = worldPos - origin;
+  float projected = dot(fromOrigin, R);
+  float squared = dot(fromOrigin, fromOrigin);
+
+  for (int iteration = 0; iteration < PARALLAX_STEPS; iteration++) {
+    // not named `distance`: a GLSL built-in
+    seen = textureLod(probe, direction, lod).a;
+
+    if (seen >= PROBE_DISTANCE_SKY) {
+      return R;
+    }
+
+    float discriminant = projected * projected - squared + seen * seen;
+
+    // the ray never gets that close to the probe: keep the last guess
+    if (discriminant < 0.0) {
+      break;
+    }
+
+    direction = fromOrigin + R * (sqrt(discriminant) - projected);
+  }
+
+  return direction;
 }
 
 /**
@@ -110,16 +168,33 @@ vec3 sampleEnvProbe(vec3 worldPos, vec3 N, vec3 V, float roughness) {
 
   vec3 R = reflect(-V, N);
   float lod = clamp(roughness, 0.0, 1.0);
-  vec3 reflection = textureLod(tEnvProbe, boxProjectedDirection(worldPos, R, uProbeOrigin.xyz, uProbeBoxMins, uProbeBoxMaxs), lod * uProbeMaxLod).rgb;
+  float seen;
+  vec3 reflection = textureLod(tEnvProbe, parallaxCorrectedDirection(tEnvProbe, worldPos, R, uProbeOrigin.xyz, uProbeBoxMins, uProbeBoxMaxs, lod * uProbeMaxLod, seen), lod * uProbeMaxLod).rgb;
   float weightB = envProbeBlendWeight(worldPos);
 
   if (weightB > 0.001) {
-    vec3 reflectionB = textureLod(tEnvProbeB, boxProjectedDirection(worldPos, R, uProbeOriginB.xyz, uProbeBoxMinsB, uProbeBoxMaxsB), lod * uProbeMaxLodB).rgb;
+    vec3 reflectionB = textureLod(tEnvProbeB, parallaxCorrectedDirection(tEnvProbeB, worldPos, R, uProbeOriginB.xyz, uProbeBoxMinsB, uProbeBoxMaxsB, lod * uProbeMaxLodB, seen), lod * uProbeMaxLodB).rgb;
 
     reflection = mix(reflection, reflectionB, weightB);
   }
 
   return reflection;
+}
+
+/**
+ * Debug mode 5: the distance the primary probe saw along the corrected direction, as gray bands 128 units wide. They
+ * stay on the walls they show while the camera moves when the correction is right.
+ * @param worldPos The surface point.
+ * @param N The surface normal.
+ * @param V The unit vector from the surface to the eye.
+ * @returns Gray; black where nothing was measured (no parallax, LDR, the sky).
+ */
+vec3 envProbeDistanceBands(vec3 worldPos, vec3 N, vec3 V) {
+  float seen;
+
+  parallaxCorrectedDirection(tEnvProbe, worldPos, reflect(-V, N), uProbeOrigin.xyz, uProbeBoxMins, uProbeBoxMaxs, 0.0, seen);
+
+  return vec3(seen > 0.0 && seen < PROBE_DISTANCE_SKY ? fract(seen / 128.0) : 0.0);
 }
 
 /**

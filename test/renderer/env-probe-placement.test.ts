@@ -44,16 +44,33 @@ function createWorld(rooms: readonly Room[], sees: readonly (readonly [number, n
     leafFaces: faceOf,
     traceFraction: (start, end) => {
       const point = new Vector();
-
-      const steps = Math.max(1, Math.ceil(start.distanceTo(end)));
-
-      for (let step = 1; step <= steps; step++) {
+      const at = (fraction: number): boolean => {
         for (let axis = 0; axis < 3; axis++) {
-          point[axis] = start[axis] + (end[axis] - start[axis]) * (step / steps);
+          point[axis] = start[axis] + (end[axis] - start[axis]) * fraction;
         }
 
-        if (roomAt(point) < 0) {
-          return (step - 1) / steps;
+        return roomAt(point) >= 0;
+      };
+      const length = start.distanceTo(end);
+      const steps = Math.max(1, Math.ceil(length));
+
+      for (let step = 1; step <= steps; step++) {
+        if (!at(step / steps)) {
+          // like the real trace: the wall to a tenth of a unit, then stopping DIST_EPSILON short of it
+          let free = (step - 1) / steps;
+          let blocked = step / steps;
+
+          for (let round = 0; round < 24; round++) {
+            const middle = (free + blocked) / 2;
+
+            if (at(middle)) {
+              free = middle;
+            } else {
+              blocked = middle;
+            }
+          }
+
+          return Math.max(0, free - 0.03125 / length);
         }
       }
 
@@ -167,19 +184,90 @@ void describe('EnvProbePlacement.Automatic', () => {
 });
 
 void describe('EnvProbePlacement.ProjectionBox', () => {
-  void test('spans the room around the probe', () => {
+  void test('spans the room around the probe and holds the surfaces the traces hit, which the traces stop just short of', () => {
     const world = createWorld([BIG_ROOM]);
     const box = EnvProbePlacement.ProjectionBox(world, new Vector(100, 200, 50), 4096);
 
-    [...box.mins].forEach((value) => { assert.ok(Math.abs(value) <= 1, `min ${value}`); });
-    [512, 512, 256].forEach((expected, axis) => { assert.ok(Math.abs(box.maxs[axis] - expected) <= 1, `max ${box.maxs[axis]}`); });
+    // the room's six surfaces: a point on each is inside the box (a fragment on the floor gets the correction)
+    for (const point of [new Vector(100, 200, 0), new Vector(100, 200, 256), new Vector(0, 200, 50), new Vector(512, 200, 50), new Vector(100, 0, 50), new Vector(100, 512, 50)]) {
+      for (let axis = 0; axis < 3; axis++) {
+        assert.ok(point[axis] >= box.mins[axis] && point[axis] <= box.maxs[axis], `${[...point]} outside the box on axis ${axis}`);
+      }
+    }
+
+    [...box.mins].forEach((value) => { assert.ok(value >= -2 && value < 0, `min ${value}`); });
+    [512, 512, 256].forEach((expected, axis) => { assert.ok(box.maxs[axis] > expected && box.maxs[axis] <= expected + 2, `max ${box.maxs[axis]}`); });
+  });
+
+  void test('is not pulled in by rays that hit the floor before the wall', () => {
+    // a wide, low room: every diagonal ray from the probe reaches the floor or the ceiling long before the walls
+    const world = createWorld([{ mins: [0, 0, 0], maxs: [2000, 2000, 64] }]);
+    const box = EnvProbePlacement.ProjectionBox(world, new Vector(1000, 1000, 32), 4096);
+
+    assert.ok(box.maxs[0] >= 2000 && box.mins[0] <= 0, `x ${box.mins[0]} to ${box.maxs[0]}`);
+    assert.ok(box.maxs[1] >= 2000 && box.mins[1] <= 0, `y ${box.mins[1]} to ${box.maxs[1]}`);
+  });
+
+  void test('is not shrunk to a pillar in front of the probe', () => {
+    // the pillar stands on the +X axis, 40 units from the probe; the rays beside it pass
+    const world = createWorld([
+      { mins: [0, 0, 0], maxs: [512, 512, 256] },
+    ]);
+    const open = world.traceFraction.bind(world);
+    const pillared: EnvProbeWorld = {
+      ...world,
+      traceFraction: (start, end) => (end[1] === start[1] && end[2] === start[2] && end[0] > start[0] ? Math.min(open(start, end), 40 / (end[0] - start[0])) : open(start, end)),
+    };
+    const box = EnvProbePlacement.ProjectionBox(pillared, new Vector(100, 256, 128), 4096);
+
+    // the rays beside the pillar reach the side walls, 256 away: far beyond the pillar, short of the end wall
+    assert.ok(box.maxs[0] > 300, `maxs[0] ${box.maxs[0]}`);
   });
 
   void test('stops at the reach where there is no wall', () => {
     const world = createWorld([{ mins: [0, 0, 0], maxs: [100000, 512, 256] }]);
     const box = EnvProbePlacement.ProjectionBox(world, new Vector(100, 200, 50), 1000);
 
-    assert.ok(Math.abs(box.maxs[0] - 1100) <= 1);
+    assert.ok(box.maxs[0] > 1099 && box.maxs[0] <= 1102, `maxs[0] ${box.maxs[0]}`);
+  });
+});
+
+void describe('EnvProbePlacement.GrowBoxes', () => {
+  const ROOM_A: Room = { mins: [0, 0, 0], maxs: [200, 200, 100] };
+  /** An alcove off the room, opening to it along x. */
+  const ALCOVE: Room = { mins: [190, 50, 0], maxs: [400, 150, 100] };
+
+  void test('stretches the box to a leaf the probe serves with a clear line', () => {
+    const world = createWorld([{ mins: [0, 0, 0], maxs: [400, 200, 100] }, ROOM_A]);
+    const origin = new Vector(100, 100, 50);
+    const small = { mins: new Vector(0, 0, 0), maxs: new Vector(200, 200, 100) };
+    const [grown] = EnvProbePlacement.GrowBoxes(world, [{ origin, leaf: 1 }], [small], Int16Array.from([-1, 0, 0]));
+
+    assert.ok(grown.maxs[0] >= 200 && grown.maxs[0] <= 400, `maxs[0] ${grown.maxs[0]}`);
+    assert.ok(grown.mins[0] <= 0 && grown.mins[2] <= 0, 'it never shrinks');
+    assert.equal(small.maxs[0], 200, 'the box that was handed in is left alone');
+  });
+
+  void test('does not stretch to a leaf behind a wall, nor to one that another probe serves', () => {
+    const world = createWorld([ROOM_A, { mins: [300, 0, 0], maxs: [500, 200, 100] }]);
+    const origin = new Vector(100, 100, 50);
+    const small = { mins: new Vector(0, 0, 0), maxs: new Vector(200, 200, 100) };
+    const behindWall = EnvProbePlacement.GrowBoxes(world, [{ origin, leaf: 1 }], [small], Int16Array.from([-1, 0, 0]));
+
+    assert.equal(behindWall[0].maxs[0], 200, 'the second room is behind rock');
+
+    const other = EnvProbePlacement.GrowBoxes(createWorld([{ mins: [0, 0, 0], maxs: [400, 200, 100] }, ROOM_A]), [{ origin, leaf: 1 }, { origin: new Vector(300, 100, 50), leaf: 1 }], [small, small], Int16Array.from([-1, 1, 1]));
+
+    assert.equal(other[0].maxs[0], 200, 'the leaf takes the second probe');
+    assert.ok(other[1].maxs[0] >= 200);
+  });
+
+  void test('reaches an alcove the six-axis box missed', () => {
+    const world = createWorld([ROOM_A, ALCOVE], [[0, 1]]);
+    const origin = new Vector(100, 100, 50);
+    const [grown] = EnvProbePlacement.GrowBoxes(world, [{ origin, leaf: 1 }], [{ mins: new Vector(0, 0, 0), maxs: new Vector(200, 200, 100) }], Int16Array.from([-1, 0, 0]));
+
+    assert.ok(grown.maxs[0] >= 295, `maxs[0] ${grown.maxs[0]}`);
   });
 });
 

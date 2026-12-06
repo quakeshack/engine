@@ -14,6 +14,7 @@ import LightStyles from '../../source/engine/client/renderer/lighting/LightStyle
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
+import SkyBox from '../../source/engine/client/renderer/scene/SkyBox.ts';
 import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
@@ -201,6 +202,39 @@ void describe('EnvProbeBaker.Step', () => {
     EnvProbeBaker.Step();
 
     assert.equal(faces.length, 0);
+  });
+
+  void test('stores HDR probes as RGBA16F, color plus distance, and counts 8 bytes per texel', () => {
+    EnvProbeBaker.Step();
+
+    const probeStorage = recording.calls('texStorage2D').filter((call) => call.includes(', 5, '));
+
+    assert.equal(probeStorage.length, 1, 'one cube map with the five levels of a 64 texel probe');
+    assert.ok(probeStorage[0].includes('RGBA16F'), probeStorage[0]);
+
+    // probe 6 faces x (4096 + 1024 + 256 + 64 + 16) texels x 8 bytes, scratch cube 7 levels x 8 bytes, bake target
+    // two RGBA16F colors and a 4 byte depth
+    assert.equal(EnvProbeBaker.memoryBytes, 6 * 5456 * 8 + 6 * 5461 * 8 + 64 * 64 * (8 * 2 + 4));
+  });
+
+  void test('keeps the depth of a face as a texture and gives the compose pass that depth and the projection of the face', () => {
+    // the projection is a plain array that the restore overwrites, so the call has to be looked at when it is made
+    const uploaded: number[][] = [];
+    const watching = new Proxy(recording.gl, {
+      get: (target, property: string) => (property === 'uniformMatrix4fv'
+        ? (location: unknown, transpose: boolean, matrix: number[]) => { uploaded.push([matrix[0], matrix[5]]); }
+        : Reflect.get(target, property) as unknown),
+    });
+
+    GL.gl = watching;
+    publishGlReady(watching);
+    EnvProbeBaker.Step();
+
+    assert.ok(recording.calls('texImage2D').some((call) => call.includes('DEPTH_COMPONENT24')), 'the bake target allocates a depth texture, not a renderbuffer');
+    assert.ok(uploaded.length >= 6, 'every face uploads a projection to the compose pass');
+    // a 90 degree square frustum has a scale of 1; the view that is restored afterwards (75 degrees, 1.5) does not
+    assert.ok(uploaded.every(([x, y]) => Math.abs(x - 1) < 1e-6 && Math.abs(y - 1) < 1e-6), `the faces use their own projection: ${JSON.stringify(uploaded)}`);
+    assert.ok(Math.abs(Camera.perspective[5] - 1) > 0.1, 'the view projection is back');
   });
 
   void test('bakes the lightstyles at their mean around every face', () => {
@@ -417,5 +451,39 @@ void describe('EnvProbeBaker.Step', () => {
     EnvProbeBaker.Step();
 
     assert.equal(faces.length, 0);
+  });
+});
+
+void describe('R.RenderProbeScene', () => {
+  const previousContext = GL.gl;
+  let recording: RecordingContext = null!;
+  let restores: Array<() => void> = [];
+
+  beforeEach(() => {
+    recording = createRecordingContext();
+    GL.gl = recording.gl;
+    publishGlReady(recording.gl);
+    restores = [
+      useClientStateOf({ state: { clientEntities: { getEntity: () => null } } }),
+      patchMembers(SkyBox, { Draw: () => { recording.log.push('sky()'); } }),
+      patchMembers(R, { DrawEntities: () => { recording.log.push('entities()'); } }),
+    ];
+  });
+
+  afterEach(() => {
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+  });
+
+  void test('draws the sky without writing depth, so its texels stay infinitely far, and writes depth again for the rest', () => {
+    R.RenderProbeScene([]);
+
+    const order = recording.log.filter((line) => line.startsWith('depthMask') || line === 'sky()' || line === 'entities()');
+
+    assert.deepEqual(order, ['depthMask(false)', 'sky()', 'depthMask(true)', 'entities()']);
   });
 });

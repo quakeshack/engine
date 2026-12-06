@@ -34,12 +34,13 @@ vec2 hammersley(int i, int n) {
 
 // Prefilters the probe for one roughness: the GGX lobe around the direction of the texel, importance sampled, and each
 // sample read from the mip level whose texels are as big as the part of the lobe the sample stands for, which keeps
-// 32 samples free of noise.
+// 32 samples free of noise. The alpha (the distance from the probe, see envprobe-compose) is filtered the same way, so
+// each level holds the lobe's mean distance.
 void main(void) {
   vec3 N = normalize(faceDirection(uFace, vTexCoord));
 
   if (uRoughness <= 0.0) {
-    fragColor = vec4(textureLod(tSource, N, 0.0).rgb, 1.0);
+    fragColor = textureLod(tSource, N, 0.0);
     return;
   }
 
@@ -49,7 +50,7 @@ void main(void) {
   vec3 tangent = normalize(cross(up, N));
   vec3 bitangent = cross(N, tangent);
   float texelSolidAngle = 4.0 * PI / (6.0 * uSourceSize * uSourceSize);
-  vec3 sum = vec3(0.0);
+  vec4 sum = vec4(0.0);
   float weight = 0.0;
 
   for (int i = 0; i < SAMPLE_COUNT; i++) {
@@ -71,9 +72,9 @@ void main(void) {
     float sampleSolidAngle = 1.0 / (float(SAMPLE_COUNT) * pdf + 0.0001);
     float lod = max(0.5 * log2(sampleSolidAngle / texelSolidAngle) + 1.0, 0.0);
 
-    sum += min(textureLod(tSource, L, lod).rgb, vec3(65000.0)) * NdotL;
+    sum += min(textureLod(tSource, L, lod), vec4(65000.0)) * NdotL;
     weight += NdotL;
   }
 
-  fragColor = vec4(sum / max(weight, 0.0001), 1.0);
+  fragColor = sum / max(weight, 0.0001);
 }

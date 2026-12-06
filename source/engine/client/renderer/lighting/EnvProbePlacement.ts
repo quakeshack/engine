@@ -36,6 +36,33 @@ const AXES: readonly (readonly [number, number, number])[] = [
   [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
 ];
 
+/** How far a side of a probe's box is pushed out of the surface found, in units: the traces stop `DIST_EPSILON` short. */
+const BOX_MARGIN = 1;
+
+/** The 26 directions (6 axes, 12 edges, 8 corners, unit length) the box of a probe is traced along. */
+const BOX_DIRECTIONS: readonly (readonly [number, number, number])[] = buildBoxDirections();
+
+/**
+ * @returns Every direction with components of -1, 0 or 1 but not all zero, normalized.
+ */
+function buildBoxDirections(): (readonly [number, number, number])[] {
+  const directions: (readonly [number, number, number])[] = [];
+
+  for (let x = -1; x <= 1; x++) {
+    for (let y = -1; y <= 1; y++) {
+      for (let z = -1; z <= 1; z++) {
+        if (x !== 0 || y !== 0 || z !== 0) {
+          const length = Math.hypot(x, y, z);
+
+          directions.push([x / length, y / length, z / length]);
+        }
+      }
+    }
+  }
+
+  return directions;
+}
+
 /**
  * Sets the components of a scratch vector.
  */
@@ -184,32 +211,78 @@ export class EnvProbePlacement {
   }
 
   /**
-   * Finds the walls around a probe, which the reflection is projected onto to make it match the room.
+   * Finds the walls around a probe, which the reflection is projected onto to make it match the room. Traces 26
+   * directions ({@link BOX_DIRECTIONS}); each side of the box lies as far out as the farthest of the nine directions that
+   * point that way got along that axis. A ray that hits the floor first stops short of the wall, so a median or average
+   * of the hits would pull the box in: the farthest one is the wall (a convex room cannot have a hit beyond it), and
+   * one pillar on the axis ray does not matter because the diagonals pass it. An opening can make the box too big, which
+   * the shader's distance refinement corrects. Every client trace stops `DIST_EPSILON` short of what it hits, so each side
+   * is pushed out by {@link BOX_MARGIN}: the surfaces the traces hit are inside the box and get the correction, which
+   * they would not on the box's outside.
    * @param world The map.
    * @param origin Position of the probe.
    * @param reach How far to look for a wall in each direction, in units.
-   * @returns The box between the six hit points.
+   * @returns The box.
    */
   static ProjectionBox(world: EnvProbeWorld, origin: Vector, reach: number): EnvProbeBox {
     const mins = origin.copy();
     const maxs = origin.copy();
     const end = new Vector();
 
-    for (const [x, y, z] of AXES) {
+    for (const [x, y, z] of BOX_DIRECTIONS) {
       setPoint(end, origin[0] + x * reach, origin[1] + y * reach, origin[2] + z * reach);
 
       const distance = world.traceFraction(origin, end) * reach;
-      const axis = x !== 0 ? 0 : y !== 0 ? 1 : 2;
-      const sign = x + y + z;
+      const direction = [x, y, z];
 
-      if (sign > 0) {
-        maxs[axis] = origin[axis] + distance;
-      } else {
-        mins[axis] = origin[axis] - distance;
+      for (let axis = 0; axis < 3; axis++) {
+        const extent = direction[axis] * distance;
+
+        if (extent > 0) {
+          maxs[axis] = Math.max(maxs[axis], origin[axis] + extent + BOX_MARGIN);
+        } else if (extent < 0) {
+          mins[axis] = Math.min(mins[axis], origin[axis] + extent - BOX_MARGIN);
+        }
       }
     }
 
     return { mins, maxs };
+  }
+
+  /**
+   * Stretches each box to the leafs its probe serves: an alcove or the far end of an L-shaped room lies outside the box
+   * the traces found and would get no correction.
+   * @param world The map.
+   * @param probes The probes, in the order of `boxes`.
+   * @param boxes The boxes of {@link EnvProbePlacement.ProjectionBox}, one per probe.
+   * @param primary The primary probe of every leaf, from {@link EnvProbePlacement.AssignLeafs}.
+   * @returns New boxes, each containing the original and the representative point of every leaf the probe is the primary
+   * of and has a clear line to. A leaf that took the probe as the nearest of all (no clear line) does not stretch it into
+   * another room.
+   */
+  static GrowBoxes(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], boxes: readonly EnvProbeBox[], primary: Int16Array): EnvProbeBox[] {
+    const grown = boxes.map((box) => ({ mins: box.mins.copy(), maxs: box.maxs.copy() }));
+
+    for (let leaf = 0; leaf < world.leafCount; leaf++) {
+      const index = primary[leaf];
+
+      if (index < 0) {
+        continue;
+      }
+
+      const point = EnvProbePlacement.RepresentativePoint(world, leaf);
+
+      if (point === null || world.traceFraction(probes[index].origin, point) < 1) {
+        continue;
+      }
+
+      for (let axis = 0; axis < 3; axis++) {
+        grown[index].mins[axis] = Math.min(grown[index].mins[axis], point[axis]);
+        grown[index].maxs[axis] = Math.max(grown[index].maxs[axis], point[axis]);
+      }
+    }
+
+    return grown;
   }
 
   /**

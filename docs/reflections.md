@@ -32,12 +32,38 @@ overrides the spacing for one map. A detailed map can use the whole budget (`hw_
 
 ### What a probe knows
 
-- **Projection box:** the walls found by six traces of up to 4096 units from the probe. A reflection is projected onto this
-  box, so a floor reflects the room where it is and not a room at infinity (parallax correction). It is a shading
-  approximation, nothing in the game asks the box where something is.
+- **Projection box:** the room around the probe, found by traces in 26 directions (6 axes, 12 edges, 8 corners) of up to
+  4096 units: each side lies as far out as the farthest of the nine directions pointing that way got along that axis, plus
+  1 unit, so the surfaces the traces hit are inside it (a client trace stops just short of what it hits). Then it is grown
+  to every leaf the probe serves with a clear line, so an alcove or the far end of an L-shaped room is inside too. It is the
+  first guess of the parallax correction below, and a shading approximation: nothing in the game asks the box where
+  something is.
 - **Style mask:** 64 bits, one for every lightstyle on the surfaces the probe's leaf can see. A probe is baked again when
   one of them changes (a switched light).
 - **Its leaf, its cube map and whether the cube map is the current bake.**
+
+### Parallax correction
+
+A reflection in a mirror changes with where you stand: walk along a glossy floor and the reflected wall stays attached to
+the real wall. A cube map is a picture from one point, so the shader has to ask where, along the reflected ray, the probe
+saw something, and read the picture in the direction of that point as seen from the probe.
+
+1. **The box** gives the first guess: the ray from the surface leaves the box at a point, and the direction from the probe
+   to that point is read. (A fragment outside the box starts from the plain direction.)
+2. **The distances** refine it. Every bake stores in the alpha of each texel how far from the probe its surface is. The
+   shader reads the distance in the guess's direction, moves along the reflected ray to the point that is that far from the
+   probe, and reads again (`PARALLAX_STEPS` = 2, a fixed-point iteration, the distance impostors of Szirmay-Kalos et al.
+   2005). This lines up rooms the box does not fit (pillars, steps, alcoves) and fragments outside the box. The distance is
+   read at the mip level the color is read at, so a rough surface sees smooth distances (at the sharpest level they step
+   with the texels of the probe and a bumpy floor's reflection zigzags); the filter writes the lobe's mean distance into
+   every level.
+3. **The sky is infinitely far.** During a bake the sky writes no depth, so its texels get the largest distance, which the
+   shader takes as "no correction": the sky does not shift with the camera.
+
+What it cannot do: a surface that the probe cannot see (behind a pillar) reflects what the probe sees in that direction.
+World geometry behind a sky face draws over the sky in the probe. LDR probes (no `EXT_color_buffer_float`) have no
+distances and keep the box only. `r_envprobe_parallax 0` turns the distances off (box only); `r_envprobe_debug 3` turns off
+both; mode 5 shows the distances as bands.
 
 ### Which probe a surface takes
 
@@ -56,7 +82,7 @@ A surface with a pair blends the two reflections by its distances `dA` and `dB` 
 `weightB = smoothstep(0.5 - w, 0.5 + w, dA / (dA + dB))`, `w` = `r_envprobe_blend` (0 to 0.5). The weight is 0.5 on the
 plane equally far from both probes and depends on nothing else, so two leafs that carry the same pair (usually swapped
 primary and secondary) agree at their border, and a large floor shows a gradient where it used to show an edge. Each probe
-is box-projected with its own box. Outside the band the shader reads one cube map. `r_envprobe_blend 0` gives one probe
+is parallax-corrected with its own box and distances. Outside the band the shader reads one cube map. `r_envprobe_blend 0` gives one probe
 per surface again. A seam is left only where the band meets a third probe: leafs whose pairs differ.
 
 ### Specular occlusion
@@ -110,7 +136,8 @@ baked once at its mean brightness. `EnvProbeBaker.baking` is true while a face i
 `EntityLighting.CalculateLightValues` (no dynamic lights, no smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no
 dynamic lightmap) and `EnvProbes.bind` (no probe, so no probe reflects another).
 
-**HDR:** with `EXT_color_buffer_float` the faces are rendered as RGBA16F and a probe is stored as `R11F_G11F_B10F`. Each
+**HDR:** with `EXT_color_buffer_float` the faces are rendered as RGBA16F and a probe is stored as `RGBA16F`: color in RGB and,
+in alpha, the distance from the probe to the surface each texel shows (see "Parallax correction"). Each
 face is written as the lit color plus the glow of the surface again, `r_envprobe_emissive` times (3), so a lamp reflects
 brighter than the wall next to it, and what a reflection adds above 1 goes to the bloom like the specular highlights do.
 Without the extension everything is RGBA8 and lamps clip at 1; the console says so once.
@@ -119,7 +146,8 @@ Without the extension everything is RGBA8 and lamps clip at 1; the console says 
 mip levels of the probe, 32 importance-sampled reads per texel, one roughness per level: level 0 is the sharp image, the
 last level (4×4) roughness 1. A surface of roughness `r` reads level `r × (levels − 1)`.
 
-**Memory:** a probe is 6 × size² × 4 bytes × 4/3: 64 probes at 64 texels are about 8 MB, at 128 about 34 MB;
+**Memory:** an HDR probe is 6 × size² × 8 bytes × 4/3 (an LDR one 4 bytes): 64 probes at 64 texels are about 16 MB, at 128
+about 68 MB;
 `r_envprobe_list` prints the total with the bake resources.
 
 ## Reflections on surfaces
@@ -129,7 +157,7 @@ World surfaces and brush entities with a material that has a `specular` map (in 
 `brush` and `brush-refract` shaders (`include/brush-shading.glsl`, `include/envprobe.glsl`):
 
 ```
-reflection = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
+reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
            × fresnelSchlickRoughness(N·V, reflectivity, roughness) × specularMap.r × r_envprobe_strength
 ```
 
@@ -218,7 +246,7 @@ once per draw), the same point their light is sampled at. Models have no specula
 dielectric: Fresnel F0 0.04 at the roughness the program already uses for its highlight (`include/entity-lighting.glsl`):
 
 ```
-static highlight = probe(boxProjected(reflect(-V, N)), lod = roughness × maxLod)
+static highlight = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
                  × fresnelSchlickRoughness(N·V, 0.04, roughness) × shadow × r_envprobe_strength × r_envprobe_entities
 ```
 
@@ -226,7 +254,7 @@ With a probe this **replaces** the highlight of the one nearest static light: th
 lamp the probe saw, not just one. The highlight of the strongest dynamic light stays as it was. Without a probe (not
 baked yet, no probe in the leaf, `r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is
 used, so those cases look as before probes. Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
-`r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection) also applies to models.
+`r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection, no parallax) and 5 also apply to models.
 
 ## Glint sources
 
@@ -326,8 +354,9 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_ambient` | `1` | How much the ambient cube shapes the ambient light of models, 0 to 1. `0` = flat, the same from every side. |
 | `r_envprobe_environment` | `0` | `environmentLight` of world materials without the key, 0 to 1. |
 | `r_envprobe_reflection_floor` | `0` | `reflectionFloor` of world materials without the key, 0 to 1. |
+| `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
-| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection. `4`: the light around each surface (the ambient cube along its normal). |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
 | `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
 | `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory. |
 
@@ -369,4 +398,4 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and
   its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table the filter and the cube share.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
-  prefilter; `include/envprobe.glsl`: the lookup with box projection.
+  prefilter; `include/envprobe.glsl`: the lookup with parallax correction.

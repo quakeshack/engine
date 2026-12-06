@@ -511,7 +511,11 @@ class R {
    */
   static RenderProbeScene(entities: Iterable<ClientEdict>): void {
     gl.enable(gl.CULL_FACE);
+
+    // the sky writes no depth, so its texels keep the cleared depth the bake reads as infinitely far
+    gl.depthMask(false);
     SkyBox.Draw();
+    gl.depthMask(true);
 
     const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
 

@@ -161,6 +161,7 @@ void describe('EnvProbes.bind', () => {
   const previousContext = GL.gl;
   let calls: string[] = [];
   let restores: Array<() => void> = [];
+  let floatTargets = true;
 
   /**
    * @param name What the cube is called in the calls.
@@ -183,6 +184,7 @@ void describe('EnvProbes.bind', () => {
     uEnvProbeBlend: 'blend',
     uEnvProbeOcclusion: 'occlusion',
     uEnvProbeAmbient: 'ambientScale',
+    uEnvProbeParallax: 'parallax',
     'uProbeAmbient[0]': 'ambient',
     'uProbeAmbientB[0]': 'ambientB',
     uProbeBoxMins: 'mins',
@@ -214,16 +216,18 @@ void describe('EnvProbes.bind', () => {
 
   beforeEach(() => {
     calls = [];
+    floatTargets = true;
     GL.gl = {
       uniform1f: (location: string, value: number) => { calls.push(`${location} ${value}`); },
       uniform1i: (location: string, value: number) => { calls.push(`${location} ${value}`); },
       uniform3fv: (location: string, value: Float32Array) => { calls.push(`${location} ${[...value]}`); },
       uniform4f: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
+      getExtension: () => (floatTargets ? {} : null),
     } as unknown as WebGL2RenderingContext;
     publishGlReady();
     restores = [
       patchMembers(DefaultTextures, { blackCube: fakeCube('black') }),
-      patchMembers(rendererCvars, { envProbe: createCvarStub(1), envProbeStrength: createCvarStub(0.5), envProbeDebug: createCvarStub(0), envProbeBlend: createCvarStub(0.15), envProbeOcclusion: createCvarStub(1), envProbeAmbient: createCvarStub(1) }),
+      patchMembers(rendererCvars, { envProbe: createCvarStub(1), envProbeStrength: createCvarStub(0.5), envProbeDebug: createCvarStub(0), envProbeBlend: createCvarStub(0.15), envProbeOcclusion: createCvarStub(1), envProbeAmbient: createCvarStub(1), envProbeParallax: createCvarStub(1) }),
     ];
     EnvProbes.Clear();
     addProbe(0, true);
@@ -258,6 +262,7 @@ void describe('EnvProbes.bind', () => {
       'blend 0.15',
       'occlusion 1',
       'ambientScale 1',
+      'parallax 1',
       `ambient ${new Array(18).fill(2)}`,
       'originB 0,0,0,0',
       `ambientB ${new Array(18).fill(0)}`,
@@ -303,6 +308,33 @@ void describe('EnvProbes.bind', () => {
 
     assert.ok(calls.includes('ambientScale 1'));
     assert.ok(calls.some((call) => call.startsWith('ambient 0.75,0,')));
+  });
+
+  void test('turns parallax correction on with the cvar and HDR probes, off with the cvar at 0 and for LDR probes', () => {
+    EnvProbes.bind(program, 0);
+    assert.ok(calls.includes('parallax 1'));
+
+    restores.push(patchMembers(rendererCvars, { envProbeParallax: createCvarStub(0) }));
+    EnvProbes.resetBinds();
+    calls.length = 0;
+    EnvProbes.bind(program, 0);
+    assert.ok(calls.includes('parallax 0'));
+  });
+
+  void test('has no parallax correction for LDR probes, whose alpha holds no distance', () => {
+    floatTargets = false;
+    publishGlReady();
+    EnvProbes.bind(program, 0);
+
+    assert.ok(calls.includes('parallax 0'));
+  });
+
+  void test('writes nothing for a repeated bind, parallax included', () => {
+    EnvProbes.bind(program, 0);
+    calls.length = 0;
+    EnvProbes.bind(program, 0);
+
+    assert.ok(!calls.some((call) => call.startsWith('parallax')));
   });
 
   void test('clamps the blend band to 0..0.5 and the occlusion to 0..1', () => {
@@ -418,6 +450,7 @@ void describe('EnvProbes.bindEntity', () => {
     uProbeMaxLod: 'lod',
     uEnvProbeStrength: 'strength',
     uEnvProbeDebug: 'debug',
+    uEnvProbeParallax: 'parallax',
     uEnvProbeEntities: 'entities',
     uGlintCount: 'glintCount',
     'uGlintPosition[0]': 'glintPosition',
@@ -440,6 +473,7 @@ void describe('EnvProbes.bindEntity', () => {
       uniform3fv: () => {},
       uniform4fv: (location: string, value: Float32Array) => { calls.push(`${location} ${value.length} ${value[0]} ${value[4]}`); },
       uniform4f: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
+      getExtension: () => ({}),
     } as unknown as WebGL2RenderingContext;
     publishGlReady();
 
@@ -458,6 +492,7 @@ void describe('EnvProbes.bindEntity', () => {
         envProbeBlend: createCvarStub(0.15),
         envProbeOcclusion: createCvarStub(1),
         envProbeAmbient: createCvarStub(1),
+        envProbeParallax: createCvarStub(1),
         envProbeGlints: createCvarStub(2),
       }),
     ];

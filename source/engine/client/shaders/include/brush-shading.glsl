@@ -193,10 +193,22 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection + environmentLight;
 
   if (uEnvProbeDebug != 0 && uProbeOrigin.w > 0.5) {
-    // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color, 4: the light around the surface
-    finalColor = uEnvProbeDebug == 2
-      ? mix(probeDebugColor(uProbeOrigin.w), probeDebugColor(uProbeOriginB.w), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)))
-      : (uEnvProbeDebug == 4 ? envProbeIrradiance(vWorldPos, reflectionNormal) : sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0));
+    // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color, 4: the light around the surface,
+    // 5: distance bands along the corrected direction
+    switch (uEnvProbeDebug) {
+      case 2:
+        finalColor = mix(probeDebugColor(uProbeOrigin.w), probeDebugColor(uProbeOriginB.w), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)));
+        break;
+      case 4:
+        finalColor = envProbeIrradiance(vWorldPos, reflectionNormal);
+        break;
+      case 5:
+        finalColor = envProbeDistanceBands(vWorldPos, reflectionNormal, reflectionView);
+        break;
+      default:
+        finalColor = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0);
+        break;
+    }
   }
 
   // Apply gamma correction using pow on vec3 (single operation instead of 3)

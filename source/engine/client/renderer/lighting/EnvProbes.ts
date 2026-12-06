@@ -41,10 +41,10 @@ export interface EnvProbe {
   /** Leaf the probe is in. */
   readonly leaf: number;
 
-  /** Minimum corner of the box the reflection is projected onto. */
+  /** Minimum corner of the box the reflection is first projected onto: the room as 26 traces found it, grown to the leafs the probe serves. */
   readonly boxMins: Vector;
 
-  /** Maximum corner of the box the reflection is projected onto. */
+  /** Maximum corner of the box the reflection is first projected onto, see {@link EnvProbe.boxMins}. */
   readonly boxMaxs: Vector;
 
   /** The lightstyles the probe sees, 64 bits in two words. */
@@ -216,16 +216,22 @@ export class EnvProbes {
     const world = new BrushEnvProbeWorld(worldmodel, collision);
     const sites = EnvProbes.#placeSites(worldmodel, world);
 
-    for (const site of sites) {
-      const box = EnvProbePlacement.ProjectionBox(world, site.origin, PROJECTION_REACH);
-      const leaf = world.leafOfPoint(site.origin);
+    const anchors = sites.map((site) => ({ origin: site.origin, leaf: world.leafOfPoint(site.origin) }));
+    const pairs = EnvProbePlacement.AssignLeafs(world, anchors);
+    const boxes = EnvProbePlacement.GrowBoxes(
+      world,
+      anchors,
+      sites.map((site) => EnvProbePlacement.ProjectionBox(world, site.origin, PROJECTION_REACH)),
+      pairs.primary,
+    );
 
+    for (const [index, site] of sites.entries()) {
       EnvProbes.probes.push({
         origin: site.origin,
-        leaf,
-        boxMins: box.mins,
-        boxMaxs: box.maxs,
-        styleMask: EnvProbePlacement.StyleMask(world, leaf),
+        leaf: anchors[index].leaf,
+        boxMins: boxes[index].mins,
+        boxMaxs: boxes[index].maxs,
+        styleMask: EnvProbePlacement.StyleMask(world, anchors[index].leaf),
         fromEntity: site.fromEntity,
         texture: null,
         maxLod: 0,
@@ -236,9 +242,6 @@ export class EnvProbes {
     }
 
     EnvProbes.#worldmodel = worldmodel;
-
-    const pairs = EnvProbePlacement.AssignLeafs(world, EnvProbes.probes);
-
     EnvProbes.#leafProbes = pairs.primary;
     EnvProbes.#leafSecondary = pairs.secondary;
 
@@ -281,7 +284,8 @@ export class EnvProbes {
 
   /**
    * Gives a program the two probes a draw reflects: the cube maps on the units of its `tEnvProbe` and `tEnvProbeB` and
-   * the uniforms of both, with the ambient cube of each (18 floats, zeros included, see {@link EnvProbe.ambient}). A probe that is not baked yet, no probe (-1) and every draw of a bake (so that no probe
+   * the uniforms of both, with the ambient cube of each (18 floats, zeros included, see {@link EnvProbe.ambient}) and
+   * `uEnvProbeParallax`: 1 when `r_envprobe_parallax` is on and the probes are HDR (their alpha holds distances). A probe that is not baked yet, no probe (-1) and every draw of a bake (so that no probe
    * reflects another, and a cube being rendered into is never sampled) get the black cube and a probe that is off. Without
    * a usable primary the secondary is off too.
    * @param program A program with `tEnvProbe` and `tEnvProbeB`, the brush and model programs.
@@ -327,6 +331,8 @@ export class EnvProbes {
     gl.uniform1f(program.uEnvProbeBlend!, Math.min(Math.max(rendererCvars.envProbeBlend.value, 0), 0.5));
     gl.uniform1f(program.uEnvProbeOcclusion!, Math.min(Math.max(rendererCvars.envProbeOcclusion.value, 0), 1));
     gl.uniform1f(program.uEnvProbeAmbient!, Math.min(Math.max(rendererCvars.envProbeAmbient.value, 0), 1));
+    // LDR probes have no distances in their alpha
+    gl.uniform1i(program.uEnvProbeParallax!, rendererCvars.envProbeParallax.value !== 0 && EnvProbeBaker.isHDR ? 1 : 0);
     // both arrays are written on every bind, zeros included: skipping the zeros of a probe that is not measured yet would
     // leave the cube of the previous probe in the uniforms
     gl.uniform3fv(program['uProbeAmbient[0]']!, probe.ambient);

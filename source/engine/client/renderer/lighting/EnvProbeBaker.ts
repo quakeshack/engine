@@ -317,10 +317,12 @@ export class EnvProbeBaker {
   }
 
   /**
-   * @returns The format probes are stored in.
+   * @returns The format probes are stored in: color in RGB and, for HDR, the distance from the probe to the surface each
+   * texel shows in alpha (`PROBE_DISTANCE_INFINITE` for the sky), which the shaders correct parallax with; RGBA8 keeps
+   * no distance.
    */
   static #probeFormat(): { internal: number; bytes: number } {
-    return EnvProbeBaker.isHDR ? { internal: gl.R11F_G11F_B10F, bytes: 4 } : { internal: gl.RGBA8, bytes: 4 };
+    return EnvProbeBaker.isHDR ? { internal: gl.RGBA16F, bytes: 8 } : { internal: gl.RGBA8, bytes: 4 };
   }
 
   /**
@@ -491,7 +493,7 @@ export class EnvProbeBaker {
     EnvProbeBaker.#bakeTarget = new RenderTarget({
       name: 'envprobe-scene',
       color: [{ storage: 'texture', filter: 'nearest', format }, { storage: 'texture', filter: 'nearest', format }],
-      depth: { storage: 'renderbuffer' },
+      depth: { storage: 'texture', filter: 'nearest' },
     });
     EnvProbeBaker.#bakeTarget.resize(size, size);
     EnvProbeBaker.#cubeTarget = new RenderTarget({ name: 'envprobe-cube', color: [], depth: null });
@@ -748,8 +750,9 @@ export class EnvProbeBaker {
     const size = EnvProbeBaker.#size;
     const color = bakeTarget.colorTexture(0);
     const emissive = bakeTarget.colorTexture(1);
+    const depth = bakeTarget.depthTexture!;
 
-    Frame.beginPass('envprobe-compose', cubeTarget, color, [emissive]);
+    Frame.beginPass('envprobe-compose', cubeTarget, color, [emissive, depth]);
     cubeTarget.bind();
     cubeTarget.attachColorCubeFace(EnvProbeBaker.#scratch!.texture, face, 0);
     gl.viewport(0, 0, size, size);
@@ -761,6 +764,9 @@ export class EnvProbeBaker {
 
     color.bind(program.tColor!);
     emissive.bind(program.tEmissive!);
+    depth.bind(program.tDepth!);
+    // the projection of the face that was just drawn, which the distance is read from the depth with
+    gl.uniformMatrix4fv(program.uPerspective!, false, Camera.perspective);
     gl.uniform1f(program.uEmissiveScale!, EnvProbeBaker.isHDR ? rendererCvars.envProbeEmissive.value : 0.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();

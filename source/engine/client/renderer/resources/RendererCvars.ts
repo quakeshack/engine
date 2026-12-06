@@ -141,6 +141,9 @@ export class RendererCvars {
   /** `r_envprobe_reflection_floor`: `reflectionFloor` of world materials without the key. */
   envProbeReflectionFloor: Cvar = null!;
 
+  /** `r_envprobe_parallax`: whether reflections are corrected for where the camera is against the probe, see `docs/reflections.md`. */
+  envProbeParallax: Cvar = null!;
+
   /** `r_envprobe_debug`: shows the probes themselves instead of the lit surface, see `docs/reflections.md`. */
   envProbeDebug: Cvar = null!;
 
@@ -198,7 +201,8 @@ export class RendererCvars {
     this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probe) shapes its ambient light, 0 to 1. 0 = flat, the same from every side.');
     this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without an environmentLight key.');
     this.envProbeReflectionFloor = new Cvar('r_envprobe_reflection_floor', '0', Cvar.FLAG.ARCHIVE, 'The least world surfaces without a reflectionFloor key reflect their surroundings (0 to 1), whatever their specular map says.');
-    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection, 4 = the light around each surface (ambient cube).');
+    this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.ARCHIVE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
+    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right).');
   }
 }
 
