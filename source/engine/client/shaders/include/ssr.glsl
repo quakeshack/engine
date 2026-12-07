@@ -30,6 +30,9 @@ const float SSR_ROUGH_START = 0.4;
 const float SSR_MAX_ROUGHNESS = 0.7;
 // A reflection weaker than this is not worth the march.
 const float SSR_MIN_WEIGHT = 0.02;
+// The same for models, whose weight is the Fresnel above F0: 0.04 marches the rim, where the Fresnel has risen to
+// about twice ENTITY_F0 (N·V under about 0.4 at the model roughnesses).
+const float SSR_MIN_WEIGHT_ENTITY = 0.04;
 // Radius of the cone a rough reflection averages over, per unit of travel at roughness 1.
 const float SSR_CONE_SPREAD = 0.5;
 
@@ -51,6 +54,25 @@ float ssrDepthGap(vec3 position, out vec2 uv) {
   float usable = step(0.0001, clip.w) * step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0) * step(0.0001, historyDepth);
 
   return mix(-1.0e4, viewPosition.y - historyDepth, usable);
+}
+
+/**
+ * How much a hit counts on a surface of this roughness: 1 up to SSR_ROUGH_START, 0 from SSR_MAX_ROUGHNESS.
+ * @param roughness Perceptual roughness of the surface.
+ */
+float ssrRoughnessFade(float roughness) {
+  return 1.0 - smoothstep(SSR_ROUGH_START, SSR_MAX_ROUGHNESS, roughness);
+}
+
+/**
+ * Whether a reflection is worth marching: its weight, faded the way the hit's confidence fades with roughness, must
+ * pass the threshold. A surface too rough to show a hit never marches.
+ * @param weight How much the reflection contributes to the surface.
+ * @param roughness Perceptual roughness of the surface.
+ * @param threshold The least weight worth a march.
+ */
+bool ssrWorthMarching(float weight, float roughness, float threshold) {
+  return weight * ssrRoughnessFade(roughness) > threshold;
 }
 
 /**
@@ -111,7 +133,7 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness) {
   float ending = 1.0 - smoothstep(0.6, 1.0, progress);
   // the refinement can end on a point that is not on a surface after all
   float solid = (1.0 - smoothstep(0.5, 1.0, gap / SSR_THICKNESS)) * step(0.0, gap);
-  float confidence = edge * ending * facing * solid * (1.0 - smoothstep(SSR_ROUGH_START, SSR_MAX_ROUGHNESS, roughness));
+  float confidence = edge * ending * facing * solid * ssrRoughnessFade(roughness);
 
   // the farther the ray went and the rougher the surface, the wider the cone and the blurrier the mip it reads
   float hitDepth = max((uHistoryViewAngles * (far - uHistoryViewOrigin)).y, 1.0);

@@ -74,8 +74,11 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
     vec3 probeReflection = sampleEnvProbe(vWorldPos, N, V, specularRoughness)
       * envProbeOcclusion(vWorldPos, dot(uAmbientLight, LUMINANCE_WEIGHTS));
 
-    // what is on screen replaces the probe's picture where the ray meets it, mostly at grazing angles
-    if (uSSR > 0.5 && fresnel * uEnvProbeStrength * uEnvProbeEntities > SSR_MIN_WEIGHT) {
+    // what is on screen replaces the probe's picture where the ray meets it: only on the rim, where the Fresnel has
+    // risen well above F0 (the Fresnel never drops below F0, so a plain weight test would march every fragment)
+    float marchWeight = (fresnel - ENTITY_F0) * uEnvProbeStrength * uEnvProbeEntities;
+
+    if (uSSR > 0.5 && ssrWorthMarching(marchWeight, specularRoughness, SSR_MIN_WEIGHT_ENTITY)) {
       vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-V, N), specularRoughness);
 
       probeReflection = mix(probeReflection, hit.rgb, hit.a);

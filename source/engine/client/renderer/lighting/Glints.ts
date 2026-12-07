@@ -11,7 +11,7 @@ import { BaseMaterial, MaterialFlags, PBRMaterial, QuakeMaterial } from '../mode
 import { resolveMaterialLuminanceTexture } from '../models/MaterialBinder.ts';
 import { getEntityBloomEmissiveScale } from '../postprocess/BloomEffect.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
-import EmissionMeter from './EmissionMeter.ts';
+import EmissionMeter, { type EmissionMeasurement } from './EmissionMeter.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
 import LightStyles from './LightStyles.ts';
@@ -37,8 +37,6 @@ const scaledRadiance = new Float32Array(MAX_GLINTS * 4);
 /** What {@link Glints.bind} selected for the draw. */
 const selection = new GlintSelection();
 
-/** A model's emission as `[red, green, blue]`. */
-type Emission = readonly [number, number, number];
 
 /**
  * The glint sources of the loaded map: its glowing faces and its glowing static decorations as spheres, linked to the
@@ -186,7 +184,7 @@ export class Glints {
       const center = source.center;
       const emission = source.emission.map((channel) => channel.toFixed(2)).join(' ');
 
-      Con.Print(`${index}: ${source.kind} ${source.name} at ${center[0].toFixed(0)} ${center[1].toFixed(0)} ${center[2].toFixed(0)}, radius ${source.radius.toFixed(1)}, emission ${emission}, style ${source.style}, factor ${source.factor.toFixed(2)}, in ${probes} probes\n`);
+      Con.Print(`${index}: ${source.kind} ${source.name} at ${center[0].toFixed(0)} ${center[1].toFixed(0)} ${center[2].toFixed(0)}, radius ${source.radius.toFixed(1)}, emission ${emission}, coverage ${source.coverage.toFixed(3)}, style ${source.style}, factor ${source.factor.toFixed(2)}, in ${probes} probes\n`);
     });
   }
 
@@ -199,7 +197,7 @@ export class Glints {
    * @returns The faces of the world whose material glows, with center, normal and area from their vertices.
    */
   static #glowingFaces(worldmodel: BrushModel): GlintFace[] {
-    const emissions = new Map<BaseMaterial, Emission | null>();
+    const emissions = new Map<BaseMaterial, EmissionMeasurement | null>();
     const faces: GlintFace[] = [];
 
     for (const face of worldmodel.facesIter()) {
@@ -209,14 +207,14 @@ export class Glints {
         continue;
       }
 
-      let emission = emissions.get(material);
+      let measurement = emissions.get(material);
 
-      if (emission === undefined) {
-        emission = Glints.#measureMaterial(material);
-        emissions.set(material, emission);
+      if (measurement === undefined) {
+        measurement = Glints.#measureMaterial(material);
+        emissions.set(material, measurement);
       }
 
-      if (emission === null) {
+      if (measurement === null) {
         continue;
       }
 
@@ -228,16 +226,16 @@ export class Glints {
         corners.push(worldmodel.vertexes[edge >= 0 ? worldmodel.edges[edge][0] : worldmodel.edges[-edge][1]]);
       }
 
-      faces.push({ key: material, name: material.name, center: Glints.#centerOf(corners), normal: face.normal, area: Glints.#areaOf(corners), emission });
+      faces.push({ key: material, name: material.name, center: Glints.#centerOf(corners), normal: face.normal, area: Glints.#areaOf(corners), emission: measurement.emission, coverage: measurement.coverage });
     }
 
     return faces;
   }
 
   /**
-   * @returns The emission of a material, `null` when it does not glow at all.
+   * @returns How much a material glows, `null` when it does not glow at all.
    */
-  static #measureMaterial(material: BaseMaterial): Emission | null {
+  static #measureMaterial(material: BaseMaterial): EmissionMeasurement | null {
     const flags = material.flags;
 
     if ((flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT | MaterialFlags.MF_SKIP)) !== 0) {
@@ -265,9 +263,10 @@ export class Glints {
       return null;
     }
 
-    const emission = EmissionMeter.Measure(diffuse, resolved, 0);
+    const measurement = EmissionMeter.Measure(diffuse, resolved, 0);
+    const emission = measurement.emission;
 
-    return Math.max(emission[0], emission[1], emission[2]) < MIN_EMISSION ? null : emission;
+    return Math.max(emission[0], emission[1], emission[2]) < MIN_EMISSION ? null : measurement;
   }
 
   /**
@@ -288,7 +287,7 @@ export class Glints {
       return null;
     }
 
-    const emission = EmissionMeter.Measure(skin.texturenum, skin.luminanceTexture ?? DefaultTextures.blacktexture, bias);
+    const { emission, coverage } = EmissionMeter.Measure(skin.texturenum, skin.luminanceTexture ?? DefaultTextures.blacktexture, bias);
 
     if (Math.max(emission[0], emission[1], emission[2]) < MIN_EMISSION) {
       return null;
@@ -302,10 +301,12 @@ export class Glints {
       kind: 'model',
       name: model.name,
       center,
-      radius: Math.max(Math.min(extent[0], extent[1], extent[2]) / 2, MIN_MODEL_RADIUS),
+      // the sphere of the glowing share of the skin: the same power, smaller and brighter
+      radius: Math.max(Math.min(extent[0], extent[1], extent[2]) / 2 * Math.sqrt(coverage), MIN_MODEL_RADIUS),
       normal: null,
       leaf: Glints.#world.leafOfPoint(center),
       emission,
+      coverage,
       style: 0,
       factor: 1,
     };

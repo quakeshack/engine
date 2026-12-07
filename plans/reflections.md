@@ -2,17 +2,18 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 12 are committed (Phase 12 `ae557fcf`).
-On 2026-12-07 the developer asked for a review and polish round in four steps: analyze, propose fixes in this plan, fix,
-then tune the materials to the new features. **The analysis and the proposal are done** ("Review of Phases 0 to 12"
-under Context, design R to U, Phases 13 to 16); that session changed no code. **Next: Phase 13 (the small fixes the review
-found)**, then Phase 14 (probe atlas), Phase 15 (probe weights per vertex: the fix of the zigzag on rough floors), Phase 16
-(tuning session with the developer in the browser). The PR comes after Phase 16, with the developer's go.
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 12 are committed (Phase 12 `ae557fcf`), the
+review and the plan for 13 to 16 too (`5018dd7c`). **Phase 13 (the review's small fixes) is committed** (2026-12-07):
+tests, typecheck and ESLint green; one headless swiftshader pass (all programs link, the glint coverage prints, no broken
+pixels), the real-GPU checks are still owed (see its log, and its `r_envprobe_debug 1` oddity). **Next: Phase 14 (probe
+atlas)**, then Phase 15 (probe weights per vertex: the fix of the zigzag
+on rough floors), Phase 16 (tuning session with the developer in the browser). The PR comes after Phase 16, with the
+developer's go.
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser passes of
-Phases 3 to 8 and 10 to 12 (a glossy floor, glass, a pool, a monster between probes, the view model's glints, debug 4 and
-5), the `gpu-bench` costs of `r_ssr` and `r_envprobe_parallax`, Phase 2's handedness and bloom glint, the bake cost per
-face, the torch model sources on an id1 run. Phase 16 folds them into one session. Settled on a real GPU: probe size 64
-stays; the `env probes` section measured 0.02 ms.
+Phases 3 to 8 and 10 to 13 (a glossy floor, glass, a pool, a monster between probes, the view model's glints, debug 4 and
+5; Phase 13's list is in its log), the `gpu-bench` costs of `r_ssr` and `r_envprobe_parallax`, Phase 2's handedness and
+bloom glint, the bake cost per face, the torch model sources on an id1 run. Phase 16 folds them into one session. Settled
+on a real GPU: probe size 64 stays; the `env probes` section measured 0.02 ms.
 **Temporary:** `DEFAULT_REFLECTIVITY` is 0.1 (was 0.04, for a while 0.5) so the effect is easy to see; the final value is
 picked in Phase 16. Docs and the plan's design text still say 0.04 until then; `DEV_GLASS` in
 `data/hellwave/materials/test.qsmat.json` has its own roughness and reflectivity, which the developer tunes. (Models use
@@ -1050,7 +1051,7 @@ lists them per probe and prints them; nothing is drawn differently.
   float alpha = max(roughness * roughness, 0.002);
   float alphaWide = clamp(alpha + radius / (2.0 * distance), 0.0, 1.0);
   float a2 = alphaWide * alphaWide;     // D with the widened alpha; equals D(alpha) × (alpha / alphaWide)² only at
-                                        // the peak (review finding 8: Phase 13 switches to the latter)
+                                        // the peak (review finding 8: Phase 13 switched to the latter, see R)
   float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
   float D = a2 / (PI * d * d);
   float visibility = 0.5 / (NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2) + NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2));
@@ -2619,3 +2620,69 @@ follow-up.
   leak share and list sizes of the alternatives. Phase 15 rebuilds it as `scripts/measure-probe-seams.mts`.
 - **Verification:** no browser run and no GPU (none asked for in that session). The zigzag's cause is inferred from the
   measurements; `r_envprobe_debug 2` at the screenshot's spot would confirm it.
+
+### What actually shipped in Phase 13 (2026-12-07)
+
+- **Shipped** (committed on branch `reflections`, 2026-12-07; no id1 change):
+  - **F0 gate (4):** `include/brush-shading.glsl` runs the reflection block only `if (reflectionAmount > 0.0 &&
+    uReflectivity > 0.0)`.
+  - **Horizon (6):** `include/specular.glsl` gains `HORIZON_FADE` 1.3, `HORIZON_MARCH_LIFT` 0.02 and
+    `horizonOcclusion(R, faceNormal)` (Russell's fade, squared). `brush-shading.glsl` multiplies `reflectionWeight` by it
+    and marches SSR along `R` bent above the face's plane. The probe is still sampled along the unbent R (only its weight
+    fades).
+  - **SSR gates (5):** `include/ssr.glsl` gains `ssrRoughnessFade` (shared with the confidence term, which used the same
+    smoothstep inline), `ssrWorthMarching(weight, roughness, threshold)` and `SSR_MIN_WEIGHT_ENTITY` 0.04. Callers:
+    `brush-shading.glsl` (weight × horizon, `SSR_MIN_WEIGHT`), `turbulent.frag` (Fresnel at `LIQUID_ROUGHNESS`),
+    `entity-lighting.glsl` (`(fresnel - ENTITY_F0) × strength × r_envprobe_entities`, `SSR_MIN_WEIGHT_ENTITY`).
+  - **Bloom terms in the bake (7):** `brushBloomDlightScale()`/`brushBloomSpecularScale()` exported from
+    `models/BrushModelRenderer.ts`, 0 while `EnvProbeBaker.baking`; all six uniform sites use them (no other reader of
+    the two cvars is left). `EnvProbeBaker.baking`'s JSDoc lists them; `ReflectionHistory`'s class comment states the
+    history's over-brightening and why it stays.
+  - **Glints by coverage (8):** `EmissionMeter.Measure` returns `EmissionMeasurement { emission, coverage }`
+    (`GLOW_TEXEL_THRESHOLD` 0.02 on the luminance of a texel). `GlintFace.coverage`; `GlintSource.coverage` (new, for the
+    listing: glowing area ÷ face area of a cluster, the skin's coverage for a model); `MergeFaces` weights center, normal,
+    emission and the merge radius limit by the glowing area; model sources `radius × √coverage`, at least 2;
+    `r_envprobe_glint_list` prints the coverage. `glints.glsl`: D at the material's alpha × `(alpha / alphaWide)²`,
+    visibility keeps `alphaWide`; the comment says why and that the peak calibration still holds.
+- **Deviations:** the emission per glowing texel divides the sum of **all** texels by the glowing count (the plan: "the
+  mean over the glowing texels only (the old mean ÷ coverage)"; the two differ by the faint texels under the threshold).
+  This is the plan's parenthesis taken literally, so the power stays exact. `GlintSource` got a `coverage` member so the
+  listing can print it (the plan named only `GlintFace`). The test of the meter went into a new
+  `test/renderer/emission-meter.test.ts` (one file per module) instead of `glints.test.ts`.
+- **Tests:** new `emission-meter.test.ts` (a quarter glowing → coverage 0.25 and the glowing emission; faint texels keep
+  their power; nothing glowing → 0 and black; one texel → 1/1024; the cache returns the same record and a new bias
+  draws). `glint-sources.test.ts`: the old test "a tenth of the texels glow gives a tenth of the light" replaced by the
+  coverage radius test, a merge by glowing areas (area and power), coverage 0 dropped. `glints.test.ts`: a face at
+  coverage 0.25 has a quarter of the area; a model source shrinks by √coverage down to 2. `brush-model-renderer.test.ts`:
+  the two functions and a world turbulent pass (`beginWorldTurbulentPass`) write the cvar values outside a bake and 0
+  inside (only that one of the six sites is driven; the others go through the same functions). The GLSL changes compile
+  and link under glslang (`shader-library.test.ts`). ESLint clean on every touched file, `npm run typecheck` zero,
+  `npm test` 3713 of 3713.
+- **Verification (2026-12-07, one headless run, developer's go):** Chromium on **swiftshader** (software GL, not the real
+  GPU), hw_doom on the Hellwave dedicated server already running on port 3000, the watch build's `dist/browser/` (checked
+  newer than every source file, so it held the working tree). Results:
+  - **Every program compiled and linked**; no shader, `renderer-init` or page errors. Noise only: about 80 resource 404s
+    (not identified), the master server on 8787 refused (not running), swiftshader's ReadPixels stall warnings.
+  - **`r_envprobe_glint_list` prints the coverage column**, all values in 0..1 and mostly under 1: LITE4 0.938 (radius 6.2),
+    FLAT_TLITE6_1 0.109 (radius 22.3, emission 0.91 0.76 0.67), FLAT_CONS1_1 0.127, `+0basebtn` 0.110, COMPTALL 0.009
+    (radius 4.9). Sources are smaller and brighter as designed.
+  - **Grazing floor shots** (camera z 28 to 30, pitch 0 to 3; screenshots in that session's scratchpad, not kept): a
+    glossy tiled floor shows a soft reflection of the lit panels, no sparkle, no black or NaN pixels; a rusty corner clean.
+    **No before/after pair**, so "the sparkle is gone" is not proven, only "nothing broke".
+  - **Oddity to check:** the `r_envprobe_debug 1` shot of the rusty corner looked identical to the normal view (the
+    agent compared only that one pair). Either the surface had no probe bound (debug draws only where
+    `uProbeOrigin.w > 0.5`), or the cvar did not reach the shader. Check on the real GPU in Phase 14's pass, which needs
+    debug 1 anyway.
+  - `r_speeds 2` (software GL, CPU-side only, 1.7 to 1.9 fps): 359 draws, 3136 tris, 1712 texture binds; `env probes`
+    about 46 ms CPU while baking right after load. Says nothing about the SSR march cost.
+  - **Still owed on a real GPU** (Phase 16, or Phase 14's pass): a before/after pair of a bumpy floor at a grazing angle
+    (Phase 12's commit in a worktree, never by swapping files), a material with `reflectivity 0`, the view model under a
+    lamp (glints), `r_speeds`/`gpu-bench` with the view model filling the screen (fewer marches), a lamp's highlight in a
+    probe at its true brightness.
+- **Docs:** `docs/reflections.md` (the bake's `baking` readers, the F0 gate and the horizon fade under "Reflections on
+  surfaces", where SSR runs and its gates, what the history over-brightens, the meter's coverage, glowing area of
+  sources, the listing's coverage column, Karis in "Glints", the known limit about the history); JSDoc of
+  `EmissionMeter.Measure`/`EmissionMeasurement`, `GlintFace`, `GlintSource`, `EnvProbeBaker.baking`,
+  `ReflectionHistory`; the `sphereLightSpecular` comment; N's inline note in this plan.
+- **Left open:** `SSR_MIN_WEIGHT_ENTITY` and the horizon constants are judged in Phase 16 (`gpu-bench`, the browser).
+  Nothing half-finished.

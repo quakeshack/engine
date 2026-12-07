@@ -55,7 +55,10 @@ export interface GlintSource {
   /** Center of the sphere. */
   readonly center: Vector;
 
-  /** Radius of the sphere: `√(area / π)` for faces. */
+  /**
+   * Radius of the sphere: `√(glowing area / π)` for faces, the glowing area being the faces' area times the share of
+   * their texels that glow, so a lamp of which a tenth glows is a small bright sphere, not a big dim one.
+   */
   readonly radius: number;
 
   /** The side a face glows to, `null` for a model, which glows to all sides. */
@@ -64,8 +67,11 @@ export interface GlintSource {
   /** Leaf of the point in front of the face (the center of a model). */
   readonly leaf: number;
 
-  /** Average of what the texture writes to the emissive output, 0..1 per channel. */
+  /** What the texture writes to the emissive output per glowing texel, 0..1 per channel. */
   readonly emission: readonly [number, number, number];
+
+  /** The share of the faces' area (of the model's skin) that glows, 0..1. */
+  readonly coverage: number;
 
   /** Lightstyle of the linked light, 0..63. */
   readonly style: number;
@@ -96,7 +102,12 @@ export interface GlintFace {
   readonly center: Vector;
   readonly normal: Vector;
   readonly area: number;
+
+  /** What the material emits per glowing texel (`EmissionMeasurement.emission`). */
   readonly emission: readonly [number, number, number];
+
+  /** The share of the material's texels that glow, 0..1 (`EmissionMeasurement.coverage`). */
+  readonly coverage: number;
 }
 
 /** What the sources need of the map: a subset of `EnvProbeWorld`, so `BrushEnvProbeWorld` serves. */
@@ -115,7 +126,10 @@ export class GlintSelection {
 interface Cluster {
   readonly key: object;
   readonly name: string;
+  /** The glowing area. */
   area: number;
+  /** The whole area of the faces. */
+  faceArea: number;
   readonly center: Vector;
   readonly normal: Vector;
   readonly emission: [number, number, number];
@@ -186,7 +200,8 @@ export class GlintSources {
 
   /**
    * Merges the neighboring faces of one material that face the same way into one source each, so that a lamp built from
-   * six faces is one source. Greedy, in input order.
+   * six faces is one source. Greedy, in input order. A source's size is the glowing area of its faces (area times
+   * coverage), its emission their emission weighted by that area: the same power as the whole faces at their average.
    * @param faces The glowing faces.
    * @param world The map, for the leaf of each source.
    * @returns The sources, with style 0 and factor 1.
@@ -195,7 +210,7 @@ export class GlintSources {
     const clusters: Cluster[] = [];
 
     for (const face of faces) {
-      if (Math.max(face.emission[0], face.emission[1], face.emission[2]) < MIN_EMISSION || !(face.area > 0)) {
+      if (Math.max(face.emission[0], face.emission[1], face.emission[2]) < MIN_EMISSION || !(face.area * face.coverage > 0)) {
         continue;
       }
 
@@ -367,7 +382,7 @@ export class GlintSources {
       return false;
     }
 
-    return Math.sqrt((cluster.area + face.area) / Math.PI) <= MAX_MERGED_RADIUS;
+    return Math.sqrt((cluster.area + face.area * face.coverage) / Math.PI) <= MAX_MERGED_RADIUS;
   }
 
   static #clusterNormal(cluster: Cluster): Vector {
@@ -383,6 +398,7 @@ export class GlintSources {
       key: face.key,
       name: face.name,
       area: 0,
+      faceArea: 0,
       center: new Vector(),
       normal: new Vector(),
       emission: [0, 0, 0],
@@ -393,14 +409,20 @@ export class GlintSources {
     return cluster;
   }
 
-  /** Adds a face to a cluster. The vectors and emission hold area-weighted sums until {@link GlintSources.#sourceOf}. */
+  /**
+   * Adds a face to a cluster. The area is the glowing area; the vectors and emission hold sums weighted by it until
+   * {@link GlintSources.#sourceOf}.
+   */
   static #addToCluster(cluster: Cluster, face: GlintFace): void {
-    cluster.area += face.area;
-    cluster.center.add(face.center.copy().multiply(face.area));
-    cluster.normal.add(face.normal.copy().multiply(face.area));
+    const glowingArea = face.area * face.coverage;
+
+    cluster.area += glowingArea;
+    cluster.faceArea += face.area;
+    cluster.center.add(face.center.copy().multiply(glowingArea));
+    cluster.normal.add(face.normal.copy().multiply(glowingArea));
 
     for (let channel = 0; channel < 3; channel++) {
-      cluster.emission[channel] += face.emission[channel] * face.area;
+      cluster.emission[channel] += face.emission[channel] * glowingArea;
     }
   }
 
@@ -417,6 +439,7 @@ export class GlintSources {
       normal,
       leaf: world.leafOfPoint(center.copy().add(normal.copy().multiply(FACE_OFFSET))),
       emission,
+      coverage: cluster.area / cluster.faceArea,
       style: 0,
       factor: 1,
     };

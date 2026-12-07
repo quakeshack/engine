@@ -42,3 +42,21 @@ float fresnelSchlickRoughness(float NdotV, float F0, float roughness) {
 
   return F0 + (grazing - F0) * pow(1.0 - clamp(NdotV, 0.0, 1.0), 5.0);
 }
+
+// Horizon occlusion for bumped reflections (Jeff Russell, "Horizon Occlusion for Normal Mapped Reflections", Marmoset,
+// 2015): a reflected direction that points below the geometric surface fades out over this rate.
+const float HORIZON_FADE = 1.3;
+// How far above the face's plane a screen-space ray is bent, as the least cosine to the geometric normal.
+const float HORIZON_MARCH_LIFT = 0.02;
+
+/**
+ * How much of a reflection survives the horizon: 1 above the face's plane, falling to 0 once the reflected direction
+ * points more than about 50° below it.
+ * @param reflected The reflected view direction, unit length.
+ * @param faceNormal The geometric normal of the face, without the normal map, unit length.
+ */
+float horizonOcclusion(vec3 reflected, vec3 faceNormal) {
+  float horizon = clamp(1.0 + HORIZON_FADE * dot(reflected, faceNormal), 0.0, 1.0);
+
+  return horizon * horizon;
+}

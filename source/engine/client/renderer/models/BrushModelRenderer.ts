@@ -72,6 +72,24 @@ export function resolveBrushBloomContributionStrength(strength: number): number 
   return Number.isFinite(strength) && strength > 0.0 ? strength : 0.0;
 }
 
+/**
+ * The share of a brush surface's dynamic light that goes to the emissive output (bloom). Zero inside a probe bake: the
+ * bake adds the emissive output back at `r_envprobe_emissive`, which is meant for glow, and a probe has no dynamic light.
+ * @returns The `uBloomDlightScale` of a brush draw.
+ */
+export function brushBloomDlightScale(): number {
+  return EnvProbeBaker.baking ? 0.0 : rendererCvars.bloomDlightStrength.value;
+}
+
+/**
+ * The share of a brush surface's highlight and reflection that goes to the emissive output (bloom). Zero inside a probe
+ * bake, so a baked highlight is not boosted by `r_envprobe_emissive` like a glowing surface.
+ * @returns The `uBloomSpecularScale` of a brush draw.
+ */
+export function brushBloomSpecularScale(): number {
+  return EnvProbeBaker.baking ? 0.0 : resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0);
+}
+
 /** Internal data held per fog volume light probe. */
 interface FogLightProbeData {
   texture: GLVolumeTexture;
@@ -930,8 +948,8 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform3f(program.uOrigin!, 0.0, 0.0, 0.0);
     gl.uniform1f(program.uAlpha!, 1.0);
     gl.uniform1f(program.uBloomEmissiveScale!, 0.0);
-    gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
-    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
+    gl.uniform1f(program.uBloomDlightScale!, brushBloomDlightScale());
+    gl.uniform1f(program.uBloomSpecularScale!, brushBloomSpecularScale());
     gl.uniform1f(program.uInterpolation!, Interpolation.Texture());
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniformMatrix3fv(program.uAngles!, false, GL.identity);
@@ -1005,8 +1023,8 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform3f(program.uOrigin!, 0.0, 0.0, 0.0);
     gl.uniform1f(program.uAlpha!, 1.0);
     gl.uniform1f(program.uBloomEmissiveScale!, 0.0);
-    gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
-    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
+    gl.uniform1f(program.uBloomDlightScale!, brushBloomDlightScale());
+    gl.uniform1f(program.uBloomSpecularScale!, brushBloomSpecularScale());
     gl.uniform1f(program.uInterpolation!, Interpolation.Texture());
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniformMatrix3fv(program.uAngles!, false, GL.identity);
@@ -1162,8 +1180,8 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uInterpolation!, Interpolation.Texture());
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniform1f(program.uBloomEmissiveScale!, 0.0);
-    gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
-    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
+    gl.uniform1f(program.uBloomDlightScale!, brushBloomDlightScale());
+    gl.uniform1f(program.uBloomSpecularScale!, brushBloomSpecularScale());
 
     this._bindTurbulentSceneInputs(program);
 
@@ -1575,8 +1593,8 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniform1f(program.uAlpha!, 1.0);
     gl.uniform1f(program.uBloomEmissiveScale!, getEntityBloomEmissiveScale(e.effects));
-    gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
-    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
+    gl.uniform1f(program.uBloomDlightScale!, brushBloomDlightScale());
+    gl.uniform1f(program.uBloomSpecularScale!, brushBloomSpecularScale());
 
     this._setupBrushShaderCommon(program, clmodel, false);
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
@@ -1621,8 +1639,8 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniform1f(program.uAlpha!, e.alpha);
     gl.uniform1f(program.uBloomEmissiveScale!, getEntityBloomEmissiveScale(e.effects));
-    gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
-    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
+    gl.uniform1f(program.uBloomDlightScale!, brushBloomDlightScale());
+    gl.uniform1f(program.uBloomSpecularScale!, brushBloomSpecularScale());
 
     this._setupBrushShaderCommon(program, clmodel, false);
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
@@ -1690,8 +1708,8 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uInterpolation!, Interpolation.Texture());
     gl.uniform1f(program.uLightstyleInterpolation!, Interpolation.Lightstyle());
     gl.uniform1f(program.uBloomEmissiveScale!, getEntityBloomEmissiveScale(e.effects));
-    gl.uniform1f(program.uBloomDlightScale!, rendererCvars.bloomDlightStrength.value);
-    gl.uniform1f(program.uBloomSpecularScale!, resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0));
+    gl.uniform1f(program.uBloomDlightScale!, brushBloomDlightScale());
+    gl.uniform1f(program.uBloomSpecularScale!, brushBloomSpecularScale());
 
     this._setupBrushShaderCommon(program, clmodel, false);
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);

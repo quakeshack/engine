@@ -138,8 +138,9 @@ export class EnvProbeBaker {
   /**
    * Whether a probe face is being rendered right now. The passes of the scene read it in exactly these places, so that
    * what a probe holds is the map and not the moment: `EntityLighting.CalculateLightValues` (no dynamic lights, no
-   * smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no dynamic lightmap) and `EnvProbes.bind` (no probe, so
-   * no probe reflects another).
+   * smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no dynamic lightmap), `brushBloomDlightScale` and
+   * `brushBloomSpecularScale` (no highlight or dynamic light in the emissive output, which the bake boosts as glow) and
+   * `EnvProbes.bind` (no probe, so no probe reflects another).
    * @returns True only inside a face.
    */
   static get baking(): boolean {

@@ -132,9 +132,11 @@ model.
 
 **How it is lit:** no dynamic lights, no shadows, no fog, gamma 1 (the reflection is added to the lit color before the
 frame's gamma). Every lightstyle is baked at the average of its string (`LightStyles.BakedValue`), so a flickering lamp is
-baked once at its mean brightness. `EnvProbeBaker.baking` is true while a face is rendered and is read in three places:
+baked once at its mean brightness. `EnvProbeBaker.baking` is true while a face is rendered and is read in these places:
 `EntityLighting.CalculateLightValues` (no dynamic lights, no smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no
-dynamic lightmap) and `EnvProbes.bind` (no probe, so no probe reflects another).
+dynamic lightmap), `brushBloomDlightScale`/`brushBloomSpecularScale` (no highlight or dynamic light in the emissive
+output, which the bake adds back as glow; without this a baked highlight would reflect about twice as bright as it is)
+and `EnvProbes.bind` (no probe, so no probe reflects another).
 
 **HDR:** with `EXT_color_buffer_float` the faces are rendered as RGBA16F and a probe is stored as `RGBA16F`: color in RGB and,
 in alpha, the distance from the probe to the surface each texel shows (see "Parallax correction"). Each
@@ -162,8 +164,15 @@ reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
 ```
 
 `reflectivity` is the F0 of the material, 0.04 when the qsmat does not say, so the reflection is faint head-on and strong
-at grazing angles; `0` turns it off. The reflection is added to the lit color, so a dark surface in front of a lit room
-shows the room. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound.
+at grazing angles; `0` turns it off (the shader skips the reflection: the roughness-limited Fresnel alone would still
+rise at grazing angles). The reflection is added to the lit color, so a dark surface in front of a lit room
+shows the room.
+
+**Horizon:** a normal map can tilt N so far that `reflect(-V, N)` points below the face's own plane at grazing views; the
+probe would then show what lies under the floor, and SSR would hit the surface itself. The reflection fades by Russell's
+horizon occlusion (Marmoset, 2015), `clamp(1 + 1.3 × dot(R, faceNormal), 0, 1)²` (`horizonOcclusion` in
+`include/specular.glsl`): untouched above the plane, gone about 50° below it. SSR marches along R bent just above the plane
+(`HORIZON_MARCH_LIFT`). Liquids need none (their wave normal tilts 0.15 at most) and models have no normal maps. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound.
 
 ## Reflections on liquids
 
@@ -226,13 +235,20 @@ second set of attachments:
 - **Blur:** a cone by roughness and travelled distance picks the mip of the history (`SSR_CONE_SPREAD`), so a rough or far
   reflection is blurrier than a sharp or near one.
 - **Where it runs:** `brush-shading.glsl` (world, brush entities, glass), `turbulent.frag` (liquids, mixed before gamma),
-  `entity-lighting.glsl` (models, at F0 0.04 mostly grazing fragments). A fragment marches only where its reflection
-  weight (Fresnel × specular map × strength) exceeds `SSR_MIN_WEIGHT` (0.02). A probe bake has no SSR (`uSSR` 0).
+  `entity-lighting.glsl` (models). A fragment marches only where `ssrWorthMarching` says so: its reflection weight times
+  the roughness fade of the confidence (so a surface of roughness 0.7 or more never marches) must exceed a threshold. For
+  world surfaces and liquids the weight is Fresnel × specular map × strength (× horizon) against `SSR_MIN_WEIGHT` (0.02).
+  A model's Fresnel never drops below its F0 of 0.04, so its weight is the Fresnel *above* F0 × strength ×
+  `r_envprobe_entities` against `SSR_MIN_WEIGHT_ENTITY` (0.04): only the rim marches, where N·V is under about 0.4. A
+  probe bake has no SSR (`uSSR` 0).
 - **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects: the screen is only ever the
   refinement of the probe.
 - **What the history holds:** the whole last frame, transparent surfaces, particles and sprites included (they get
   reflected, unlike in a probe); moving things one frame late; what this frame newly uncovers is not in it and falls to
-  the probe. The reflecting surface itself is in it, but the first point of the march lies in front of its depth, so it
+  the probe. The glow it adds back comes from the emissive output, which also carries highlights, reflections and
+  dynamic light (`r_bloom_specular_strength`, `r_bloom_dlight_strength`, 0.33 each, written with bloom off too): in SSR
+  those are about 1 + 0.33 × `r_envprobe_emissive` times too bright, where a probe has them right. Telling glow from
+  highlight would need a third scene attachment, so it stays. The reflecting surface itself is in it, but the first point of the march lies in front of its depth, so it
   does not hit itself.
 - **Front to back:** `Visibility` lists the visible leafs of the world front to back, so the depth test rejects most hidden
   fragments before they march.
@@ -268,12 +284,16 @@ lobe, sharp on smooth surfaces and wide on rough ones. This section is what find
   flames), any other model glows through the luminance layer of its skin. Not sky, not liquids, not brush entities, not
   dynamic lights.
 - **How much:** `EmissionMeter` draws the texture exactly as the lit programs write their emissive output
-  (`diffuse × clamp(luminance + bias)`) into a 32 × 32 target and reads it back, once per texture pair, so a texture where
-  a tenth of the texels glow gives a tenth of the light. Quake palette textures, qsmat images and skins all work the same
+  (`diffuse × clamp(luminance + bias)`) into a 32 × 32 target and reads it back, once per texture pair
+  (`EmissionMeter.Measure`). It returns the **coverage**, the share of texels whose emission luminance is above 0.02, and
+  the **emission per glowing texel** (everything the texture emits divided by the glowing count, so emission × coverage
+  is the texture's average). Quake palette textures, qsmat images and skins all work the same
   way. Below an emission of 0.004 a thing is no source.
 - **Merging:** faces of one material that face about the same way (dot at least 0.7) and lie within 48 units merge into
-  one source (radius at most 64), so a lamp built from six faces is one source. A source is a sphere with the area of its
-  faces, `radius = √(area / π)`.
+  one source (radius at most 64), so a lamp built from six faces is one source. A source is a sphere with the **glowing**
+  area of its faces, `radius = √(area × coverage / π)`, and their emission weighted by that area: a lamp where a tenth of
+  the texels glow is a small bright sphere, not a big dim one of the same power. A decoration's sphere shrinks the same
+  way, its radius times √coverage (at least 2 units).
 - **Light entities:** a `_surface` light (ericw-tools) whose texture matches gives the source its lightstyle and its
   brightness (`light / 300`, clamped to 0.25 to 4); else the nearest light entity within 96 units with a clear line does.
   A light entity alone never makes a source: a fill light in mid-air must not reflect as a floating orb.
@@ -283,7 +303,7 @@ lobe, sharp on smooth surfaces and wide on rough ones. This section is what find
   with the server's static entities, so `Glints.Update` adds them once the signon is complete and again when their number
   changes.
 
-`r_envprobe_glint_list` prints every source with its kind, name, center, radius, emission, style, factor and the number of
+`r_envprobe_glint_list` prints every source with its kind, name, center, radius, emission, coverage, style, factor and the number of
 probes that list it; `r_envprobe_list` adds the number of sources per probe. `developer 1` prints the time it took.
 
 ## Glints
@@ -292,7 +312,8 @@ Models (alias, mesh, player and skeletal, the view model included) add the glint
 to their specular. Per draw the CPU picks the 8 strongest for the entity's lighting point (brighter, nearer, bigger and
 facing the entity score higher; a face lights only its front side) and uploads their centers, radii and radiance
 (`GlintSources.Select`, `Glints.bind`, called from `EnvProbes.bindEntity`). The fragment shader
-(`shaders/include/glints.glsl`) treats each as a sphere light with a GGX lobe at the model's fixed roughness and a
+(`shaders/include/glints.glsl`) treats each as a sphere light (Karis 2013: the representative point on the sphere, and the
+GGX lobe at the model's fixed roughness renormalized by `(α / α')²` for the sphere's size) with a
 reflectance of 0.04: a mirror-like surface looking straight at a lamp reflects its radiance, a rough one smears it wide.
 
 - **Flicker:** a glint follows the current value of its lightstyle every frame, so a flickering lamp flickers in the
@@ -371,8 +392,9 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
 - Screen-space reflections show only what was on screen last frame: nothing behind the camera or off screen (the probe
-  takes over there), moving things a frame late, and fogged surfaces over-brighten, because the emissive of a fogged pixel
-  holds the fog color. No SSR in a context without float render targets.
+  takes over there), moving things a frame late, and fogged surfaces, highlights, reflections and dynamically lit
+  surfaces over-brighten, because the emissive output the history adds back as glow holds them too (see "What the history
+  holds"). No SSR in a context without float render targets.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
 

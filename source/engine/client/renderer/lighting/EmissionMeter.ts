@@ -20,6 +20,24 @@ const MEASURE_SIZE = 32;
 /** Pixels of the target. */
 const PIXELS = MEASURE_SIZE * MEASURE_SIZE;
 
+/** Emission luminance (0..1) above which a texel counts as glowing for the coverage. */
+const GLOW_TEXEL_THRESHOLD = 0.02;
+
+/** Weights of the channels in a luminance, the same as the shaders' `LUMINANCE_WEIGHTS`. */
+const LUMINANCE_WEIGHTS = [0.2126, 0.7152, 0.0722] as const;
+
+/** How much a texture glows, and over how much of it. */
+export interface EmissionMeasurement {
+  /**
+   * The emissive output per glowing texel, 0..1 per channel: what the whole texture emits divided by the glowing share,
+   * so `emission × coverage` is the texture's average. Black when nothing glows.
+   */
+  readonly emission: readonly [number, number, number];
+
+  /** The share of the texture's texels that glow, at least 1 / 1024 when any does, 0 when none does. */
+  readonly coverage: number;
+}
+
 /**
  * Measures how much a texture glows: the average of what the lit programs write to their emissive output for it
  * (`texel.rgb * clamp(luminance.rgb + bias, 0, 1)`), found by drawing exactly that into a small target and reading it
@@ -28,16 +46,16 @@ const PIXELS = MEASURE_SIZE * MEASURE_SIZE;
  */
 export class EmissionMeter {
   static #target: RenderTarget | null = null;
-  static readonly #cache = new Map<GLTexture, Map<GLTexture, Map<number, readonly [number, number, number]>>>();
+  static readonly #cache = new Map<GLTexture, Map<GLTexture, Map<number, EmissionMeasurement>>>();
   static readonly #scratch = new Uint8Array(PIXELS * 4);
 
   /**
    * @param diffuse The color of the surface.
    * @param luminance Its luminance layer (the black texture for none).
    * @param bias What is added to the luminance: 1 for an entity with `EF_FULLBRIGHT` or `EF_MUZZLEFLASH`, else 0.
-   * @returns The average emissive output, 0..1 per channel.
+   * @returns The emission of the glowing texels and their share of the texture; the same record for the same inputs.
    */
-  static Measure(diffuse: GLTexture, luminance: GLTexture, bias: number): readonly [number, number, number] {
+  static Measure(diffuse: GLTexture, luminance: GLTexture, bias: number): EmissionMeasurement {
     let byLuminance = EmissionMeter.#cache.get(diffuse);
 
     if (byLuminance === undefined) {
@@ -78,7 +96,7 @@ export class EmissionMeter {
     EmissionMeter.#cache.clear();
   }
 
-  static #draw(diffuse: GLTexture, luminance: GLTexture, bias: number): readonly [number, number, number] {
+  static #draw(diffuse: GLTexture, luminance: GLTexture, bias: number): EmissionMeasurement {
     if (EmissionMeter.#target === null) {
       EmissionMeter.#target = new RenderTarget({
         name: 'emission-measure',
@@ -118,15 +136,40 @@ export class EmissionMeter {
     EmissionMeter.#setEnabled(gl.CULL_FACE, cullFace);
     EmissionMeter.#setEnabled(gl.BLEND, blend);
 
+    return EmissionMeter.#summarize(EmissionMeter.#scratch);
+  }
+
+  /**
+   * @param pixels RGBA bytes of the measured target.
+   * @returns The emission per glowing texel and the glowing share. The emission divides everything the texture emits,
+   * the faint texels below the threshold too, by the glowing count, so the total stays exact.
+   */
+  static #summarize(pixels: Uint8Array): EmissionMeasurement {
     const sum = [0, 0, 0];
+    let glowing = 0;
 
     for (let pixel = 0; pixel < PIXELS; pixel++) {
-      sum[0] += EmissionMeter.#scratch[pixel * 4];
-      sum[1] += EmissionMeter.#scratch[pixel * 4 + 1];
-      sum[2] += EmissionMeter.#scratch[pixel * 4 + 2];
+      const red = pixels[pixel * 4];
+      const green = pixels[pixel * 4 + 1];
+      const blue = pixels[pixel * 4 + 2];
+
+      sum[0] += red;
+      sum[1] += green;
+      sum[2] += blue;
+
+      if ((red * LUMINANCE_WEIGHTS[0] + green * LUMINANCE_WEIGHTS[1] + blue * LUMINANCE_WEIGHTS[2]) / 255 > GLOW_TEXEL_THRESHOLD) {
+        glowing++;
+      }
     }
 
-    return [sum[0] / (PIXELS * 255), sum[1] / (PIXELS * 255), sum[2] / (PIXELS * 255)];
+    if (glowing === 0) {
+      return { emission: [0, 0, 0], coverage: 0 };
+    }
+
+    return {
+      emission: [sum[0] / (glowing * 255), sum[1] / (glowing * 255), sum[2] / (glowing * 255)],
+      coverage: glowing / PIXELS,
+    };
   }
 
   static #setEnabled(capability: number, enabled: boolean): void {

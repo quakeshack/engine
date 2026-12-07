@@ -32,6 +32,7 @@ function createFace(overrides: Partial<GlintFace> = {}): GlintFace {
     normal: new Vector(0, 0, 1),
     area: 64 * 64,
     emission: [0.5, 0.5, 0.5],
+    coverage: 1,
     ...overrides,
   };
 }
@@ -49,6 +50,7 @@ function createSource(overrides: Partial<GlintSource> = {}): GlintSource {
     normal: new Vector(0, 0, 1),
     leaf: 1,
     emission: [0.5, 0.5, 0.5],
+    coverage: 1,
     style: 0,
     factor: 1,
     ...overrides,
@@ -123,10 +125,34 @@ void describe('GlintSources.MergeFaces', () => {
     assert.equal(sources.length, 4);
   });
 
-  void test('the texture average is kept: a lamp where a tenth of the texels glow gives a tenth of the light', () => {
-    const [source] = GlintSources.MergeFaces([createFace({ emission: [0.1, 0.1, 0.1] })], createWorld());
+  void test('a lamp where a tenth of the texels glow is a small sphere at the glowing texels\' emission, not a big dim one', () => {
+    // the meter reports emission per glowing texel (ten times the texture's average of 0.1) and coverage 0.1
+    const [source] = GlintSources.MergeFaces([createFace({ emission: [1, 1, 1], coverage: 0.1 })], createWorld());
 
-    assertNear(source.emission[0], 0.1);
+    assertNear(source.radius, Math.sqrt(0.1 * 64 * 64 / Math.PI), 1e-4);
+    assertNear(source.emission[0], 1);
+    assertNear(source.coverage, 0.1);
+  });
+
+  void test('faces of one material merge by their glowing areas, so the power is the sum of theirs', () => {
+    const faces = [
+      createFace({ area: 64 * 64, emission: [1, 0, 0], coverage: 0.25 }),
+      createFace({ area: 32 * 32, center: new Vector(16, 0, 0), emission: [0.5, 0, 0], coverage: 0.25 }),
+    ];
+    const [source, ...rest] = GlintSources.MergeFaces(faces, createWorld());
+    const glowingAreas = faces.map((face) => face.area * face.coverage);
+    const power = glowingAreas[0] * 1 + glowingAreas[1] * 0.5;
+
+    assert.equal(rest.length, 0);
+    assertNear(Math.PI * source.radius * source.radius, glowingAreas[0] + glowingAreas[1], 1e-3);
+    assertNear(Math.PI * source.radius * source.radius * source.emission[0], power, 1e-3);
+    assertNear(source.coverage, 0.25);
+  });
+
+  void test('a face of which nothing glows is dropped', () => {
+    const sources = GlintSources.MergeFaces([createFace({ coverage: 0 })], createWorld());
+
+    assert.equal(sources.length, 0);
   });
 
   void test('a dim face is dropped', () => {

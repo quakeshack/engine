@@ -82,10 +82,12 @@ function createTorch(effects: effect, luminance: GLTexture | null): ClientEdict 
 
 void describe('Glints', () => {
   const measured: { bias: number }[] = [];
+  let coverage = 1;
   let restores: Array<() => void> = [];
 
   beforeEach(() => {
     measured.length = 0;
+    coverage = 1;
     restores = [
       patchMembers(clientStaticState, { signon: 4 }),
       patchMembers(clientRuntimeState.clientEntities, { static_entities: [] }),
@@ -93,7 +95,7 @@ void describe('Glints', () => {
     mock.method(EmissionMeter, 'Measure', (_diffuse: GLTexture, _luminance: GLTexture, bias: number) => {
       measured.push({ bias });
 
-      return [0.5, 0.25, 0.1] as const;
+      return { emission: [0.5, 0.25, 0.1] as const, coverage };
     });
   });
 
@@ -120,6 +122,34 @@ void describe('Glints', () => {
     assertNear(source.radius, Math.sqrt(100 * 100 / Math.PI), 1e-3);
     assert.deepEqual([...source.center], [50, 50, 0]);
     assert.deepEqual([...Glints.listOf(0)!], [0]);
+  });
+
+  void test('a face where a quarter of the texels glow is a source of a quarter of the area', () => {
+    const material = new QuakeMaterial('lamp', 64, 64);
+
+    material.luminanceTexture = createTexture();
+    material.texture = createTexture();
+    coverage = 0.25;
+    Glints.NewMap(createWorld(material), WORLD, [{ origin: new Vector(50, 50, 50), leaf: 1 }]);
+
+    assertNear(Glints.sources[0].radius, Math.sqrt(0.25 * 100 * 100 / Math.PI), 1e-3);
+  });
+
+  void test('a model source shrinks with its coverage, down to 2 units', () => {
+    const material = new QuakeMaterial('wall', 64, 64);
+
+    material.texture = createTexture();
+    Glints.NewMap(createWorld(material), WORLD, [{ origin: new Vector(0, 0, 0), leaf: 1 }]);
+    // the flame's smallest extent is 8: radius 4 × √0.5625 = 3, and 4 × √0.01 = 0.4 stops at 2
+    coverage = 0.5625;
+    clientRuntimeState.clientEntities.static_entities.push(createTorch(effect.EF_FULLBRIGHT, null));
+    Glints.Update();
+    assertNear(Glints.sources[0].radius, 3);
+
+    coverage = 0.01;
+    clientRuntimeState.clientEntities.static_entities.push(createTorch(effect.EF_FULLBRIGHT, null));
+    Glints.Update();
+    assertNear(Glints.sources[1].radius, 2);
   });
 
   void test('a face of a material that does not glow makes no source, and measures nothing', () => {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { afterEach, beforeEach, describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 
 import Vector from '../../source/shared/Vector.ts';
-import { BrushModelRenderer, resolveBrushBloomContributionStrength } from '../../source/engine/client/renderer/models/BrushModelRenderer.ts';
+import { BrushModelRenderer, brushBloomDlightScale, brushBloomSpecularScale, resolveBrushBloomContributionStrength } from '../../source/engine/client/renderer/models/BrushModelRenderer.ts';
 import { SimpleSkyBox } from '../../source/engine/client/renderer/scene/Sky.ts';
 import { createRenderedWorld } from '../support/bspTree.ts';
 import { WorldRenderState } from '../../source/engine/common/model/WorldRenderState.ts';
@@ -24,6 +24,10 @@ import type { GLTexture } from '../../source/engine/client/GL.ts';
 import MaterialBinder from '../../source/engine/client/renderer/models/MaterialBinder.ts';
 import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
+import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
+import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
+import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
+import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 
 void describe('resolveBrushBloomContributionStrength', () => {
   void test('clamps invalid contribution strengths to zero', () => {
@@ -35,6 +39,59 @@ void describe('resolveBrushBloomContributionStrength', () => {
   void test('preserves positive contribution strengths', () => {
     assert.equal(resolveBrushBloomContributionStrength(0.33), 0.33);
     assert.equal(resolveBrushBloomContributionStrength(1.0), 1.0);
+  });
+});
+
+void describe('brush bloom terms inside a probe bake', () => {
+  const previousContext = GL.gl;
+  let recording = createRecordingContext();
+  let restores: Array<() => void> = [];
+
+  beforeEach(() => {
+    const texture = { bind: () => undefined };
+
+    recording = createRecordingContext();
+    GL.gl = recording.gl;
+    publishGlReady(recording.gl);
+    restores = [
+      patchMembers(rendererCvars, { bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 } }),
+      patchMembers(PostProcess, { active: false }),
+      patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
+      patchMembers(DefaultTextures, { fullbright_texture: texture, null_texture: texture }),
+      patchMembers(LightStyles, { lightstyle_texture_a: texture, lightstyle_texture_b: texture }),
+      patchMembers(ShadowMap, { getActiveTopDownTexture: () => null, getActiveTopDownBlockerTexture: () => null, getActivePointTextures: () => [] }),
+    ];
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+  });
+
+  /** @returns The values a world turbulent pass wrote to the two bloom scales. */
+  function bloomScalesOfAWorldDraw(): string[] {
+    new BrushModelRenderer().beginWorldTurbulentPass(new BrushModel('maps/test.bsp'));
+
+    return recording.calls('uniform1f').filter((call) => call.includes('uBloomDlightScale') || call.includes('uBloomSpecularScale'));
+  }
+
+  void test('outside a bake a draw writes the cvar values', () => {
+    assert.equal(brushBloomDlightScale(), 0.33);
+    assert.equal(brushBloomSpecularScale(), 0.5);
+    assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0.33, 0.5]);
+  });
+
+  void test('inside a bake a draw writes 0, so the bake does not boost highlights as glow', () => {
+    mock.getter(EnvProbeBaker, 'baking', () => true);
+
+    assert.equal(brushBloomDlightScale(), 0);
+    assert.equal(brushBloomSpecularScale(), 0);
+    assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0, 0]);
   });
 });
 

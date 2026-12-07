@@ -13,7 +13,9 @@ uniform int uGlintCount;
 
 /**
  * Specular of one sphere light, after Karis 2013 ("Real Shading in Unreal Engine 4"): the representative point on the
- * sphere and a widened roughness for its size.
+ * sphere, and D at the material's own roughness renormalized by (alpha / alphaWide)^2 so the lobe keeps its energy.
+ * Evaluating D at the widened roughness instead would widen the lobe twice (the representative point already does
+ * once). At the peak both give 1 / (pi alphaWide^2), so the calibration below holds either way.
  * The 2 in `alphaWide` is not from the paper: it makes a mirror looking straight at a source reflect `F * radiance`
  * (there D peaks at 4 d^2 / (pi r^2), visibility is 1 / (4 NdotL NdotV), and with NdotL * pi r^2 / d^2 that is F).
  * @param worldPos Fragment position.
@@ -38,9 +40,11 @@ vec3 sphereLightSpecular(vec3 worldPos, vec3 N, vec3 V, float roughness, float F
   float NdotH = clamp(dot(N, H), 0.0, 1.0);
   float alpha = max(roughness * roughness, 0.002);
   float alphaWide = clamp(alpha + radius / (2.0 * distanceToLight), 0.0, 1.0);
+  float materialA2 = alpha * alpha;
+  float d = NdotH * NdotH * (materialA2 - 1.0) + 1.0;
+  float normalization = alpha / alphaWide;
+  float D = materialA2 / (GLINT_PI * d * d) * normalization * normalization;
   float a2 = alphaWide * alphaWide;
-  float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-  float D = a2 / (GLINT_PI * d * d);
   float nl = max(NdotL, 1e-4);
   float visibility = 0.5 / (nl * sqrt(NdotV * NdotV * (1.0 - a2) + a2) + NdotV * sqrt(nl * nl * (1.0 - a2) + a2));
   float F = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(V, H), 0.0, 1.0), 5.0);

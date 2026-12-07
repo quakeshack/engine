@@ -33,6 +33,11 @@ const HISTORY_TEXTURE_UNIT = 17;
  * the alpha is the linear view depth of the nearest source texel, 0 where there is nothing to hit (the view model).
  * The history keeps the camera it was captured with: the shaders project with that one, so moving the camera needs no
  * special care, a ray that leaves the old view simply misses.
+ *
+ * Known over-brightening: the emissive output the glow is taken from also carries highlights, reflections and dynamic
+ * light (`r_bloom_specular_strength`, `r_bloom_dlight_strength`), so in the history those are about
+ * 1 + 0.33 × `r_envprobe_emissive` times too bright. A probe bake leaves them out of the emissive output; here the
+ * emissive cannot tell glow from highlight without a third scene attachment, so it stays.
  */
 export default class ReflectionHistory {
   /** The half-resolution target, mipmapped, created on the first capture. */
