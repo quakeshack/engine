@@ -176,13 +176,15 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // color, so it goes in before gamma.
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
   vec3 reflection = vec3(0.0);
+  vec3 reflected = reflect(-reflectionView, reflectionNormal);
+  // out here: the branch below differs per texel of the reflection mask, and derivatives need the whole quad
+  float reflectionSpread = ssrPixelSpread(reflected);
 
   // F0 0 is a material that reflects nothing: the roughness-limited Fresnel alone would still rise at grazing angles.
   if (reflectionMask > 0.0 && uReflectivity > 0.0) {
     // A bumped normal can mirror the view below the face's own plane; that part of the reflection fades out instead
     // of showing what lies under the floor.
     vec3 faceNormal = normalize(vNormal);
-    vec3 reflected = reflect(-reflectionView, reflectionNormal);
     float horizon = horizonOcclusion(reflected, faceNormal);
     float reflectionWeight = reflectionFresnel * reflectionMask * uEnvProbeStrength * horizon;
     vec3 probeReflection = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(vWorldPos, surfaceLight);
@@ -192,7 +194,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // surface's own depth and hit the surface itself.
     if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && ssrWorthMarching(reflectionWeight, uRoughness, SSR_MIN_WEIGHT)) {
       vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, faceNormal);
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
 
       probeReflection = mix(probeReflection, hit.rgb, hit.a);
     }

@@ -31,6 +31,8 @@ const HISTORY_TEXTURE_UNIT = 17;
  *
  * The color is in lit units, like the probes (display gamma undone, glow added again at `r_envprobe_emissive`), and
  * the alpha is the linear view depth of the nearest source texel, 0 where there is nothing to hit (the view model).
+ * The halving weights each texel by 1 / (1 + luminance), so a lone bright speck cannot own a block and its mips and
+ * blink in the reflections as the camera moves.
  * The history keeps the camera it was captured with: the shaders project with that one, so moving the camera needs no
  * special care, a ray that leaves the old view simply misses.
  *

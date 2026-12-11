@@ -251,7 +251,9 @@ second set of attachments:
   the effects, the game's stack and the HUD) the `reflection-history` program halves it into an RGBA16F texture with mips.
   The color is in the units of the probes (display gamma undone, glow added again at `r_envprobe_emissive`, so a lamp
   reflects as bright as in a probe), the alpha is the linear view depth of the nearest source texel, and 0 where only the
-  view model is ("no data", never a hit). It keeps the camera it was captured with (`viewOrigin`, `viewAngles`,
+  view model is ("no data", never a hit). The four source texels are averaged weighted by 1 / (1 + luminance) (Karis), so
+  one bright speck (a lamp's texel, a highlight) cannot own its block and every mip above it, and its reflection does
+  not blink with each sub-pixel move of the camera; an even block averages as before. It keeps the camera it was captured with (`viewOrigin`, `viewAngles`,
   `perspective`) and the shaders project with that one, so camera motion and teleports need no detection: a ray that
   leaves the old view misses. The history is on unit 17 of every program that reflects (`tReflectionHistory`; black until
   there is a frame). It exists only with `r_ssr`, `r_envprobe` and a context that renders to float textures
@@ -276,7 +278,10 @@ second set of attachments:
   pointing back at the eye and with roughness (full below 0.4, gone at 0.7). The reflection is
   `mix(probe × occlusion, screen, confidence)`, in lit units, before gamma, everywhere the same.
 - **Blur:** a cone by roughness and travelled distance picks the mip of the history (`SSR_CONE_SPREAD`), so a rough or far
-  reflection is blurrier than a sharp or near one.
+  reflection is blurrier than a sharp or near one. The cone is never narrower than the pixel's own footprint
+  (`ssrPixelSpread`, how far the reflected directions of neighboring pixels point apart, from derivatives): on a bumped
+  surface one pixel's rays cover a wide area, and a sharp read there picks a different spot with every move of the
+  camera. The callers take it before their march branch, where derivatives are still defined.
 - **Where it runs:** `brush-shading.glsl` (world, brush entities, glass), `turbulent.frag` (liquids, mixed before gamma),
   `entity-lighting.glsl` (models). A fragment marches only where `ssrWorthMarching` says so: its reflection weight times
   the roughness fade of the confidence (so a surface of roughness 0.7 or more never marches) must exceed a threshold. For

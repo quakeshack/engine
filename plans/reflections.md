@@ -3208,3 +3208,18 @@ follow-up.
   FLAT_FLAT5_4 0.06 → 0.03, STARTAN3 and STARG3 0.04 → 0.02, SUPPORT3 0.05 → 0.03, METAL 0.33 → 0.2. F0 is the head-on
   strength: at a grazing angle the Fresnel still rises toward 1 − roughness (0.75 on FLAT_FLAT5_4), so a floor that
   is too strong there needs a higher roughness, not a lower F0.
+- **Then, flicker while moving, a first fix** (2026-12-11, committed with the developer's go as its own commit after
+  Phase 14's): two causes of shimmer on bumped reflective floors and water that do not need anything kept over frames.
+  - **Footprint-aware mip:** `ssrPixelSpread(direction)` (`include/ssr.glsl`) measures, with derivatives, how far the
+    reflected directions of neighboring pixels point apart; `traceScreenSpaceReflection` takes it as `pixelSpread` and
+    the cone is `travel × max(roughness × SSR_CONE_SPREAD, pixelSpread)`, so a bumped pixel reads the mip of the area its
+    rays cover instead of one sharp spot that changes with every move. Callers (`brush-shading.glsl`,
+    `entity-lighting.glsl`, `turbulent.frag`) take it before their per-fragment march branch (derivatives are undefined
+    in divergent control flow).
+  - **Firefly-weighted downsample:** `reflection-history.frag` averages its 2×2 texels weighted by 1 / (1 + luminance)
+    (Karis), so one bright texel no longer owns a block and its mips.
+  - New chunk `include/luminance.glsl` (`LUMINANCE_WEIGHTS`), shared by `bloom-metric.frag`, `reflection-history.frag`
+    and `envprobe.glsl`; `docs/shader-chunks.md` lists it and `ssr.glsl`. `docs/reflections.md` (the history, the blur).
+  - **Tests:** GLSL compiles and links under glslang; `npm test` 3721 of 3721, `npm run typecheck` zero, ESLint clean.
+  - **Verification:** the developer's own look: it took away part of the flicker, not all. What is left is the subject
+    of Phase 14b (W).

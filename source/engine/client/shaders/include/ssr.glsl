@@ -105,18 +105,32 @@ bool ssrWorthMarching(float weight, float roughness, float threshold) {
 }
 
 /**
+ * How far the reflected directions of neighboring pixels point apart, the pixel's own cone: per unit of travel, the
+ * width the pixel covers at the hit. A flat mirror spreads by the pixel's angle, a bumped or curved surface by much more,
+ * and then a single tap at the hit picks one spot of a wide area, a different one with every move of the camera: the
+ * reflection crawls and sparkles. Call it where all fragments of the quad run (outside a branch that differs from one
+ * fragment to the next): derivatives are undefined in divergent control flow.
+ * @param direction The reflected view direction.
+ */
+float ssrPixelSpread(vec3 direction) {
+  return max(length(dFdx(direction)), length(dFdy(direction)));
+}
+
+/**
  * Marches a ray from a surface through the history.
  * @param origin The surface point, world space.
  * @param direction The reflected view direction, unit length.
  * @param roughness Perceptual roughness of the surface: a rough one reads a blurrier mip and fades out of the screen's
  * picture altogether.
+ * @param pixelSpread The pixel's own cone, from ssrPixelSpread: the mip read is at least as blurry as the area the
+ * pixel's rays cover.
  * @param planeNormal The normal of the surface's plane, so the ray does not hit the surface it left; zero for a surface
  * without one (a model).
  * @returns The color of what the ray hit in the units of the lit color, before gamma, and in alpha how much to trust
  * it: 0 for a miss, fading out toward the edges of the picture, the end of the march, rays that point back at the
  * eye and rough surfaces.
  */
-vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, vec3 planeNormal) {
+vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, float pixelSpread, vec3 planeNormal) {
   vec3 forward = vec3(uHistoryViewAngles[0][1], uHistoryViewAngles[1][1], uHistoryViewAngles[2][1]);
   float facing = smoothstep(0.0, 0.3, dot(direction, forward));
   // the size of a history texel per unit of view depth (its height at that depth: 2 × depth × tan(fov/2) / rows)
@@ -188,10 +202,12 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, ve
   float solid = 1.0 - smoothstep(0.5, 1.0, hitGap / SSR_THICKNESS);
   float confidence = edge * ending * facing * solid * ssrRoughnessFade(roughness);
 
-  // the farther the ray went and the rougher the surface, the wider the cone and the blurrier the mip it reads
+  // the farther the ray went and the rougher the surface, the wider the cone and the blurrier the mip it reads; never
+  // narrower than what the pixel's rays cover, or the read aliases
   float hitDepth = max(viewDepth, 1.0);
   float texelUnits = hitDepth * texelUnitsPerDepth;
-  float coneRadius = length(hit - origin) * roughness * SSR_CONE_SPREAD;
+  float travel = length(hit - origin);
+  float coneRadius = travel * max(roughness * SSR_CONE_SPREAD, pixelSpread);
   float lod = clamp(log2(max(coneRadius / texelUnits, 1.0)), 0.0, uHistoryMaxLod);
   vec3 color = textureLod(tReflectionHistory, uv, lod).rgb;
 

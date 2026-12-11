@@ -4,6 +4,8 @@
 // correction).
 precision highp samplerCube;
 
+#include "luminance.glsl"
+
 uniform samplerCube tEnvProbe;
 // A second probe, blended in near the plane equally far from both; w is 0 when none is bound.
 uniform samplerCube tEnvProbeB;
@@ -44,8 +46,6 @@ const float AMBIENT_MAX_RATIO = 4.0;
 const int PARALLAX_STEPS = 2;
 // At or beyond this a probe texel is the sky: infinitely far, so no correction applies.
 const float PROBE_DISTANCE_SKY = 60000.0;
-
-const vec3 LUMINANCE_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
 
 /**
  * The direction to sample a cube in so that a reflection that hits the walls of the room lands where the wall is

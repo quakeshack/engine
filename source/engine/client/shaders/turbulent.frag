@@ -117,9 +117,13 @@ void main(void) {
     float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
     vec3 reflection = sampleEnvProbe(vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
 
-    // what is on screen replaces the probe's picture where the ray meets it, both in lit units
+    // what is on screen replaces the probe's picture where the ray meets it, both in lit units (the spread is taken
+    // before the branch, whose side differs per fragment)
+    vec3 reflected = reflect(-viewDirection, waveNormal);
+    float reflectionSpread = ssrPixelSpread(reflected);
+
     if (uSSR > 0.5 && ssrWorthMarching(fresnel, LIQUID_ROUGHNESS, SSR_MIN_WEIGHT)) {
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-viewDirection, waveNormal), LIQUID_ROUGHNESS, faceNormal);
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflected, LIQUID_ROUGHNESS, reflectionSpread, faceNormal);
 
       reflection = mix(reflection, hit.rgb, hit.a);
     }
