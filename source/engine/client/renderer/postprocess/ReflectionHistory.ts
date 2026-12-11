@@ -24,6 +24,9 @@ eventBus.subscribe('gl.shutdown', () => {
 /** The texture unit of `tReflectionHistory` in every program that reflects. */
 const HISTORY_TEXTURE_UNIT = 17;
 
+/** How much of the last history a capture keeps where it still shows the same surface (`r_ssr_temporal`): about ten frames. */
+const TEMPORAL_BLEND = 0.9;
+
 /**
  * The last frame's picture, at half resolution, that screen-space reflections march through. The forward shaders
  * reflect it instead of the current frame, which is not complete while they draw, so a reflection mixes with the
@@ -33,6 +36,10 @@ const HISTORY_TEXTURE_UNIT = 17;
  * the alpha is the linear view depth of the nearest source texel, 0 where there is nothing to hit (the view model).
  * The halving weights each texel by 1 / (1 + luminance), so a lone bright speck cannot own a block and its mips and
  * blink in the reflections as the camera moves.
+ * With `r_ssr_temporal` each capture is blended with the last one, reprojected by the two cameras and kept only where it
+ * shows the same surface (depth) and within the range of the new frame's texels around it, so detail that crawls under
+ * sub-texel camera moves does not flicker in the reflections. Two targets take turns: one is written while the other,
+ * the last capture, is read. The depth in alpha is always the new frame's.
  * The history keeps the camera it was captured with: the shaders project with that one, so moving the camera needs no
  * special care, a ray that leaves the old view simply misses.
  *
@@ -42,8 +49,11 @@ const HISTORY_TEXTURE_UNIT = 17;
  * emissive cannot tell glow from highlight without a third scene attachment, so it stays.
  */
 export default class ReflectionHistory {
-  /** The half-resolution target, mipmapped, created on the first capture. */
-  static #target: RenderTarget | null = null;
+  /** The two half-resolution targets, mipmapped, created on the first capture; they take turns being written. */
+  static readonly #targets: Array<RenderTarget | null> = [null, null];
+
+  /** Which of `#targets` holds the latest capture. */
+  static #latest = 0;
 
   /** Whether the target holds a frame that can be reflected. */
   static #valid = false;
@@ -88,12 +98,19 @@ export default class ReflectionHistory {
 
     const width = Math.max(1, Math.floor(PostProcess.width / 2));
     const height = Math.max(1, Math.floor(PostProcess.height / 2));
-    const target = ReflectionHistory.#ensureTarget();
+    const next = 1 - ReflectionHistory.#latest;
+    const previous = ReflectionHistory.#ensureTarget(ReflectionHistory.#latest);
+    const target = ReflectionHistory.#ensureTarget(next);
 
-    if (target.width !== width || target.height !== height) {
-      target.resize(width, height);
-      ReflectionHistory.#valid = false;
+    for (const resized of [previous, target]) {
+      if (resized.width !== width || resized.height !== height) {
+        resized.resize(width, height);
+        ReflectionHistory.#valid = false;
+      }
     }
+
+    // the last capture is of this place and size, or there is nothing to keep
+    const blend = ReflectionHistory.#valid && rendererCvars.ssrTemporal.value !== 0 ? TEMPORAL_BLEND : 0;
 
     const color = PostProcess.colorTexture!;
     const emissive = PostProcess.emissiveTexture!;
@@ -112,7 +129,10 @@ export default class ReflectionHistory {
     color.bind(program.tColor!);
     emissive.bind(program.tEmissive!);
     depth.bind(program.tDepth!);
+    // never the target being written; the shader does not read it when the blend is 0
+    previous.colorTexture(0).bind(program.tPrevious!);
     gl.uniform1f(program.uEmissiveScale!, rendererCvars.envProbeEmissive.value);
+    gl.uniform1f(program.uTemporalBlend!, blend);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
@@ -120,6 +140,7 @@ export default class ReflectionHistory {
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     ReflectionHistory.maxLod = Math.floor(Math.log2(Math.max(width, height)));
+    ReflectionHistory.#latest = next;
 
     ReflectionHistory.viewOrigin.set(Camera.refdef.vieworg);
     for (let i = 0; i < 9; i++) {
@@ -140,7 +161,7 @@ export default class ReflectionHistory {
    */
   static bindForFrame(): void {
     if (ReflectionHistory.usable) {
-      ReflectionHistory.#target!.colorTexture(0).bind(HISTORY_TEXTURE_UNIT);
+      ReflectionHistory.#targets[ReflectionHistory.#latest]!.colorTexture(0).bind(HISTORY_TEXTURE_UNIT);
       return;
     }
 
@@ -155,33 +176,36 @@ export default class ReflectionHistory {
   }
 
   /**
-   * Lets go of the target without freeing it, for a context that is gone.
+   * Lets go of the targets without freeing them, for a context that is gone.
    */
   static Forget(): void {
-    ReflectionHistory.#target = null;
+    ReflectionHistory.#targets.fill(null);
     ReflectionHistory.#valid = false;
   }
 
   /**
-   * Frees the target.
+   * Frees the targets.
    */
   static Shutdown(): void {
-    ReflectionHistory.#target?.free();
-    ReflectionHistory.#target = null;
-    ReflectionHistory.#valid = false;
+    for (const target of ReflectionHistory.#targets) {
+      target?.free();
+    }
+
+    ReflectionHistory.Forget();
   }
 
   /**
+   * @param index Which of the two targets.
    * @returns The target, created when it is first needed.
    */
-  static #ensureTarget(): RenderTarget {
-    ReflectionHistory.#target ??= new RenderTarget({
-      name: 'reflection-history',
+  static #ensureTarget(index: number): RenderTarget {
+    ReflectionHistory.#targets[index] ??= new RenderTarget({
+      name: `reflection-history-${index}`,
       color: [{ storage: 'texture', filter: 'linear', format: 'rgba16f' }],
       depth: null,
       persistent: true,
     });
 
-    return ReflectionHistory.#target;
+    return ReflectionHistory.#targets[index];
   }
 }

@@ -89,7 +89,7 @@ class ShaderPrograms {
       // measures how much a texture glows, see EmissionMeter
       Promise.resolve(GL.CreateProgram('emission-measure', ['uLuminanceBias'], [], ['tDiffuse', 'tLuminance'])),
       // the half-resolution picture of the last frame that screen-space reflections march through, see ReflectionHistory
-      Promise.resolve(GL.CreateProgram('reflection-history', ['uGamma', 'uPerspective', 'uEmissiveScale'], [], ['tColor', 'tEmissive', 'tDepth'])),
+      Promise.resolve(GL.CreateProgram('reflection-history', ['uGamma', 'uPerspective', 'uEmissiveScale', 'uTemporalBlend', 'uViewOrigin', 'uViewAngles', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective'], [], ['tColor', 'tEmissive', 'tDepth', 'tPrevious'])),
       Promise.resolve(GL.CreateProgram('envprobe-filter', ['uFace', 'uRoughness', 'uSourceSize'], [], ['tSource'])),
       // the light around a probe from six sides, see EnvProbeAmbient
       Promise.resolve(GL.CreateProgram('envprobe-ambient', ['uSourceLod'], [], ['tSource'])),

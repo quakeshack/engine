@@ -95,6 +95,8 @@ export class RendererCvars {
 
   /** `r_ssr`: whether liquids and glass reflect what is on screen, with the reflection probe where the ray misses. */
   ssr: Cvar = null!;
+  /** `r_ssr_temporal`: whether the picture screen-space reflections read is blended over frames. */
+  ssrTemporal: Cvar = null!;
 
   /** `r_envprobe`: reflection probes; 0 places none. */
   envProbe: Cvar = null!;
@@ -189,6 +191,7 @@ export class RendererCvars {
     this.refractionDistance = new Cvar('r_refraction_distance', '1024', Cvar.FLAG.ARCHIVE, 'Distance in units up to which liquids and glass refract, fading out before it; farther ones are blended, which saves a copy of the scene. 0 = no limit.');
 
     this.ssr = new Cvar('r_ssr', '1', Cvar.FLAG.ARCHIVE, 'Screen-space reflections on liquids and glass that reflect: what is on screen is reflected where the ray meets it, the reflection probe elsewhere. 0 = probe only.');
+    this.ssrTemporal = new Cvar('r_ssr_temporal', '1', Cvar.FLAG.ARCHIVE, 'Blends the picture screen-space reflections read with the last frames, reprojected by the camera, so detail that crawls while the camera moves does not flicker in reflections. 0 = this frame alone (for comparing).');
     this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
     this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
     this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
@@ -206,7 +209,7 @@ export class RendererCvars {
     this.envProbeReflectivity = new Cvar('r_envprobe_reflectivity', '0', Cvar.FLAG.ARCHIVE, 'Reflectivity (Fresnel F0, 0 to 1) of brush surfaces whose material has no reflectivity key, stock textures included; 0.04 makes every surface reflect. 0 = only materials with the key reflect.');
     this.envProbeRoughness = new Cvar('r_envprobe_roughness', '0.577', Cvar.FLAG.ARCHIVE, 'Roughness (0.05 = sharp to 1 = matte) of brush surfaces whose material has no roughness key; a reflection shows a picture at 0.25 and below.');
     this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.ARCHIVE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
-    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right).');
+    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right), 6 = screen-space reflection confidence alone, 7 = screen-space reflection hit color alone, 8 = where the hit landed (world-space bands), 9 = the mip level it was read at (6 to 9: dark blue where no march ran, black for a miss).');
   }
 }
 

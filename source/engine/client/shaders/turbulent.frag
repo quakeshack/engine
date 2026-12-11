@@ -100,6 +100,8 @@ void main(void) {
   vec3 surfaceColor = litColor + emissiveColor;
   float surfaceAlpha = effectiveAlpha;
   vec3 reflectionEmissive = vec3(0.0);
+  bool ssrMarched = false;
+  vec4 ssrHit = vec4(0.0);
 
   // The surroundings the surface mirrors, weighted by Fresnel so it shows at grazing angles and little looking down.
   // uReflection is one value per draw, like uRefraction. Without a probe there is nothing to reflect and the
@@ -123,9 +125,9 @@ void main(void) {
     float reflectionSpread = ssrPixelSpread(reflected);
 
     if (uSSR > 0.5 && ssrWorthMarching(fresnel, LIQUID_ROUGHNESS, SSR_MIN_WEIGHT)) {
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflected, LIQUID_ROUGHNESS, reflectionSpread, faceNormal);
-
-      reflection = mix(reflection, hit.rgb, hit.a);
+      ssrHit = traceScreenSpaceReflection(vWorldPos, reflected, LIQUID_ROUGHNESS, reflectionSpread, faceNormal);
+      ssrMarched = true;
+      reflection = mix(reflection, ssrHit.rgb, ssrHit.a);
     }
 
     // baked at gamma 1, shown at the display's
@@ -151,5 +153,10 @@ void main(void) {
   // emissive stays blended, unshifted.
   if (refracts) {
     fragColor = composeRefraction(tSceneColor, behindUV, fragColor.rgb, surfaceAlpha);
+  }
+
+  // r_envprobe_debug 6 to 9: the screen-space march alone, opaque (one value per draw, so the branch is coherent)
+  if (uEnvProbeDebug >= SSR_DEBUG_CONFIDENCE && uEnvProbeDebug <= SSR_DEBUG_LOD && uProbeOrigin.w > 0.5) {
+    fragColor = vec4(pow(ssrDebugColor(uEnvProbeDebug, ssrMarched, ssrHit, uGamma), vec3(uGamma)), 1.0);
   }
 }

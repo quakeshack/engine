@@ -179,6 +179,8 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec3 reflected = reflect(-reflectionView, reflectionNormal);
   // out here: the branch below differs per texel of the reflection mask, and derivatives need the whole quad
   float reflectionSpread = ssrPixelSpread(reflected);
+  bool ssrMarched = false;
+  vec4 ssrHit = vec4(0.0);
 
   // F0 0 is a material that reflects nothing: the roughness-limited Fresnel alone would still rise at grazing angles.
   if (reflectionMask > 0.0 && uReflectivity > 0.0) {
@@ -194,9 +196,9 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // surface's own depth and hit the surface itself.
     if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && ssrWorthMarching(reflectionWeight, uRoughness, SSR_MIN_WEIGHT)) {
       vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
-
-      probeReflection = mix(probeReflection, hit.rgb, hit.a);
+      ssrHit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
+      ssrMarched = true;
+      probeReflection = mix(probeReflection, ssrHit.rgb, ssrHit.a);
     }
 
     reflection = probeReflection * reflectionWeight;
@@ -217,7 +219,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
 
   if (uEnvProbeDebug != 0 && uProbeOrigin.w > 0.5) {
     // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color, 4: the light around the surface,
-    // 5: distance bands along the corrected direction
+    // 5: distance bands along the corrected direction, 6 to 9: the screen-space march alone (ssrDebugColor)
     switch (uEnvProbeDebug) {
       case 2:
         finalColor = mix(probeDebugColor(uProbeOrigin.w), probeDebugColor(uProbeOriginB.w), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)));
@@ -227,6 +229,12 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
         break;
       case 5:
         finalColor = envProbeDistanceBands(vWorldPos, reflectionNormal, reflectionView);
+        break;
+      case SSR_DEBUG_CONFIDENCE:
+      case SSR_DEBUG_COLOR:
+      case SSR_DEBUG_POSITION:
+      case SSR_DEBUG_LOD:
+        finalColor = ssrDebugColor(uEnvProbeDebug, ssrMarched, ssrHit, uGamma);
         break;
       default:
         finalColor = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0);

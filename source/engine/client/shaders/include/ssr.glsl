@@ -4,6 +4,8 @@
 // reflection probe. The march projects with the camera the history was captured with, so camera motion needs no
 // special care: a ray that leaves the old view simply misses.
 
+#include "view-projection.glsl"
+
 uniform sampler2D tReflectionHistory;
 uniform vec3 uHistoryViewOrigin;
 uniform mat3 uHistoryViewAngles;
@@ -51,8 +53,8 @@ const float SSR_PLANE_TEXELS = 2.0;
  * @returns The difference of the view depths, in units.
  */
 float ssrDepthGap(vec3 position, out vec2 uv, out float viewDepth) {
-  vec3 viewPosition = uHistoryViewAngles * (position - uHistoryViewOrigin);
-  vec4 clip = uHistoryPerspective * vec4(viewPosition.xz, -viewPosition.y, 1.0);
+  vec3 viewPosition = worldToView(position, uHistoryViewOrigin, uHistoryViewAngles);
+  vec4 clip = viewToClip(viewPosition, uHistoryPerspective);
 
   uv = clip.xy / max(clip.w, 0.0001) * 0.5 + 0.5;
   viewDepth = viewPosition.y;
@@ -114,6 +116,51 @@ bool ssrWorthMarching(float weight, float roughness, float threshold) {
  */
 float ssrPixelSpread(vec3 direction) {
   return max(length(dFdx(direction)), length(dFdy(direction)));
+}
+
+// r_envprobe_debug modes that show the march alone: the hit's confidence as gray, and the hit's color at full strength.
+const int SSR_DEBUG_CONFIDENCE = 6;
+const int SSR_DEBUG_COLOR = 7;
+// ... where the hit landed (world-space bands) and the mip level it was read at
+const int SSR_DEBUG_POSITION = 8;
+const int SSR_DEBUG_LOD = 9;
+// Size of the bands of SSR_DEBUG_POSITION, in units.
+const float SSR_DEBUG_BAND = 32.0;
+
+// Set by traceScreenSpaceReflection for the debug modes: the hit's world position and the mip level of the read.
+vec3 ssrDebugHitPosition = vec3(0.0);
+float ssrDebugLod = 0.0;
+
+/**
+ * What a fragment shows in the march's debug modes, in lit units (the caller applies gamma as for the lit color): a
+ * fragment that did not march is dark blue, a miss black; else the confidence (gray, linear on screen) or the hit's
+ * color however little it is trusted, the position (world-space bands of SSR_DEBUG_BAND) or the mip level (gray, 0 to
+ * the highest). The history is captured from the screen, so in these modes it holds the last debug picture: the
+ * color mode reads that, not the lit scene; the others depend only on depth.
+ * @param mode SSR_DEBUG_CONFIDENCE, SSR_DEBUG_COLOR, SSR_DEBUG_POSITION or SSR_DEBUG_LOD.
+ * @param marched Whether the fragment marched.
+ * @param hit What traceScreenSpaceReflection returned.
+ * @param gamma The display gamma the caller applies afterwards.
+ */
+vec3 ssrDebugColor(int mode, bool marched, vec4 hit, float gamma) {
+  float found = step(0.0001, hit.a);
+  vec3 shown = hit.rgb * found;
+
+  switch (mode) {
+    case SSR_DEBUG_CONFIDENCE:
+      shown = pow(vec3(hit.a), vec3(1.0 / gamma));
+      break;
+    case SSR_DEBUG_POSITION:
+      shown = pow(fract(ssrDebugHitPosition / SSR_DEBUG_BAND), vec3(1.0 / gamma)) * found;
+      break;
+    case SSR_DEBUG_LOD:
+      shown = pow(vec3(ssrDebugLod / max(uHistoryMaxLod, 1.0)), vec3(1.0 / gamma)) * found;
+      break;
+    default:
+      break;
+  }
+
+  return marched ? shown : pow(vec3(0.0, 0.0, 0.25), vec3(1.0 / gamma));
 }
 
 /**
@@ -210,6 +257,9 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, fl
   float coneRadius = travel * max(roughness * SSR_CONE_SPREAD, pixelSpread);
   float lod = clamp(log2(max(coneRadius / texelUnits, 1.0)), 0.0, uHistoryMaxLod);
   vec3 color = textureLod(tReflectionHistory, uv, lod).rgb;
+
+  ssrDebugHitPosition = hit;
+  ssrDebugLod = lod;
 
   return vec4(color, confidence);
 }

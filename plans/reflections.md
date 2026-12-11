@@ -8,8 +8,17 @@ Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 14 
 reflection are mixed, and it reads as 2000s specular effects, not cube mapping ("Review of the look" under Context, with
 its decisions). **Phase 14 (cube maps are the specular, V) is done and committed** with the developer's go on
 2026-12-11, together with its follow-up (three SSR fixes the developer found in their browser: "Follow-up to Phase
-14"); the developer approved the commit ("lgtm") without saying which fix they had checked on screen. **Next: Phase
-15** (probe atlas, S), then Phase 16 (probe
+14"); the developer approved the commit ("lgtm") without saying which fix they had checked on screen. **Next: Phase 14b**
+(a temporal filter for SSR, W), started 2026-12-11: step 1 (debug views `r_envprobe_debug` 6 and 7) is in the tree,
+committed with the developer's go on 2026-12-12, **stopped partway: the flicker is not solved.** In: debug views
+`r_envprobe_debug` 6 to 9, fork 2 of W (the history blended over frames, `r_ssr_temporal`, which steadies the history
+about 5 times on a slow turn). Found: debug 7 reads its own debug picture (not a valid measurement); the developer's
+two repros (hw_doom, the log of Phase 14b) did not reproduce in four headless GPU runs, all with the game paused.
+**Next session first:** the developer's check whether the pop stays with the game paused (if not, it follows game
+time: a blinking light reflected, a probe swap); then decide whether 7 stays (W's log lists the options), whether
+the temporal blend stays, and the owed `gpu-bench` of it. The first flicker fix is
+`5170266b`. Then Phase
+15 (probe atlas, S), then Phase 16 (probe
 weights per vertex: the fix of the zigzag on rough floors, T), Phase 17 (tuning session, U). The PR comes after Phase
 17, with the developer's go.
 **Renumbered on 2026-12-11:** the logs under "What actually shipped" dated before then use the old numbers: their Phase 14
@@ -1625,6 +1634,85 @@ at `ce5dab12`.
   3. A look at `r_envprobe_size 128` on the sharpest floor (re-bakes everything): record the opinion for Open questions.
   4. Record what was seen, decided and not checked in the log.
 
+### W. A temporal filter for SSR (Phase 14b)
+
+**The problem.** While the camera moves, SSR reflections flicker and shimmer, most on bumped reflective floors and on
+liquids (an example: Hellwave's Doom pack, FLAT_FLAT5_4 at a grazing view). The first fix (the follow-up to Phase 14,
+`5170266b`: footprint-aware mip, firefly-weighted history) took part of it away. Nothing is kept across frames, so
+everything left is a per-pixel, per-frame decision:
+- **hit or miss:** 24 growing steps and 4 refinements against point-sampled history depth; a bumped normal changes the
+  ray's direction from one texel of the normal map to the next, and with every sub-pixel move of the camera a pixel lands
+  on another texel, so neighbors flip between hit and probe independently;
+- **where the hit lands:** the refined point is coarse at the far steps (a step / 16);
+- **the confidence fades:** edge, end of the march, facing, thickness.
+
+**Step 1, attribution (before any design is picked).** `r_envprobe_debug 6` shows the confidence alone (gray; black a
+miss, dark blue no march), `7` the hit's color at full strength (`ssrDebugColor` in `ssr.glsl`, on world surfaces,
+brush entities and liquids). The developer moves the camera with both:
+- **6 flickers** (the confidence flips): the hit test is the cause, not the read. Only something kept across frames, or
+  a march whose decision changes smoothly, removes it.
+- **only 7 flickers**: the read is the cause (where the hit lands, the mip); the history's own stability matters.
+- **neither, but the lit view does**: the composition (probe against hit, where the two differ in brightness), or
+  something outside SSR (the normal map's own shading aliasing, the highlight).
+
+**Constraints found in the code** (they rule out two of the brief's shapes):
+- **No sampler unit is free in `brush`**: it reads exactly 16 in its fragment stage (WebGL2's guaranteed minimum,
+  guarded by a test; decisions for Phases 7 and 8). A forward shader cannot read a second, separate buffer of
+  accumulated SSR next to the history.
+- **SSR as a post pass was declined** (decisions with the developer, 2026-12-06): it has to take the probe's share back
+  out per pixel, which needs two more MSAA attachments (about 80 MB at 1080p MSAA 4) written by every scene program.
+
+**The forks** (for the developer after step 1; recommendation below):
+1. **Accumulate the reflection itself, inside the history.** The history becomes a two-layer texture array, still one
+   sampler on unit 17 (`sampler2DArray`): layer 0 is today's picture and depth, layer 1 the accumulated SSR result
+   (hit color and confidence) at half resolution. The reflecting programs write their SSR result (`hit.rgb`, `hit.a`)
+   to a third scene attachment, enabled with `gl.drawBuffers` only while they draw (other programs need no third
+   output). The capture halves it into layer 1 next to layer 0. Next frame a reflecting fragment projects its own
+   position with the history camera, reads layer 1 there, and blends: `ssr = mix(current, accumulated, α)`.
+   - **Reprojection:** camera only (no motion vectors): the fragment's world position through the history camera, as
+     the march already projects. Moving things reflect one frame late anyway.
+   - **Rejection:** layer 0's depth at that spot must match the fragment's own view depth in the history camera (within
+     about two history texels, as `SSR_PLANE_TEXELS`), else it is a disocclusion and the current result is taken alone;
+     this also discards the third attachment's stale texels under a later non-reflecting draw (a pixel there has the
+     occluder's depth). Off-screen, no data (depth 0), and a texel whose layer-1 alpha says "no march" are rejected too.
+     A neighborhood clamp is not affordable in a forward shader (9 more reads per marching fragment); confidence is
+     clamped to the current frame's ± a margin instead (to try, not settled).
+   - **Blend factor:** α = 0.9 (about 10 frames), lower where the camera moved far (the reprojected uv's distance from
+     the fragment's own uv, in history texels).
+   - **Costs:** one more MSAA color attachment (RGBA16F: about 66 MB at 1080p MSAA 4; RGBA8 with the color stored as
+     `c / (1 + c)` halves it, to try), its resolve, a second layer in the history (half resolution, +1 read per marching
+     fragment), the `drawBuffers` switch around reflecting draws, ghosting where rejection misses.
+   - Covers all three causes: hit/miss flips, the landing point and the fades average out.
+2. **Accumulate the history picture only.** The capture blends each new layer-0 frame with the previous one,
+   reprojected by the stored camera, depth-rejected. Cheap and contained (no new attachment, no shader change in the
+   reflecting programs), but it steadies only what the rays read, not whether they hit.
+3. **Jitter plus 1.** Interleaved gradient noise by pixel and frame index offsets the march's start (a fraction of the
+   first step) and the refinement, so banding and stepping turn into noise that 1 averages away. Only with 1.
+4. **Full TAA.** Out of scope unless the developer wants it.
+5. **(not temporal) Make the decision stable instead of averaging it:** raise the roughness the march sees by the
+   normal map's variance at the pixel's footprint (Toksvig: the mip of the normal map is shorter where it varies), so a
+   distant bumped floor fades into the probe instead of flipping, and/or a hierarchical march (min-depth mips in the
+   history's alpha, built by the capture instead of `generateMipmap`). No memory; does not cure a near floor.
+
+**Step 1's result (2026-12-11):** 6 steady, 7 flickers: the read. Debug 8 and 9 split it further (the log of
+Phase 14b): **none of 8 and 9 is jumpy, so the picture itself is the cause, and fork 2 is built** (the plan's mapping
+below; the developer did not pick it in so many words: veto if you disagree). Fork 1's third attachment is not needed.
+As built: the clamp is the 4 × 4 source texels around the block (min/max), not a margin on the confidence; both colors
+are weighted 1 / (1 + luminance) in the blend; the depth test accepts any of the four texels of the bilinear read
+within 5% of the depth; α 0.9 with no lowering by camera speed (the clamp and the depth test do that per texel). **Recommendation, depending on step 1:** if 6 flickers, **1** (with 3 as a second step if banding remains; 5's Toksvig
+term is a cheap addition for far floors). If only 7 flickers, **2**. In both cases the plan needs the developer's go
+on the memory of 1's attachment.
+
+**Lifecycle (for 1 and 2):** the accumulated layer is invalid wherever the history is (map change, resize, `r_ssr` off
+then on, GL restart: `ReflectionHistory.invalidate` and `Forget` clear it), and on a teleport-sized camera jump (the
+reprojection's rejection does that per pixel, no special case). Inside a probe bake `uSSR` is 0: no march, no write to
+the third attachment (the bake's target has none), no blend. A new cvar `r_ssr_temporal` (default 1, archived, not a
+cheat; `docs/console.md`) turns the filter off for before/after comparisons: off, the shaders take the current result
+alone and the capture skips layer 1.
+
+**Cost to measure** (with the developer's go, one run): `gpu-bench` (`scripts/renderer-capture/gpu-bench.mjs`,
+`views/hw_doom-reflections.json`) with `r_ssr_temporal` 0 and 1, and the section `reflection history` in `r_speeds 2`.
+
 ## Phasing
 
 Each phase: ESLint clean, `npm run typecheck` zero, `npm test` green, docs of the phase updated, and for phases that
@@ -2194,6 +2282,13 @@ Facts checked against the code on 2026-12-11 at `ce5dab12`; if a line moved, sea
    decisions into Context, rewrite `## Status` (next: Phase 15), ask about the commit (engine only; never in
    `data/hellwave`).
 
+### Phase 14b: a temporal filter for SSR
+
+W. Comes before Phase 15 (no renumbering: "14b"). Steps: (1) attribution: `r_envprobe_debug` 6 and 7, the developer's
+look while moving; (2) the developer picks a fork of W (recorded under its decisions); (3) build it with
+`r_ssr_temporal`; (4) the developer's look, before and after, with the toggle; (5) one `gpu-bench` with the go. Step 1
+is done in code (see its log); steps 2 to 5 wait for the look.
+
 ### Phase 15: the probe atlas
 
 S. The picture stays except for the octahedral resampling. Browser pass with the developer's go: `r_envprobe_debug 1`
@@ -2488,6 +2583,9 @@ For the developer, from Phase 14 (none blocks Phase 15):
   1 predicts color changes along the same lines).
 
 Phase 17 settles the defaults listed in U.
+- **Phase 14b:** `docs/reflections.md` (step 1: `r_envprobe_debug` 6 and 7 in the cvar table and the debug paragraph;
+  later: the filter in the SSR section, its reprojection, rejection and limits, `r_ssr_temporal` in the cvar table);
+  `docs/shader-chunks.md` (`ssr.glsl`'s new functions); JSDoc of `ReflectionHistory` if it holds a second layer.
 
 Older notes: Judgements scheduled for the browser passes: the width of the blend band and the curve of specular occlusion
 (Phase 7), half against full resolution history (Phase 8), the default of `r_envprobe_glints` (Phase 10), and in Phase 11
@@ -2498,6 +2596,9 @@ and the level the distance is read at on rough surfaces. Glints on
 world surfaces, liquids and glass, and glints from dynamic lights and the sky, are for a later round once Phase 10 has been
 seen. The earlier two are settled: probe size 64 stays, and leaf
 seams get blending (Phase 7).
+
+- **Phase 14b (W):** which fork, after the look at `r_envprobe_debug` 6 and 7 while moving; the memory of fork 1's third
+  attachment (RGBA16F about 66 MB at 1080p MSAA 4, RGBA8 half).
 
 ## What actually shipped
 
@@ -3223,3 +3324,108 @@ follow-up.
   - **Tests:** GLSL compiles and links under glslang; `npm test` 3721 of 3721, `npm run typecheck` zero, ESLint clean.
   - **Verification:** the developer's own look: it took away part of the flicker, not all. What is left is the subject
     of Phase 14b (W).
+
+### Phase 14b, step 1: attribution (2026-12-11)
+
+- **Before it:** the first fix (footprint-aware mip, firefly-weighted history, `luminance.glsl`) committed as
+  `5170266b` with the developer's go, logged under "Follow-up to Phase 14"; the unrelated `reset` console command that
+  was in the tree went in on its own as `f2e40cab` (the developer's choice). Section W and the phase written.
+- **Shipped** (uncommitted, branch `reflections`): `ssr.glsl`: `SSR_DEBUG_CONFIDENCE` (6), `SSR_DEBUG_COLOR` (7),
+  `ssrDebugColor(mode, marched, hit, gamma)`. `brush-shading.glsl` keeps the march's result and whether it ran
+  (`ssrMarched`, `ssrHit`) and shows it in modes 6 and 7; `turbulent.frag` the same, opaque, after the refraction.
+  `r_envprobe_debug`'s description (`RendererCvars.ts`) and `docs/reflections.md` (cvar table, the debug paragraph).
+  No program's uniform list changed (`uEnvProbeDebug` was already listed in both).
+- **Tests:** `shader-library.test.ts` and `shader-programs.test.ts` pass (glslang present: every program compiled and
+  linked). ESLint clean on `RendererCvars.ts`. No unit test for the debug views: they are a GLSL switch on a uniform,
+  nothing in TypeScript changed but a string.
+- **Verification:** none yet. **Waiting for the developer's look** at 6 and 7 while moving (W, step 1). No GPU run was
+  made.
+- **Left open:** steps 2 to 5 of Phase 14b. Models have no debug 6 and 7 (as 1 and 2).
+- **The developer's look (2026-12-11):** `r_envprobe_debug 7` flickers strongly; 6 "only a bit wobble, but no flicker
+  at all". **The hit test is not the cause; the read is.** That rules out the reason for fork 1 (its point was the
+  hit/miss flips) for now. A flickering read with a steady confidence still has three possible causes, and fork 2 fixes
+  only the first: (a) the history's picture itself crawls (aliasing of the half-resolution capture and its box mips
+  under sub-texel camera moves); (b) the landing point jitters (the refined point is a step / 16 at the far steps; the
+  wobble in 6 hints at it, through `solid`, which depends on the gap at the landing point); (c) the mip level jumps
+  (`ssrPixelSpread` from derivatives of a bumped direction). So two more views before picking:
+  `r_envprobe_debug 8` (where the hit landed, world-space bands of 32 units) and `9` (the mip level, gray), same
+  chunk, `ssrDebugHitPosition` and `ssrDebugLod` set by `traceScreenSpaceReflection` (uncommitted, compiles and links
+  under glslang, ESLint clean, cvar description and docs updated). **Waiting for the developer's look at 8 and 9.**
+  Reading: 8 crawls → (b): more refinement steps or a refinement in history texels (cheap, no memory); 9 jumps → (c):
+  smooth the spread (the face normal's spread plus the normal map's variance, W fork 5); both hold → (a): fork 2.
+- **Then (2026-12-11): the developer looked at 8 and 9: "none of them is jumpy".** The confidence, the landing point and
+  the mip level hold; only the color read flickers. **The history's picture is the cause: fork 2 of W, built.**
+  - **Shipped** (uncommitted, branch `reflections`):
+    - `reflection-history.frag`: after the weighted halving, when `uTemporalBlend` > 0 (a uniform, so the branch is
+      coherent): the range (min, max) of the 4 × 4 source texels around the block; the block's center taken back to
+      the world by its nearest depth and the frame's camera (`uViewOrigin`, `uViewAngles`, `uPerspective`), projected
+      with the last capture's (`uHistory*`, which `FrameUniforms` already writes: the last capture's camera, until the
+      capture copies the new one); `previousMatches`: any of the four texels of the bilinear read holds the point's
+      depth within `TEMPORAL_DEPTH_TOLERANCE` (5%), on the picture, with data; the last color clamped to the range;
+      the two blended with weights (1 − keep) and keep, each / (1 + luminance). The alpha stays this frame's depth.
+      `litTexel` factored out of the loop.
+    - New chunk `include/view-projection.glsl` (`worldToView`, `viewToClip`, `viewDepthToWorld`); `ssr.glsl`'s
+      `ssrDepthGap` uses the first two (the same math, now in one place).
+    - `ReflectionHistory.ts`: two targets (`reflection-history-0`, `-1`) that take turns; `#latest` is the one the
+      shaders get (`bindForFrame`), the capture writes the other and reads `#latest` as `tPrevious`;
+      `TEMPORAL_BLEND` 0.9, written as `uTemporalBlend` when the last capture is valid (not after a map change,
+      resize, `r_ssr` off, GL restart) and `r_ssr_temporal` is on, else 0. `Forget`/`Shutdown` cover both targets.
+      Class JSDoc.
+    - `RendererCvars.ts`: `r_ssr_temporal` (1, archived), after `r_ssr`. `ShaderPrograms.ts`: the program's new
+      uniforms and `tPrevious`.
+    - A probe bake does not capture, so it neither writes nor reads the history (unchanged).
+  - **Tests:** `reflection-history.test.ts`, "blending with the last capture": nothing kept on the first capture, 0.9
+    after it; nothing after a map change, after a resize, with `r_ssr_temporal` 0 (and 0.9 again once on); the pass
+    reads the texture the shaders were given and writes the other, the two alternating. `renderer-init.test.ts`: the
+    cvar order. glslang compiles and links every program. ESLint clean, `npm run typecheck` zero, `npm test` 3726 of
+    3726.
+  - **Docs:** `docs/reflections.md` (the history paragraph: the blend and why, the cost, the cvar table),
+    `docs/shader-chunks.md` (`view-projection.glsl`). No `README.md` change (the reflections line does not go into
+    this detail).
+  - **Verification:** none on a GPU yet. **Next: the developer's look**, `r_ssr_temporal` 0 against 1 while moving over
+    the same floor and water, and `r_envprobe_debug 7` with 1 (it should hold). Watch for ghosts behind a moving door or
+    monster in a reflection, and smearing at a fast turn. Then, with the go, one `gpu-bench` with `r_ssr_temporal` 0
+    and 1 (`views/hw_doom-reflections.json`) and the section `reflection history` in `r_speeds 2`.
+  - **Left open:** the look and the cost above; tuning `TEMPORAL_BLEND` and `TEMPORAL_DEPTH_TOLERANCE` after the look;
+    the debug views 6 to 9 stay (documented). Then the commit of Phase 14b, with the developer's go.
+- **Then (2026-12-11): "still there", the developer's repro: hw_doom, player origin (−833.4, −1403.3, 24), angles
+  (2.6, 338.3, 0), moving the view in `r_envprobe_debug 7`.** A scratch repro (not kept in the repo:
+  the session's scratchpad, `ssr-flicker/repro.mjs`) on the developer's watch build and dedicated server, headless
+  Chromium on the real GPU (ANGLE Vulkan, Radeon 890M), 1280×720, MSAA 4, game paused, camera pinned and turned
+  (or strafed) by a fixed step per frame; flicker measured as the mean absolute second difference over time
+  (|f(t+1) − 2f(t) + f(t−1)|, 0 to 255; steady motion adds little, frame-to-frame changes add a lot), of the picture and
+  of the history read back after each capture. Two runs, one after the other.
+  - **The temporal blend works on the history:** its own flicker drops about 5 times with `r_ssr_temporal 1` (slow
+    turn: 0.00045 → 0.00008 relative to its mean; strafe 2 units a frame: less, 0.054 → 0.048 absolute).
+  - **Debug 7 reads itself.** The history is captured from the screen, so in 6 to 9 it holds the last frame's debug
+    picture (dark blue, black, the debug colors of the floor itself), and 7's hit color is that, not the lit scene:
+    a one-frame feedback loop. 6, 8 and 9 depend only on depth (never changed by the debug views) and are valid;
+    **7 is not a measurement of what the lit view reflects.** Still camera: 7 holds (0.0002), so the loop does not
+    oscillate on its own; it amplifies small changes of the hit under motion into full-contrast changes (dark blue
+    against a glow). Its flicker sits on the far floor where rays hit and on the ceiling's reflection of the floor.
+  - **The lit view at this spot:** turning 0.25° a frame, SSR off 4.02, on without blend 4.06, on with blend 4.11;
+    strafing 2 units a frame 8.38, 8.39, 8.35 (motion dominates; SSR adds about 0.1 of 255). Four consecutive frames
+    of the far floor with SSR off and on look alike: at FLAT_FLAT5_4's `reflectivity` 0.03 SSR's share is small there.
+    `r_bloom 0` in the run (the default); the developer's own settings (bloom, MSAA, resolution, texture mode) unknown.
+  - **Not done:** the difference image of the script came out blank (a script bug, the numbers are from the same maps);
+    water and other spots; bloom on.
+  - **Open, for the developer:** whether the *lit* view (debug 0) flickers to their eye at that spot and where (floor,
+    ceiling, water), and their bloom setting; what to do with debug 7 (document that it reads the debug picture,
+    remove it, or make the history skip debug frames).
+- **Then (2026-12-12): the developer's second repro: turning from (−0.9, 334.2) to (−1.4, 347.1) in debug 7, "the
+  reflection will pop out and almost completely go away again".** Two more scratch runs (`ssr-flicker/sweep.mjs`, same
+  setup, the player at the first repro's origin, which the developer did not restate):
+  - **14 still steps** (20 frames settled each), lit view with SSR off and on, debug 6 and 7: no step differs from its
+    neighbors in any setting; SSR's share of the lit floor (mean |on − off| over the floor) 0.07 to 0.08 of 255 at
+    every step, a faint reflection of the far lamps. Debug 7 is dark everywhere even where 6 is confident: its rays
+    read the dark blue debug picture (the self-reference above).
+  - **Continuous**, there and back over 97 frames (about 0.27° a frame), every sixth frame kept: debug 7 with bloom
+    off and on, the lit view with bloom on and off: no pop at quarter size in any of them.
+  - **Not reproduced.** Every run had the game paused (`pause`): lightstyles, the probe swaps they cause
+    (`EnvProbeBaker.#showKnownBake`) and moving things are frozen. The order of a bake and the frame's uniforms was
+    checked and is right (`EnvProbeBaker.Step` uploads the frame's uniforms after a bake, `R.SetupGL` again).
+  - **Next:** the developer turns the same way with the game paused; if the pop is gone, it follows game time (a
+    blinking light reflected, a probe swap), not the camera.
+- **Committed** (2026-12-12, the developer's go, "call it a day"): debug 6 to 9, the temporal blend,
+  `view-projection.glsl`, `r_ssr_temporal`, tests, docs (7's limit written into `docs/reflections.md` and the JSDoc of
+  `ssrDebugColor`), and this log. No `gpu-bench` was run; the scratch scripts are not in the repo.

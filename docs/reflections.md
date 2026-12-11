@@ -253,7 +253,18 @@ second set of attachments:
   reflects as bright as in a probe), the alpha is the linear view depth of the nearest source texel, and 0 where only the
   view model is ("no data", never a hit). The four source texels are averaged weighted by 1 / (1 + luminance) (Karis), so
   one bright speck (a lamp's texel, a highlight) cannot own its block and every mip above it, and its reflection does
-  not blink with each sub-pixel move of the camera; an even block averages as before. It keeps the camera it was captured with (`viewOrigin`, `viewAngles`,
+  not blink with each sub-pixel move of the camera; an even block averages as before.
+  **Blended over frames** (`r_ssr_temporal`, on by default): the scene itself crawls under sub-texel moves of the
+  camera (fine texture detail, highlights on bumped surfaces), and every reflection of it flickered with it while the
+  hits held still (measured with `r_envprobe_debug` 6 to 9: the confidence, the landing point and the mip level steady,
+  the color not). So each capture keeps 90% of the last one (about ten frames): the halved texel is taken back to the
+  world by its depth and the frame's camera and projected with the last capture's camera (the camera alone, there are
+  no motion vectors). The old color counts only where the last capture held about the same depth there (within 5%,
+  any of the four texels a bilinear read mixes; else it is a disocclusion), and it is clamped to the range of the
+  4 × 4 source texels around the block, so a door that opens or a monster that moves does not leave a ghost. Both
+  colors are weighted by 1 / (1 + luminance), as in the halving. The depth is always the new frame's: the march tests
+  against the frame as it was. Two targets take turns (one written, the last one read). Nothing is kept on the first
+  capture after a map change, a resize, `r_ssr` turned on or a GL restart. It keeps the camera it was captured with (`viewOrigin`, `viewAngles`,
   `perspective`) and the shaders project with that one, so camera motion and teleports need no detection: a ray that
   leaves the old view misses. The history is on unit 17 of every program that reflects (`tReflectionHistory`; black until
   there is a frame). It exists only with `r_ssr`, `r_envprobe` and a context that renders to float textures
@@ -303,7 +314,9 @@ second set of attachments:
   The reflecting surface itself is in it; the plane test of the march keeps it from hitting itself.
 - **Front to back:** `Visibility` lists the visible leafs of the world front to back, so the depth test rejects most hidden
   fragments before they march.
-- **Cost:** a half-resolution full-screen draw and a mip chain per frame (`r_speeds 2`, section `reflection history`), and
+- **Cost:** a half-resolution full-screen draw and a mip chain per frame (`r_speeds 2`, section `reflection history`;
+  with `r_ssr_temporal` 16 source texels per history texel instead of 4, and 5 reads of the last capture), a second
+  history target (about 5.5 MB at 1080p), and
   the march of the reflecting fragments: 24 history reads, and 5 more for each candidate the march narrows down. Not
   measured on a real GPU yet (see the plan).
 
@@ -323,7 +336,7 @@ lamp the probe saw, not just one. The strongest dynamic light keeps a highlight 
 "Reflections on surfaces"), on the side of the model that faces it. Without a probe (not baked yet, no probe in the leaf,
 `r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is used, so those cases look as
 before probes, except in a bake, which draws no such highlight (`uStaticHighlight` 0). Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
-`r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection, no parallax) and 5 also apply to models.
+`r_envprobe_debug` 1 and 2 only affect surfaces of the world, 6 to 9 those and liquids; 3 (no box projection, no parallax) and 5 also apply to models.
 
 ## Glint sources
 
@@ -419,6 +432,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_strength` | `1` | Scales every probe reflection. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects, from the last frame; `0` = probe only. |
+| `r_ssr_temporal` | `1` | Blends the picture SSR reads with the last frames (reprojected by the camera, depth-checked, clamped to the new frame's range), so detail that crawls while the camera moves does not flicker in reflections; `0` = this frame alone, for comparing. |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
 | `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
@@ -431,7 +445,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_roughness` | `0.577` | `roughness` of brush materials without the key, 0.05 to 1. A reflection shows a picture at 0.25 and below. |
 | `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
-| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. `6`: the screen-space march's confidence alone, as gray (white is a trusted hit, black a miss, dark blue a surface that did not march). `7`: the hit's color at full strength, however little it is trusted (same black and blue). Flicker in 6 while the camera moves is the hit test (hit or miss, the fades). 7 is not a picture of what the lit view reflects: the history is captured from the screen, so in the debug views it holds the last frame's debug picture, and 7's rays read that (6, 8 and 9 depend only on depth and are unaffected). Compare the lit view with `r_ssr` 0 and 1 for the reflection itself. `8`: where the hit landed, as colored bands 32 units wide in world space (bands that crawl while the camera moves are a landing point that jitters). `9`: the mip level the hit was read at, gray from 0 (black) to the highest (white). If 8 and 9 hold while 7 flickers, the history's picture itself is unstable. 6 to 9 apply to world surfaces, brush entities and liquids, not models. |
 | `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
 | `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory. |
 
