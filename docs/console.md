@@ -87,6 +87,8 @@ For all flags, check out `Cvar.FLAG`.
 The old `string` and `value` properties remain for now.
 
 
+`reset <name or glob> [...]` restores variables to the value they were registered with: `reset r_ssr` or `reset r_*` (`*` any run of characters, `?` one character, case-insensitive). Read-only and currently blocked cheat variables are skipped with a warning.
+
 ## Console Commands
 
 The command interface has changed significantly.

@@ -131,6 +131,11 @@ export default class Cvar {
     return this;
   }
 
+  /** @returns The value this variable was registered with, what `reset` restores. */
+  get defaultString(): string {
+    return this.#originalValue;
+  }
+
   reset(): this {
     this.set(this.#originalValue);
     return this;
@@ -314,6 +319,51 @@ export default class Cvar {
     Con.Print(`"${name}" toggled to "${variable.string}"\n`);
   }
 
+  /**
+   * Turns a glob into a matcher for variable names. `*` matches any run of characters, `?` exactly one; matching is
+   * case-insensitive and covers the whole name.
+   * @returns The matcher.
+   */
+  static GlobToRegExp(pattern: string): RegExp {
+    const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    return new RegExp(`^${escaped}$`, 'i');
+  }
+
+  /**
+   * Resets every variable matching one of the given names or globs (`reset r_*`) to the value it was registered with.
+   * Read-only variables and cheat variables that are currently blocked are skipped.
+   */
+  static Reset_f(this: void, ...patterns: string[]): void {
+    if (patterns.length === 0) {
+      Con.Print('Usage: reset <name or glob> [...]\n');
+      return;
+    }
+
+    for (const pattern of patterns) {
+      const matcher = Cvar.GlobToRegExp(pattern);
+      const matches = Cvar.GetVariableNames().sort().map((name) => Cvar._vars[name]).filter((variable) => matcher.test(variable.name));
+
+      if (matches.length === 0) {
+        Con.PrintWarning(`No variable matches "${pattern}"\n`);
+        continue;
+      }
+
+      for (const variable of matches) {
+        if (Cvar.GetChangeBlock(variable) !== null) {
+          Con.PrintWarning(`"${variable.name}" cannot be changed, skipped\n`);
+          continue;
+        }
+
+        if (variable.string === variable.defaultString) {
+          continue;
+        }
+
+        variable.reset();
+        Con.Print(`"${variable.name}" reset to "${variable.string}"\n`);
+      }
+    }
+  }
+
   static Cvarlist_f(this: void, start?: string): void {
     const names = Cvar.GetVariableNames().sort();
 
@@ -354,6 +404,7 @@ export default class Cvar {
     Cmd.AddCommand('set', Cvar.Set_f);
     Cmd.AddCommand('seta', Cvar.Seta_f);
     Cmd.AddCommand('toggle', Cvar.Toggle_f);
+    Cmd.AddCommand('reset', Cvar.Reset_f);
     Cmd.AddCommand('cvarlist', Cvar.Cvarlist_f);
   }
 

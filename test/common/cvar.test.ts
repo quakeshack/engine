@@ -188,4 +188,50 @@ void describe('Cvar', () => {
       assert.equal(value, '1');
     });
   });
+
+  void describe('reset command', () => {
+    void test('restores defaults for globbed names and skips blocked variables', () => {
+      const consoleCapture = createConsoleCapture();
+
+      withMockEngine({
+        ...defaultMockEngine({ server: { active: false } }, null),
+        Con: consoleCapture,
+      }, () => {
+        resetCvarState();
+
+        try {
+          const ssr = new Cvar('r_ssr', '1');
+          const bloom = new Cvar('r_bloom', '0.5');
+          const other = new Cvar('rate', '100');
+          const locked = new Cvar('r_locked', '3', Cvar.FLAG.READONLY);
+
+          ssr.set('0');
+          bloom.set('9');
+          other.set('5');
+
+          Cvar.Reset_f('r_*');
+
+          assert.equal(ssr.string, '1');
+          assert.equal(bloom.string, '0.5');
+          assert.equal(other.string, '5', 'rate does not match r_*');
+          assert.equal(locked.string, '3');
+          assert.equal(consoleCapture.warnings.length, 1, 'read-only variable is reported');
+
+          Cvar.Reset_f('r_s?r', 'RATE');
+          assert.equal(other.string, '100', 'names match case-insensitively');
+
+          Cvar.Reset_f('nothing_*');
+          assert.equal(consoleCapture.warnings.length, 2);
+        } finally {
+          resetCvarState();
+        }
+      });
+    });
+
+    void test('glob characters are not treated as regular expressions', () => {
+      assert.ok(Cvar.GlobToRegExp('a.b').test('a.b'));
+      assert.ok(!Cvar.GlobToRegExp('a.b').test('axb'));
+      assert.ok(!Cvar.GlobToRegExp('r_*').test('xr_ssr'));
+    });
+  });
 });
