@@ -73,21 +73,32 @@ export function resolveBrushBloomContributionStrength(strength: number): number 
 }
 
 /**
- * The share of a brush surface's dynamic light that goes to the emissive output (bloom). Zero inside a probe bake: the
- * bake adds the emissive output back at `r_envprobe_emissive`, which is meant for glow, and a probe has no dynamic light.
- * @returns The `uBloomDlightScale` of a brush draw.
+ * Whether a brush draw adds its dynamic light, highlight and reflection to the emissive output: only while bloom, the
+ * one reader that wants them, is on, and never in a probe bake. The bake and the reflection history add the emissive
+ * output back at `r_envprobe_emissive` as glow, so these terms would come back about twice as bright there, and in the
+ * history a reflection that screen-space reflections read back would grow with every frame.
+ * @returns Whether the bloom terms go to the emissive output.
  */
-export function brushBloomDlightScale(): number {
-  return EnvProbeBaker.baking ? 0.0 : rendererCvars.bloomDlightStrength.value;
+function brushBloomTermsWritten(): boolean {
+  return rendererCvars.bloom.value !== 0 && !EnvProbeBaker.baking;
 }
 
 /**
- * The share of a brush surface's highlight and reflection that goes to the emissive output (bloom). Zero inside a probe
- * bake, so a baked highlight is not boosted by `r_envprobe_emissive` like a glowing surface.
+ * The share of a brush surface's dynamic light that goes to the emissive output: `r_bloom_dlight_strength` while bloom
+ * is on, else zero (see `brushBloomTermsWritten`).
+ * @returns The `uBloomDlightScale` of a brush draw.
+ */
+export function brushBloomDlightScale(): number {
+  return brushBloomTermsWritten() ? rendererCvars.bloomDlightStrength.value : 0.0;
+}
+
+/**
+ * The share of a brush surface's highlight and reflection that goes to the emissive output: `r_bloom_specular_strength`
+ * while bloom is on, else zero (see `brushBloomTermsWritten`).
  * @returns The `uBloomSpecularScale` of a brush draw.
  */
 export function brushBloomSpecularScale(): number {
-  return EnvProbeBaker.baking ? 0.0 : resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0);
+  return brushBloomTermsWritten() ? resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0) : 0.0;
 }
 
 /** Internal data held per fog volume light probe. */

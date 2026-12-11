@@ -119,7 +119,7 @@ void main(void) {
 
     // what is on screen replaces the probe's picture where the ray meets it, both in lit units
     if (uSSR > 0.5 && ssrWorthMarching(fresnel, LIQUID_ROUGHNESS, SSR_MIN_WEIGHT)) {
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-viewDirection, waveNormal), LIQUID_ROUGHNESS);
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-viewDirection, waveNormal), LIQUID_ROUGHNESS, faceNormal);
 
       reflection = mix(reflection, hit.rgb, hit.a);
     }

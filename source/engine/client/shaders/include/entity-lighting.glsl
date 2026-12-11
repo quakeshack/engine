@@ -12,19 +12,23 @@ uniform vec3 uShadeLight;
 uniform vec3 uDynamicShadeLight;
 // r_envprobe_entities: scales the probe reflection on models, 0 keeps the highlight of the nearest static light.
 uniform float uEnvProbeEntities;
+// 0 in a probe bake (FrameUniforms): no highlight of the nearest static light, which would show from the probe's origin.
+uniform float uStaticHighlight;
 
-// Fresnel reflectance at normal incidence of a dielectric, what a model's probe reflection is weighted with.
-const float ENTITY_F0 = 0.04;
+// What a model's reflection and highlights are weighted with: models are dielectrics.
+const float ENTITY_F0 = DIELECTRIC_F0;
 
 /**
  * Lighting of one fragment of a lit entity.
  * @param specularRoughness GGX roughness, fixed per model kind.
- * @param specularIntensity Strength of the highlight at the peak of its lobe, fixed per model kind.
+ * @param specularIntensity Strength at the peak of its lobe of the highlight of the nearest static light, fixed per model
+ *   kind. Only that fallback highlight (no probe bound, or `r_envprobe_entities` 0) uses it.
  * @param lighting Shadowed diffuse light, to multiply the base color with. The ambient part is shaped by the ambient cube
  *   of the probes (`r_envprobe_ambient`): brighter or colored on the sides that face light, the same average.
  * @param specular Shadowed highlight and reflection, to add to the lit color. With a reflection probe bound the
  *   highlight of the one nearest static light is replaced by what the probe reflects (light of every lamp it sees);
- *   the highlight of the dynamic light stays. The glints of the glowing things the probes see (lamps, glowing
+ *   without one it stays, except in a probe bake (`uStaticHighlight` 0). The dynamic light has a highlight of its own,
+ *   physically normalized with Fresnel at `ENTITY_F0`. The glints of the glowing things the probes see (lamps, glowing
  *   textures, torches) are added to it, not shadowed or occluded: a lamp the probe sees is a lamp.
  */
 void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular) {
@@ -64,8 +68,9 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   // texture (a dielectric-style highlight), gated by the same shadow terms
   // as the matching diffuse contribution above.
   float specDot = max(0.0, dot(N, normalize(vLightVec + V)));
-  float dynamicSpecDot = max(0.0, dot(N, normalize(vDynamicLightVec + V)));
-  vec3 dynamicSpecular = ggxLobe(dynamicSpecDot, specularRoughness) * uDynamicShadeLight * pointShadow * specularIntensity;
+  // an interpolated unit vector is not one: normalized again
+  vec3 dynamicLightDirection = vDynamicLightVec / max(length(vDynamicLightVec), 1e-4);
+  vec3 dynamicSpecular = ggxSpecular(N, V, dynamicLightDirection, specularRoughness, ENTITY_F0) * uDynamicShadeLight * pointShadow;
   vec3 staticSpecular;
 
   if (uProbeOrigin.w > 0.5 && uEnvProbeEntities > 0.0) {
@@ -79,14 +84,15 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
     float marchWeight = (fresnel - ENTITY_F0) * uEnvProbeStrength * uEnvProbeEntities;
 
     if (uSSR > 0.5 && ssrWorthMarching(marchWeight, specularRoughness, SSR_MIN_WEIGHT_ENTITY)) {
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-V, N), specularRoughness);
+      // a model has no plane of its own: an arm may reflect in the chest
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflect(-V, N), specularRoughness, vec3(0.0));
 
       probeReflection = mix(probeReflection, hit.rgb, hit.a);
     }
 
     staticSpecular = probeReflection * fresnel * shadow * uEnvProbeStrength * uEnvProbeEntities;
   } else {
-    staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity;
+    staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity * uStaticHighlight;
   }
 
   specular = staticSpecular + dynamicSpecular + computeGlints(vWorldPos, N, V, specularRoughness, ENTITY_F0);

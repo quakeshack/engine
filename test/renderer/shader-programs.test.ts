@@ -200,7 +200,7 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
-  void test('the seven reflecting programs list the ambient cube, the brush programs the material keys, and the measuring program exists', () => {
+  void test('the seven reflecting programs list the ambient cube, the brush programs the material keys, the lit programs the static highlight switch, and the measuring program exists', () => {
     for (const identifier of ['alias', 'mesh', 'player', 'skeletal', 'brush', 'brush-refract', 'turbulent']) {
       const entry = entries.find((candidate) => candidate.identifier === identifier)!;
 
@@ -213,8 +213,15 @@ void describe('ShaderPrograms.Init', () => {
       const entry = entries.find((candidate) => candidate.identifier === identifier)!;
 
       assert.ok(entry.uniforms.includes('uEnvironmentLight'), identifier);
-      assert.ok(entry.uniforms.includes('uReflectionFloor'), identifier);
+      assert.ok(entry.uniforms.includes('uReflectMask'), identifier);
       assert.ok(entry.uniforms.includes('uLightSpecular'), identifier);
+    }
+
+    // without it a program draws its highlight of static light into the probes, where it shows from the wrong place
+    for (const identifier of ['alias', 'mesh', 'player', 'skeletal', 'brush', 'brush-refract']) {
+      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
+
+      assert.ok(entry.uniforms.includes('uStaticHighlight'), identifier);
     }
 
     const compose = entries.find((candidate) => candidate.identifier === 'envprobe-compose')!;

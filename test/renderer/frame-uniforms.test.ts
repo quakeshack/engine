@@ -333,6 +333,17 @@ void describe('FrameUniforms.Upload', () => {
     });
   });
 
+  void test('a probe bake turns the highlights of static light off, the frame\'s own view keeps them', () => {
+    // a highlight baked into a probe would be seen from the probe's origin by every viewer, so the bake must write 0
+    GL.programs = [fakeProgram('uStaticHighlight')];
+
+    FrameUniforms.Upload(ENV_PROBE_BAKE_UNIFORMS);
+    assert.deepEqual(calls.at(-1), ['uniform1f', 'uStaticHighlight', 0.0]);
+
+    FrameUniforms.Upload();
+    assert.deepEqual(calls.at(-1), ['uniform1f', 'uStaticHighlight', 1.0]);
+  });
+
   void test('writes the camera of the history, not the camera of the frame', () => {
     GL.programs = [fakeProgram('uHistoryViewOrigin', 'uHistoryMaxLod', 'uViewOrigin')];
     Camera.refdef.vieworg.setTo(5, 6, 7);

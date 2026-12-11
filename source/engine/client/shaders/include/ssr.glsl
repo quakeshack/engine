@@ -35,6 +35,11 @@ const float SSR_MIN_WEIGHT = 0.02;
 const float SSR_MIN_WEIGHT_ENTITY = 0.04;
 // Radius of the cone a rough reflection averages over, per unit of travel at roughness 1.
 const float SSR_CONE_SPREAD = 0.5;
+// A hit on a point less than this many history texels from the reflecting surface's own plane is that surface, not
+// something in front of it. The history is half resolution and keeps the nearest depth of four texels, so a floor seen
+// at a grazing angle reads up to about one texel's size (in height, at any angle) closer than it is, and a ray rising
+// just above it would count as behind it: the floor reflected itself, and through the history's glow kept brightening.
+const float SSR_PLANE_TEXELS = 2.0;
 
 /**
  * Where a point is on the history, and how far it is behind (positive) or in front of (negative) what the history
@@ -42,18 +47,42 @@ const float SSR_CONE_SPREAD = 0.5;
  * front, so it never counts as a hit.
  * @param position World position.
  * @param uv Receives the position in the history.
+ * @param viewDepth Receives the point's view depth in the history's camera.
  * @returns The difference of the view depths, in units.
  */
-float ssrDepthGap(vec3 position, out vec2 uv) {
+float ssrDepthGap(vec3 position, out vec2 uv, out float viewDepth) {
   vec3 viewPosition = uHistoryViewAngles * (position - uHistoryViewOrigin);
   vec4 clip = uHistoryPerspective * vec4(viewPosition.xz, -viewPosition.y, 1.0);
 
   uv = clip.xy / max(clip.w, 0.0001) * 0.5 + 0.5;
+  viewDepth = viewPosition.y;
 
-  float historyDepth = textureLod(tReflectionHistory, uv, 0.0).a;
+  // The depth of one texel, never filtered (the history's filter is linear, for the color's cone): between a near and
+  // a far texel a filtered depth is a surface that is not there, and rays hit it as ghosts along every silhouette that
+  // shift with each move of the camera.
+  ivec2 historySize = textureSize(tReflectionHistory, 0);
+  ivec2 texel = min(ivec2(clamp(uv, 0.0, 1.0) * vec2(historySize)), historySize - 1);
+  float historyDepth = texelFetch(tReflectionHistory, texel, 0).a;
   float usable = step(0.0001, clip.w) * step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0) * step(0.0001, historyDepth);
 
   return mix(-1.0e4, viewPosition.y - historyDepth, usable);
+}
+
+/**
+ * Whether what the history shows behind a point of the ray lies on the plane of the surface the ray left: the ray met
+ * its own surface, which a ray leaving a plane never does (see SSR_PLANE_TEXELS).
+ * @param position The point of the ray, world space.
+ * @param viewDepth Its view depth, from ssrDepthGap.
+ * @param gap Its depth gap, from ssrDepthGap.
+ * @param origin The surface point the ray left.
+ * @param planeNormal The normal of the surface's plane; zero for a surface without one (a model), which never matches.
+ * @param tolerancePerDepth How far from the plane still counts as on it, per unit of view depth.
+ */
+bool ssrOnOwnPlane(vec3 position, float viewDepth, float gap, vec3 origin, vec3 planeNormal, float tolerancePerDepth) {
+  float sceneDepth = viewDepth - gap;
+  vec3 scenePoint = uHistoryViewOrigin + (position - uHistoryViewOrigin) * (sceneDepth / max(viewDepth, 0.0001));
+
+  return abs(dot(scenePoint - origin, planeNormal)) < tolerancePerDepth * sceneDepth;
 }
 
 /**
@@ -81,33 +110,69 @@ bool ssrWorthMarching(float weight, float roughness, float threshold) {
  * @param direction The reflected view direction, unit length.
  * @param roughness Perceptual roughness of the surface: a rough one reads a blurrier mip and fades out of the screen's
  * picture altogether.
+ * @param planeNormal The normal of the surface's plane, so the ray does not hit the surface it left; zero for a surface
+ * without one (a model).
  * @returns The color of what the ray hit in the units of the lit color, before gamma, and in alpha how much to trust
  * it: 0 for a miss, fading out toward the edges of the picture, the end of the march, rays that point back at the
  * eye and rough surfaces.
  */
-vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness) {
+vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, vec3 planeNormal) {
   vec3 forward = vec3(uHistoryViewAngles[0][1], uHistoryViewAngles[1][1], uHistoryViewAngles[2][1]);
   float facing = smoothstep(0.0, 0.3, dot(direction, forward));
+  // the size of a history texel per unit of view depth (its height at that depth: 2 × depth × tan(fov/2) / rows)
+  float texelUnitsPerDepth = 2.0 / (uHistoryPerspective[1][1] * float(textureSize(tReflectionHistory, 0).y));
+  // zero without a plane, so nothing counts as on it
+  float planeTolerancePerDepth = SSR_PLANE_TEXELS * texelUnitsPerDepth * dot(planeNormal, planeNormal);
 
   vec3 near = origin;
-  vec3 far = origin;
+  vec3 hit = origin;
   vec2 uv = vec2(0.0);
+  float viewDepth = 0.0;
+  float hitGap = 0.0;
+  // the surface point itself is in front of the scene
+  float previousGap = -1.0;
   float stepLength = SSR_FIRST_STEP;
   float progress = 0.0;
   bool found = false;
 
   // The march is coherent: neighboring fragments of a face reflect in similar directions.
   for (int i = 0; i < SSR_STEPS; i++) {
-    far = near + direction * stepLength;
+    vec3 far = near + direction * stepLength;
+    float gap = ssrDepthGap(far, uv, viewDepth);
 
-    float gap = ssrDepthGap(far, uv);
+    // A candidate is where the ray goes behind the scene: from in front of it within this step, however long the
+    // step is, or less than SSR_THICKNESS behind it after it was hidden. Testing the thickness at the step's end alone
+    // skipped a wall whenever a long step (beyond about 160 units) landed deeper than that behind it, which depends on
+    // the distance: bands of hits and misses across a floor seen at a grazing angle.
+    if (gap > 0.0 && (gap < SSR_THICKNESS || previousGap <= 0.0)) {
+      // narrow it down between the last point in front of the scene and the first one behind it
+      vec3 front = near;
+      vec3 behind = far;
 
-    if (gap > 0.0 && gap < SSR_THICKNESS) {
-      found = true;
-      progress = float(i) / float(SSR_STEPS);
-      break;
+      for (int j = 0; j < SSR_REFINEMENTS; j++) {
+        vec3 middle = (front + behind) * 0.5;
+
+        if (ssrDepthGap(middle, uv, viewDepth) > 0.0) {
+          behind = middle;
+        } else {
+          front = middle;
+        }
+      }
+
+      // a hit lies on a surface (not behind the edge of one the ray passed) and not on the surface it left; else the
+      // ray goes on
+      float refinedGap = ssrDepthGap(behind, uv, viewDepth);
+
+      if (refinedGap < SSR_THICKNESS && !ssrOnOwnPlane(behind, viewDepth, refinedGap, origin, planeNormal, planeTolerancePerDepth)) {
+        hit = behind;
+        hitGap = refinedGap;
+        progress = float(i) / float(SSR_STEPS);
+        found = true;
+        break;
+      }
     }
 
+    previousGap = gap;
     near = far;
     stepLength *= SSR_STEP_GROWTH;
   }
@@ -116,29 +181,17 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness) {
     return vec4(0.0);
   }
 
-  // narrow the hit down between the last point in front of the scene and the first one behind it
-  for (int i = 0; i < SSR_REFINEMENTS; i++) {
-    vec3 middle = (near + far) * 0.5;
-
-    if (ssrDepthGap(middle, uv) > 0.0) {
-      far = middle;
-    } else {
-      near = middle;
-    }
-  }
-
-  float gap = ssrDepthGap(far, uv);
   vec2 edgeDistance = min(uv, 1.0 - uv);
   float edge = clamp(min(edgeDistance.x, edgeDistance.y) / SSR_EDGE_FADE, 0.0, 1.0);
   float ending = 1.0 - smoothstep(0.6, 1.0, progress);
-  // the refinement can end on a point that is not on a surface after all
-  float solid = (1.0 - smoothstep(0.5, 1.0, gap / SSR_THICKNESS)) * step(0.0, gap);
+  // the deeper behind the surface the narrowed point still is, the less it is on it
+  float solid = 1.0 - smoothstep(0.5, 1.0, hitGap / SSR_THICKNESS);
   float confidence = edge * ending * facing * solid * ssrRoughnessFade(roughness);
 
   // the farther the ray went and the rougher the surface, the wider the cone and the blurrier the mip it reads
-  float hitDepth = max((uHistoryViewAngles * (far - uHistoryViewOrigin)).y, 1.0);
-  float texelUnits = 2.0 * hitDepth / (uHistoryPerspective[1][1] * float(textureSize(tReflectionHistory, 0).y));
-  float coneRadius = length(far - origin) * roughness * SSR_CONE_SPREAD;
+  float hitDepth = max(viewDepth, 1.0);
+  float texelUnits = hitDepth * texelUnitsPerDepth;
+  float coneRadius = length(hit - origin) * roughness * SSR_CONE_SPREAD;
   float lod = clamp(log2(max(coneRadius / texelUnits, 1.0)), 0.0, uHistoryMaxLod);
   vec3 color = textureLod(tReflectionHistory, uv, lod).rgb;
 

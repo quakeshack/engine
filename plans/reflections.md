@@ -2,31 +2,39 @@
 
 ## Status
 
-Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 13 are committed (Phase 13 `ce5dab12`,
-2026-12-07: tests, typecheck and ESLint green, one headless swiftshader pass, the real-GPU checks still owed, see its log
-and its `r_envprobe_debug 1` oddity).
+Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 14 are committed (Phase 13 `ce5dab12`,
+2026-12-07; the planning of Phase 14 `b9a6d0a4` and Phase 14 with its follow-up, 2026-12-11).
 **2026-12-11: change of direction.** The developer judged the picture "medium good": the lightmap's highlight and the cube
-reflection are mixed, and it reads as 2000s specular effects, not cube mapping. The cause is in the composition, not the
-probes ("Review of the look" under Context, with its decisions). A new **Phase 14 (cube maps are the specular, V)** comes
-before the atlas. **Next: Phase 14**, then Phase 15 (probe atlas, S), Phase 16 (probe weights per vertex: the fix of
-the zigzag on rough floors, T), Phase 17 (tuning session, U). The PR comes after Phase 17, with the developer's go.
+reflection are mixed, and it reads as 2000s specular effects, not cube mapping ("Review of the look" under Context, with
+its decisions). **Phase 14 (cube maps are the specular, V) is done and committed** with the developer's go on
+2026-12-11, together with its follow-up (three SSR fixes the developer found in their browser: "Follow-up to Phase
+14"); the developer approved the commit ("lgtm") without saying which fix they had checked on screen. **Next: Phase
+15** (probe atlas, S), then Phase 16 (probe
+weights per vertex: the fix of the zigzag on rough floors, T), Phase 17 (tuning session, U). The PR comes after Phase
+17, with the developer's go.
 **Renumbered on 2026-12-11:** the logs under "What actually shipped" dated before then use the old numbers: their Phase 14
 is now 15 (atlas), their 15 is 16 (weights), their 16 is 17 (tuning). The section letters S, T and U did not change; V is
 new and comes after U.
+**Owed from Phase 14, before or with Phase 15:** the global test (`r_envprobe_reflectivity` 0.04 and 0.1 at
+`r_envprobe_roughness` 0.577, 0.3 and 0.15; V's session step 2), a dynamic-light highlight seen on a model and a brush
+entity (no view had a dlight), and a look at the three SSR fixes on screen ("Follow-up to Phase 14": the white floor,
+the ceiling's ghosts, the ripples at a flat angle; none was reported as seen, and `r_bloom 1` tests the plane test
+alone). The six materials' values were lowered twice with the developer (the follow-up). Open from the headless look:
+the probes looking whiter after an `r_envprobe_size` switch (Phase 14's log, "Left open").
 Still owed from earlier phases, each waiting for the developer's go (GPU runs heat the notebook): the browser passes of
-Phases 3 to 8 and 10 to 13 (a glossy floor, glass, a pool, a monster between probes, the view model's glints, debug 4 and
-5; Phase 13's list is in its log), the `gpu-bench` costs of `r_ssr` and `r_envprobe_parallax`, Phase 2's handedness and
-bloom glint, the bake cost per face, the torch model sources on an id1 run. Phase 14 ends with the first real-GPU look in
-a while (the picture, debug 1); Phase 17 folds the rest into one session. Settled on a real GPU: probe size 64 stays (with
-faint reflections; Phase 14's session looks again, see Open questions); the `env probes` section measured 0.02 ms.
-**Temporary until Phase 14:** `DEFAULT_REFLECTIVITY` is 0.1 (was 0.04, for a while 0.5). Phase 14 removes it: reflections
-become opt-in by the material's `reflectivity`, with `r_envprobe_reflectivity` for the rest (V). (Models use their own
-constant `ENTITY_F0` 0.04, unaffected.) Liquids do not use it: their F0 is 0.02 × `_qs_waterreflection` unless the
-material sets one.
+Phases 3 to 8 and 10 to 13 (a pool, a monster between probes, the view model under a lamp, debug 4 and 5; Phase 13's list
+is in its log), the `gpu-bench` costs of `r_ssr` and `r_envprobe_parallax`, Phase 2's handedness and bloom glint, the
+bake cost per face, the torch model sources on an id1 run. Phase 17 folds them into one session; its frozen views can
+start from `scripts/renderer-capture/views/hw_doom-reflections.json` (Phase 14's nine). Settled on a real GPU: the `env
+probes` section measured 0.02 ms; Phase 13's `r_envprobe_debug 1` oddity was the cheat flag (Phase 14's log).
+**Reflections are opt-in since Phase 14:** only materials with `reflectivity` reflect; `r_envprobe_reflectivity` (default
+0) gives every other brush material an F0. Models use their own constant `ENTITY_F0` 0.04. Liquids use neither: their F0
+is 0.02 × `_qs_waterreflection` unless the material sets one.
 **Hellwave materials:** `data/hellwave` is its own repository (branch `main`), not part of this branch. Its
 `materials/doom.qsmat.json` and `test.qsmat.json` hold the developer's **uncommitted** tuning keys (`roughness`,
-`reflectivity`, `environmentLight`, `reflectionFloor`, `lightSpecular` on FLAT_FLAT5_4, STARTAN3, STARG3, METAL, SUPPORT3
-and DEV_GLASS). Never commit there, never revert those edits; change a value only with the developer's go.
+`reflectivity`, `environmentLight`, `lightSpecular` on FLAT_FLAT5_4, STARTAN3, STARG3, METAL, SUPPORT3 and DEV_GLASS).
+Phase 14 changed `reflectivity` on five of them and removed the `reflectionFloor` keys, with the developer's go (the
+table in its log). Never commit there, never revert those edits; change a value only with the developer's go.
 
 Replaces the parked `plans/screen-space-reflections.md` (2026-11-07), whose content is folded in here: its Phase 0 is
 Phase 0 below, its Phase 1 is Phase 6, its Phase 2 (a G-buffer) was the parked Phase 7, replaced on 2026-12-06 by Phase 8's
@@ -469,6 +477,13 @@ lightmapped surfaces the cube map is the specular.
   surface ("probably not great"): a cvar does that.
 - **Glints are parked:** off by default, the code stays.
 - **Order:** this is Phase 14, before the atlas; Phase 17 stays the full tuning session.
+- **The dynamic light's direction is fixed in Phase 14** (asked during the phase). `uDynamicLightVec` holds the light's
+  world position, and both vertex chunks built `normalize(worldPos - uDynamicLightVec)`, so the diffuse term of a dynamic
+  light lit a model's and a brush entity's side turned away from it. Now `normalize(uDynamicLightVec - worldPos)`; the
+  static `uLightVec` (the point below the entity) was right and stays.
+- **Starting values for the six materials** (after the headless look): `reflectivity` from U's guide, the dead
+  `reflectionFloor` keys removed, everything else kept (Phase 14's log has the table). Written into `data/hellwave`
+  uncommitted; the developer judges them in their own browser.
 
 ### Decisions made while planning Phase 14 (veto if you disagree)
 
@@ -2183,7 +2198,9 @@ Facts checked against the code on 2026-12-11 at `ce5dab12`; if a line moved, sea
 
 S. The picture stays except for the octahedral resampling. Browser pass with the developer's go: `r_envprobe_debug 1`
 on a floor, a wall and a smooth ceiling (the fold), the normal view against the same frozen views captured from
-Phase 13's commit (in a worktree, never by swapping files), debug 5's bands, a switched light (a kept bake swapped in and back), `r_envprobe_list`'s memory line.
+Phase 14's commit (Phase 14 changed the picture on purpose; in a worktree, never by swapping files;
+`views/hw_doom-reflections.json` has its views), debug 5's bands, a switched light (a kept bake swapped in and back),
+`r_envprobe_list`'s memory line, an `r_envprobe_size` switch and back (Phase 14 saw whiter probes right after one).
 
 #### Phase 15 step by step
 
@@ -2459,16 +2476,22 @@ Follow `writing-engine-tests`. Tests that would catch real bugs, not copies of t
 
 ## Open questions
 
-None open before Phase 14 starts. Its look session judges: the first values of the six materials with `reflectivity`,
-whether the global test (`r_envprobe_reflectivity`) is worth keeping as an option, and whether `r_envprobe_size 128` is
-worth it now that reflections should show a picture (64 was settled when they were faint; in the atlas, S, 128 means
-256² layers: about 700 KB a probe, 45 MB for 64 probes). Phase 17 settles the defaults listed in U. From the review:
-whether the developer can confirm the zigzag in `r_envprobe_debug 2` at the screenshot's spot (finding 1 predicts color
-changes along the same lines).
+For the developer, from Phase 14 (none blocks Phase 15):
+- **The six materials' starting values** (Phase 14's log): keep, change, or leave to Phase 17?
+- **The global test** (`r_envprobe_reflectivity`, `r_envprobe_roughness`): worth keeping as an option? Headless, 0.04 at
+  roughness 0.3 put faint reflections on SUPPORT3's walls; the developer's own look (0.04 and 0.1 at 0.577, 0.3 and 0.15)
+  has not happened. Phase 17 decides at the latest (U).
+- **`r_envprobe_size 128`:** headless, the FLAT_FLAT5_4 floor at roughness 0.25 showed no visible gain over 64 (one view;
+  in the atlas, S, 128 means 256² layers: about 700 KB a probe, 45 MB for 64 probes). Recommendation: keep 64 unless the
+  developer's own look disagrees.
+- From the review: whether the developer can confirm the zigzag in `r_envprobe_debug 2` at the screenshot's spot (finding
+  1 predicts color changes along the same lines).
+
+Phase 17 settles the defaults listed in U.
 
 Older notes: Judgements scheduled for the browser passes: the width of the blend band and the curve of specular occlusion
 (Phase 7), half against full resolution history (Phase 8), the default of `r_envprobe_glints` (Phase 10), and in Phase 11
-the defaults of `r_envprobe_ambient`, `r_envprobe_environment` and `r_envprobe_reflection_floor`, `AMBIENT_MAX_RATIO`, and
+the defaults of `r_envprobe_ambient`, `r_envprobe_environment` and `r_envprobe_reflection_floor` (removed in Phase 14), `AMBIENT_MAX_RATIO`, and
 whether glowing surfaces should count in the ambient cube at their `r_envprobe_emissive` boost (a lamp then turns the side
 of a model facing it brighter; without the boost would need a second scratch read of the color alone), and in Phase 12 the number of refinement steps
 and the level the distance is read at on rough surfaces. Glints on
@@ -2994,3 +3017,194 @@ follow-up.
   conventions. The developer's uncommitted keys in `data/hellwave/materials` were read, not changed.
 - **Verification:** no browser run and no GPU. The numbers in the review are computed from the shader formulas and the
   maps' means, not measured on screen; Phase 14's look session is where they meet the picture.
+
+### What actually shipped in Phase 14 (2026-12-11)
+
+- **Shipped** (committed on branch `reflections` with the developer's go, 2026-12-11, with its follow-up; no id1 change;
+  the planning before it is `b9a6d0a4`):
+  - **Material data:** `Materials.ts` loses `DEFAULT_REFLECTIVITY` and `BaseMaterial.reflectionFloor`, gains
+    `PBRMaterial.reflectMask` (freed in `free()`); the JSDoc of `roughness`, `reflectivity`, `lightSpecular`, `specular`
+    and `DEFAULT_ROUGHNESS` says what each does now. `QSMatLoader.ts`: `MaterialDefinition.reflectmask`, no
+    `reflectionFloor`; the texture loop runs over `MATERIAL_TEXTURE_LAYERS` (qsmat key → `PBRMaterial` property, so
+    `reflectmask` lands in `reflectMask`); a file with `reflectionFloor` loads and ignores it.
+  - **Cvars:** `RendererCvars.ts` gains `r_envprobe_reflectivity` (0) and `r_envprobe_roughness` (0.577), both archived,
+    where `r_envprobe_reflection_floor` was; `r_envprobe_glints` defaults to 0.
+  - **Binding:** `MaterialBinder.#bindPBR` binds `reflectMask ?? specular ?? black` on `tSpecular` and writes
+    `uReflectMask`; `#bindQuake` writes `uReflectMask` 0 before its early return; `#bindSurfaceParameters` takes
+    roughness and reflectivity from the key, else from the cvar clamped (0.05 to 1, 0 to 1); `uReflectionFloor` is gone.
+  - **Frame uniform:** `FrameUniformOverrides.staticHighlight`, `false` in `ENV_PROBE_BAKE_UNIFORMS`; `FrameUniforms.Upload`
+    writes `uStaticHighlight` next to `uSSR`. Listed in `ShaderPrograms.ts` for `brush`, `brush-refract` (with
+    `uReflectMask` in place of `uReflectionFloor`), `alias`, `mesh`, `player`, `skeletal`.
+  - **Shaders:** `specular.glsl`: `DIELECTRIC_F0`, `ggxSpecular`, the fallback comments on `ggxLobe`/`GGX_REFERENCE_ALPHA2`.
+    `brush-fragment-inputs.glsl`: `uReflectMask`, `uStaticHighlight` in, `uReflectionFloor` out. `brush-shading.glsl` per
+    V's table (`reflectionMask`, `highlightMask`/`highlightF0`, `dynamicSpecular` through `ggxSpecular`, the static
+    highlight only where `staticHighlight`). `entity-lighting.glsl`: the dynamic highlight is `ggxSpecular` at `ENTITY_F0`
+    (now `DIELECTRIC_F0`), the no-probe branch × `uStaticHighlight`. `entity-vertex.glsl`, `brush-vertex.glsl`: the dynamic
+    light's direction fixed (below).
+  - **View file:** `scripts/renderer-capture/views/hw_doom-reflections.json`, the nine views of the look session with
+    "probes on" and "probes off", for `gpu-bench` and Phase 17's session.
+  - **Hellwave materials** (`data/hellwave`, its own repo, uncommitted, with the developer's go after the headless look;
+    only `reflectivity` changed and `reflectionFloor` removed, the other keys kept; **not seen on screen yet**):
+
+    | Material | `reflectivity` before | after | Why |
+    | --- | --- | --- | --- |
+    | FLAT_FLAT5_4 | 0.67 | 0.06 | Polished floor (U: 0.04 to 0.08 at a low roughness); 0.67 blew out at a grazing angle. Roughness 0.25 kept. |
+    | STARTAN3 | 0.33 | 0.04 | Painted panels (U: 0.02 to 0.05). Roughness 0.67 kept: a wash, no picture. |
+    | STARG3 | 0.33 | 0.04 | As STARTAN3 (the same maps). |
+    | SUPPORT3 | 0.33 | 0.05 | No specular map, a painted support; `reflectionFloor` 0.05 removed. |
+    | METAL | 0.33 | 0.33 | Kept: metal, though under U's metal range (0.5 to 1), for the developer to judge; `reflectionFloor` 0.05 removed. |
+    | DEV_GLASS | 1.0 | 0.6 | About its old strength (the mask at 1 made it 1.7 times as strong); `reflectionFloor` 0.3 removed. |
+
+- **Deviations:**
+  - **The dynamic light's direction** (V asked to check the uniform): `uDynamicLightVec` is the light's position, so
+    `normalize(worldPos - uDynamicLightVec)` lit the far side. Fixed in both vertex chunks with the developer's go (Context,
+    decisions of 2026-12-11). This changes the diffuse light of dynamic lights on models and brush entities, not only the
+    new highlight; with `r_envprobe 0` it is the one intended difference from the old picture.
+  - **`ggxSpecular`'s half vector** is `halfSum / max(length(halfSum), 1e-4)`, not `normalize(L + V)`: no NaN where the
+    light is straight behind the eye (`shader-chunks`, rule 3).
+  - **The static highlight** is `ggxLobe4(…) × float(staticHighlight)`, not computed only when needed: a branchless factor
+    (`shader-chunks`, rule 1); the lobe is cheap math with no texture read.
+  - **The loader's test** went into `bsp38-loader.test.ts`, where the existing `QSMatLoader.load` tests live (the plan
+    allowed "or the loader's test").
+  - **No "`uReflectionFloor` nowhere" test:** it would only fail if someone added the name back on purpose (a copy of
+    this change, `.claude/rules/unit-tests.md`); the declared-means-listed invariant already covers the lists.
+  - **The before build** came from a copy of the tree with the 12 changed source files restored from `b9a6d0a4` (code as
+    at `ce5dab12`), not a `git worktree`; the live tree was never touched, which is what the rule protects.
+  - **`README.md`** dropped glints from the reflections line (V said "if it names glints": it did).
+- **Tests:** `material-binder.test.ts`: the mask on the specular unit with `uReflectMask` 1 (the material has both
+  keys), the specular map and 0 without a mask, a Quake material after a masked one writes 0 with and without a deluxemap;
+  the cvar stand-ins clamped for Quake and PBR materials; a key wins over the cvar, also `reflectivity` 0 against a cvar of
+  0.1; `environmentLight` without the floor. `bsp38-loader.test.ts`: a `reflectmask` image lands in `reflectMask` next to
+  the specular map, a `reflectionFloor` key is ignored and the other keys still apply. `frame-uniforms.test.ts`: a probe
+  bake writes `uStaticHighlight` 0, the frame's own view 1. `shader-programs.test.ts`: `uStaticHighlight` on the six lit
+  programs, `uReflectMask` on the brush programs. `qsmat-surface-parameters.test.ts`: the floor tests out, the clamp tests
+  on `environmentLight` only. `renderer-init.test.ts`: the cvar order. The glint tests already set `r_envprobe_glints`
+  themselves. Every program compiles and links under glslang (`shader-library.test.ts`). ESLint clean on every touched
+  file, `npm run typecheck` zero, `npm test` 3718 of 3718.
+- **Verification (2026-12-11, headless on the real GPU, the developer's go, one run at a time, no build next to one):**
+  - **Setup:** two production builds (`VITE_GAME_DIR=hellwave VITE_BASE_DIR=librequake`) into scratch folders, before
+    (bundle checked to hold `uReflectionFloor`) and after (`uStaticHighlight`); the dedicated server
+    (`dist/dedicated/dedicated.mjs -basedir librequake -game hellwave -port 3000`) started for the session and stopped
+    after it. A scratch script on `harness.mjs` (`--use-angle=vulkan`, `?serverthread`, the player placed at each view,
+    1280×720) took one shot per view and setting: normal, `r_envprobe_debug 1` (with `sv_cheats 1`), `r_envprobe 0`, the
+    global test (`r_envprobe_reflectivity 0.04`, roughness 0.3), and `r_envprobe_size` 128 against 64 at the end. The views
+    are the file above. ANGLE on Vulkan, AMD Radeon 890M (RADV).
+  - **Both builds:** every program compiled and linked, no page or shader errors, 64 probes baked (16.3 MB).
+  - **Mean difference of the gray values, before against after** (0 to 255):
+
+    | View | normal | debug 1 | probes off |
+    | --- | --- | --- | --- |
+    | glass-spot | 10.0 | 9.2 | 0.6 |
+    | glass-pane | 12.9 | 5.3 | 0.1 |
+    | flat5-floor | 18.5 | 6.5 | 0.1 |
+    | flat5-grazing | 28.9 | 8.7 | 0.1 |
+    | metal-a | 1.1 | 1.7 | 0.0 |
+    | metal-b | 1.4 | 0.8 | 0.0 |
+    | support3 | 1.5 | 1.4 | 0.9 |
+    | starg3-wall | 8.7 | 4.1 | 0.1 |
+    | startan3-wall | 8.8 | 3.4 | 0.0 |
+
+    `r_envprobe 0` gives the old picture back (the 0.6 and 0.9 not looked into: lights flicker and pickups spin between
+    runs, `docs/browser-verification.md` §9).
+  - **Seen:** METAL lost its sparkling lightmap highlights and reads matte, with no picture of the room in it (a dark room,
+    roughness 0.33). FLAT_FLAT5_4 at 0.67 reflects far more strongly, blown out to white near the door's light at the
+    grazing view, with an arc-shaped edge near the door (a probe's box or SSR's edge, not identified): too strong, as the
+    review predicted (about 20 times). In the glass-pane view the floor shows a sharp reflection of the wall's light.
+    STARG3 and STARTAN3 at roughness 0.67: a faint wash, almost as before. The global test put faint reflections on
+    SUPPORT3's walls. Size 128 showed no visible gain over 64 on the FLAT_FLAT5_4 floor. No black or NaN pixels.
+  - **Phase 13's oddity explained:** `r_envprobe_debug` is a cheat; without `sv_cheats 1` the console refuses it ("Cheats
+    are not enabled on this server."), so Phase 13's debug 1 never reached the shader. With `sv_cheats 1` debug 1 differs
+    from the normal view at every view, in both builds. Nothing to fix.
+  - **Runs that went wrong:** the first after-run stopped at `r_envprobe_list`: `harness.mjs`'s `createConsole` looks for
+    the echo in the last six console lines, and the listing pushes it out (the script then typed that command without the
+    check). The first complete after-run switched `r_envprobe_size` 128 → 64 in the middle, which changed the views after
+    it (whiter probes); it was run again with the size step last, and the table is from that run.
+  - **Not checked:** a dynamic-light highlight, and the fixed direction, on screen (no dlight in any view: a rocket or
+    muzzle flash next to a model and a door); DEV_GLASS (not on hw_doom); a `reflectmask` image (no material has one; unit
+    tests only); the new material values (set after the look); `gpu-bench` (V: not needed by default; the global test's
+    SSR cost unmeasured); the developer's own browser look (V's session step 2).
+- **Docs:** `docs/qsmat-format.md` (`specular`, the new `reflectmask`, `roughness`, `reflectivity`, `lightSpecular` rows,
+  `reflectionFloor` out, a FLOOR_TILE example with a mask); `docs/reflections.md` ("Reflections on surfaces" rewritten as
+  V's table, the bake without static highlights, SSR on what reflects, models' dynamic highlight, glints parked, the cvar
+  table, the known limits: matte without `reflectivity`, no dynamic highlight on the world); `README.md` (the reflections
+  line); the JSDoc listed under `## Documentation`.
+- **Left open:**
+  - The six materials' values: the developer's own look, then Phase 17 (Open questions).
+  - The arc-shaped edge on FLAT_FLAT5_4 at the grazing view: look again at the new value before chasing it. (Found
+    and fixed the same day: "Follow-up to Phase 14: the white floor".)
+  - Right after `r_envprobe_size 128` → 64 the probes looked whiter, chrome-like in debug 1 (a re-bake in progress, or
+    storage re-created wrong). Phase 15 replaces the storage with the atlas: check there that a size switch re-bakes
+    cleanly.
+  - `createConsole`'s echo check fails for a command with a long output; worth a fix when the harness is next touched.
+  - Nothing half-finished.
+
+### Follow-up to Phase 14: the white floor (2026-12-11)
+
+- **Found by the developer** in their own browser at the new values: a jagged white blob on a reflecting floor in front
+  of a distant doorway (FLAT_FLAT5_4 at 0.06). The headless look's "arc-shaped edge" at flat5-grazing was the same thing.
+  Their toggles at the spot: `r_ssr 0` and `r_bloom_specular_strength 0` removed it, `r_envprobe_debug 1` (probe only, no
+  SSR) too, `r_envprobe_parallax 0` changed nothing.
+- **Cause, two faults that feed each other** (both older than Phase 14, which only made the floor reflect strongly):
+  1. **SSR hit the floor it left.** The history is half resolution and keeps the nearest depth of four texels, so a floor
+     at a grazing angle reads up to about a texel's size (in height) closer than it is; a ray rising just above it
+     counted as behind it. The bump map's spread of ray angles makes the edge jagged. `docs/reflections.md` claimed a
+     surface never hits itself.
+  2. **The history doubled reflections.** It adds the emissive output back at `r_envprobe_emissive` (3), and the brush
+     programs wrote highlights, reflections and dynamic light into it at 0.33 also with bloom off (the default), when
+     nothing but the history read them. A reflection read back through SSR came back 1 + 0.33 × 3 ≈ 2 times as bright,
+     so the floor reflecting itself had a loop gain of 2 × Fresnel: above 1 at grazing angles, it ran away to white.
+- **Shipped** (committed with Phase 14):
+  - `models/BrushModelRenderer.ts`: `brushBloomDlightScale` and `brushBloomSpecularScale` return their cvar only while
+    `r_bloom` is on and no bake runs (`brushBloomTermsWritten`, JSDoc says why), else 0. All six uniform sites, liquids
+    included, go through them. `RendererCvars.ts`: the two cvars' descriptions say "only while r_bloom is on".
+  - `include/ssr.glsl`: `SSR_PLANE_TEXELS` 2; `ssrDepthGap` also returns the point's view depth; `ssrOnOwnPlane`
+    rebuilds the scene point the history shows (along the history camera's ray, at its depth) and tests its distance
+    from the reflecting surface's plane against two history texels at that depth (a texel's height there is
+    `2 × depth / (P[1][1] × rows)`, the size the LOD already used). `traceScreenSpaceReflection` takes a `planeNormal`:
+    a hit on the own plane does not count and the march goes on; the refined hit is tested again in `solid`. Callers:
+    `brush-shading.glsl` and `turbulent.frag` pass the face normal, `entity-lighting.glsl` `vec3(0.0)` (a model has no
+    plane; the tolerance is then 0 and nothing matches).
+- **Decision taken along the way (veto if you disagree):** the bloom terms are skipped with bloom off rather than kept
+  out of the history by a third scene attachment (every scene program would write a third output). With bloom on, the
+  over-brightening stays a documented limit; the plane test removes its runaway on a single floor, two facing reflectors
+  can still run away.
+- **Tests:** `brush-model-renderer.test.ts`: the existing two run with bloom on; new: with bloom off a world draw writes 0
+  to both scales (the regression). The GLSL compiles and links under glslang. ESLint clean on the touched files,
+  `npm run typecheck` zero, `npm test` 3719 of 3719.
+- **Verification:** none on a GPU yet. The developer's check: reload, stand at the doorway; the blob should be gone with
+  bloom off, and with `r_bloom 1` too if the plane test holds (bloom on brings the doubling back, so a blob then means
+  the floor still hits itself).
+- **Docs:** `docs/reflections.md` (the march's plane test, what the history holds with bloom off and on, the liquid
+  paragraph, the known limits).
+- **Left open:** the history with bloom on (a third attachment, if it ever matters); a reflection close to where a wall
+  meets the reflecting floor falls back to the probe over two history texels' height.
+- **Then, ghosts on a ceiling and flicker while moving** (the developer, same day): a FLAT_FLAT5_4 ceiling (the flat is
+  on walls, floors and ceilings in hw_doom, and reflects everywhere since Phase 14) showed dark, smeared copies of the
+  stairs and railings of the room ahead, and SSR flickered as the camera moved. **Cause:** `ssrDepthGap` read the
+  history's depth with `textureLod(…, uv, 0.0)`, and the history's filter is linear (for the color's cone), so between
+  a near and a far texel the depth was a blend: a surface that is not there, along every silhouette, which rays hit and
+  whose position shifted with every sub-texel move of the camera. **Fix:** the depth is one texel's, `texelFetch` at
+  the clamped texel of `uv`; the color is still read filtered at the cone's level. Compiles and links under glslang;
+  `docs/reflections.md` (the march) says why. **Not seen on a GPU yet:** the developer's check.
+- **Then, ripples on floors at a flat angle** (the developer, same day, after the two fixes above): thin, wavy lines
+  across a reflecting floor near a bright reflection, always at a grazing view. Not the material: FLAT_FLAT5_4's normal
+  and specular maps are even noise (64², no cracks or lines). **Cause:** the march counted a hit only when a step's end
+  lay less than `SSR_THICKNESS` (32) behind the scene. Steps grow past 32 units from step 10 on (162 units out), and a
+  ray reflected at a grazing angle travels hundreds of units before it meets a wall: whether a step's end landed inside
+  the 32 units behind the wall depends on the distance, so neighboring floor rows alternated between SSR and the probe,
+  in bands whose edges the bump map made wavy. A scratch simulation of the march in a side view (a floor, a wall 900
+  units away, the half-resolution nearest depth; not kept) gave alternating bands of hits and misses for floor points
+  300 to 900 units out with the old rule, and hits throughout with the new one. **Fix** (`include/ssr.glsl`,
+  `traceScreenSpaceReflection`): a candidate is a step that goes from in front of the scene to behind it, however
+  long, or ends less than `SSR_THICKNESS` behind after the ray was hidden (the old rule); each candidate is narrowed
+  down (the four binary steps moved into the march) and is a hit when the narrowed point is less than `SSR_THICKNESS`
+  behind and not on the own plane, else the march goes on. `solid` lost its plane factor (tested before a hit counts).
+  Cost: 5 more history reads per candidate. Compiles and links under glslang; `docs/reflections.md` (the march, the
+  cost). **Not seen on a GPU yet:** the developer's check. Still possible after it: flicker from the lack of any
+  temporal filtering, and SSR's edge against the probe where the two differ in brightness (the edge fade, the march's
+  end).
+- **Then, the developer asked for less reflectivity** in `data/hellwave/materials/doom.qsmat.json` (uncommitted, as
+  before; their own `lightSpecular` 0.125 on FLAT_FLAT5_4 kept; `test.qsmat.json`'s DEV_GLASS 0.6 not touched):
+  FLAT_FLAT5_4 0.06 → 0.03, STARTAN3 and STARG3 0.04 → 0.02, SUPPORT3 0.05 → 0.03, METAL 0.33 → 0.2. F0 is the head-on
+  strength: at a grazing angle the Fresnel still rises toward 1 − roughness (0.75 on FLAT_FLAT5_4), so a floor that
+  is too strong there needs a higher roughness, not a lower F0.

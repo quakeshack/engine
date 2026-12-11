@@ -5,8 +5,9 @@ import GL, { type GLProgramInfo, type GLTexture } from '../../GL.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import Interpolation from '../scene/Interpolation.ts';
 import RenderStats from '../scene/RenderStats.ts';
-import { DEFAULT_REFLECTIVITY, DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
+import { MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
+import type Cvar from '../../../common/Cvar.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -126,6 +127,8 @@ class MaterialBinder {
     MaterialBinder.#bindInterpolation(program);
     MaterialBinder.#bindPrimaryTextures(program, currentTexture, nextTexture);
     MaterialBinder.#bindLuminance(program, luminanceTexture);
+    // also without a deluxemap: a 1 left by a masked PBR material would make the next black map a reflection mask
+    MaterialBinder.#bindReflectMaskFlag(program, false);
 
     if (!hasDeluxemap) {
       return;
@@ -154,10 +157,13 @@ class MaterialBinder {
     MaterialBinder.#bindInterpolation(program);
     MaterialBinder.#bindPrimaryTextures(program, currentTexture, currentTexture);
 
+    // the reflection mask takes the specular map's sampler: the brush program has no spare one
     if (program.tSpecular !== undefined) {
-      (material.specular ?? DefaultTextures.blacktexture).bind(program.tSpecular!);
+      (material.reflectMask ?? material.specular ?? DefaultTextures.blacktexture).bind(program.tSpecular!);
       RenderStats.c_brush_texture_binds++;
     }
+
+    MaterialBinder.#bindReflectMaskFlag(program, material.reflectMask !== null);
 
     if (program.tNormal !== undefined) {
       (material.normal ?? DefaultTextures.flatnormalmap).bind(program.tNormal!);
@@ -167,26 +173,37 @@ class MaterialBinder {
     MaterialBinder.#bindLuminance(program, luminanceTexture);
   }
 
+  /**
+   * Writes the material's keys, and for a key the material does not have the cvar that stands in for it. A key always
+   * wins, also 0: a material with `reflectivity` 0 does not reflect whatever `r_envprobe_reflectivity` says.
+   */
   static #bindSurfaceParameters(material: BaseMaterial, program: GLProgramInfo): void {
     if (program.uRoughness !== undefined) {
-      gl.uniform1f(program.uRoughness!, material.roughness ?? DEFAULT_ROUGHNESS);
+      gl.uniform1f(program.uRoughness!, material.roughness ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeRoughness, 0.05, 1.0));
     }
 
     if (program.uReflectivity !== undefined) {
-      gl.uniform1f(program.uReflectivity!, material.reflectivity ?? DEFAULT_REFLECTIVITY);
+      gl.uniform1f(program.uReflectivity!, material.reflectivity ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeReflectivity, 0.0, 1.0));
     }
 
     if (program.uEnvironmentLight !== undefined) {
-      gl.uniform1f(program.uEnvironmentLight!, material.environmentLight ?? Math.max(0.0, Math.min(rendererCvars.envProbeEnvironment.value, 1.0)));
+      gl.uniform1f(program.uEnvironmentLight!, material.environmentLight ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeEnvironment, 0.0, 1.0));
     }
 
     if (program.uLightSpecular !== undefined) {
       gl.uniform1f(program.uLightSpecular!, material.lightSpecular ?? 1.0);
     }
+  }
 
-    if (program.uReflectionFloor !== undefined) {
-      gl.uniform1f(program.uReflectionFloor!, material.reflectionFloor ?? Math.max(0.0, Math.min(rendererCvars.envProbeReflectionFloor.value, 1.0)));
+  /** Tells the shader whether the texture on the `tSpecular` unit is a reflection mask (1) or a specular map (0). */
+  static #bindReflectMaskFlag(program: GLProgramInfo, isReflectMask: boolean): void {
+    if (program.uReflectMask !== undefined) {
+      gl.uniform1i(program.uReflectMask!, isReflectMask ? 1 : 0);
     }
+  }
+
+  static #cvarInRange(cvar: Cvar, min: number, max: number): number {
+    return Math.max(min, Math.min(cvar.value, max));
   }
 
   static #bindInterpolation(program: GLProgramInfo): void {

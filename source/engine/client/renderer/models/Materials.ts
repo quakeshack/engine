@@ -1,10 +1,10 @@
 import type { GLTexture } from '../../GL.ts';
 
-/** GGX roughness whose highlight peaks like the old Blinn-Phong exponent 16 (α² = 2 / (n + 2), roughness = √α). */
+/**
+ * GGX roughness whose highlight peaks like the old Blinn-Phong exponent 16 (α² = 2 / (n + 2), roughness = √α), the
+ * default of the `r_envprobe_roughness` cvar that stands in for a material without its own `roughness`.
+ */
 export const DEFAULT_ROUGHNESS = 0.577;
-
-/** Reflectance at normal incidence of a dielectric (F0), what a material without its own `reflectivity` gets. */
-export const DEFAULT_REFLECTIVITY = 0.1;
 
 export enum MaterialFlags {
   MF_NONE = 0,
@@ -48,14 +48,15 @@ export class BaseMaterial {
   refraction: number | null = null;
 
   /**
-   * GGX roughness of the surface, 0.05 (sharp) to 1 (matte), `null` for {@link DEFAULT_ROUGHNESS}. Shapes the
-   * highlight of a material with a specular map.
+   * GGX roughness of the surface, 0.05 (sharp) to 1 (matte), `null` for the `r_envprobe_roughness` cvar (default
+   * {@link DEFAULT_ROUGHNESS}). Shapes the reflection (how sharp a picture it shows) and the highlights of lights.
    */
   roughness: number | null = null;
 
   /**
-   * Reflectance at normal incidence (Fresnel F0), 0 to 1, `null` for {@link DEFAULT_REFLECTIVITY}. 0 turns
-   * reflections off for the material.
+   * Reflectance at normal incidence (Fresnel F0), 0 to 1, `null` for the `r_envprobe_reflectivity` cvar (default 0).
+   * Only a surface with a reflectivity above 0 reflects its surroundings, so reflections are opt-in per material; 0
+   * turns them off also when the cvar is above 0.
    */
   reflectivity: number | null = null;
 
@@ -66,14 +67,9 @@ export class BaseMaterial {
   environmentLight: number | null = null;
 
   /**
-   * The least a world surface reflects its surroundings, 0 to 1, `null` for the `r_envprobe_reflection_floor` cvar. The
-   * reflection weight is the larger of the specular map and this. `reflectivity` is unrelated: it stays the Fresnel F0.
-   */
-  reflectionFloor: number | null = null;
-
-  /**
-   * How much the highlights of lights (baked lightstyles and dynamic lights, shaped by the specular map and `roughness`)
-   * contribute to a world surface, 0 to 1, `null` for 1. Unrelated to the probe reflection.
+   * How much the highlights of lights contribute to a brush surface, 0 to 1, `null` for 1: the highlight of dynamic
+   * lights, and the highlight of the baked lightstyles where no reflection probe is bound (with a probe, the probe's
+   * reflection is the surface's specular). Unrelated to the probe reflection.
    */
   lightSpecular: number | null = null;
 
@@ -238,8 +234,18 @@ export class PBRMaterial extends BrushMaterial {
   /** Diffuse (albedo) texture. */
   diffuse: GLTexture | null = null;
 
-  /** Specular texture. */
+  /**
+   * Specular texture: its red channel scales the highlights of lights (see {@link BaseMaterial.lightSpecular}) on a
+   * material that does not reflect. Never a mask of the reflection, that is {@link PBRMaterial.reflectMask}.
+   */
   specular: GLTexture | null = null;
+
+  /**
+   * Reflection mask (qsmat `reflectmask`, FTE's name; Source's `$envmapmask`): where and how much the surface reflects
+   * its surroundings, counted by its luminance. It takes the specular map's sampler (the brush program has no spare
+   * one), so a material that has both masks its remaining highlights with it too.
+   */
+  reflectMask: GLTexture | null = null;
 
   /** Normal map texture. */
   normal: GLTexture | null = null;
@@ -248,6 +254,7 @@ export class PBRMaterial extends BrushMaterial {
     this.diffuse?.free();
     this.luminance?.free();
     this.specular?.free();
+    this.reflectMask?.free();
     this.normal?.free();
   }
 }

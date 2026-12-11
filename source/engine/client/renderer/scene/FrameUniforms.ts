@@ -33,10 +33,20 @@ export interface FrameUniformOverrides {
 
   /** `false` turns screen-space reflections off. */
   readonly ssr: boolean;
+
+  /**
+   * `false` turns the highlights of static light off (`uStaticHighlight` 0): the world's lightstyle highlight and a
+   * model's highlight of its nearest light. A highlight depends on where it is seen from, so one baked into a probe
+   * would show from the probe's origin to every viewer.
+   */
+  readonly staticHighlight: boolean;
 }
 
-/** The overrides of a probe bake: linear light, no fog, no shadows and no dynamic point lights and no screen-space reflections. */
-export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: false, pointLights: false, ssr: false };
+/**
+ * The overrides of a probe bake: linear light, no fog, no shadows, no dynamic point lights, no screen-space reflections
+ * and no highlights of static light.
+ */
+export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: false, pointLights: false, ssr: false, staticHighlight: false };
 
 /**
  * The uniforms that have one value per frame and are the same for every draw: the view, the gamma, the global
@@ -91,6 +101,9 @@ class FrameUniforms {
       }
       if (program.uSSR !== undefined) {
         gl.uniform1f(program.uSSR, overrides?.ssr === false || !ReflectionHistory.usable ? 0.0 : 1.0);
+      }
+      if (program.uStaticHighlight !== undefined) {
+        gl.uniform1f(program.uStaticHighlight, overrides?.staticHighlight === false ? 0.0 : 1.0);
       }
       if (program.uHistoryViewOrigin !== undefined) {
         gl.uniform3fv(program.uHistoryViewOrigin, ReflectionHistory.viewOrigin);

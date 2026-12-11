@@ -6,15 +6,17 @@ uniform float uAlpha;
 uniform float uBloomEmissiveScale;
 uniform float uBloomDlightScale;
 uniform float uBloomSpecularScale;
-// The material's GGX roughness and its reflectance at normal incidence (F0), see MaterialBinder.
+// The material's GGX roughness and its reflectance at normal incidence (F0, above 0 = it reflects), see MaterialBinder.
 uniform float uRoughness;
 uniform float uReflectivity;
-// The material's environmentLight (light from the probe's surroundings added) and reflectionFloor (the least it
-// reflects them, whatever the specular map says), see MaterialBinder.
+// The material's environmentLight (light from the probe's surroundings added), see MaterialBinder.
 uniform float uEnvironmentLight;
-uniform float uReflectionFloor;
 // The material's lightSpecular: how much the highlights of lights contribute, 0 to 1.
 uniform float uLightSpecular;
+// Whether tSpecular holds the material's reflection mask (counted by its luminance) instead of its specular map.
+uniform bool uReflectMask;
+// 0 in a probe bake (FrameUniforms): no highlight of static light, which would show from the probe's origin.
+uniform float uStaticHighlight;
 
 uniform sampler2D tTextureA;
 uniform sampler2D tTextureB;

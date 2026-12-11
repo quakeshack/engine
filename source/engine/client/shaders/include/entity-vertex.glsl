@@ -32,8 +32,10 @@ void emitEntityVertex(vec3 localPosition, vec3 localNormal, vec2 texCoord) {
 
   vTexCoord = texCoord;
   vec3 worldNormal = uAngles * localNormal;
+  // uLightVec is the point of the surface below the entity (LightSampler.LightPoint): from it to here points up
   vec3 lightDir = normalize(worldPos - uLightVec);
-  vec3 dynamicLightDir = normalize(worldPos - uDynamicLightVec);
+  // uDynamicLightVec is the position of the strongest dynamic light: the direction points from here to it
+  vec3 dynamicLightDir = normalize(uDynamicLightVec - worldPos);
   vLightDot = max(0.0, dot(worldNormal, lightDir));
   vDynamicLightDot = max(0.0, dot(worldNormal, dynamicLightDir));
   vNormal = worldNormal;

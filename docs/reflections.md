@@ -136,7 +136,10 @@ baked once at its mean brightness. `EnvProbeBaker.baking` is true while a face i
 `EntityLighting.CalculateLightValues` (no dynamic lights, no smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no
 dynamic lightmap), `brushBloomDlightScale`/`brushBloomSpecularScale` (no highlight or dynamic light in the emissive
 output, which the bake adds back as glow; without this a baked highlight would reflect about twice as bright as it is)
-and `EnvProbes.bind` (no probe, so no probe reflects another).
+and `EnvProbes.bind` (no probe, so no probe reflects another). The highlights of static light are off too
+(`FrameUniformOverrides.staticHighlight` in `ENV_PROBE_BAKE_UNIFORMS`, `uStaticHighlight` 0 in the brush and model
+programs): a highlight depends on where it is seen from, and one baked into a probe would show from the probe's origin to
+every viewer.
 
 **HDR:** with `EXT_color_buffer_float` the faces are rendered as RGBA16F and a probe is stored as `RGBA16F`: color in RGB and,
 in alpha, the distance from the probe to the surface each texel shows (see "Parallax correction"). Each
@@ -154,19 +157,47 @@ about 68 MB;
 
 ## Reflections on surfaces
 
-World surfaces and brush entities with a material that has a `specular` map (in a `.qsmat.json`, see
-[qsmat-format.md](qsmat-format.md)) reflect their probe. A stock texture has no specular map and looks as before. In the
-`brush` and `brush-refract` shaders (`include/brush-shading.glsl`, `include/envprobe.glsl`):
+**The cube map is the specular.** World surfaces, brush entities and glass reflect their probe when their material asks
+for it: a `reflectivity` above 0 in its `.qsmat.json` ([qsmat-format.md](qsmat-format.md)), or `r_envprobe_reflectivity`
+for every material without the key, stock Quake textures included (0 by default: nothing else reflects). On a
+lightmapped surface the reflection of the surroundings is its specular, as in FTE (`reflectcube` with `reflectmask`),
+DarkPlaces and Source (`$envmap` with `$envmapmask`): where a probe is bound, the lamps show in the reflection at their
+place and shaped by roughness, and the lightmap draws no highlight of its own. In the `brush` and `brush-refract` shaders
+(`include/brush-shading.glsl`, `include/envprobe.glsl`):
+
+| Term | A probe is bound | No probe bound (`r_envprobe 0`, a leaf without one, before the first bake) | In a bake |
+| --- | --- | --- | --- |
+| Highlight of the baked lights (each lightstyle along the deluxemap) | none | `specular map × GGX lobe × lightSpecular` | none |
+| Reflection (probe and SSR) | when `reflectivity` > 0, below | none | none |
+| Highlight of dynamic lights (brush entities; the world has none) | `mask × ggxSpecular(F0) × lightSpecular` | the same | none (no dynamic lights) |
 
 ```
-reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
-           × fresnelSchlickRoughness(N·V, reflectivity, roughness) × specularMap.r × r_envprobe_strength
+reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod) × occlusion
+           × fresnelSchlickRoughness(N·V, reflectivity, roughness) × reflectmask × r_envprobe_strength × horizon
 ```
 
-`reflectivity` is the F0 of the material, 0.04 when the qsmat does not say, so the reflection is faint head-on and strong
-at grazing angles; `0` turns it off (the shader skips the reflection: the roughness-limited Fresnel alone would still
-rise at grazing angles). The reflection is added to the lit color, so a dark surface in front of a lit room
-shows the room.
+- **`reflectivity`** is the F0 of the material, so the reflection is faint head-on and strong at grazing angles; `0`
+  turns it off (the shader skips the reflection: the roughness-limited Fresnel alone would still rise at grazing angles).
+  The reflection is added to the lit color, so a dark surface in front of a lit room shows the room.
+- **`reflectmask`** is a gray image, counted by its luminance, that says where the surface reflects; without one it
+  reflects evenly. The specular map is not a mask: specular maps were painted as the intensity of a highlight and are
+  mostly dark (for example, the averages of the maps of Hellwave's Doom pack lie between 0.05 and 0.5), which cut the reflection to a few percent. The mask
+  takes the specular map's texture unit (`brush` samples 16 textures, WebGL2's guaranteed minimum) and `uReflectMask`
+  tells the shader which of the two it got, so a material with both keys shapes its highlights with the mask too.
+- **`roughness`** (or `r_envprobe_roughness`, default 0.577) picks the probe's mip level: at the default probe size of 64
+  a reflection shows a recognizable picture only at 0.25 and below; above, the room becomes a wash of its colors.
+- **The highlight of the baked lights** (a GGX lobe per lightstyle along the deluxemap's direction, scaled so the default
+  roughness peaks as bright as the old Blinn-Phong highlight, without Fresnel) is only the fallback where no probe is
+  bound: it grows with smoothness and slides with the view where no lamp is. `uProbeOrigin.w` (the index of the probe plus
+  one, 0 where none is bound) and `uStaticHighlight` (0 in a bake) choose it. `r_envprobe 0` gives the old picture back.
+- **Dynamic lights keep a highlight**, they are not in the probes: `ggxSpecular` (`include/specular.glsl`), GGX with
+  height-correlated Smith visibility and Schlick Fresnel, in the units of the diffuse light, times the light's color;
+  head-on it peaks at F0 / (4 α²), 0.09 of the light at the default roughness and F0 0.04. A material that reflects uses
+  its `reflectivity` and mask, any other is a dielectric (F0 0.04) shaped by its specular map. World draws carry no
+  direction of a dynamic light (only the dynamic lightmap), so the world has no such highlight.
+- **`r_envprobe_reflectivity`** above 0 tries reflections on every brush surface without the key (0.04 is a physical
+  dielectric). Each of them then also marches the screen-space reflection where it can show; compare with `r_ssr 0` if
+  that is slow.
 
 **Horizon:** a normal map can tilt N so far that `reflect(-V, N)` points below the face's own plane at grazing views; the
 probe would then show what lies under the floor, and SSR would hit the surface itself. The reflection fades by Russell's
@@ -205,12 +236,13 @@ color' = (color × alpha × (1 - F) + reflection × F) / alpha'
 ```
 
 Blended over what is behind it, or composed with the refraction copy, this is `mix(behind, reflection, F)` for the water
-column. The reflection also goes to the emissive output (`r_bloom_specular_strength`), like the highlights. A liquid in a
+column. With bloom on, the reflection also goes to the emissive output (`r_bloom_specular_strength`), like the
+highlights (see "What the history holds" for why not with bloom off). A liquid in a
 leaf without a baked probe does not reflect and is drawn as before.
 
 ## Screen-space reflections
 
-Every surface that reflects (see above: world and brush entity surfaces with a specular map, liquids, glass and models)
+Every surface that reflects (see above: world and brush entity surfaces whose `reflectivity` is above 0, liquids, glass and models)
 shows what is on screen where its reflected ray meets it, and the probe where it does not. `r_ssr 0` gives the probe alone.
 The shader marches the **picture of the last frame**, not the current one, so it works in the opaque pass and needs no
 second set of attachments:
@@ -227,8 +259,19 @@ second set of attachments:
   `r_ssr` off and a GL restart forget it.
 - **The march** (`include/ssr.glsl`, `traceScreenSpaceReflection`): from the surface along the reflected view
   direction in world space, 24 steps of 8 units growing by 1.15 (about 1500 units), each projected with the history's
-  camera and compared with the history's depth. A point counts as a hit when it is behind the depth by less than
-  `SSR_THICKNESS` (32 units), then four binary steps narrow it down. Thin things smaller than a step can be missed.
+  camera and compared with the history's depth (one texel's, unfiltered: a filtered depth between a near and a far
+  texel is a surface that is not there, which rays hit as ghosts along silhouettes). A candidate is where the ray goes
+  behind the depth: from in front of it within one step, however long the step is, or less than `SSR_THICKNESS` (32
+  units) behind it after it was hidden. Four binary steps narrow it down, and it is a hit when the narrowed point is
+  less than `SSR_THICKNESS` behind the depth (deeper, the ray passed behind the edge of something) and not on the
+  reflecting surface's own plane; otherwise the march goes on. Testing only the step's end (as before 2026-12-11)
+  skipped a wall whenever a step longer than the thickness (beyond about 160 units) landed deeper behind it, which
+  depends on the distance: bands of hits and misses across a floor seen at a grazing angle. Thin things smaller than a
+  step can still be missed.
+  The plane test (`SSR_PLANE_TEXELS`): a point within two history texels of the reflecting surface's plane is that
+  surface. A ray that leaves a plane never meets it again, but the history is half resolution and keeps the nearest
+  depth of four texels, so a floor at a grazing angle reads up to a texel's size closer than it is and would hit itself.
+  World surfaces and liquids pass their face's plane; models have none.
 - **Confidence** fades to 0 over the last 10% of the picture toward its edges, over the last part of the march, for rays
   pointing back at the eye and with roughness (full below 0.4, gone at 0.7). The reflection is
   `mix(probe × occlusion, screen, confidence)`, in lit units, before gamma, everywhere the same.
@@ -237,7 +280,7 @@ second set of attachments:
 - **Where it runs:** `brush-shading.glsl` (world, brush entities, glass), `turbulent.frag` (liquids, mixed before gamma),
   `entity-lighting.glsl` (models). A fragment marches only where `ssrWorthMarching` says so: its reflection weight times
   the roughness fade of the confidence (so a surface of roughness 0.7 or more never marches) must exceed a threshold. For
-  world surfaces and liquids the weight is Fresnel × specular map × strength (× horizon) against `SSR_MIN_WEIGHT` (0.02).
+  world surfaces and liquids the weight is Fresnel × reflection mask × strength (× horizon) against `SSR_MIN_WEIGHT` (0.02).
   A model's Fresnel never drops below its F0 of 0.04, so its weight is the Fresnel *above* F0 × strength ×
   `r_envprobe_entities` against `SSR_MIN_WEIGHT_ENTITY` (0.04): only the rim marches, where N·V is under about 0.4. A
   probe bake has no SSR (`uSSR` 0).
@@ -245,15 +288,19 @@ second set of attachments:
   refinement of the probe.
 - **What the history holds:** the whole last frame, transparent surfaces, particles and sprites included (they get
   reflected, unlike in a probe); moving things one frame late; what this frame newly uncovers is not in it and falls to
-  the probe. The glow it adds back comes from the emissive output, which also carries highlights, reflections and
-  dynamic light (`r_bloom_specular_strength`, `r_bloom_dlight_strength`, 0.33 each, written with bloom off too): in SSR
-  those are about 1 + 0.33 × `r_envprobe_emissive` times too bright, where a probe has them right. Telling glow from
-  highlight would need a third scene attachment, so it stays. The reflecting surface itself is in it, but the first point of the march lies in front of its depth, so it
-  does not hit itself.
+  the probe. The glow it adds back comes from the emissive output. With bloom off (`r_bloom 0`, the default) the brush
+  programs write only glow there (`brushBloomSpecularScale` and `brushBloomDlightScale` are 0), so the history matches
+  the probes. With bloom on, the emissive output also carries highlights, reflections and dynamic light
+  (`r_bloom_specular_strength`, `r_bloom_dlight_strength`, 0.33 each): in SSR those are about 1 + 0.33 ×
+  `r_envprobe_emissive` times too bright, where a probe has them right, and a reflection that SSR reads back from
+  another reflecting surface is boosted again every frame (two facing mirrors can run away to white). Telling glow from
+  highlight would need a third scene attachment, so with bloom on it stays.
+  The reflecting surface itself is in it; the plane test of the march keeps it from hitting itself.
 - **Front to back:** `Visibility` lists the visible leafs of the world front to back, so the depth test rejects most hidden
   fragments before they march.
 - **Cost:** a half-resolution full-screen draw and a mip chain per frame (`r_speeds 2`, section `reflection history`), and
-  the march of the reflecting fragments: 24 history reads. Not measured on a real GPU yet (see the plan).
+  the march of the reflecting fragments: 24 history reads, and 5 more for each candidate the march narrows down. Not
+  measured on a real GPU yet (see the plan).
 
 ## Reflections on models
 
@@ -267,9 +314,10 @@ static highlight = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × m
 ```
 
 With a probe this **replaces** the highlight of the one nearest static light: the model shines with the light of every
-lamp the probe saw, not just one. The highlight of the strongest dynamic light stays as it was. Without a probe (not
-baked yet, no probe in the leaf, `r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is
-used, so those cases look as before probes. Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
+lamp the probe saw, not just one. The strongest dynamic light keeps a highlight of its own, `ggxSpecular` with F0 0.04 (see
+"Reflections on surfaces"), on the side of the model that faces it. Without a probe (not baked yet, no probe in the leaf,
+`r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is used, so those cases look as
+before probes, except in a bake, which draws no such highlight (`uStaticHighlight` 0). Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
 `r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection, no parallax) and 5 also apply to models.
 
 ## Glint sources
@@ -307,6 +355,10 @@ lobe, sharp on smooth surfaces and wide on rough ones. This section is what find
 probes that list it; `r_envprobe_list` adds the number of sources per probe. `developer 1` prints the time it took.
 
 ## Glints
+
+**Parked: off by default** (`r_envprobe_glints 0`). Once the cube map became the specular of the world, a glint on a model
+read as the analytic highlight it had replaced; the code stays, and `r_envprobe_glints 8` shows them. The sources are still
+found when a map loads (`r_envprobe_glint_list`).
 
 Models (alias, mesh, player and skeletal, the view model included) add the glints of the sources their two probes list
 to their specular. Per draw the CPU picks the 8 strongest for the entity's lighting point (brighter, nearer, bigger and
@@ -346,10 +398,6 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
   `environmentLight` a qsmat key ([qsmat-format.md](qsmat-format.md)) or `r_envprobe_environment`. It is opt-in because the
   lightmap already holds the light of the compiled level: the add-on is for materials that should pick up the
   colors of the room, such as a glossy floor under a colored lamp.
-- **The reflection floor.** `reflectionFloor` (qsmat key, or `r_envprobe_reflection_floor`) lifts the reflection weight of a
-  world surface to at least that value, so surfaces without a specular map reflect too. Everything after it, Fresnel,
-  occlusion and screen-space reflections, treats it like a specular map of that strength; with a floor above 0 the
-  screen-space march runs on every such surface.
 - **`r_envprobe_debug 4`** shows the light a white surface would get at each pixel's normal, to check the cube: a floor shows
   the color of the ceiling, a wall the color of the opposite wall.
 - **Cost and memory:** six pixels once per bake, 384 texture reads each; 72 bytes per kept bake; 13 more fragment uniform
@@ -371,10 +419,11 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
 | `r_envprobe_blend` | `0.15` | Half width of the band around the plane equally far from two probes where they are blended, 0 to 0.5. `0` = one probe per surface. |
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
-| `r_envprobe_glints` | `8` | Brightness scale of the glints of glowing things on models. `0` = off. |
+| `r_envprobe_glints` | `0` | Brightness scale of the glints of glowing things on models, `8` for a start. `0` = off (parked, see "Glints"). |
 | `r_envprobe_ambient` | `1` | How much the ambient cube shapes the ambient light of models, 0 to 1. `0` = flat, the same from every side. |
 | `r_envprobe_environment` | `0` | `environmentLight` of world materials without the key, 0 to 1. |
-| `r_envprobe_reflection_floor` | `0` | `reflectionFloor` of world materials without the key, 0 to 1. |
+| `r_envprobe_reflectivity` | `0` | `reflectivity` (F0) of brush materials without the key, stock textures included, 0 to 1. `0` = only materials with the key reflect; `0.04` makes every surface reflect. |
+| `r_envprobe_roughness` | `0.577` | `roughness` of brush materials without the key, 0.05 to 1. A reflection shows a picture at 0.25 and below. |
 | `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
@@ -389,12 +438,14 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - Two probes at most: a seam is left where the blend band meets a third probe. A model that walks between probes blends
   smoothly, but a re-baked probe still swaps instantly.
 - Specular occlusion compares the static light only; a surface lit by a dynamic light still reflects dimmed.
+- A brush material that does not reflect has no highlight of the baked lights where a probe is bound: it is matte until it
+  gets a `reflectivity`. The world has no highlight of dynamic lights (brush entities and models do).
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
 - Screen-space reflections show only what was on screen last frame: nothing behind the camera or off screen (the probe
-  takes over there), moving things a frame late, and fogged surfaces, highlights, reflections and dynamically lit
-  surfaces over-brighten, because the emissive output the history adds back as glow holds them too (see "What the history
-  holds"). No SSR in a context without float render targets.
+  takes over there), moving things a frame late, and fogged surfaces (and with `r_bloom 1` also highlights, reflections
+  and dynamically lit surfaces) over-brighten, because the emissive output the history adds back as glow holds them too
+  (see "What the history holds"). No SSR in a context without float render targets.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
 

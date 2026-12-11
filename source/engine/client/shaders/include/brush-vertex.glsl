@@ -62,8 +62,10 @@ void emitBrushVertex() {
   float distToView = length(worldToView);
 
   // Transform light vector
+  // uLightVec is the point of the surface below the entity (LightSampler.LightPoint): from it to here points up
   vLightVec = normalize(worldPos - uLightVec.xyz);
-  vDynamicLightVec = normalize(worldPos - uDynamicLightVec);
+  // uDynamicLightVec is the position of the strongest dynamic light: the direction points from here to it
+  vDynamicLightVec = normalize(uDynamicLightVec - worldPos);
 
   // Lighting calculations - minimize branching impact
   // Always transform normals (cheaper than branching), fragment shader will use if needed

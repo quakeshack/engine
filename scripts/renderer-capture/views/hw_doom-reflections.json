@@ -1,0 +1,18 @@
+{
+  "map": "hw_doom",
+  "settings": [
+    { "name": "probes on", "commands": ["r_envprobe 1", "r_envprobe_debug 0"] },
+    { "name": "probes off", "commands": ["r_envprobe 0", "r_envprobe_debug 0"] }
+  ],
+  "views": [
+    { "name": "glass-spot", "origin": [190.9, -985.3, 24.8], "angles": [1.3, 335.3, -0.2] },
+    { "name": "glass-pane", "origin": [300, -1000, 70], "angles": [0, 180, 0] },
+    { "name": "flat5-floor", "origin": [570, -640, 48], "angles": [8, 90, 0] },
+    { "name": "flat5-grazing", "origin": [570, -700, 12], "angles": [2, 90, 0] },
+    { "name": "metal-a", "origin": [-842, -217, 160], "angles": [0, 300, 0] },
+    { "name": "metal-b", "origin": [-745, -1034, 160], "angles": [0, 150, 0] },
+    { "name": "support3", "origin": [-602, -999, 108], "angles": [0, 94.6, 0] },
+    { "name": "starg3-wall", "origin": [-1150, -950, 150], "angles": [-12, 105.8, 0] },
+    { "name": "startan3-wall", "origin": [200, -500, 100], "angles": [0, 270, 0] }
+  ]
+}

@@ -129,7 +129,7 @@ export class RendererCvars {
   /** `r_envprobe_occlusion`: strength of specular occlusion on the probe reflection. */
   envProbeOcclusion: Cvar = null!;
 
-  /** `r_envprobe_glints`: brightness scale of the glints of glowing things on models. */
+  /** `r_envprobe_glints`: brightness scale of the glints of glowing things on models; 0 (off) by default, they are parked. */
   envProbeGlints: Cvar = null!;
 
   /** `r_envprobe_ambient`: how much the ambient cube shapes the ambient light of models. */
@@ -138,8 +138,11 @@ export class RendererCvars {
   /** `r_envprobe_environment`: `environmentLight` of world materials without the key. */
   envProbeEnvironment: Cvar = null!;
 
-  /** `r_envprobe_reflection_floor`: `reflectionFloor` of world materials without the key. */
-  envProbeReflectionFloor: Cvar = null!;
+  /** `r_envprobe_reflectivity`: `reflectivity` (F0) of brush materials without the key; 0 = only materials with the key reflect. */
+  envProbeReflectivity: Cvar = null!;
+
+  /** `r_envprobe_roughness`: `roughness` of brush materials without the key (`DEFAULT_ROUGHNESS` in `Materials.ts`). */
+  envProbeRoughness: Cvar = null!;
 
   /** `r_envprobe_parallax`: whether reflections are corrected for where the camera is against the probe, see `docs/reflections.md`. */
   envProbeParallax: Cvar = null!;
@@ -167,8 +170,8 @@ export class RendererCvars {
     this.bloom = new Cvar('r_bloom', '0', Cvar.FLAG.NONE, 'Screen-space bloom post-process, 0 = off, 1 = on.');
     this.bloomStrength = new Cvar('r_bloom_strength', '0.8', Cvar.FLAG.NONE, 'Additive bloom intensity.');
     this.bloomSkyStrength = new Cvar('r_bloom_sky_strength', '0.33', Cvar.FLAG.NONE, 'Sky contribution added to the bloom emissive target. Lower than 1 keeps the sky glow subtle.');
-    this.bloomDlightStrength = new Cvar('r_bloom_dlight_strength', '0.33', Cvar.FLAG.NONE, 'Dynamic-light surface contribution added to the bloom emissive target. Set to 0 to disable.');
-    this.bloomSpecularStrength = new Cvar('r_bloom_specular_strength', '0.33', Cvar.FLAG.NONE, 'Specular reflection contribution added to the bloom emissive target. Set to 0 to disable.');
+    this.bloomDlightStrength = new Cvar('r_bloom_dlight_strength', '0.33', Cvar.FLAG.NONE, 'Dynamic-light surface contribution added to the bloom emissive target, only while r_bloom is on. Set to 0 to disable.');
+    this.bloomSpecularStrength = new Cvar('r_bloom_specular_strength', '0.33', Cvar.FLAG.NONE, 'Highlight and reflection contribution added to the bloom emissive target, only while r_bloom is on. Set to 0 to disable.');
     this.bloomDownsample = new Cvar('r_bloom_downsample', '4', Cvar.FLAG.NONE, 'Bloom buffer downsample divisor, clamped to 1-8.');
     this.bloomDebug = new Cvar('r_bloom_debug', '0', Cvar.FLAG.NONE, 'Bloom debug preview: 0 = off, 1 = emissive, 2 = extract, 3 = blur, 4 = all.');
     this.interpolation = new Cvar('r_interpolation', '1', Cvar.FLAG.NONE, 'Interpolation of textures and animation groups, 0 - off, 1 - on');
@@ -197,10 +200,11 @@ export class RendererCvars {
     this.envProbeVariants = new Cvar('r_envprobe_variants', '4', Cvar.FLAG.ARCHIVE, 'Bakes of different light states kept per reflection probe (1 to 8), so a switched or cycling light shows a kept bake instead of baking again. 1 keeps none.');
     this.envProbeBlend = new Cvar('r_envprobe_blend', '0.15', Cvar.FLAG.ARCHIVE, 'Half width (0 to 0.5) of the band around the plane equally far from two reflection probes where their reflections are blended; 0 = one probe per surface.');
     this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
-    this.envProbeGlints = new Cvar('r_envprobe_glints', '8', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights). 0 = off.');
+    this.envProbeGlints = new Cvar('r_envprobe_glints', '0', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights), 8 for a start. 0 = off.');
     this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probe) shapes its ambient light, 0 to 1. 0 = flat, the same from every side.');
     this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without an environmentLight key.');
-    this.envProbeReflectionFloor = new Cvar('r_envprobe_reflection_floor', '0', Cvar.FLAG.ARCHIVE, 'The least world surfaces without a reflectionFloor key reflect their surroundings (0 to 1), whatever their specular map says.');
+    this.envProbeReflectivity = new Cvar('r_envprobe_reflectivity', '0', Cvar.FLAG.ARCHIVE, 'Reflectivity (Fresnel F0, 0 to 1) of brush surfaces whose material has no reflectivity key, stock textures included; 0.04 makes every surface reflect. 0 = only materials with the key reflect.');
+    this.envProbeRoughness = new Cvar('r_envprobe_roughness', '0.577', Cvar.FLAG.ARCHIVE, 'Roughness (0.05 = sharp to 1 = matte) of brush surfaces whose material has no roughness key; a reflection shows a picture at 0.25 and below.');
     this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.ARCHIVE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
     this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right).');
   }

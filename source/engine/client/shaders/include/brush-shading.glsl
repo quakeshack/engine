@@ -56,19 +56,27 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec4 styleBump = vec4(1.0);
   vec4 styleSpecular = vec4(0.0);
   float dlightBump = 1.0;
-  float dynSpecFactor = 0.0;
+  float dynamicSpecular = 0.0;
 
   // What the reflection is taken along: the surface itself until the normal map is read.
   vec3 reflectionNormal = normalize(vNormal);
   vec3 reflectionView = normalize(vViewVec);
-  float reflectionAmount = 0.0;
+  // Where and how much the surface reflects: evenly, unless the material has a reflection mask (read below; outside
+  // the block tSpecular is not bound).
+  float reflectionMask = 1.0;
+
+  // The cube map is the specular: where a probe is bound, its reflection (and SSR) shows the lamps at their place, so
+  // the lightstyles' highlight along the deluxemap is only the fallback without one. Never in a bake, where it would
+  // show from the probe's origin. Both tests are on uniforms: no divergence.
+  bool staticHighlight = uStaticHighlight > 0.5 && uProbeOrigin.w < 0.5;
 
   if (uPerformDotLighting) {
     float dynamicStrength = clamp(max(uDynamicShadeLight.r, max(uDynamicShadeLight.g, uDynamicShadeLight.b)), 0.0, 1.0);
 
-    // Sample normal and specular maps once
+    // Sample the normal map and the specular map, or the reflection mask in its place, once
     vec3 normalPoint = texture(tNormal, vTexCoord.xy).xyz;
-    float specIntensity = texture(tSpecular, vTexCoord.xy).r;
+    vec4 specularSample = texture(tSpecular, vTexCoord.xy);
+    float specularTexel = uReflectMask ? dot(specularSample.rgb, LUMINANCE_WEIGHTS) : specularSample.r;
 
     // Convert normal from [0,1] to [-1,1] and invert X,Y in one operation
     vec3 normalMap = normalize(vec3(
@@ -87,7 +95,13 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     vec3 V = normalize(vViewVec);
 
     reflectionNormal = N;
-    reflectionAmount = specIntensity;
+    reflectionMask = uReflectMask ? specularTexel : 1.0;
+
+    // A material that reflects lights its highlights like its reflection (its F0 and mask); any other is a dielectric
+    // whose specular map scales them.
+    bool reflects = uReflectivity > 0.0;
+    float highlightMask = reflects ? reflectionMask : specularTexel;
+    float highlightF0 = reflects ? uReflectivity : DIELECTRIC_F0;
 
     // Per-style light directions in the face's texture space (s, -t, normal),
     // the basis ericw-tools writes the LIGHTINGDIR lump in. Without a
@@ -114,10 +128,11 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // N·H with H = normalize(L + V), where |L + V|² = 2 + 2 L·V.
     vec4 styleNdotH = (styleNdotL + dot(N, V)) * inversesqrt(max(2.0 + 2.0 * styleVdotL, 0.0001));
 
-    // Add dynamic light contribution
+    // Add dynamic light contribution: dynamic lights are not in the probes, so they keep a highlight of their own,
+    // physically normalized and Fresnel-weighted (an interpolated unit vector is not one: normalized again)
     float dynLightDot = max(dot(N, vDynamicLightVec), 0.0) * dynamicStrength;
-    vec3 dynH = normalize(vDynamicLightVec + V);
-    dynSpecFactor = specIntensity * ggxLobe(dot(N, dynH), uRoughness) * dynamicStrength;
+    vec3 dynamicLightDirection = vDynamicLightVec / max(length(vDynamicLightVec), 1e-4);
+    dynamicSpecular = highlightMask * ggxSpecular(N, V, dynamicLightDirection, uRoughness, highlightF0) * dynamicStrength;
 
     // The lightmap already holds the cosine against the flat surface, so the
     // bumped normal only rescales it by how much more or less it faces the
@@ -136,7 +151,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // still letting the bump mapping show.
     const float minAmbient = 0.5;
     styleBump = minAmbient + (1.0 - minAmbient) * pow(styleGain + dynLightDot, vec4(0.7));
-    styleSpecular = specIntensity * ggxLobe4(styleNdotH, uRoughness);
+    styleSpecular = specularTexel * ggxLobe4(styleNdotH, uRoughness) * float(staticHighlight);
 
     // Dynamic lights have no direction here, so they take the bump shading of
     // the baked lights, weighted by how bright each style was baked rather
@@ -144,9 +159,6 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     vec4 styleWeight = max(lightmapR, max(lightmapG, lightmapB));
     dlightBump = (dot(styleWeight, styleBump) + 0.0001) / (dot(styleWeight, vec4(1.0)) + 0.0001);
   }
-
-  // Outside the block above on purpose: a Quake material without a deluxemap skips it and has no specular map bound.
-  reflectionAmount = max(reflectionAmount, uReflectionFloor);
 
   vec3 shadedLightmap = (vLightstyleBrightness * styleBump) * lightmapStyles;
   vec3 specularLightmap = (vLightstyleBrightness * styleSpecular) * lightmapStyles;
@@ -157,21 +169,22 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec3 emissiveMask = clamp(luminance.rgb + vec3(uBloomEmissiveScale), 0.0, 1.0);
   // Static specular is attenuated by the shadow maps; dynamic specular is
   // attenuated via surfaceDlight, which already has the point shadows baked in.
-  vec3 specularColor = (specularLightmap * shadow + dynSpecFactor * surfaceDlight) * uLightSpecular;
+  vec3 specularColor = (specularLightmap * shadow + dynamicSpecular * surfaceDlight) * uLightSpecular;
 
-  // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the specular map, so a surface
-  // without one reflects nothing. In the probe's units, which are those of the lit color, so it goes in before gamma.
+  // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the reflection mask, on a material whose
+  // F0 is above 0 (opt-in per material, or r_envprobe_reflectivity). In the probe's units, which are those of the lit
+  // color, so it goes in before gamma.
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
   vec3 reflection = vec3(0.0);
 
   // F0 0 is a material that reflects nothing: the roughness-limited Fresnel alone would still rise at grazing angles.
-  if (reflectionAmount > 0.0 && uReflectivity > 0.0) {
+  if (reflectionMask > 0.0 && uReflectivity > 0.0) {
     // A bumped normal can mirror the view below the face's own plane; that part of the reflection fades out instead
     // of showing what lies under the floor.
     vec3 faceNormal = normalize(vNormal);
     vec3 reflected = reflect(-reflectionView, reflectionNormal);
     float horizon = horizonOcclusion(reflected, faceNormal);
-    float reflectionWeight = reflectionFresnel * reflectionAmount * uEnvProbeStrength * horizon;
+    float reflectionWeight = reflectionFresnel * reflectionMask * uEnvProbeStrength * horizon;
     vec3 probeReflection = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(vWorldPos, surfaceLight);
 
     // what is on screen replaces the probe's picture where the ray meets it; without a probe there is no
@@ -179,7 +192,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // surface's own depth and hit the surface itself.
     if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && ssrWorthMarching(reflectionWeight, uRoughness, SSR_MIN_WEIGHT)) {
       vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness);
+      vec4 hit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, faceNormal);
 
       probeReflection = mix(probeReflection, hit.rgb, hit.a);
     }

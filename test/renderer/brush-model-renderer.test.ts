@@ -42,7 +42,7 @@ void describe('resolveBrushBloomContributionStrength', () => {
   });
 });
 
-void describe('brush bloom terms inside a probe bake', () => {
+void describe('brush bloom terms in the emissive output', () => {
   const previousContext = GL.gl;
   let recording = createRecordingContext();
   let restores: Array<() => void> = [];
@@ -54,7 +54,7 @@ void describe('brush bloom terms inside a probe bake', () => {
     GL.gl = recording.gl;
     publishGlReady(recording.gl);
     restores = [
-      patchMembers(rendererCvars, { bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 } }),
+      patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 } }),
       patchMembers(PostProcess, { active: false }),
       patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
       patchMembers(DefaultTextures, { fullbright_texture: texture, null_texture: texture }),
@@ -80,7 +80,7 @@ void describe('brush bloom terms inside a probe bake', () => {
     return recording.calls('uniform1f').filter((call) => call.includes('uBloomDlightScale') || call.includes('uBloomSpecularScale'));
   }
 
-  void test('outside a bake a draw writes the cvar values', () => {
+  void test('with bloom on, outside a bake, a draw writes the cvar values', () => {
     assert.equal(brushBloomDlightScale(), 0.33);
     assert.equal(brushBloomSpecularScale(), 0.5);
     assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0.33, 0.5]);
@@ -88,6 +88,16 @@ void describe('brush bloom terms inside a probe bake', () => {
 
   void test('inside a bake a draw writes 0, so the bake does not boost highlights as glow', () => {
     mock.getter(EnvProbeBaker, 'baking', () => true);
+
+    assert.equal(brushBloomDlightScale(), 0);
+    assert.equal(brushBloomSpecularScale(), 0);
+    assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0, 0]);
+  });
+
+  void test('with bloom off a draw writes 0, so the reflection history does not boost reflections as glow', () => {
+    // the bug: the history added these terms back at r_envprobe_emissive, so a floor that screen-space reflections
+    // read back reflected itself twice as bright each frame and turned white at grazing angles
+    restores.push(patchMembers(rendererCvars, { bloom: { value: 0 } }));
 
     assert.equal(brushBloomDlightScale(), 0);
     assert.equal(brushBloomSpecularScale(), 0);

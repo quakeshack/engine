@@ -8,6 +8,13 @@ export interface MaterialDefinition {
   readonly luminance?: string;
   readonly specular?: string;
   readonly normal?: string;
+
+  /**
+   * Image path of the reflection mask (FTE's `reflectmask`): where the surface reflects, counted by its luminance. Only
+   * a material with a `reflectivity` above 0 (or the `r_envprobe_reflectivity` cvar) reflects; without a mask it does so
+   * evenly. See {@link PBRMaterial.reflectMask}.
+   */
+  readonly reflectmask?: string;
   readonly flags?: string[];
 
   /**
@@ -19,19 +26,22 @@ export interface MaterialDefinition {
   /** How strongly the surface refracts what is behind it, 0 or more, and it makes the material `MF_REFRACT`. */
   readonly refraction?: number;
 
-  /** GGX roughness, 0.05 (sharp) to 1 (matte). Values outside are clamped. Default 0.577. */
+  /** GGX roughness, 0.05 (sharp) to 1 (matte). Values outside are clamped. Without it the `r_envprobe_roughness` cvar (0.577). */
   readonly roughness?: number;
 
-  /** Reflectance at normal incidence (Fresnel F0), 0 to 1; 0 turns reflections off. Default 0.04. */
+  /**
+   * Reflectance at normal incidence (Fresnel F0), 0 to 1: the material reflects its surroundings when it is above 0. 0
+   * turns reflections off. Without it the `r_envprobe_reflectivity` cvar (0: no reflection).
+   */
   readonly reflectivity?: number;
 
   /** Light from the probe's surroundings added to a world surface, 0 to 1. Without it the `r_envprobe_environment` cvar. */
   readonly environmentLight?: number;
 
-  /** The least a world surface reflects its surroundings, 0 to 1, whatever its specular map says. Without it the `r_envprobe_reflection_floor` cvar. */
-  readonly reflectionFloor?: number;
-
-  /** How much the highlights of lights contribute on a world surface, 0 to 1. Default 1. */
+  /**
+   * How much the highlights of lights contribute on a brush surface, 0 to 1 (dynamic lights, and the lightstyles where no
+   * reflection probe is bound). Default 1.
+   */
   readonly lightSpecular?: number;
 
   /**
@@ -50,7 +60,17 @@ interface MaterialFile {
   readonly materials: Record<string, MaterialDefinition>;
 }
 
-type MaterialTextureCategory = 'luminance' | 'diffuse' | 'specular' | 'normal';
+type MaterialTextureKey = 'luminance' | 'diffuse' | 'specular' | 'normal' | 'reflectmask';
+type MaterialTextureLayer = 'luminance' | 'diffuse' | 'specular' | 'normal' | 'reflectMask';
+
+/** The image keys of a material entry, each with the layer of {@link PBRMaterial} it is loaded into. */
+const MATERIAL_TEXTURE_LAYERS: readonly (readonly [MaterialTextureKey, MaterialTextureLayer])[] = [
+  ['luminance', 'luminance'],
+  ['diffuse', 'diffuse'],
+  ['specular', 'specular'],
+  ['normal', 'normal'],
+  ['reflectmask', 'reflectMask'],
+];
 
 /**
  * Loads `.qsmat.json` PBR material overrides declared via a map's worldspawn
@@ -65,9 +85,10 @@ export class QSMatLoader {
   }
 
   /**
-   * Applies the `alpha`, `refraction`, `roughness`, `reflectivity`, `environmentLight`, `reflectionFloor` and
-   * `lightSpecular` of a material entry. A number that is missing or not finite is skipped, the rest is clamped: alpha to 0..1, refraction
-   * to 0 or more, roughness to 0.05..1, the others to 0..1.
+   * Applies the `alpha`, `refraction`, `roughness`, `reflectivity`, `environmentLight` and `lightSpecular` of a material
+   * entry. A number that is missing or not finite is skipped, the rest is clamped: alpha to 0..1, refraction to 0 or
+   * more, roughness to 0.05..1, the others to 0..1. Other keys are ignored, so a file that still has a key the engine
+   * dropped (`reflectionFloor`) loads.
    * @param material The material built from the entry.
    * @param definition The entry.
    * @param inheritedAlpha The alpha the replaced material already had (a BSP loader sets one for the Quake 2
@@ -95,10 +116,6 @@ export class QSMatLoader {
 
     if (Number.isFinite(definition.environmentLight)) {
       material.environmentLight = Math.max(0.0, Math.min(definition.environmentLight!, 1.0));
-    }
-
-    if (Number.isFinite(definition.reflectionFloor)) {
-      material.reflectionFloor = Math.max(0.0, Math.min(definition.reflectionFloor!, 1.0));
     }
 
     if (Number.isFinite(definition.lightSpecular)) {
@@ -158,10 +175,8 @@ export class QSMatLoader {
         // approximation of the map's true compiled texel scale.
         const pbr = new PBRMaterial(texture.name, textures.width ?? texture.width, textures.height ?? texture.height);
 
-        const materialTextureCategories: MaterialTextureCategory[] = ['luminance', 'diffuse', 'specular', 'normal'];
-
-        for (const category of materialTextureCategories) {
-          const texturePath = textures[category];
+        for (const [key, layer] of MATERIAL_TEXTURE_LAYERS) {
+          const texturePath = textures[key];
 
           if (!texturePath) {
             continue;
@@ -171,11 +186,11 @@ export class QSMatLoader {
             const loadedTexture = await GLTexture.FromImageFile(texturePath);
 
             if (loadedTexture !== null) {
-              pbr[category] = loadedTexture;
+              pbr[layer] = loadedTexture;
 
               const hasBaseTextureSize = texture instanceof QuakeMaterial && texture.texture !== null;
 
-              if (category === 'diffuse' && textures.width === undefined && textures.height === undefined && !hasBaseTextureSize) {
+              if (key === 'diffuse' && textures.width === undefined && textures.height === undefined && !hasBaseTextureSize) {
                 context.con.DPrint(`QSMatLoader: ${texture.name} has no base texture and no explicit width/height in ${filename}; `
                   + `approximating tiling scale from the diffuse image's own size ${loadedTexture.width}x${loadedTexture.height} `
                   + '(specify width/height in the material entry for correct tiling)\n');
@@ -184,7 +199,7 @@ export class QSMatLoader {
               }
             }
 
-            context.con.DPrint(`QSMatLoader: loaded ${category} texture for ${texture.name} from ${texturePath} (material file ${filename})\n`);
+            context.con.DPrint(`QSMatLoader: loaded ${key} texture for ${texture.name} from ${texturePath} (material file ${filename})\n`);
           } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             context.con.PrintError(`QSMatLoader: failed to load ${texturePath} (material file ${filename}): ${errorMessage}\n`);
