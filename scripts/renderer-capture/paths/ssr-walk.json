@@ -1,0 +1,12 @@
+{
+  "name": "ssr-walk",
+  "map": "hw_doom",
+  "description": "The developer's walk on hw_doom (2026-12-14) that shows the flickering SSR reflection: a slow walk with the view held. Positions are the eye's, as in views/*.json.",
+  "unitsPerFrame": 1,
+  "degreesPerFrame": 2,
+  "warmupFrames": 40,
+  "points": [
+    { "origin": [15.3, -144.9, 24.9], "angles": [5.3, 208.4, 0] },
+    { "origin": [52.1, -213.4, 24.9], "angles": [5.3, 208.4, 0] }
+  ]
+}

@@ -2,8 +2,11 @@
 
 ## Status
 
-Branch `reflections` (engine; id1 is not touched). Plan written 2026-12-14, nothing of it built yet.
-**Next: Phase R0 (measure first).** Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
+Branch `reflections` (engine; id1 is not touched). Plan written 2026-12-14.
+**Done: Phase R0 (measure first, 2026-12-14), uncommitted in the working tree** (`motion.mjs`, `flicker.mjs`,
+`paths/ssr-walk.json`, `docs/browser-verification.md`, this plan); baseline in the phase log below.
+**Next: Phase R1 (cleanup).** Open for the developer before R3/R5 rely on the numbers: the baseline on `ssr-walk` does not
+isolate SSR (see "Left open" of R0). Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
 **Committed with this plan (2026-12-14):** `ssrWeightFade` in `include/ssr.glsl` (the hit's confidence fades in from
@@ -205,7 +208,7 @@ purpose, defaults with reasons, `gpu-bench` costs. Then the PR.
 Each phase is one session, ends with tests, ESLint and typecheck green, its docs, its log, and a measurement on the
 paths where pixels change (with the developer's go for each GPU run).
 
-### Phase R0: measure first
+### Phase R0: measure first (done 2026-12-14)
 A. `motion.mjs`, the paths, the baseline on the current tree (SSR on and off, probes on and off, paused and not).
 No engine change. Ends with the baseline numbers in the log.
 
@@ -265,7 +268,7 @@ H. Ends with the PR offered.
 
 ## Open questions
 
-1. **R0:** whether the blade and lamp-streak screenshots need paths of their own beside `ssr-walk` (confirm on screen).
+1. **R0:** whether the blade and lamp-streak screenshots need paths of their own beside `ssr-walk` (confirm on screen). Still open: only `ssr-walk` exists.
 2. **R3:** the blend margin (64 units?) and whether `env_cubemap` gets a key for its own influence box (other engines:
    Source's `env_cubemap` has none; Unreal's capture has a box) — default: no key, the traced box.
 3. **R4:** four draw buffers for the opaque pass only, or four outputs in every scene program; `surface` resolved by
@@ -273,3 +276,81 @@ H. Ends with the PR offered.
 4. **R5:** rays per pixel and resolution of the march for rough surfaces, decided by the cost measured in R4 and R5.
 5. **R3/R7:** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
    64, 11% at 128).
+
+## Phase log
+
+### What actually shipped in Phase R0 (2026-12-14)
+
+**Shipped** (all uncommitted on branch `reflections`; no engine code touched, nothing under `source/game/hellwave` or
+`data/hellwave`):
+
+- `scripts/renderer-capture/motion.mjs`: replays a path at a fixed step per frame under `r_ssr` x `r_envprobe` (4 settings),
+  paused with the client clock pinned and running; reads each frame back (quarter size by default), writes `motion.json`
+  and per run the first frame and the worst three frames with their second-difference pictures. Adapter in
+  `installMotion()` names `Camera`, `ScreenFrame.Prepare`, `PostProcess.resolve`, `CL.state`.
+- `scripts/renderer-capture/flicker.mjs`: the metric (per cell of 8 x 6, mean |f(t+1) - 2f(t) + f(t-1)| of brightness), the
+  PNG writer, difference pictures; pure Node.
+- `scripts/renderer-capture/paths/ssr-walk.json`: the developer's walk (hw_doom, 15.3 -144.9 24.9 to 52.1 -213.4 24.9,
+  angles 5.3 208.4 0 held), 1 unit per frame = 79 measured frames after 40 warm-up frames.
+- `docs/browser-verification.md` section 8: "Camera paths and the flicker metric".
+
+**Deviations from Design A:**
+
+- The camera override applies only inside `ScreenFrame.Prepare` (the probe baker calls `Camera.UpdateViewVectors` too and
+  would have its faces overwritten in a running game), and the view model is carried rigidly with the camera, because a
+  paused game does not run `CalcRefdef`. capture.mjs has neither need.
+- The picture is read in `PostProcess.resolve`, before HUD, pause plaque and console (my first version read at the end of
+  the frame and counted the HUD clock and the PAUSE plaque).
+- Added beyond the plan: `MOTION_SCALE` (1 reads full size; default stays quarter), `layers` in `motion.json` (SSR on minus
+  off per cell), `MOTION_VIEWPORT`, `MOTION_MODES`. `r_ssr` has no effect without `r_envprobe` (`ReflectionHistory`), so
+  "ssr on/off, probes off" is a free noise-floor check.
+- Not built: the blade, lamp-column and Phase 14b turn paths (positions unconfirmed, open question 1).
+
+**Tests:** none in `test/` (dev tool, as planned). The metric was checked on synthetic frames in a scratch script: a ramp
+scores 0, a one-frame 60-level pop in one cell scores 48.0 there (240 / 5 triples) and 0 in the others, the worst frame
+is the pop's; the PNG decodes with valid CRCs. `npm test`: 3726 pass, 0 fail. ESLint clean on the three new files.
+`npm run typecheck` was not run (no `.ts` changed).
+
+**Verification:** a full run on software GL (paused) and three on the real GPU (AMD Radeon 890M, radv): the quarter-size
+baseline below twice (means repeat to 0.002), full size paused once. The frames were looked at (first.png: hw_doom, view model,
+floor, no overlay). Not verified: the other paths; whether `ssr-walk` as stepped here reproduces what the developer sees by
+eye (see below). The browser console shows 404s for some resource on every run (40 logged; not investigated, capture.mjs
+runs are expected to show the same) and software-GL ReadPixels stall warnings.
+
+**Baseline, current tree 91b29a5c + scripts, `ssr-walk`, GPU, quarter size** (mean of the grid; hottest cell is column 3, row 2
+(the pillar edge) in every run; worst frame 76 in every run):
+
+| Setting | paused | running |
+|---|---:|---:|
+| ssr on, probes on | 3.090 | 3.093 |
+| ssr off, probes on | 3.082 | 3.086 |
+| ssr on, probes off | 3.122 | 3.126 |
+| ssr off, probes off | 3.123 | 3.133 |
+
+Peak cell about 5.9 in all runs. SSR on minus off: +0.008 (probes on), -0.000 / -0.007 (probes off, so that is the noise).
+Probes on vs off: first frames differ by 7.0 (mean brightness), yet probes on scores *lower* (3.09 vs 3.12). At full size
+(paused): mean 4.86, hottest cell (3, 2) 11.7; SSR adds +0.019 mean, most in cells (col 1, row 3) +0.22, (1, 5) +0.18,
+(2, 5) +0.13, (0, 4) +0.08, i.e. the lower-left floor, about 3 to 5% of those cells' value; probes off: +0.002.
+
+**Which cells and settings flicker most:** by this metric no setting does. Every run has the same floor (mean 3.1 at quarter,
+4.9 at full size; hottest cell the pillar's edge, 5.9 / 11.7), set by detail sliding past the camera. The only layer
+signal is SSR in the lower-left floor cells (up to +0.22 of about 4.5 at full size), and the probes slightly reduce the
+metric. The one outlier was in a running run: "ssr off, probes off, running" in the first quarter-size GPU run had a frame
+13 score of 4.8 in the upper right (a world animation, not a layer); it did not repeat in the second run (3.28).
+
+**Docs:** `docs/browser-verification.md` section 8 (R0's entry). `docs/README.md`'s table of contents needs nothing (no
+new page).
+
+**Left open (decide before R3 and R5 lean on these numbers):**
+
+1. The baseline does not show the SSR flicker the developer sees. Candidates, none tested: (a) the metric averages over the
+   whole picture and the reflecting floor is a fraction of it, so a per-surface mask (cells weighted by `reflectivity`, or
+   only cells the floor covers) would raise the signal; (b) 1 unit per frame hides a crawl that needs sub-texel steps of a
+   different size (try 0.25 and 3); (c) the flicker the developer sees needs real input or a real frame time (history weights
+   are per frame here, so no); (d) a float or timing difference between this render and the live one. A cheap next step: run
+   `ssr-walk` at `unitsPerFrame` 0.25 and 3 and with `MOTION_SCALE=1` and look at the SSR delta, and record a short video
+   or frame sequence of the floor the developer is watching to compare by eye.
+2. Open question 1 (more paths).
+3. Next session (R1) can start as planned; it changes pixels only for materials without `reflectivity`, so R0's numbers
+   are not needed for it. R3 and R5 do need a baseline that sees SSR.
+4. Commit: asked below, not committed.

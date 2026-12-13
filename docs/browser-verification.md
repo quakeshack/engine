@@ -260,6 +260,52 @@ node scripts/renderer-capture/compare.mjs \
   environment of `capture.mjs`: `start` has no `_qs_waterfog` volume, so the key is set on the worldspawn before the
   liquid views and the "inside the lava" view then shows the underwater fog effect.
 
+### Camera paths and the flicker metric (`motion.mjs`)
+
+A frozen view cannot show a reflection that pops or crawls while the camera moves. `motion.mjs` replays a camera
+path and measures how much the picture flickers:
+
+```bash
+CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
+  <scratch>/dist-before scripts/renderer-capture/paths/ssr-walk.json <scratch>/motion-before
+# MOTION_GPU=1 for the real GPU (one run at a time, see section 9), MOTION_MODES=paused, MOTION_SCALE=1
+```
+
+- **A path** (`paths/*.json`) names the map, a polyline of eye positions and angles (the numbers of the player's
+  position in the game, as in the bench views), `unitsPerFrame` and `degreesPerFrame` (the fixed step per frame: a
+  segment takes as many frames as its length or its turn needs, so a pure turn works too) and `warmupFrames` held at
+  the first point and not measured, so the history of the effects settles. The path decides nothing about speed in
+  real time: it is stepped per frame, however long a frame takes.
+- **What runs.** Like `gpu-bench.mjs` the page runs its server in-thread and the player stands at the first point
+  (noclip, god), so the server sends the entities around it. The camera is then set per frame inside
+  `ScreenFrame.Prepare` (the probe baker moves the camera through the same call and has to keep its own), and the view
+  model is carried rigidly with it, at the offset it had at the start, because a paused game does not recalculate it.
+  The picture is read when the scene has been resolved to the screen, before the HUD, the pause plaque and the console,
+  and tagged with the step it was prepared for, so a late frame can not be counted for the wrong step.
+- **The matrix:** `r_ssr` on and off times `r_envprobe` on and off, each **paused** (client clock pinned, nothing moves
+  but the camera) and **running** (lightstyles, probe re-bakes, sky and liquids move as well). The same layers switch
+  in every run, so the difference between two runs says which layer flickers. `r_ssr` does nothing without
+  `r_envprobe`, so "ssr on/off, probes off" are one picture twice: their difference (about 0.00 to 0.01) is the noise
+  of the measurement itself.
+- **The metric:** every frame is read back at quarter size (a 4 x 4 box filter; `MOTION_SCALE=1` reads full size) and
+  turned into brightness (0 to 255). Per cell of an 8 x 6 grid the metric is the mean over the path, and over the
+  cell's pixels, of |f(t+1) - 2 f(t) + f(t-1)|. A steady slide adds little to a second difference, a value that jumps
+  for a frame adds a lot (`flicker.mjs`, checked on synthetic frames: a ramp scores 0, a one-frame pop of 60 levels in
+  one cell scores 48.0 in that cell and 0 elsewhere).
+- **Read the numbers as a difference.** Detail sliding past the camera (textures, edges) gives every run a floor,
+  about 3 on average at quarter size on `ssr-walk`, with no layer involved. What a layer adds is the difference of
+  two runs: the report prints it for SSR (`ssr minus no ssr`, per cell, in `motion.json` as `layers`); the probe
+  layer is the difference between the "probes on" and "probes off" rows. Compare only runs of one kind (software GL
+  and a GPU differ slightly, the same build on the same GPU repeats to about 0.01).
+- **Output:** `motion.json` (per run: the cell grid, the peak per cell, the mean, the hottest cell, the worst frames with
+  their positions, the score of every frame, how far the first frame is from the first run's) and per run a folder
+  with the first frame, and for the worst three frames the frame and the picture of its second difference (8 times
+  brightened), so a pop shows where it happened.
+- **Limits:** the weapon follows the camera as one rigid body (angles are added, not composed), good for held angles and
+  yaw turns; a quarter-size box filter averages away per-pixel crawl, so a layer whose flicker is fine-grained needs
+  `MOTION_SCALE=1`; it measures brightness, not color; the HUD is not in the picture; the pointer-lock trap of
+  section 6 does not apply (the camera is driven directly, no input is involved).
+
 ## 9. Measuring GPU time (`gpu-bench.mjs`)
 
 For a performance change: `scripts/renderer-capture/gpu-bench.mjs` runs a production build on the real GPU and
