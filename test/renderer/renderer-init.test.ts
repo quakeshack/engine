@@ -136,8 +136,6 @@ void describe('R.Init', () => {
       'r_envprobe_glints',
       'r_envprobe_ambient',
       'r_envprobe_environment',
-      'r_envprobe_reflectivity',
-      'r_envprobe_roughness',
       'r_envprobe_parallax',
       'r_envprobe_debug',
     ]);

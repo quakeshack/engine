@@ -5,7 +5,7 @@ import GL, { type GLProgramInfo, type GLTexture } from '../../GL.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import Interpolation from '../scene/Interpolation.ts';
 import RenderStats from '../scene/RenderStats.ts';
-import { MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
+import { DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import type Cvar from '../../../common/Cvar.ts';
 
@@ -174,16 +174,16 @@ class MaterialBinder {
   }
 
   /**
-   * Writes the material's keys, and for a key the material does not have the cvar that stands in for it. A key always
-   * wins, also 0: a material with `reflectivity` 0 does not reflect whatever `r_envprobe_reflectivity` says.
+   * Writes the material's keys, and for a key the material does not have its default: `DEFAULT_ROUGHNESS`, no
+   * reflection (`reflectivity` 0), and the `r_envprobe_environment` cvar for `environmentLight`.
    */
   static #bindSurfaceParameters(material: BaseMaterial, program: GLProgramInfo): void {
     if (program.uRoughness !== undefined) {
-      gl.uniform1f(program.uRoughness!, material.roughness ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeRoughness, 0.05, 1.0));
+      gl.uniform1f(program.uRoughness!, material.roughness ?? DEFAULT_ROUGHNESS);
     }
 
     if (program.uReflectivity !== undefined) {
-      gl.uniform1f(program.uReflectivity!, material.reflectivity ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeReflectivity, 0.0, 1.0));
+      gl.uniform1f(program.uReflectivity!, material.reflectivity ?? 0.0);
     }
 
     if (program.uEnvironmentLight !== undefined) {

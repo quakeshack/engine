@@ -75,8 +75,6 @@ void describe('MaterialBinder', () => {
     restoreTextures = patchMembers(DefaultTextures, { notexture, blacktexture, flatnormalmap });
     restoreCvars = patchMembers(rendererCvars, {
       interpolation: { value: 0 },
-      envProbeRoughness: createCvarStub(DEFAULT_ROUGHNESS),
-      envProbeReflectivity: createCvarStub(0),
     });
     GL.gl = {
       uniform1i: (location: string, value: number) => { uniformCalls.push([location, value]); },
@@ -120,44 +118,28 @@ void describe('MaterialBinder', () => {
       assert.deepEqual(log.filter(([name]) => name === 'black'), [['black', 2], ['black', 4]]);
     });
 
-    void test('takes roughness and reflectivity of a material without the keys from the cvars, clamped', () => {
+    void test('a material without the keys does not reflect and takes the default roughness, stock textures included', () => {
+      // r_envprobe_reflectivity used to make every surface without the key reflect; reflections are opt-in per material now
       const surfaceProgram = createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity', uPerformDotLighting: 'uPerformDotLighting' });
-      const cases: Array<[roughness: number, reflectivity: number, expected: Array<[string, number]>]> = [
-        [0.3, 0.04, [['uRoughness', 0.3], ['uReflectivity', 0.04]]],
-        [0, 3, [['uRoughness', 0.05], ['uReflectivity', 1]]],
-      ];
 
-      for (const [roughness, reflectivity, expected] of cases) {
-        const restore = patchMembers(rendererCvars, { envProbeRoughness: createCvarStub(roughness), envProbeReflectivity: createCvarStub(reflectivity) });
+      for (const material of [new QuakeMaterial('wall1', 64, 64), new PBRMaterial('brick', 64, 64)]) {
+        uniformCalls.length = 0;
+        MaterialBinder.Bind(material, surfaceProgram);
 
-        try {
-          // stock textures too: the cvar is how every surface is tried with reflections
-          for (const material of [new QuakeMaterial('wall1', 64, 64), new PBRMaterial('brick', 64, 64)]) {
-            uniformCalls.length = 0;
-            MaterialBinder.Bind(material, surfaceProgram);
-
-            assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), expected, material.constructor.name);
-          }
-        } finally {
-          restore();
-        }
+        assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), [['uRoughness', DEFAULT_ROUGHNESS], ['uReflectivity', 0]], material.constructor.name);
       }
     });
 
-    void test('a material\'s roughness and reflectivity win over the cvars, a reflectivity of 0 included', () => {
-      const restore = patchMembers(rendererCvars, { envProbeRoughness: createCvarStub(0.9), envProbeReflectivity: createCvarStub(0.1) });
+    void test('writes a material\'s own roughness and reflectivity, a reflectivity of 0 included', () => {
+      const material = new PBRMaterial('brick', 64, 64);
 
-      try {
-        const material = new PBRMaterial('brick', 64, 64);
+      material.roughness = 0.2;
+      material.reflectivity = 0;
+      MaterialBinder.Bind(material, createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity' }));
+      material.reflectivity = 0.6;
+      MaterialBinder.Bind(material, createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity' }));
 
-        material.roughness = 0.2;
-        material.reflectivity = 0;
-        MaterialBinder.Bind(material, createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity' }));
-
-        assert.deepEqual(uniformCalls, [['uRoughness', 0.2], ['uReflectivity', 0]]);
-      } finally {
-        restore();
-      }
+      assert.deepEqual(uniformCalls, [['uRoughness', 0.2], ['uReflectivity', 0], ['uRoughness', 0.2], ['uReflectivity', 0.6]]);
     });
 
     void test('takes environmentLight from the material, also 0 against a cvar above it', () => {

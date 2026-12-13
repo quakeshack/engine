@@ -140,12 +140,6 @@ export class RendererCvars {
   /** `r_envprobe_environment`: `environmentLight` of world materials without the key. */
   envProbeEnvironment: Cvar = null!;
 
-  /** `r_envprobe_reflectivity`: `reflectivity` (F0) of brush materials without the key; 0 = only materials with the key reflect. */
-  envProbeReflectivity: Cvar = null!;
-
-  /** `r_envprobe_roughness`: `roughness` of brush materials without the key (`DEFAULT_ROUGHNESS` in `Materials.ts`). */
-  envProbeRoughness: Cvar = null!;
-
   /** `r_envprobe_parallax`: whether reflections are corrected for where the camera is against the probe, see `docs/reflections.md`. */
   envProbeParallax: Cvar = null!;
 
@@ -206,10 +200,8 @@ export class RendererCvars {
     this.envProbeGlints = new Cvar('r_envprobe_glints', '0', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights), 8 for a start. 0 = off.');
     this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probe) shapes its ambient light, 0 to 1. 0 = flat, the same from every side.');
     this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without an environmentLight key.');
-    this.envProbeReflectivity = new Cvar('r_envprobe_reflectivity', '0', Cvar.FLAG.ARCHIVE, 'Reflectivity (Fresnel F0, 0 to 1) of brush surfaces whose material has no reflectivity key, stock textures included; 0.04 makes every surface reflect. 0 = only materials with the key reflect.');
-    this.envProbeRoughness = new Cvar('r_envprobe_roughness', '0.577', Cvar.FLAG.ARCHIVE, 'Roughness (0.05 = sharp to 1 = matte) of brush surfaces whose material has no roughness key; a reflection shows a picture at 0.25 and below.');
     this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.ARCHIVE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
-    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right), 6 = screen-space reflection confidence alone, 7 = screen-space reflection hit color alone, 8 = where the hit landed (world-space bands), 9 = the mip level it was read at (6 to 9: dark blue where no march ran, black for a miss).');
+    this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right).');
   }
 }
 

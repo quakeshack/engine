@@ -3,10 +3,10 @@
 ## Status
 
 Branch `reflections` (engine; id1 is not touched). Plan written 2026-12-14.
-**Done: Phase R0 (measure first, 2026-12-14), uncommitted in the working tree** (`motion.mjs`, `flicker.mjs`,
-`paths/ssr-walk.json`, `docs/browser-verification.md`, this plan); baseline in the phase log below.
-**Next: Phase R1 (cleanup).** Open for the developer before R3/R5 rely on the numbers: the baseline on `ssr-walk` does not
-isolate SSR (see "Left open" of R0). Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
+**Done: Phase R0 (measure first, committed f4e08b32), Phase R1 (cleanup, 2026-12-14, committed on `reflections`).**
+**Next: Phase R2 (the probe atlas).** Before R3 and R5 lean on the numbers: the `ssr-walk` metric does not isolate SSR
+(R0 "Left open" 1, unchanged by R1): R2 should start by giving `motion.mjs` a measure that sees the reflecting floor
+(see R1 "Left open"). Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
 **Committed with this plan (2026-12-14):** `ssrWeightFade` in `include/ssr.glsl` (the hit's confidence fades in from
@@ -15,8 +15,9 @@ blade), its callers, `docs/reflections.md`, `docs/shader-chunks.md`, and its log
 **Hellwave materials:** `data/hellwave` is its own repository with the developer's uncommitted tuning keys in
 `materials/doom.qsmat.json` and `test.qsmat.json`: never commit there, never revert them, change a value only with the
 developer's go.
-**GPU runs** (headless Chromium on the real GPU) heat the developer's notebook: ask before each one, one at a time, no
-build next to it.
+**GPU runs** (headless Chromium on the real GPU) heat the developer's notebook: approved for this plan without asking
+each time (2026-12-14), but one at a time, no build, watch or test run next to one, and every browser process checked
+gone by exact PID afterwards (never `pkill -f`).
 
 ## Context
 
@@ -212,7 +213,7 @@ paths where pixels change (with the developer's go for each GPU run).
 A. `motion.mjs`, the paths, the baseline on the current tree (SSR on and off, probes on and off, paused and not).
 No engine change. Ends with the baseline numbers in the log.
 
-### Phase R1: cleanup
+### Phase R1: cleanup (done 2026-12-14)
 B. Pixels change only for a material without `reflectivity` while a global cvar was set.
 
 ### Phase R2: the probe atlas
@@ -353,4 +354,65 @@ new page).
 2. Open question 1 (more paths).
 3. Next session (R1) can start as planned; it changes pixels only for materials without `reflectivity`, so R0's numbers
    are not needed for it. R3 and R5 do need a baseline that sees SSR.
-4. Commit: asked below, not committed.
+4. Commit: committed afterwards as f4e08b32.
+
+### What actually shipped in Phase R1 (2026-12-14)
+
+**Shipped** (committed on branch `reflections`; nothing under `source/game/hellwave` or `data/hellwave`, id1 untouched):
+
+- **SSR debug views 6 to 9 removed:** `SSR_DEBUG_*`, `SSR_DEBUG_BAND`, `ssrDebugHitPosition`, `ssrDebugLod` and
+  `ssrDebugColor` out of `include/ssr.glsl` (and the two assignments at the end of `traceScreenSpaceReflection`); the
+  cases and the `ssrMarched` flag out of `include/brush-shading.glsl` and `turbulent.frag` (`ssrHit` is now local to the
+  march's branch); `r_envprobe_debug`'s description ends at 5.
+- **Global tuning cvars removed:** `r_envprobe_reflectivity` and `r_envprobe_roughness` out of `RendererCvars.ts`;
+  `MaterialBinder.#bindSurfaceParameters` writes `material.roughness ?? DEFAULT_ROUGHNESS` and
+  `material.reflectivity ?? 0`. A material without `reflectivity` does not reflect (as with the cvar at its default 0);
+  without `roughness` it takes 0.577 (the cvar's default). JSDoc of `Materials.ts` (`DEFAULT_ROUGHNESS`, `roughness`,
+  `reflectivity`) and `QSMatLoader.ts` (`reflectmask`, `roughness`, `reflectivity`) updated. `r_envprobe_environment`
+  stays (not named by the plan).
+
+**Deviations:** none from Design B. Beyond it: `docs/browser-verification.md`'s `motion.mjs` example had `<pathFile>`
+and `<outDir>` swapped against the script's usage (`<distDir> <outDir> <pathFile>`); fixed.
+
+**Tests:** `material-binder.test.ts`: the two cvar tests replaced by "a material without the keys does not reflect and
+takes the default roughness, stock textures included" (catches a fallback that makes stock textures reflect again) and
+"writes a material's own roughness and reflectivity, a reflectivity of 0 included" (catches `||` for `??`);
+`renderer-init.test.ts`: the two names out of the cvar order. glslang compile and link pass
+(`shader-library.test.ts`, `shader-programs.test.ts`). `npm test`: 3726 pass, 0 fail. `npm run typecheck`: 0 errors.
+ESLint clean on the touched `.ts` files.
+
+**Measurement** (`ssr-walk`, real GPU, quarter size, production build of the working tree, same materials as R0's
+baseline: `doom.qsmat.json` last changed 00:33, before it):
+
+| Setting | paused R0 | paused R1 | running R0 | running R1 |
+|---|---:|---:|---:|---:|
+| ssr on, probes on | 3.090 | 3.090 | 3.093 | 3.094 |
+| ssr off, probes on | 3.082 | 3.082 | 3.086 | 3.086 |
+| ssr on, probes off | 3.122 | 3.122 | 3.126 | 3.125 |
+| ssr off, probes off | 3.123 | 3.122 | 3.133 | 3.159 |
+
+Hottest cell (3, 2) about 5.9 and worst frame 76 in every run but one, as in R0; SSR on minus off +0.008 (probes on), as in R0, with
+the same lower-left floor cells (row 5, columns 1 and 2: +0.14, +0.11). The one outlier, "ssr off, probes off, running"
+(3.159, worst frames 1 to 3, upper-right cells up to 0.48): translucent particles drifting in the running game
+(its `worst-1-frame-1-difference.png`), no reflection code runs with probes off; R0 saw the same kind of outlier there
+(frame 13). So R1 changes nothing on the path, as expected (no material on it relied on the cvars). Not run: the
+full-size paused pass (R0: 4.86), not needed for a phase without a pixel change.
+
+**Verification:** the GPU run above is the browser pass (the page booted, loaded hw_doom with the four settings, frames
+looked at). Not verified on screen: `r_envprobe_debug` 1 to 5 still work (only the 6 to 9 cases were removed around
+them; glslang links every program).
+
+**Docs:** `docs/reflections.md` (surfaces section, `roughness`, the history paragraph's measurement, the models'
+debug note, the cvar table, `r_envprobe_debug`'s row), `docs/qsmat-format.md` (`reflectmask`, `roughness`,
+`reflectivity`), `docs/shader-chunks.md` (`ssr.glsl`'s row), `docs/browser-verification.md` (argument order).
+
+**Decided without the developer:** (1) the plan settled every choice of R1 itself. (2) The SSR-blind metric (R0 Left
+open 1) is not fixed in R1 (no pixel change here, so R1 does not need it) but put first in R2, before its frozen views,
+so it is in place well before R3: cheap, a dev tool only, and it can be undone.
+
+**Left open:**
+
+1. R0 "Left open" 1 is still open: by this metric SSR adds only +0.008 on `ssr-walk`. R3 and R5 are judged by it, so
+   R2 should first add a measure that sees the floor: the cheapest is a per-cell mask of where `reflectivity` > 0 (or the
+   lower half), reported beside the grid mean, plus one run at `MOTION_SCALE=1` with `unitsPerFrame` 0.25 and 3.
+2. Open question 1 (more paths) unchanged.

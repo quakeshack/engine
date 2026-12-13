@@ -158,8 +158,8 @@ about 68 MB;
 ## Reflections on surfaces
 
 **The cube map is the specular.** World surfaces, brush entities and glass reflect their probe when their material asks
-for it: a `reflectivity` above 0 in its `.qsmat.json` ([qsmat-format.md](qsmat-format.md)), or `r_envprobe_reflectivity`
-for every material without the key, stock Quake textures included (0 by default: nothing else reflects). On a
+for it: a `reflectivity` above 0 in its `.qsmat.json` ([qsmat-format.md](qsmat-format.md)); a material without the key,
+stock Quake textures included, does not reflect. On a
 lightmapped surface the reflection of the surroundings is its specular, as in FTE (`reflectcube` with `reflectmask`),
 DarkPlaces and Source (`$envmap` with `$envmapmask`): where a probe is bound, the lamps show in the reflection at their
 place and shaped by roughness, and the lightmap draws no highlight of its own. In the `brush` and `brush-refract` shaders
@@ -184,7 +184,7 @@ reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
   mostly dark (for example, the averages of the maps of Hellwave's Doom pack lie between 0.05 and 0.5), which cut the reflection to a few percent. The mask
   takes the specular map's texture unit (`brush` samples 16 textures, WebGL2's guaranteed minimum) and `uReflectMask`
   tells the shader which of the two it got, so a material with both keys shapes its highlights with the mask too.
-- **`roughness`** (or `r_envprobe_roughness`, default 0.577) picks the probe's mip level: at the default probe size of 64
+- **`roughness`** (default 0.577 without the key) picks the probe's mip level: at the default probe size of 64
   a reflection shows a recognizable picture only at 0.25 and below; above, the room becomes a wash of its colors.
 - **The highlight of the baked lights** (a GGX lobe per lightstyle along the deluxemap's direction, scaled so the default
   roughness peaks as bright as the old Blinn-Phong highlight, without Fresnel) is only the fallback where no probe is
@@ -195,9 +195,6 @@ reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
   head-on it peaks at F0 / (4 α²), 0.09 of the light at the default roughness and F0 0.04. A material that reflects uses
   its `reflectivity` and mask, any other is a dielectric (F0 0.04) shaped by its specular map. World draws carry no
   direction of a dynamic light (only the dynamic lightmap), so the world has no such highlight.
-- **`r_envprobe_reflectivity`** above 0 tries reflections on every brush surface without the key (0.04 is a physical
-  dielectric). Each of them then also marches the screen-space reflection where it can show; compare with `r_ssr 0` if
-  that is slow.
 
 **Horizon:** a normal map can tilt N so far that `reflect(-V, N)` points below the face's own plane at grazing views; the
 probe would then show what lies under the floor, and SSR would hit the surface itself. The reflection fades by Russell's
@@ -256,8 +253,8 @@ second set of attachments:
   not blink with each sub-pixel move of the camera; an even block averages as before.
   **Blended over frames** (`r_ssr_temporal`, on by default): the scene itself crawls under sub-texel moves of the
   camera (fine texture detail, highlights on bumped surfaces), and every reflection of it flickered with it while the
-  hits held still (measured with `r_envprobe_debug` 6 to 9: the confidence, the landing point and the mip level steady,
-  the color not). So each capture keeps 90% of the last one (about ten frames): the halved texel is taken back to the
+  hits held still (measured with SSR debug views since removed: the confidence, the landing point and the mip level
+  steady, the color not). So each capture keeps 90% of the last one (about ten frames): the halved texel is taken back to the
   world by its depth and the frame's camera and projected with the last capture's camera (the camera alone, there are
   no motion vectors). The old color counts only where the last capture held about the same depth there (within 5%,
   any of the four texels a bilinear read mixes; else it is a disocclusion), and it is clamped to the range of the
@@ -341,7 +338,7 @@ lamp the probe saw, not just one. The strongest dynamic light keeps a highlight 
 "Reflections on surfaces"), on the side of the model that faces it. Without a probe (not baked yet, no probe in the leaf,
 `r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is used, so those cases look as
 before probes, except in a bake, which draws no such highlight (`uStaticHighlight` 0). Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
-`r_envprobe_debug` 1 and 2 only affect surfaces of the world, 6 to 9 those and liquids; 3 (no box projection, no parallax) and 5 also apply to models.
+`r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection, no parallax) and 5 also apply to models.
 
 ## Glint sources
 
@@ -446,11 +443,9 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_glints` | `0` | Brightness scale of the glints of glowing things on models, `8` for a start. `0` = off (parked, see "Glints"). |
 | `r_envprobe_ambient` | `1` | How much the ambient cube shapes the ambient light of models, 0 to 1. `0` = flat, the same from every side. |
 | `r_envprobe_environment` | `0` | `environmentLight` of world materials without the key, 0 to 1. |
-| `r_envprobe_reflectivity` | `0` | `reflectivity` (F0) of brush materials without the key, stock textures included, 0 to 1. `0` = only materials with the key reflect; `0.04` makes every surface reflect. |
-| `r_envprobe_roughness` | `0.577` | `roughness` of brush materials without the key, 0.05 to 1. A reflection shows a picture at 0.25 and below. |
 | `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
-| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. `6`: the screen-space march's confidence alone, as gray (white is a trusted hit, black a miss, dark blue a surface that did not march). `7`: the hit's color at full strength, however little it is trusted (same black and blue). Flicker in 6 while the camera moves is the hit test (hit or miss, the fades). 7 is not a picture of what the lit view reflects: the history is captured from the screen, so in the debug views it holds the last frame's debug picture, and 7's rays read that (6, 8 and 9 depend only on depth and are unaffected). Compare the lit view with `r_ssr` 0 and 1 for the reflection itself. `8`: where the hit landed, as colored bands 32 units wide in world space (bands that crawl while the camera moves are a landing point that jitters). `9`: the mip level the hit was read at, gray from 0 (black) to the highest (white). If 8 and 9 hold while 7 flickers, the history's picture itself is unstable. 6 to 9 apply to world surfaces, brush entities and liquids, not models. |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
 | `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
 | `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory. |
 

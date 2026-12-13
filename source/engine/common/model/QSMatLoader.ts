@@ -11,7 +11,7 @@ export interface MaterialDefinition {
 
   /**
    * Image path of the reflection mask (FTE's `reflectmask`): where the surface reflects, counted by its luminance. Only
-   * a material with a `reflectivity` above 0 (or the `r_envprobe_reflectivity` cvar) reflects; without a mask it does so
+   * a material with a `reflectivity` above 0 reflects; without a mask it does so
    * evenly. See {@link PBRMaterial.reflectMask}.
    */
   readonly reflectmask?: string;
@@ -26,12 +26,12 @@ export interface MaterialDefinition {
   /** How strongly the surface refracts what is behind it, 0 or more, and it makes the material `MF_REFRACT`. */
   readonly refraction?: number;
 
-  /** GGX roughness, 0.05 (sharp) to 1 (matte). Values outside are clamped. Without it the `r_envprobe_roughness` cvar (0.577). */
+  /** GGX roughness, 0.05 (sharp) to 1 (matte). Values outside are clamped. Without it 0.577 (`DEFAULT_ROUGHNESS`). */
   readonly roughness?: number;
 
   /**
    * Reflectance at normal incidence (Fresnel F0), 0 to 1: the material reflects its surroundings when it is above 0. 0
-   * turns reflections off. Without it the `r_envprobe_reflectivity` cvar (0: no reflection).
+   * turns reflections off. Without it the material does not reflect.
    */
   readonly reflectivity?: number;
 

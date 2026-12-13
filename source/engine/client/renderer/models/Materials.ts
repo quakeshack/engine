@@ -2,7 +2,7 @@ import type { GLTexture } from '../../GL.ts';
 
 /**
  * GGX roughness whose highlight peaks like the old Blinn-Phong exponent 16 (α² = 2 / (n + 2), roughness = √α), the
- * default of the `r_envprobe_roughness` cvar that stands in for a material without its own `roughness`.
+ * roughness of a material without its own `roughness` key.
  */
 export const DEFAULT_ROUGHNESS = 0.577;
 
@@ -48,15 +48,13 @@ export class BaseMaterial {
   refraction: number | null = null;
 
   /**
-   * GGX roughness of the surface, 0.05 (sharp) to 1 (matte), `null` for the `r_envprobe_roughness` cvar (default
-   * {@link DEFAULT_ROUGHNESS}). Shapes the reflection (how sharp a picture it shows) and the highlights of lights.
+   * GGX roughness of the surface, 0.05 (sharp) to 1 (matte), `null` for the default ({@link DEFAULT_ROUGHNESS}). Shapes the reflection (how sharp a picture it shows) and the highlights of lights.
    */
   roughness: number | null = null;
 
   /**
-   * Reflectance at normal incidence (Fresnel F0), 0 to 1, `null` for the `r_envprobe_reflectivity` cvar (default 0).
-   * Only a surface with a reflectivity above 0 reflects its surroundings, so reflections are opt-in per material; 0
-   * turns them off also when the cvar is above 0.
+   * Reflectance at normal incidence (Fresnel F0), 0 to 1, `null` for none (the surface does not reflect). Only a
+   * surface with a reflectivity above 0 reflects its surroundings, so reflections are opt-in per material.
    */
   reflectivity: number | null = null;
 

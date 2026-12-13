@@ -267,7 +267,7 @@ path and measures how much the picture flickers:
 
 ```bash
 CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
-  <scratch>/dist-before scripts/renderer-capture/paths/ssr-walk.json <scratch>/motion-before
+  <scratch>/dist-before <scratch>/motion-before scripts/renderer-capture/paths/ssr-walk.json
 # MOTION_GPU=1 for the real GPU (one run at a time, see section 9), MOTION_MODES=paused, MOTION_SCALE=1
 ```
 
