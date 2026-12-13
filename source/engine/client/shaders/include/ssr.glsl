@@ -96,14 +96,19 @@ float ssrRoughnessFade(float roughness) {
 }
 
 /**
- * Whether a reflection is worth marching: its weight, faded the way the hit's confidence fades with roughness, must
- * pass the threshold. A surface too rough to show a hit never marches.
+ * How much of a screen-space hit a reflection takes, by the weight it is shown with: 0 up to the threshold (not worth
+ * the march, the probe alone), rising to 1 at twice the threshold. The weight is faded the way the hit's confidence
+ * fades with roughness, so a surface too rough to show a hit never marches. A hard switch at the threshold made every
+ * fragment whose weight sits near it jump between the probe and the screen: a flat face (a weapon's blade) all at once
+ * as N·V crossed it, a bumped floor texel by texel. The probe and the screen rarely agree (the probe holds lamps at
+ * r_envprobe_emissive), so the jump showed as a highlight that went and came back while moving.
  * @param weight How much the reflection contributes to the surface.
  * @param roughness Perceptual roughness of the surface.
  * @param threshold The least weight worth a march.
+ * @returns What to scale the hit's confidence with; above 0 means march.
  */
-bool ssrWorthMarching(float weight, float roughness, float threshold) {
-  return weight * ssrRoughnessFade(roughness) > threshold;
+float ssrWeightFade(float weight, float roughness, float threshold) {
+  return smoothstep(threshold, 2.0 * threshold, weight * ssrRoughnessFade(roughness));
 }
 
 /**

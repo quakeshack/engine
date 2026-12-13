@@ -194,9 +194,12 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // what is on screen replaces the probe's picture where the ray meets it; without a probe there is no
     // screen-space reflection either. The ray is bent just above the plane, or its first step would lie behind the
     // surface's own depth and hit the surface itself.
-    if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && ssrWorthMarching(reflectionWeight, uRoughness, SSR_MIN_WEIGHT)) {
+    float ssrFade = ssrWeightFade(reflectionWeight, uRoughness, SSR_MIN_WEIGHT);
+
+    if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && ssrFade > 0.0) {
       vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
       ssrHit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
+      ssrHit.a *= ssrFade;
       ssrMarched = true;
       probeReflection = mix(probeReflection, ssrHit.rgb, ssrHit.a);
     }

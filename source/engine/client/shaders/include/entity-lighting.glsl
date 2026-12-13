@@ -85,12 +85,13 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
     // before the branch, whose side differs per fragment
     vec3 reflected = reflect(-V, N);
     float reflectionSpread = ssrPixelSpread(reflected);
+    float ssrFade = ssrWeightFade(marchWeight, specularRoughness, SSR_MIN_WEIGHT_ENTITY);
 
-    if (uSSR > 0.5 && ssrWorthMarching(marchWeight, specularRoughness, SSR_MIN_WEIGHT_ENTITY)) {
+    if (uSSR > 0.5 && ssrFade > 0.0) {
       // a model has no plane of its own: an arm may reflect in the chest
       vec4 hit = traceScreenSpaceReflection(vWorldPos, reflected, specularRoughness, reflectionSpread, vec3(0.0));
 
-      probeReflection = mix(probeReflection, hit.rgb, hit.a);
+      probeReflection = mix(probeReflection, hit.rgb, hit.a * ssrFade);
     }
 
     staticSpecular = probeReflection * fresnel * shadow * uEnvProbeStrength * uEnvProbeEntities;

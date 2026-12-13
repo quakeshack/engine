@@ -124,8 +124,11 @@ void main(void) {
     vec3 reflected = reflect(-viewDirection, waveNormal);
     float reflectionSpread = ssrPixelSpread(reflected);
 
-    if (uSSR > 0.5 && ssrWorthMarching(fresnel, LIQUID_ROUGHNESS, SSR_MIN_WEIGHT)) {
+    float ssrFade = ssrWeightFade(fresnel, LIQUID_ROUGHNESS, SSR_MIN_WEIGHT);
+
+    if (uSSR > 0.5 && ssrFade > 0.0) {
       ssrHit = traceScreenSpaceReflection(vWorldPos, reflected, LIQUID_ROUGHNESS, reflectionSpread, faceNormal);
+      ssrHit.a *= ssrFade;
       ssrMarched = true;
       reflection = mix(reflection, ssrHit.rgb, ssrHit.a);
     }

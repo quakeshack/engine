@@ -2,6 +2,11 @@
 
 ## Status
 
+**Superseded from Phase 15 on by `plans/reflections-rework.md` (2026-12-14).** The developer chose to rework probe
+selection (per pixel, influence boxes) and SSR (a screen pass on this frame) instead of continuing Phases 14b to 17.
+This file is the history of Phases 0 to 14b; the rework's R2 carries over section S. Read the rework plan for what is
+next; the status below is as of 2026-12-12.
+
 Branch `reflections` (engine) and `reflections` (id1 submodule). Phases 0 to 14 are committed (Phase 13 `ce5dab12`,
 2026-12-07; the planning of Phase 14 `b9a6d0a4` and Phase 14 with its follow-up, 2026-12-11).
 **2026-12-11: change of direction.** The developer judged the picture "medium good": the lightmap's highlight and the cube
@@ -3429,3 +3434,41 @@ follow-up.
 - **Committed** (2026-12-12, the developer's go, "call it a day"): debug 6 to 9, the temporal blend,
   `view-projection.glsl`, `r_ssr_temporal`, tests, docs (7's limit written into `docs/reflections.md` and the JSDoc of
   `ssrDebugColor`), and this log. No `gpu-bench` was run; the scratch scripts are not in the repo.
+- **Then (2026-12-14): the developer's third report: moving, the highlight on the view model's axe blade goes and comes
+  back (three screenshots: bright silver, then dull gray over the whole flat face), "noticeable everywhere on other
+  surfaces as well".** A whole face changing at once pointed at a per-draw or threshold decision, not the march.
+  - **Cause (from the code, not measured):** `ssrWorthMarching` was a hard switch: below the weight threshold the
+    probe alone, above it the screen hit at full confidence. The two rarely agree (the probe holds lamps at
+    `r_envprobe_emissive` 3), so a fragment crossing the threshold jumped. On the blade (alias roughness 0.417) the
+    model marches where N·V < about 0.41, the Fresnel there about 0.08, and a flat face crosses all at once as the view
+    and the weapon's bob change N·V. On the world, the Doom pack's 0.03 at roughness 0.5 weighs 0.022 head-on against
+    0.02 (the roughness fade is 0.74), so the horizon factor of a bumped texel at a grazing angle flips it;
+    `FLAT_FLAT5_4` (0.015) marches only past a view-angle contour that sweeps the floor.
+  - **Shipped** (uncommitted): `ssr.glsl`: `ssrWeightFade(weight, roughness, threshold)` replaces `ssrWorthMarching`:
+    smoothstep from the threshold to twice it; callers march where it is above 0 (the same fragments as before, no cost
+    change) and scale the hit's confidence by it (`brush-shading.glsl`, `turbulent.frag`, `entity-lighting.glsl`).
+    Debug 6 shows the faded confidence. Docs: `docs/reflections.md` ("Where it runs"), `docs/shader-chunks.md`.
+  - **Tests:** `shader-library.test.ts`, `shader-programs.test.ts` pass with glslang (compile and link). No unit test:
+    GLSL only.
+  - **Verification:** none on a GPU. **Next: the developer's look** at the same spot (blade, walls, floors) while
+    moving; compare `r_ssr 0` if a pop is left: if it stays with SSR off, it is the probe side (the view model's leaf
+    pair changing under the player, `EnvProbes.bindEntity`), not SSR.
+- **Then (2026-12-14): the developer: the view model is fixed; the floor (reflectivity × 10 to see it) still loses
+  the lamp's streak while moving** (five screenshots: below the lamp in two, gone in three).
+  - **Cause, measured offline:** at roughness 0.6 SSR's confidence is at most 0.26, so the streak is the probe. The
+    world's opaque faces are packed into every leaf that lists them, and each copy was drawn with its own leaf's pair
+    (`EnvProbes.bindLeaf(program, leaf)` per leaf in `renderWorld`); the copies have the same depth, `LESS` keeps the
+    first drawn, and the leafs are drawn front to back from the camera. A scratch script (session scratchpad,
+    `pairs/shared-faces.mts`: loads `hw_doom.bsp`, places and assigns the probes as `EnvProbes.NewMap` does, with
+    `ClientCollision` over the model) counts 1910 of 11979 faces listed by 2+ leafs, 914 of them by leafs whose pairs
+    differ (677 a different primary), 105 of them `FLAT_FLAT5_4`, the floor in the screenshots.
+  - **Shipped** (uncommitted): `_buildWorldModelDisplayLists` splits each leaf's opaque chains of a texture by the
+    face's probe leaf (the lowest leaf that lists it, `#lowestListingLeafs`, the rule of `AssignBatches`): chains are
+    `[texture, first vertex, count, probe leaf]` (`WorldRenderState.cmds` JSDoc); `renderWorld` binds the chain's
+    probe leaf, only when it changes. Faces stay in every leaf that lists them (visibility unchanged). `hw_doom`: 8258
+    → 9160 chains in the whole map. Shadow and sky passes read only the first three elements, unchanged.
+  - **Tests:** `brush-model-renderer.test.ts`, "world faces listed by several leafs": a shared face's chains carry the
+    same probe leaf in both leafs, and the split keeps every face in every listing leaf. ESLint clean, typecheck zero,
+    `npm test` 3728 of 3728. Docs: `docs/reflections.md` ("Which probe a surface takes").
+  - **Verification:** none on a GPU. **Next: the developer's look** at the same floor. Brush entities are not
+    affected (one leaf per entity). Left: the `ssrWeightFade` fix above is in the same uncommitted change.

@@ -294,11 +294,16 @@ second set of attachments:
   surface one pixel's rays cover a wide area, and a sharp read there picks a different spot with every move of the
   camera. The callers take it before their march branch, where derivatives are still defined.
 - **Where it runs:** `brush-shading.glsl` (world, brush entities, glass), `turbulent.frag` (liquids, mixed before gamma),
-  `entity-lighting.glsl` (models). A fragment marches only where `ssrWorthMarching` says so: its reflection weight times
-  the roughness fade of the confidence (so a surface of roughness 0.7 or more never marches) must exceed a threshold. For
+  `entity-lighting.glsl` (models). A fragment marches only where `ssrWeightFade` is above 0: its reflection weight times
+  the roughness fade of the confidence (so a surface of roughness 0.7 or more never marches) must exceed a threshold,
+  and the hit's confidence rises from 0 at the threshold to full at twice it. A hard switch there made a fragment whose
+  weight sits near the threshold jump between the probe and the screen, which rarely agree: a flat face (the view
+  model's blade) all at once as N·V crossed it, a bumped wall texel by texel (the Doom pack's 0.03 at roughness 0.5
+  weighs 0.022 head-on). For
   world surfaces and liquids the weight is Fresnel × reflection mask × strength (× horizon) against `SSR_MIN_WEIGHT` (0.02).
   A model's Fresnel never drops below its F0 of 0.04, so its weight is the Fresnel *above* F0 × strength ×
-  `r_envprobe_entities` against `SSR_MIN_WEIGHT_ENTITY` (0.04): only the rim marches, where N·V is under about 0.4. A
+  `r_envprobe_entities` against `SSR_MIN_WEIGHT_ENTITY` (0.04): only the rim marches, where N·V is under about 0.4, and
+  the screen is fully trusted below about 0.3. A
   probe bake has no SSR (`uSSR` 0).
 - **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects: the screen is only ever the
   refinement of the probe.
