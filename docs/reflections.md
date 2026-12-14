@@ -40,7 +40,8 @@ overrides the spacing for one map. A detailed map can use the whole budget (`hw_
   something is.
 - **Style mask:** 64 bits, one for every lightstyle on the surfaces the probe's leaf can see. A probe is baked again when
   one of them changes (a switched light).
-- **Its leaf, its cube map and whether the cube map is the current bake.**
+- **Its leaf, its layer of the atlas (the layer's index is the probe's) and whether what the layer shows is the current
+  bake.**
 
 ### Parallax correction
 
@@ -116,12 +117,15 @@ flickering light that keeps its string does not, and neither does a new string w
   nearest), and the old reflection stays until the new one is complete: a switch shows up about a quarter second plus six
   frames later, with no frame spike beyond one face.
 - **Kept bakes:** each probe keeps the last `r_envprobe_variants` light states it was baked for
-  (`EnvProbeVariantCache`, least recently used first out), each in its own cube map. When the styles go back to a state
-  that is kept (a lamp that is toggled, a light that cycles through a few strings), the probe shows that bake **in the
-  frame the style changed**, with no settle time and no rendering. Only probes that actually changed state hold more than
-  one cube map, so the memory of the extra variants is small (`r_envprobe_list` counts them).
+  (`EnvProbeVariantCache`, least recently used first out). A bake is held once: the one shown is in the probe's layer of
+  the atlas, every other kept one in a 2D octahedral texture of its own. When the styles go back to a state that is kept
+  (a lamp that is toggled, a light that cycles through a few strings), the probe shows that bake **in the frame the style
+  changed**, with no settle time and no rendering: the bake in the layer is copied out into a texture, the kept one copied
+  in (a blit per level). A finished bake that is to be shown is filtered straight into the layer, after the bake there
+  was copied out if it is kept. Only probes that actually changed state hold more than one bake, so the memory of the
+  extra variants is small (`r_envprobe_list` counts them). With `r_envprobe_variants 1` nothing is copied.
 - A change of `r_envprobe_size`, `r_envprobe_emissive` or `r_fullbright` makes every kept bake unusable; they are baked
-  again and their cube maps reused. `r_envprobe_rebake` does the same by hand.
+  again and their textures reused. `r_envprobe_rebake` does the same by hand.
 - Styles the probe does not see do not matter for its state; they are baked at whatever they are when its faces are
   rendered. Doors and platforms are baked where they are then and do not trigger a re-bake.
 
@@ -148,12 +152,25 @@ brighter than the wall next to it, and what a reflection adds above 1 goes to th
 Without the extension everything is RGBA8 and lamps clip at 1; the console says so once.
 
 **Prefiltering:** the six faces are joined into a scratch cube, whose mip chain is then convolved with a GGX lobe into the
-mip levels of the probe, 32 importance-sampled reads per texel, one roughness per level: level 0 is the sharp image, the
-last level (4×4) roughness 1. A surface of roughness `r` reads level `r × (levels − 1)`.
+mip levels of an octahedral map, 32 importance-sampled reads per texel, one roughness per level: level 0 is the sharp
+image, the last level (8×8 at a face size of 64) roughness 1. A surface of roughness `r` reads level `r × (levels − 1)`.
 
-**Memory:** an HDR probe is 6 × size² × 8 bytes × 4/3 (an LDR one 4 bytes): 64 probes at 64 texels are about 16 MB, at 128
-about 68 MB;
-`r_envprobe_list` prints the total with the bake resources.
+**Storage: the atlas** (`EnvProbeAtlas`). WebGL 2 has no cube map arrays and a shader picks a cube map only with a constant
+index, so the probes are the layers of one `TEXTURE_2D_ARRAY` of **octahedral maps** (`include/octahedral.glsl`): a layer
+is `2 × r_envprobe_size` texels wide (about as many texels as the cube's six faces), with the levels of the cube (down to
+8 × 8), the probe format (`RGBA16F` with the distance in alpha, `RGBA8` without float targets), trilinear and clamped. The
+map is in Quake axes with the fold on −Z: the upper hemisphere fills the inner diamond, so a floor, which reflects upward,
+never reads near the fold; a ceiling does, where bilinear filtering across the fold is off by up to half a texel
+(`r_envprobe_debug 1` on a smooth ceiling shows whether that is visible). What the shaders know of a probe is a row of an
+`RGBA32F` **data texture**, read with `texelFetch` by index: origin and last level, box and light, whether it is shown,
+the six colors of the ambient cube, and the influence box the per-pixel blending will read. A row is written when its
+probe's bake, light or ambient cube changes, never per draw. A draw names its probes in `uProbeSlots` (two indices, −1 for
+none); the atlas is on unit 15 (`tEnvProbes`) and the data on 16 (`tEnvProbeData`) of every program that reflects.
+
+**Memory:** an HDR layer is (2 × size)² × 8 bytes × about 4/3 (an LDR one 4 bytes): at size 64, 175 KB per probe (a cube
+was 262 KB), 64 probes about 11 MB, at 128 about 45 MB, plus each kept bake not shown the same again and 176 bytes of data
+per probe. `r_envprobe_list` prints the total with the bake resources, and the atlas's size, levels and layers. The number
+of probes is capped by `MAX_ARRAY_TEXTURE_LAYERS` (at least 256).
 
 ## Reflections on surfaces
 
@@ -420,8 +437,8 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
   colors of the room, such as a glossy floor under a colored lamp.
 - **`r_envprobe_debug 4`** shows the light a white surface would get at each pixel's normal, to check the cube: a floor shows
   the color of the ceiling, a wall the color of the opposite wall.
-- **Cost and memory:** six pixels once per bake, 384 texture reads each; 72 bytes per kept bake; 13 more fragment uniform
-  vectors per reflecting program. Nothing per frame but the uniforms.
+- **Cost and memory:** six pixels once per bake, 384 texture reads each; 72 bytes per kept bake; the six colors are in
+  the probe's row of the data texture (see "Storage: the atlas"), so nothing per draw.
 
 ## Cvars and commands
 
@@ -437,7 +454,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_ssr_temporal` | `1` | Blends the picture SSR reads with the last frames (reprojected by the camera, depth-checked, clamped to the new frame's range), so detail that crawls while the camera moves does not flicker in reflections; `0` = this frame alone, for comparing. |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
-| `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown cube map again. |
+| `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown layer again. |
 | `r_envprobe_blend` | `0.15` | Half width of the band around the plane equally far from two probes where they are blended, 0 to 0.5. `0` = one probe per surface. |
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
 | `r_envprobe_glints` | `0` | Brightness scale of the glints of glowing things on models, `8` for a start. `0` = off (parked, see "Glints"). |
@@ -447,7 +464,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
 | `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
-| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory. |
+| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, its layer and whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory and the atlas's size, levels and layers. |
 
 The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps (hw_village, 2630 leafs, 37
 probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
@@ -473,7 +490,10 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - `source/engine/client/renderer/lighting/EnvProbePlacement.ts`: the placement, plain logic over an `EnvProbeWorld`
   (queries on the map), tested without a renderer.
 - `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, the world adapter over a
-  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf` and `bindBatch` (the cubes and uniforms of a draw).
+  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf` and `bindBatch` (the probe
+  indices and switches of a draw).
+- `source/engine/client/renderer/lighting/EnvProbeAtlas.ts`: the array of octahedral layers and the data texture, the
+  rows, the copies of kept bakes in and out of a layer.
 - `source/engine/client/renderer/lighting/EnvProbeSchedule.ts` and `EnvProbeVariantCache.ts`: which probe is dirty and
   when, and the kept bakes by light state; plain logic, tested without GL.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
@@ -488,6 +508,7 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
   `LiquidReflectance` resolve its strength.
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and
-  its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table the filter and the cube share.
+  its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table of the scratch cube.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
-  prefilter; `include/envprobe.glsl`: the lookup with parallax correction.
+  prefilter into an octahedral level; `include/envprobe.glsl`: the lookup by index with parallax correction;
+  `include/octahedral.glsl`: the octahedral mapping.

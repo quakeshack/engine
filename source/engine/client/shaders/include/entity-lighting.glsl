@@ -73,7 +73,7 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   vec3 dynamicSpecular = ggxSpecular(N, V, dynamicLightDirection, specularRoughness, ENTITY_F0) * uDynamicShadeLight * pointShadow;
   vec3 staticSpecular;
 
-  if (uProbeOrigin.w > 0.5 && uEnvProbeEntities > 0.0) {
+  if (uProbeSlots.x >= 0 && uEnvProbeEntities > 0.0) {
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness);
     vec3 probeReflection = sampleEnvProbe(vWorldPos, N, V, specularRoughness)

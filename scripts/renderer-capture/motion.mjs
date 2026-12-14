@@ -36,7 +36,7 @@ import process from 'node:process';
 
 import { chromium } from 'playwright';
 
-import { differencePicture, enlarge, encodePng, flicker, meanDifference } from './flicker.mjs';
+import { FlickerAccumulator, differenceMask, enlarge, encodePng, luminance, maskedFlicker, meanDifference, packBrightness } from './flicker.mjs';
 import { createConsole, startServer } from './harness.mjs';
 
 const [distDir, outDir, pathFile, portArgument = '3131'] = process.argv.slice(2);
@@ -72,7 +72,25 @@ const SETTINGS = [
   { name: 'ssr off, probes off', commands: ['r_envprobe 0', 'r_ssr 0'] },
 ];
 
+// The masks every run is also measured in, made per frame from two runs of the same mode at the same step: the pixels
+// whose brightness the layer changes by more than MASK_THRESHOLD levels (of 255). The probe mask is where a probe is
+// seen at all (since Phase 14 of plans/reflections.md the probe is the specular of every lightmapped surface, so it
+// covers most floors and walls), the SSR mask where SSR changes the picture.
+const MASKS = [
+  { name: 'probe', on: 'ssr off, probes on', off: 'ssr off, probes off' },
+  { name: 'ssr', on: 'ssr on, probes on', off: 'ssr off, probes on' },
+];
+const MASK_THRESHOLD = 2;
+
+// how many bytes of frames one call into the page returns at most (a full-size path is too long for one message)
+const BATCH_BYTES = 48 * 1024 * 1024;
+
 const walk = JSON.parse(fs.readFileSync(pathFile, 'utf8'));
+
+// `MOTION_UNITS` overrides the path's step per frame, to look at crawl that depends on the step's size
+if (process.env.MOTION_UNITS !== undefined) {
+  walk.unitsPerFrame = Number(process.env.MOTION_UNITS);
+}
 
 /**
  * The shortest signed turn from one angle to another.
@@ -306,22 +324,33 @@ async function captureWeapon(view) {
 }
 
 /**
- * Renders the frames of a path one by one and reads back the ones that count. Runs in the page.
- * @param {{ frames: Array<{ origin: number[], angles: number[], record: boolean }>, pinClock: boolean }} job The
- * frames, and whether to hold the client clock still.
- * @returns {Promise<{ width: number, height: number, frames: string[] }>} The frames that were recorded, RGBA at
- * quarter size, base64.
+ * Starts a replay: whether the client clock is held still while it runs. Runs in the page.
+ * @param {{ pinClock: boolean }} job Whether to pin the clock.
  */
-async function replay({ frames, pinClock }) {
+function beginReplay({ pinClock }) {
+  window.__motion.pinClock = pinClock;
+}
+
+/**
+ * Ends a replay: the camera and the clock are the game's again. Runs in the page.
+ */
+function endReplay() {
+  const state = window.__motion;
+
+  state.override = null;
+  state.pinClock = false;
+}
+
+/**
+ * Renders a batch of the frames of a path one by one and reads back the ones that count. Runs in the page.
+ * @param {{ frames: Array<{ origin: number[], angles: number[], record: boolean }> }} job The frames.
+ * @returns {Promise<{ width: number, height: number, frames: string[] }>} The frames that were recorded, RGBA at the
+ * readback's size, base64.
+ */
+async function replayBatch({ frames }) {
   const state = window.__motion;
   const recorded = [];
-  const releaseCamera = () => {
-    state.override = null;
-    state.pinClock = false;
-  };
-  let size = null;
-
-  state.pinClock = pinClock;
+  let size = { width: 0, height: 0 };
 
   for (const frame of frames) {
     state.override = { origin: frame.origin, angles: frame.angles };
@@ -348,9 +377,33 @@ async function replay({ frames, pinClock }) {
     }
   }
 
-  releaseCamera();
-
   return { ...size, frames: recorded };
+}
+
+/**
+ * Replays a path in the page and hands the recorded frames over one at a time, in batches small enough for one message.
+ * @param {import('playwright').Page} page The page.
+ * @param {Array<{ origin: number[], angles: number[], record: boolean }>} frames The frames of the path.
+ * @param {boolean} pinClock Whether to hold the client clock still.
+ * @yields {{ width: number, height: number, rgba: Uint8Array }} Every recorded frame, in order.
+ */
+async function* replay(page, frames, pinClock) {
+  const frameBytes = Math.ceil(VIEWPORT_WIDTH / SCALE) * Math.ceil(VIEWPORT_HEIGHT / SCALE) * 4;
+  const batchSize = Math.max(1, Math.floor(BATCH_BYTES / frameBytes));
+
+  await page.evaluate(beginReplay, { pinClock });
+
+  try {
+    for (let start = 0; start < frames.length; start += batchSize) {
+      const batch = await page.evaluate(replayBatch, { frames: frames.slice(start, start + batchSize) });
+
+      for (const encoded of batch.frames) {
+        yield { width: batch.width, height: batch.height, rgba: new Uint8Array(Buffer.from(encoded, 'base64')) };
+      }
+    }
+  } finally {
+    await page.evaluate(endReplay);
+  }
 }
 
 /**
@@ -436,12 +489,26 @@ if (USE_GPU === /swiftshader|llvmpipe/i.test(renderer)) {
 const runs = [];
 let reference = null;
 
+/**
+ * One line of numbers for the terminal.
+ * @param {object} run A run of `runs`.
+ * @returns {string} Mean, lower half and the masked means.
+ */
+function formatNumbers(run) {
+  const masked = Object.entries(run.masked).map(([name, value]) => `${name} mask ${value.mean.toFixed(3)} (${(value.coverage * 100).toFixed(1)}%)`);
+
+  return [`mean ${run.mean.toFixed(3)}`, `lower half ${run.lowerHalf.toFixed(3)}`, ...masked].join(', ');
+}
+
 for (const mode of MODES) {
   const wantPaused = mode === 'paused';
 
   if ((await isPaused()) !== wantPaused) {
     await enter('pause');
   }
+
+  // the brightness of every frame of every run of the mode, for the masks
+  const packed = new Map();
 
   for (const setting of SETTINGS) {
     for (const command of setting.commands) {
@@ -452,56 +519,106 @@ for (const mode of MODES) {
 
     const label = `${setting.name}, ${mode}`;
     const started = Date.now();
-    const replayed = await page.evaluate(replay, { frames, pinClock: wantPaused });
-    const pictures = replayed.frames.map((encoded) => new Uint8Array(Buffer.from(encoded, 'base64')));
-    const { width, height } = replayed;
-    const result = flicker(pictures, width, height, GRID.columns, GRID.rows);
+    const frameBrightness = [];
+    let accumulator = null;
+    let first = null;
+    let size = null;
 
-    // the highest frame scores, as indexes into the recorded frames (the score of frame t + 1 sits at t)
-    const worst = result.frameScores
-      .map((score, index) => ({ score, frame: index + 1 }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, WORST_FRAMES);
-    const hottest = result.cells.reduce((best, value, cell) => (value > result.cells[best] ? cell : best), 0);
+    for await (const { width, height, rgba } of replay(page, frames, wantPaused)) {
+      accumulator ??= new FlickerAccumulator(width, height, GRID.columns, GRID.rows, WORST_FRAMES);
+      size ??= { width, height };
+      first ??= rgba;
 
-    reference ??= pictures[0];
+      const brightness = luminance(rgba);
+
+      frameBrightness.push(packBrightness(brightness));
+      accumulator.push(brightness, rgba);
+    }
+
+    const result = accumulator.result();
+
+    packed.set(setting.name, frameBrightness);
+    reference ??= first;
 
     const folder = path.join(outDir, slugify(label));
 
     fs.mkdirSync(folder, { recursive: true });
 
     const writePicture = (name, rgba) => {
-      const larger = enlarge(rgba, width, height, SCALE === 1 ? 1 : 2);
+      const larger = enlarge(rgba, size.width, size.height, SCALE === 1 ? 1 : 2);
 
       fs.writeFileSync(path.join(folder, name), encodePng(larger.rgba, larger.width, larger.height));
     };
 
-    writePicture('first.png', pictures[0]);
+    writePicture('first.png', first);
 
-    for (const [rank, entry] of worst.entries()) {
-      writePicture(`worst-${rank + 1}-frame-${entry.frame}.png`, pictures[entry.frame]);
-      writePicture(`worst-${rank + 1}-frame-${entry.frame}-difference.png`, differencePicture(pictures, entry.frame));
+    for (const [rank, entry] of result.worst.entries()) {
+      writePicture(`worst-${rank + 1}-frame-${entry.frame}.png`, entry.rgba);
+      writePicture(`worst-${rank + 1}-frame-${entry.frame}-difference.png`, entry.difference);
     }
+
+    const hottest = result.cells.reduce((best, value, cell) => (value > result.cells[best] ? cell : best), 0);
 
     runs.push({
       setting: setting.name,
       mode,
       mean: result.mean,
+      lowerHalf: result.lowerHalf,
+      masked: {},
       hottestCell: { column: hottest % GRID.columns, row: Math.floor(hottest / GRID.columns), value: result.cells[hottest] },
       cells: result.cells,
       peak: result.peak,
-      worstFrames: worst.map((entry) => ({ frame: entry.frame, score: entry.score, origin: measured[entry.frame].origin })),
+      worstFrames: result.worst.map((entry) => ({ frame: entry.frame, score: entry.score, origin: measured[entry.frame].origin })),
       frameScores: result.frameScores,
-      differenceToFirstRun: meanDifference(pictures[0], reference),
+      differenceToFirstRun: meanDifference(first, reference),
       seconds: (Date.now() - started) / 1000,
+      size,
     });
 
-    console.log(`\n${label}: mean ${result.mean.toFixed(3)}, hottest cell (${runs.at(-1).hottestCell.column}, ${runs.at(-1).hottestCell.row}) ${result.cells[hottest].toFixed(3)}, worst frame ${worst[0].frame} (${worst[0].score.toFixed(3)})`);
+    console.log(`\n${label}: mean ${result.mean.toFixed(3)}, lower half ${result.lowerHalf.toFixed(3)}, hottest cell (${runs.at(-1).hottestCell.column}, ${runs.at(-1).hottestCell.row}) ${result.cells[hottest].toFixed(3)}, worst frame ${result.worst[0].frame} (${result.worst[0].score.toFixed(3)})`);
     console.log(formatGrid(result.cells));
   }
+
+  // every run of the mode measured in every mask
+  for (const definition of MASKS) {
+    const on = packed.get(definition.on);
+    const off = packed.get(definition.off);
+
+    if (on === undefined || off === undefined) {
+      continue;
+    }
+
+    const maskAt = (time) => differenceMask(on[time], off[time], MASK_THRESHOLD);
+
+    for (const run of runs.filter((entry) => entry.mode === mode)) {
+      const masked = maskedFlicker(packed.get(run.setting), maskAt);
+      const worst = masked.frameScores.reduce((best, value, index) => (value > masked.frameScores[best] ? index : best), 0);
+
+      run.masked[definition.name] = {
+        mean: masked.mean,
+        coverage: masked.coverage,
+        worstFrame: { frame: worst + 1, score: masked.frameScores[worst], origin: measured[worst + 1].origin },
+        frameScores: masked.frameScores,
+      };
+    }
+
+    // the mask of the first frame, to see what it covers
+    const { width, height } = runs.find((entry) => entry.mode === mode).size;
+    const picture = new Uint8Array(width * height * 4);
+
+    for (const [pixel, value] of maskAt(0).entries()) {
+      picture.set(value === 0 ? [0, 0, 0, 255] : [255, 255, 255, 255], pixel * 4);
+    }
+
+    const larger = enlarge(picture, width, height, SCALE === 1 ? 1 : 2);
+
+    fs.writeFileSync(path.join(outDir, `${definition.name}-mask-${mode}-first.png`), encodePng(larger.rgba, larger.width, larger.height));
+  }
+
+  packed.clear();
 }
 
-// what one layer adds: the cells of a run with SSR on minus the same run with SSR off, so the floor that detail
+// what one layer adds: the numbers of a run with SSR on minus the same run with SSR off, so the floor that detail
 // sliding past gives to every run drops out
 const layers = [];
 
@@ -510,11 +627,25 @@ for (const mode of MODES) {
     const withSsr = runs.find((run) => run.mode === mode && run.setting === `ssr on, probes ${probes}`);
     const withoutSsr = runs.find((run) => run.mode === mode && run.setting === `ssr off, probes ${probes}`);
     const cells = withSsr.cells.map((value, cell) => value - withoutSsr.cells[cell]);
+    const masked = Object.fromEntries(Object.keys(withSsr.masked).map((name) => [name, withSsr.masked[name].mean - withoutSsr.masked[name].mean]));
 
-    layers.push({ layer: `ssr (probes ${probes})`, mode, mean: cells.reduce((total, value) => total + value, 0) / cells.length, cells });
-    console.log(`\nssr minus no ssr, probes ${probes}, ${mode}: mean ${layers.at(-1).mean.toFixed(3)}`);
+    layers.push({
+      layer: `ssr (probes ${probes})`,
+      mode,
+      mean: cells.reduce((total, value) => total + value, 0) / cells.length,
+      lowerHalf: withSsr.lowerHalf - withoutSsr.lowerHalf,
+      masked,
+      cells,
+    });
+    console.log(`\nssr minus no ssr, probes ${probes}, ${mode}: mean ${layers.at(-1).mean.toFixed(3)}, lower half ${layers.at(-1).lowerHalf.toFixed(3)}, ${Object.entries(masked).map(([name, value]) => `${name} mask ${value.toFixed(3)}`).join(', ')}`);
     console.log(formatGrid(cells));
   }
+}
+
+console.log('\nsummary:');
+
+for (const run of runs) {
+  console.log(`  ${`${run.setting}, ${run.mode}`.padEnd(30)} ${formatNumbers(run)}`);
 }
 
 const samples = await page.evaluate(() => window.engine.PostProcess.msaaSamples);
@@ -527,6 +658,8 @@ fs.writeFileSync(path.join(outDir, 'motion.json'), JSON.stringify({
   viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
   msaaSamples: samples,
   readback: { scale: SCALE, grid: GRID },
+  unitsPerFrame: walk.unitsPerFrame,
+  masks: { definitions: MASKS, threshold: MASK_THRESHOLD },
   measuredFrames: measured.length,
   viewModel: weapon,
   runs,

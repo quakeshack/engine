@@ -1,4 +1,4 @@
-import GL, { type GLCubeTexture, type GLProgramInfo } from '../../GL.ts';
+import GL, { type GLProgramInfo } from '../../GL.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import type { CollisionTrace } from '../../../server/physics/ServerCollisionSupport.ts';
@@ -12,8 +12,8 @@ import { WorldRenderState } from '../../../common/model/WorldRenderState.ts';
 import { clientCollision } from '../../ClientPhysics.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import { EntityLighting } from './EntityLighting.ts';
-import DefaultTextures from '../resources/DefaultTextures.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
+import EnvProbeAtlas, { MAX_PROBE_LAYERS, type EnvProbeBake } from './EnvProbeAtlas.ts';
 import Glints from './Glints.ts';
 import { EnvProbePlacement, type EnvProbeFace, type EnvProbeSite, type EnvProbeWorld } from './EnvProbePlacement.ts';
 
@@ -29,9 +29,6 @@ eventBus.subscribe('gl.shutdown', () => {
 
 /** How far the walls around a probe are searched for, in units: the longest a Quake map is wide. */
 const PROJECTION_REACH = 4096;
-
-/** The ambient cube of a probe that is off or not there: six black colors. */
-const ZERO_AMBIENT = new Float32Array(18);
 
 /** A reflection probe: a point the surroundings are baked from, and what the shaders need to sample the bake. */
 export interface EnvProbe {
@@ -53,16 +50,19 @@ export interface EnvProbe {
   /** Whether an `env_cubemap` entity placed it, not the automatic placement. */
   readonly fromEntity: boolean;
 
-  /** The baked cube map, prefiltered into mip levels by roughness; `null` until it is baked for the first time. */
-  texture: GLCubeTexture | null;
+  /**
+   * The bake that is shown: it is in the probe's layer of the atlas (the layer's index is the probe's), prefiltered into
+   * mip levels by roughness; `null` until the probe is baked for the first time.
+   */
+  bake: EnvProbeBake | null;
 
-  /** Index of the last mip level of `texture`, what the shaders scale the roughness with. */
+  /** Index of the last mip level of the probe's layer, what the shaders scale the roughness with. */
   maxLod: number;
 
   /** Luminance of the light at the probe for the bake that is shown, in shader units; 0 = unknown, no occlusion. */
   light: number;
 
-  /** Whether `texture` is the bake of the map as it is now; false while a (re)bake is due. */
+  /** Whether `bake` is the bake of the map as it is now; false while a (re)bake is due. */
   baked: boolean;
 
   /**
@@ -233,7 +233,7 @@ export class EnvProbes {
         boxMaxs: boxes[index].maxs,
         styleMask: EnvProbePlacement.StyleMask(world, anchors[index].leaf),
         fromEntity: site.fromEntity,
-        texture: null,
+        bake: null,
         maxLod: 0,
         light: 0,
         baked: false,
@@ -259,11 +259,8 @@ export class EnvProbes {
    * Forgets the probes and frees what they hold, for a disconnect and before the next map.
    */
   static Clear(): void {
-    for (const probe of EnvProbes.probes) {
-      probe.texture?.free();
-    }
-
     EnvProbes.probes.length = 0;
+    EnvProbeAtlas.free();
     EnvProbeBaker.ForgetProbes();
     Glints.Clear();
     EnvProbes.#worldmodel = null;
@@ -283,49 +280,40 @@ export class EnvProbes {
   }
 
   /**
-   * Gives a program the two probes a draw reflects: the cube maps on the units of its `tEnvProbe` and `tEnvProbeB` and
-   * the uniforms of both, with the ambient cube of each (18 floats, zeros included, see {@link EnvProbe.ambient}) and
-   * `uEnvProbeParallax`: 1 when `r_envprobe_parallax` is on and the probes are HDR (their alpha holds distances). A probe that is not baked yet, no probe (-1) and every draw of a bake (so that no probe
-   * reflects another, and a cube being rendered into is never sampled) get the black cube and a probe that is off. Without
-   * a usable primary the secondary is off too.
-   * @param program A program with `tEnvProbe` and `tEnvProbeB`, the brush and model programs.
+   * Gives a program the two probes a draw reflects: the atlas and the data texture on its `tEnvProbes` and
+   * `tEnvProbeData` units (every call: another program may have used the units), the indices of the two probes in
+   * `uProbeSlots`, and the frame-wide switches, among them `uEnvProbeParallax`: 1 when `r_envprobe_parallax` is on and
+   * the probes are HDR (their alpha holds distances). What the shaders know of a probe is its row of the data texture
+   * (`EnvProbeAtlas.writeRow`), written when its bake changes, not here. A probe that is not baked yet, no probe (-1) and
+   * every draw of a bake (so that no probe reflects another, and a layer being filtered into is never sampled) get slot
+   * -1 and a strength of 0. Without a usable primary the secondary is -1 too.
+   * @param program A program that includes `envprobe.glsl`, the brush and model programs.
    * @param primary Index into {@link EnvProbes.probes} of the probe the surface mostly reflects, -1 for none.
    * @param secondary Index of the probe blended in near the middle between the two, -1 for none.
    */
   static bind(program: GLProgramInfo, primary: number, secondary = -1): void {
     const usable = !EnvProbeBaker.baking && rendererCvars.envProbe.value !== 0;
-    const probe = usable ? EnvProbes.probes[primary] : undefined;
-    const cube = probe?.texture ?? null;
-    const probeB = cube === null ? undefined : EnvProbes.probes[secondary];
-    const cubeB = probeB?.texture ?? null;
+    const slotA = usable && (EnvProbes.probes[primary]?.bake ?? null) !== null ? primary : -1;
+    const slotB = slotA >= 0 && (EnvProbes.probes[secondary]?.bake ?? null) !== null ? secondary : -1;
 
-    (cube ?? DefaultTextures.blackCube).bind(program.tEnvProbe!);
-    (cubeB ?? DefaultTextures.blackCube).bind(program.tEnvProbeB!);
+    EnvProbeAtlas.bind(program);
 
-    const keyA = cube === null ? -1 : primary;
-    const keyB = cubeB === null ? -1 : secondary;
-    const key = (keyA + 1) * 65536 + (keyB + 1);
+    const key = (slotA + 1) * 65536 + (slotB + 1);
 
     if (EnvProbes.#boundProbes.get(program) === key) {
       return;
     }
 
     EnvProbes.#boundProbes.set(program, key);
+    gl.uniform2i(program.uProbeSlots!, slotA, slotB);
 
-    if (probe === undefined || cube === null) {
-      gl.uniform4f(program.uProbeOrigin!, 0.0, 0.0, 0.0, 0.0);
-      gl.uniform4f(program.uProbeOriginB!, 0.0, 0.0, 0.0, 0.0);
+    if (slotA < 0) {
       gl.uniform1f(program.uEnvProbeStrength!, 0.0);
       gl.uniform1i(program.uEnvProbeDebug!, 0);
 
       return;
     }
 
-    gl.uniform4f(program.uProbeOrigin!, probe.origin[0], probe.origin[1], probe.origin[2], primary + 1);
-    gl.uniform3fv(program.uProbeBoxMins!, probe.boxMins);
-    gl.uniform3fv(program.uProbeBoxMaxs!, probe.boxMaxs);
-    gl.uniform1f(program.uProbeMaxLod!, probe.maxLod);
-    gl.uniform1f(program.uProbeLight!, probe.light);
     gl.uniform1f(program.uEnvProbeStrength!, rendererCvars.envProbeStrength.value);
     gl.uniform1i(program.uEnvProbeDebug!, rendererCvars.envProbeDebug.value);
     gl.uniform1f(program.uEnvProbeBlend!, Math.min(Math.max(rendererCvars.envProbeBlend.value, 0), 0.5));
@@ -333,28 +321,11 @@ export class EnvProbes {
     gl.uniform1f(program.uEnvProbeAmbient!, Math.min(Math.max(rendererCvars.envProbeAmbient.value, 0), 1));
     // LDR probes have no distances in their alpha
     gl.uniform1i(program.uEnvProbeParallax!, rendererCvars.envProbeParallax.value !== 0 && EnvProbeBaker.isHDR ? 1 : 0);
-    // both arrays are written on every bind, zeros included: skipping the zeros of a probe that is not measured yet would
-    // leave the cube of the previous probe in the uniforms
-    gl.uniform3fv(program['uProbeAmbient[0]']!, probe.ambient);
-
-    if (probeB === undefined || cubeB === null) {
-      gl.uniform4f(program.uProbeOriginB!, 0.0, 0.0, 0.0, 0.0);
-      gl.uniform3fv(program['uProbeAmbientB[0]']!, ZERO_AMBIENT);
-
-      return;
-    }
-
-    gl.uniform4f(program.uProbeOriginB!, probeB.origin[0], probeB.origin[1], probeB.origin[2], secondary + 1);
-    gl.uniform3fv(program.uProbeBoxMinsB!, probeB.boxMins);
-    gl.uniform3fv(program.uProbeBoxMaxsB!, probeB.boxMaxs);
-    gl.uniform1f(program.uProbeMaxLodB!, probeB.maxLod);
-    gl.uniform1f(program.uProbeLightB!, probeB.light);
-    gl.uniform3fv(program['uProbeAmbientB[0]']!, probeB.ambient);
   }
 
   /**
    * Binds the pair of probes of a world leaf.
-   * @param program A program with `tEnvProbe` and `tEnvProbeB`.
+   * @param program A program that includes `envprobe.glsl`.
    * @param leaf Index of a leaf of the world, -1 for none.
    */
   static bindLeaf(program: GLProgramInfo, leaf: number): void {
@@ -363,7 +334,7 @@ export class EnvProbes {
 
   /**
    * Binds the pair of probes of a batch of the sorted passes.
-   * @param program A program with `tEnvProbe` and `tEnvProbeB`.
+   * @param program A program that includes `envprobe.glsl`.
    * @param batch A liquid or translucent batch.
    */
   static bindBatch(program: GLProgramInfo, batch: WorldSurfaceBatch): void {
@@ -374,7 +345,7 @@ export class EnvProbes {
    * Gives a model program the probes of the entity it draws: {@link EnvProbes.bindLeaf} with the leaf of the entity's
    * lighting point, the `r_envprobe_entities` scale the model programs multiply the reflection with, and the glints
    * of the glowing things those probes see ({@link Glints.bind}).
-   * @param program A model program with `tEnvProbe`, `tEnvProbeB` and `uEnvProbeEntities`.
+   * @param program A model program (it includes `envprobe.glsl` and has `uEnvProbeEntities`).
    * @param entity The entity about to be drawn.
    */
   static bindEntity(program: GLProgramInfo, entity: ClientEdict): void {
@@ -431,7 +402,7 @@ export class EnvProbes {
 
   /** `r_envprobe_list`: prints every probe with its leaf, box and styles. */
   static List_f(this: void): void {
-    Con.Print(`${EnvProbes.probes.length} env probes, ${(EnvProbeBaker.memoryBytes / (1024 * 1024)).toFixed(1)} MB of textures\n`);
+    Con.Print(`${EnvProbes.probes.length} env probes, ${(EnvProbeBaker.memoryBytes / (1024 * 1024)).toFixed(1)} MB of textures, atlas ${EnvProbeAtlas.edge}x${EnvProbeAtlas.edge}, ${EnvProbeAtlas.levels} levels, ${EnvProbeAtlas.layers} layers\n`);
 
     EnvProbes.probes.forEach((probe, index) => {
       const size = new Vector().add(probe.boxMaxs).subtract(probe.boxMins);
@@ -441,7 +412,7 @@ export class EnvProbes {
       const ambient = [...probe.ambient].map((value) => value.toFixed(2));
       const ambientText = ambient.every((value) => value === '0.00') ? 'ambient not measured' : `ambient ${[0, 1, 2, 3, 4, 5].map((axis) => `(${ambient.slice(axis * 3, axis * 3 + 3).join(' ')})`).join(' ')}`;
 
-      Con.Print(`${index}: ${probe.fromEntity ? 'entity' : 'auto'} origin ${probe.origin[0].toFixed(0)} ${probe.origin[1].toFixed(0)} ${probe.origin[2].toFixed(0)}, leaf ${probe.leaf}, box ${size[0].toFixed(0)}x${size[1].toFixed(0)}x${size[2].toFixed(0)}, ${styles.length} styles${styles.length > 0 ? ` (${styles.join(' ')})` : ''}, ${glints} glint sources, ${ambientText}, ${probe.texture === null ? 'not baked' : (probe.baked ? 'baked' : 'baking again')}\n`);
+      Con.Print(`${index}: ${probe.fromEntity ? 'entity' : 'auto'} origin ${probe.origin[0].toFixed(0)} ${probe.origin[1].toFixed(0)} ${probe.origin[2].toFixed(0)}, leaf ${probe.leaf}, box ${size[0].toFixed(0)}x${size[1].toFixed(0)}x${size[2].toFixed(0)}, ${styles.length} styles${styles.length > 0 ? ` (${styles.join(' ')})` : ''}, ${glints} glint sources, ${ambientText}, layer ${index} ${probe.bake === null ? 'not baked' : (probe.baked ? 'baked' : 'baking again')}\n`);
     });
   }
 
@@ -449,16 +420,18 @@ export class EnvProbes {
    * @returns The sites the map asks for, else the automatic ones.
    */
   static #placeSites(worldmodel: BrushModel, world: EnvProbeWorld): EnvProbeSite[] {
+    // a probe is a layer of the atlas
+    const limit = MAX_PROBE_LAYERS;
     const requested = EnvProbePlacement.FromEntities(COM.ParseEntityLump(worldmodel.entities));
 
     if (requested.length > 0) {
-      return requested;
+      return requested.slice(0, limit);
     }
 
     const override = parseFloat(worldmodel.worldspawnInfo._qs_envprobe_spacing ?? '');
     const spacing = override > 0 ? override : rendererCvars.envProbeSpacing.value;
 
-    return EnvProbePlacement.Automatic(world, spacing, rendererCvars.envProbeMax.value);
+    return EnvProbePlacement.Automatic(world, spacing, Math.min(rendererCvars.envProbeMax.value, limit));
   }
 
   static #styleList(mask: Uint32Array): number[] {

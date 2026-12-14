@@ -1,5 +1,6 @@
 import { eventBus } from '../../../common/EventBus.ts';
-import GL, { GLCubeTexture, GLRenderTexture, GLTexture, GLTextureArray } from '../../GL.ts';
+import GL, { GLRenderTexture, GLTexture, GLTextureArray } from '../../GL.ts';
+import { PROBE_DATA_TEXELS } from '../lighting/EnvProbeAtlas.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -32,8 +33,11 @@ class DefaultTextures {
   /** One transparent texel. */
   static null_texture: GLRenderTexture = null!;
 
-  /** A black cube map of one texel per face, bound where a surface has no reflection probe. */
-  static blackCube: GLCubeTexture = null!;
+  /** A black array of one texel and one layer, bound as the probe atlas before a map has one. */
+  static blackProbeArray: GLTextureArray = null!;
+
+  /** One empty row of the probe data texture (`RGBA32F`), bound before a map has probes. */
+  static emptyProbeData: GLRenderTexture = null!;
 
   /** One texel array with the normal pointing up. */
   static normal_up_texture: GLTextureArray = null!;
@@ -90,14 +94,20 @@ class DefaultTextures {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
-    DefaultTextures.blackCube = new GLCubeTexture();
-    DefaultTextures.blackCube.bind(0);
-    gl.texStorage2D(gl.TEXTURE_CUBE_MAP, 1, gl.RGBA8, 1, 1);
-    for (let face = 0; face < 6; face++) {
-      gl.texSubImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
-    }
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    DefaultTextures.blackProbeArray = new GLTextureArray();
+    DefaultTextures.blackProbeArray.bind(0);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 1, 1, 1);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+    // as wide as a row of EnvProbeAtlas, so every texel the shaders read is inside it
+    DefaultTextures.emptyProbeData = new GLRenderTexture();
+    DefaultTextures.emptyProbeData.bind(0);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, PROBE_DATA_TEXELS, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PROBE_DATA_TEXELS, 1, gl.RGBA, gl.FLOAT, new Float32Array(PROBE_DATA_TEXELS * 4));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
     DefaultTextures.normal_up_texture = new GLTextureArray();
     DefaultTextures.normal_up_texture.bind(0);

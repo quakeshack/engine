@@ -104,7 +104,7 @@ guessing from a screenshot.
 ## 5. Reach a gated menu/HUD page without its full physical trigger
 
 The page's composition root (`bootstrap/createBrowserClient.ts`) exposes `window.engine` in the browser (`Frame`, whose `records` and `violations` are the passes of the last frame in a development build, `CL`, `COM`, `Con`,
-`ConsoleOverlay`, `Host`, `M`, `Key`, `Draw`, `SpriteAssets` (its `Load()` makes the playbacks `Draw.Sprite()` draws), etc.; `SV` is `null` unless the page runs with `?serverthread`, by default the server is in a worker and `CL.cls.serverController.state` is what the page knows of it). From a Playwright `page.evaluate()`:
+`ConsoleOverlay`, `Host`, `M`, `Key`, `Draw`, `SpriteAssets` (its `Load()` makes the playbacks `Draw.Sprite()` draws), `EnvProbes` and `EnvProbeAtlas` (the probes and the texture array that holds them: `EnvProbeAtlas.array.texture` can be attached with `framebufferTextureLayer` and read back with `readPixels`), etc.; `SV` is `null` unless the page runs with `?serverthread`, by default the server is in a worker and `CL.cls.serverController.state` is what the page knows of it). From a Playwright `page.evaluate()`:
 
 ```js
 const { M, Key } = window.engine;
@@ -137,7 +137,7 @@ fixed "press Backquote, type, press Enter, press Backquote" sequence drifts out 
 Backquote then opens it again and the next command's first Backquote closes it, so the text lands in
 the game); check whether the drawer is open before and after each command instead (read `window.engine.ConsoleOverlay.isOpen`, or take a screenshot, or look at whether `window.engine.Con.text` grew). And the first
 character typed right after the console opens can be swallowed, so wait about 700 ms after the
-opening Backquote. To start a single-player game without typing `map`, press Enter twice on the main
+opening Backquote (`harness.mjs`' `createConsole` waits, checks the echo and retries with a leading space). To start a single-player game without typing `map`, press Enter twice on the main
 menu (Single Player, New Game). `window.engine.Con.text` holds the console lines, which is how to
 read the output of a command such as `status`.
 
@@ -242,6 +242,10 @@ node scripts/renderer-capture/compare.mjs \
 - **`r_speeds` is not a rendering check.** It counts brush and alias draws, not sky, particles, decals, coronas or
   post-processing. A build with sky and particles disabled has identical counts. The pixel comparison is what
   sees those.
+- `CAPTURE_VIEWS=<file>` captures the views of a `views/*.json` file (`origin`, `angles`) after the fixed ones, as
+  `10-<name>.png`, through the client-side camera override (brush entities near a far view may be missing, the same on
+  both sides); `CAPTURE_DEBUG=1,5` captures each of them again with `r_envprobe_debug` at every value (and sets
+  `sv_cheats 1`). `views/hw_doom-reflections.json` has floors, walls, metal, glass and a ceiling for the reflections.
 - Three environment variables of `capture.mjs` change the setup: `CAPTURE_MAP=<map>` loads that map with the `map`
   command (the default is the new-game menu path, which loads `start`), `CAPTURE_GAME=<mod>` makes the page run that mod (the build,
   the dedicated server and its `-basedir` have to match, see section 2), and `CAPTURE_MSAA=<samples>` sets `gl_msaa`
@@ -268,7 +272,8 @@ path and measures how much the picture flickers:
 ```bash
 CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
   <scratch>/dist-before <scratch>/motion-before scripts/renderer-capture/paths/ssr-walk.json
-# MOTION_GPU=1 for the real GPU (one run at a time, see section 9), MOTION_MODES=paused, MOTION_SCALE=1
+# MOTION_GPU=1 for the real GPU (one run at a time, see section 9), MOTION_MODES=paused, MOTION_SCALE=1,
+# MOTION_UNITS=0.25 (overrides the path's unitsPerFrame)
 ```
 
 - **A path** (`paths/*.json`) names the map, a polyline of eye positions and angles (the numbers of the player's
@@ -292,6 +297,16 @@ CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
   cell's pixels, of |f(t+1) - 2 f(t) + f(t-1)|. A steady slide adds little to a second difference, a value that jumps
   for a frame adds a lot (`flicker.mjs`, checked on synthetic frames: a ramp scores 0, a one-frame pop of 60 levels in
   one cell scores 48.0 in that cell and 0 elsewhere).
+- **Where it looks: the grid mean, the lower half and two masks.** Beside the mean over the grid every run reports the
+  mean over the lower half of the rows (where floors are) and the mean over two masks, made per frame from two runs of
+  the same mode at the same step: the **probe mask** (pixels whose brightness `r_envprobe` on and off changes by more
+  than 2 levels: since probes are the specular of every lightmapped surface, it covers most floors and walls, about 64%
+  of `ssr-walk`) and the **SSR mask** (pixels `r_ssr` on and off changes, about 26%). Every run is measured in both, so
+  `ssr minus no ssr` in the SSR mask is the flicker SSR adds where it acts. The masks of the first frame are written as
+  `<mask>-mask-<mode>-first.png`. The frames of a mode are kept (in 16 bits) until its four runs are done.
+- **Step size matters.** SSR's flicker is a crawl under sub-texel motion: on `ssr-walk` at full size it adds +0.118 (13%)
+  in the SSR mask at `MOTION_UNITS=0.25`, but only +0.03 at 1 and 3 units a frame (R2's baseline in
+  `plans/reflections-rework.md`). Judge SSR at 0.25 and full size.
 - **Read the numbers as a difference.** Detail sliding past the camera (textures, edges) gives every run a floor,
   about 3 on average at quarter size on `ssr-walk`, with no layer involved. What a layer adds is the difference of
   two runs: the report prints it for SSR (`ssr minus no ssr`, per cell, in `motion.json` as `layers`); the probe

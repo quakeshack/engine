@@ -75,7 +75,8 @@ export async function startServer(distDir, port) {
  * Makes the function that types console commands into a page.
  * @param {import('playwright').Page} page The page of the client.
  * @returns {(command: string) => Promise<void>} Types a console line and makes sure the whole line arrived: the first
- * character typed right after the drawer opens can be swallowed, which turns it into a different command.
+ * character typed right after the drawer opens can be swallowed, which turns it into a different command, so a retry
+ * leads with a space.
  */
 export function createConsole(page) {
   return async function enter(command) {
@@ -91,7 +92,8 @@ export function createConsole(page) {
         await page.waitForTimeout(900);
       }
 
-      await page.keyboard.type(command, { delay: 15 });
+      // a retry leads with a space, so a swallowed first keystroke costs nothing (the tokenizer skips leading blanks)
+      await page.keyboard.type(attempt === 0 ? command : ` ${command}`, { delay: 15 });
       await page.keyboard.press('Enter');
       await page.waitForTimeout(300);
 
@@ -107,6 +109,8 @@ export function createConsole(page) {
       }
     }
 
-    throw new Error(`could not enter: ${command}`);
+    const lastLines = await page.evaluate(() => window.engine.Con.text.slice(-8).map((line) => line?.text ?? ''));
+
+    throw new Error(`could not enter: ${command}; the console ends with:\n${lastLines.join('\n')}`);
   };
 }

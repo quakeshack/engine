@@ -66,6 +66,103 @@ export function cellMeans(values, width, height, columns, rows) {
 }
 
 /**
+ * The flicker metric taken one frame at a time, so a long path at full size need not be held in memory. Push the
+ * frames in time order; every push after the second completes the triple whose middle is the frame before it.
+ */
+export class FlickerAccumulator {
+  /**
+   * @param {number} width Picture width.
+   * @param {number} height Picture height.
+   * @param {number} columns Cells across.
+   * @param {number} rows Cells down.
+   * @param {number} worstCount How many of the highest-scoring frames to keep with their pictures (0 for none).
+   */
+  constructor(width, height, columns, rows, worstCount = 0) {
+    this.width = width;
+    this.height = height;
+    this.columns = columns;
+    this.rows = rows;
+    this.worstCount = worstCount;
+    this.sums = new Float64Array(columns * rows);
+    this.peak = new Array(columns * rows).fill(0);
+    this.frameScores = [];
+    this.worst = [];
+    this.window = [];
+  }
+
+  /**
+   * Adds the next frame.
+   * @param {Float32Array} brightness The frame's brightness (`luminance`).
+   * @param {Uint8ClampedArray | Uint8Array | null} rgba The frame's picture, kept only if it becomes one of the worst.
+   */
+  push(brightness, rgba = null) {
+    this.window.push({ brightness, rgba });
+
+    if (this.window.length > 3) {
+      this.window.shift();
+    }
+
+    if (this.window.length === 3) {
+      this.#addTriple();
+    }
+  }
+
+  #addTriple() {
+    const [previous, current, next] = this.window;
+    const difference = secondDifference(previous.brightness, current.brightness, next.brightness);
+    const means = cellMeans(difference, this.width, this.height, this.columns, this.rows);
+    const score = means.reduce((total, value) => total + value, 0) / means.length;
+    const frame = this.frameScores.length + 1;
+
+    this.frameScores.push(score);
+
+    for (let cell = 0; cell < means.length; cell++) {
+      this.sums[cell] += means[cell];
+      this.peak[cell] = Math.max(this.peak[cell], means[cell]);
+    }
+
+    if (this.worstCount > 0 && current.rgba !== null) {
+      this.#keepIfWorst(score, frame, current.rgba, difference);
+    }
+  }
+
+  #keepIfWorst(score, frame, rgba, difference) {
+    if (this.worst.length === this.worstCount && score <= this.worst.at(-1).score) {
+      return;
+    }
+
+    this.worst.push({ score, frame, rgba: new Uint8Array(rgba), difference: greyPicture(difference, 8) });
+    this.worst.sort((a, b) => b.score - a.score);
+    this.worst.length = Math.min(this.worst.length, this.worstCount);
+  }
+
+  /**
+   * The metric of the frames pushed so far.
+   * @returns {{ cells: number[], mean: number, lowerHalf: number, peak: number[], frameScores: number[], worst: Array<{ score: number, frame: number, rgba: Uint8Array, difference: Uint8Array }> }}
+   * `cells` per cell row by row, `mean` over the picture, `lowerHalf` over the lower half of the rows, `peak` the
+   * largest single-frame value per cell, `frameScores[i]` the picture mean at frame i + 1, `worst` the highest-scoring
+   * frames.
+   */
+  result() {
+    if (this.frameScores.length === 0) {
+      throw new Error('the second difference needs at least three frames');
+    }
+
+    const cells = Array.from(this.sums, (sum) => sum / this.frameScores.length);
+    const lowerCells = cells.slice(Math.ceil(this.rows / 2) * this.columns);
+
+    return {
+      cells,
+      mean: cells.reduce((total, value) => total + value, 0) / cells.length,
+      lowerHalf: lowerCells.reduce((total, value) => total + value, 0) / lowerCells.length,
+      peak: this.peak,
+      frameScores: this.frameScores,
+      worst: this.worst,
+    };
+  }
+}
+
+/**
  * The flicker of a sequence of frames: per cell of the grid, the mean over time of the cell's mean absolute second
  * difference, and the score of every frame so the worst can be shown.
  * @param {Array<Uint8ClampedArray | Uint8Array>} frames RGBA pictures of one size, in time order, at least three.
@@ -73,34 +170,116 @@ export function cellMeans(values, width, height, columns, rows) {
  * @param {number} height Picture height.
  * @param {number} columns Cells across.
  * @param {number} rows Cells down.
- * @returns {{ cells: number[], mean: number, peak: number[], frameScores: number[] }} `cells` is the metric per cell
- * (row by row), `mean` its mean over the picture, `peak` the largest single-frame value per cell (a pop is a spike
- * the mean smooths), `frameScores[i]` the picture mean of the second difference at `frames[i + 1]`.
+ * @returns {ReturnType<FlickerAccumulator['result']>} See `FlickerAccumulator.result`.
  */
 export function flicker(frames, width, height, columns, rows) {
+  const accumulator = new FlickerAccumulator(width, height, columns, rows);
+
+  for (const frame of frames) {
+    accumulator.push(luminance(frame));
+  }
+
+  return accumulator.result();
+}
+
+/**
+ * Brightness stored in 16 bits (in 1/64 of a level), so the frames of a long path at full size can be kept for the
+ * masks that are only known once every run of a mode is done.
+ * @param {Float32Array} brightness Brightness, 0 to 255.
+ * @returns {Uint16Array} The same in 1/64 levels.
+ */
+export function packBrightness(brightness) {
+  const packed = new Uint16Array(brightness.length);
+
+  for (let index = 0; index < brightness.length; index++) {
+    packed[index] = Math.round(brightness[index] * BRIGHTNESS_STEPS);
+  }
+
+  return packed;
+}
+
+/** The steps per level of `packBrightness`. */
+const BRIGHTNESS_STEPS = 64;
+
+/**
+ * The pixels where two pictures of the same view differ in brightness by more than a threshold: with a layer on and off,
+ * the pixels the layer changes.
+ * @param {Uint16Array} first Packed brightness (`packBrightness`) of one picture.
+ * @param {Uint16Array} second Packed brightness of the other, of the same size.
+ * @param {number} threshold Levels (0 to 255) a pixel has to change by.
+ * @returns {Uint8Array} 1 where they differ by more, 0 elsewhere.
+ */
+export function differenceMask(first, second, threshold) {
+  const mask = new Uint8Array(first.length);
+  const steps = threshold * BRIGHTNESS_STEPS;
+
+  for (let index = 0; index < first.length; index++) {
+    mask[index] = Math.abs(first[index] - second[index]) > steps ? 1 : 0;
+  }
+
+  return mask;
+}
+
+/**
+ * The flicker metric over the masked pixels only: the mean of |f(t+1) - 2 f(t) + f(t-1)| over every pixel the mask of
+ * frame t covers, over the whole path.
+ * @param {Uint16Array[]} frames Packed brightness (`packBrightness`) of the frames, in time order, at least three.
+ * @param {(time: number) => Uint8Array} maskAt The mask of a frame, 1 where a pixel counts (made when asked, so a long
+ * path need not hold every mask).
+ * @returns {{ mean: number, coverage: number, frameScores: number[] }} The mean in levels, the share of pixels the
+ * masks of the middle frames covered, and the masked mean per frame (`frameScores[i]` is frame i + 1, 0 where the mask is
+ * empty).
+ */
+export function maskedFlicker(frames, maskAt) {
   if (frames.length < 3) {
     throw new Error('the second difference needs at least three frames');
   }
 
-  const brightness = frames.map(luminance);
-  const sums = new Float64Array(columns * rows);
-  const peak = new Array(columns * rows).fill(0);
+  let sum = 0;
+  let count = 0;
+  let pixels = 0;
   const frameScores = [];
 
   for (let time = 1; time < frames.length - 1; time++) {
-    const means = cellMeans(secondDifference(brightness[time - 1], brightness[time], brightness[time + 1]), width, height, columns, rows);
+    const [previous, current, next, mask] = [frames[time - 1], frames[time], frames[time + 1], maskAt(time)];
+    let frameSum = 0;
+    let frameCount = 0;
 
-    frameScores.push(means.reduce((total, value) => total + value, 0) / means.length);
-
-    for (let cell = 0; cell < means.length; cell++) {
-      sums[cell] += means[cell];
-      peak[cell] = Math.max(peak[cell], means[cell]);
+    for (let index = 0; index < current.length; index++) {
+      if (mask[index] !== 0) {
+        frameSum += Math.abs(next[index] - 2 * current[index] + previous[index]);
+        frameCount++;
+      }
     }
+
+    sum += frameSum;
+    count += frameCount;
+    pixels += current.length;
+    frameScores.push(frameCount === 0 ? 0 : frameSum / frameCount / BRIGHTNESS_STEPS);
   }
 
-  const cells = Array.from(sums, (sum) => sum / (frames.length - 2));
+  return { mean: count === 0 ? 0 : sum / count / BRIGHTNESS_STEPS, coverage: count / pixels, frameScores };
+}
 
-  return { cells, mean: cells.reduce((total, value) => total + value, 0) / cells.length, peak, frameScores };
+/**
+ * A grey RGBA picture of per-pixel values.
+ * @param {Float32Array} values One value per pixel.
+ * @param {number} gain What a value is multiplied by (clamped at 255).
+ * @returns {Uint8Array} The picture.
+ */
+function greyPicture(values, gain) {
+  const rgba = new Uint8Array(values.length * 4);
+
+  for (let index = 0; index < values.length; index++) {
+    const value = Math.min(255, values[index] * gain);
+
+    rgba[index * 4] = value;
+    rgba[index * 4 + 1] = value;
+    rgba[index * 4 + 2] = value;
+    rgba[index * 4 + 3] = 255;
+  }
+
+  return rgba;
 }
 
 /**
@@ -112,16 +291,8 @@ export function flicker(frames, width, height, columns, rows) {
  */
 export function differencePicture(frames, time, gain = 8) {
   const [previous, current, next] = [time - 1, time, time + 1].map((index) => luminance(frames[index]));
-  const difference = secondDifference(previous, current, next);
-  const rgba = new Uint8Array(difference.length * 4);
 
-  for (let index = 0; index < difference.length; index++) {
-    const value = Math.min(255, difference[index] * gain);
-
-    rgba.set([value, value, value, 255], index * 4);
-  }
-
-  return rgba;
+  return greyPicture(secondDifference(previous, current, next), gain);
 }
 
 /**

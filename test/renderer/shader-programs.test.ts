@@ -142,21 +142,18 @@ void describe('ShaderPrograms.Init', () => {
     assert.deepEqual(offenders, []);
   });
 
-  // One unit for the probe cube in every program that reflects, so that it never meets a 2D sampler there: the
-  // brush programs bind it per leaf or entity, and the black cube stands in where there is no probe.
-  void test('tEnvProbe sits on unit 15 in every program that has it, with the uniforms of the probe listed', () => {
-    const withProbe = entries.filter((entry) => entry.textures.includes('tEnvProbe'));
+  // The probe atlas (a sampler2DArray) and its data (an RGBA32F sampler2D) sit on the same units in every program that
+  // reflects, so EnvProbeAtlas.bind can bind them by the program's own locations and never meets another sampler type
+  // there; the draw names its probes by index in uProbeSlots.
+  void test('every program that reflects has the probe atlas on unit 15, its data on 16 and the probe slots', () => {
+    const withProbes = entries.filter((entry) => entry.textures.includes('tEnvProbes'));
 
-    assert.ok(withProbe.length >= 2, 'brush and brush-refract have it');
+    assert.deepEqual(withProbes.map((entry) => entry.identifier).sort(), ['alias', 'brush', 'brush-refract', 'mesh', 'player', 'skeletal', 'turbulent']);
 
-    for (const entry of withProbe) {
-      assert.equal(entry.textures.indexOf('tEnvProbe'), 15, entry.identifier);
-
-      assert.equal(entry.textures.indexOf('tEnvProbeB'), 16, `${entry.identifier} has the second probe on unit 16`);
-
-      for (const uniform of ['uProbeOrigin', 'uProbeBoxMins', 'uProbeBoxMaxs', 'uProbeMaxLod', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uProbeOriginB', 'uProbeBoxMinsB', 'uProbeBoxMaxsB', 'uProbeMaxLodB', 'uProbeLight', 'uProbeLightB', 'uEnvProbeBlend', 'uEnvProbeOcclusion']) {
-        assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
-      }
+    for (const entry of withProbes) {
+      assert.equal(entry.textures.indexOf('tEnvProbes'), 15, entry.identifier);
+      assert.equal(entry.textures.indexOf('tEnvProbeData'), 16, entry.identifier);
+      assert.ok(entry.uniforms.includes('uProbeSlots'), entry.identifier);
     }
   });
 
@@ -167,7 +164,6 @@ void describe('ShaderPrograms.Init', () => {
 
     for (const entry of withHistory) {
       assert.equal(entry.textures.indexOf('tReflectionHistory'), 17, entry.identifier);
-      assert.equal(entry.textures.indexOf('tEnvProbeB'), 16, entry.identifier);
 
       for (const uniform of ['uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR']) {
         assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
@@ -178,20 +174,17 @@ void describe('ShaderPrograms.Init', () => {
   void test('the liquid program has what its reflection reads, and the face normal as its bitangent', () => {
     const entry = entries.find((candidate) => candidate.identifier === 'turbulent')!;
 
-    assert.equal(entry.textures.indexOf('tEnvProbe'), 15);
-
-    for (const uniform of ['uReflection', 'uBloomSpecularScale', 'uProbeOrigin', 'uEnvProbeStrength']) {
+    for (const uniform of ['uReflection', 'uBloomSpecularScale', 'uEnvProbeStrength']) {
       assert.ok(entry.uniforms.includes(uniform), uniform);
     }
 
     assert.ok(entry.attributes.some(([name]) => name === 'aBitangent'));
   });
 
-  void test('the lit model programs have the probe, its uniforms and the model scale', () => {
+  void test('the lit model programs have the model scale and the glints', () => {
     for (const identifier of ['alias', 'mesh', 'player', 'skeletal']) {
       const entry = entries.find((candidate) => candidate.identifier === identifier)!;
 
-      assert.equal(entry.textures.indexOf('tEnvProbe'), 15, identifier);
       assert.ok(entry.uniforms.includes('uEnvProbeEntities'), identifier);
 
       for (const uniform of ['uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount']) {
@@ -200,15 +193,7 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
-  void test('the seven reflecting programs list the ambient cube, the brush programs the material keys, the lit programs the static highlight switch, and the measuring program exists', () => {
-    for (const identifier of ['alias', 'mesh', 'player', 'skeletal', 'brush', 'brush-refract', 'turbulent']) {
-      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
-
-      for (const uniform of ['uProbeAmbient[0]', 'uProbeAmbientB[0]', 'uEnvProbeAmbient', 'uEnvProbeParallax']) {
-        assert.ok(entry.uniforms.includes(uniform), `${identifier} ${uniform}`);
-      }
-    }
-
+  void test('the brush programs list the material keys, the lit programs the static highlight switch, and the measuring program exists', () => {
     for (const identifier of ['brush', 'brush-refract']) {
       const entry = entries.find((candidate) => candidate.identifier === identifier)!;
 

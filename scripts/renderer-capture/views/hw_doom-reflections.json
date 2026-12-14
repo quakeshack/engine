@@ -13,6 +13,7 @@
     { "name": "metal-b", "origin": [-745, -1034, 160], "angles": [0, 150, 0] },
     { "name": "support3", "origin": [-602, -999, 108], "angles": [0, 94.6, 0] },
     { "name": "starg3-wall", "origin": [-1150, -950, 150], "angles": [-12, 105.8, 0] },
-    { "name": "startan3-wall", "origin": [200, -500, 100], "angles": [0, 270, 0] }
+    { "name": "startan3-wall", "origin": [200, -500, 100], "angles": [0, 270, 0] },
+    { "name": "ssr-walk-ceiling", "origin": [15.3, -144.9, 24.9], "angles": [-60, 208.4, 0] }
   ]
 }

@@ -437,6 +437,29 @@ export default class RenderTarget {
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
   }
 
+  /**
+   * Attaches one layer and mip level of an array texture as the only color attachment, for a pass that draws into the
+   * layers of an array (the probe atlas). The framebuffer has to be bound.
+   * @param texture The array texture.
+   * @param layer The layer.
+   * @param level The mip level.
+   */
+  attachColorLayer(texture: WebGLTexture, layer: number, level: number): void {
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, level, layer);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  }
+
+  /**
+   * Attaches one mip level of a 2D texture as the only color attachment, for a pass that fills the levels of a texture
+   * in turn. The framebuffer has to be bound.
+   * @param texture The texture.
+   * @param level The mip level.
+   */
+  attachColorTexture(texture: WebGLTexture, level: number): void {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, level);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  }
+
   /** Deletes the framebuffer and the attachments the target owns. */
   free(): void {
     gl.deleteFramebuffer(this.framebuffer);

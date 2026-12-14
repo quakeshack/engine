@@ -68,6 +68,16 @@ export class EnvProbeVariantCache<T> {
   }
 
   /**
+   * Whether a value is kept for a probe, under any signature. Does not count as a use.
+   * @param probe Index of a probe.
+   * @param value The value.
+   * @returns True when it is kept.
+   */
+  contains(probe: number, value: T): boolean {
+    return this.#variants.get(probe)?.some((variant) => variant.value === value) ?? false;
+  }
+
+  /**
    * Keeps a bake as the most recently used one of its probe.
    * @param probe Index of a probe.
    * @param signature The state it shows.

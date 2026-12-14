@@ -104,7 +104,7 @@ void main(void) {
   // The surroundings the surface mirrors, weighted by Fresnel so it shows at grazing angles and little looking down.
   // uReflection is one value per draw, like uRefraction. Without a probe there is nothing to reflect and the
   // surface must not darken toward black, hence the check.
-  if (uReflection > 0.0 && uProbeOrigin.w > 0.5) {
+  if (uReflection > 0.0 && uProbeSlots.x >= 0) {
     vec3 faceNormal = normalize(vFaceNormal);
     vec3 viewDirection = normalize(vViewVec);
     // the face's plane spanned by two vectors that are not aligned to its texture, only the waves need a direction

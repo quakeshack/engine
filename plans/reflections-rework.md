@@ -3,10 +3,12 @@
 ## Status
 
 Branch `reflections` (engine; id1 is not touched). Plan written 2026-12-14.
-**Done: Phase R0 (measure first, committed f4e08b32), Phase R1 (cleanup, 2026-12-14, committed on `reflections`).**
-**Next: Phase R2 (the probe atlas).** Before R3 and R5 lean on the numbers: the `ssr-walk` metric does not isolate SSR
-(R0 "Left open" 1, unchanged by R1): R2 should start by giving `motion.mjs` a measure that sees the reflecting floor
-(see R1 "Left open"). Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
+**Done: Phase R0 (measure first, committed f4e08b32), Phase R1 (cleanup, committed 2f16760f), Phase R2 (the probe
+atlas and a flicker measure that sees SSR, 2026-12-14, committed on `reflections`).**
+**Next: Phase R3 (influence boxes).** Judge it by the full-size run at 0.25 units per frame under the ssr and probe
+masks (R2's Measurement: the baseline table), beside the quarter-size run. R2 left one unexplained difference open
+(its "Left open" 1: parallax-corrected debug views on walls and ceilings differ from R1's, the flicker numbers do
+not); keep an eye on it in R3's frozen views. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
 **Committed with this plan (2026-12-14):** `ssrWeightFade` in `include/ssr.glsl` (the hit's confidence fades in from
@@ -216,7 +218,7 @@ No engine change. Ends with the baseline numbers in the log.
 ### Phase R1: cleanup (done 2026-12-14)
 B. Pixels change only for a material without `reflectivity` while a global cvar was set.
 
-### Phase R2: the probe atlas
+### Phase R2: the probe atlas (done 2026-12-14)
 C. The picture stays but for the resampling: frozen views before and after, `r_envprobe_debug 1` on a smooth ceiling
 (the fold).
 
@@ -277,6 +279,8 @@ H. Ends with the PR offered.
 4. **R5:** rays per pixel and resolution of the march for rough surfaces, decided by the cost measured in R4 and R5.
 5. **R3/R7:** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
    64, 11% at 128).
+6. **R2 left:** why the parallax-corrected debug views (`r_envprobe_debug` 1 and 5) differ from R1's on walls and
+   ceilings (R2 "Left open" 1).
 
 ## Phase log
 
@@ -416,3 +420,164 @@ so it is in place well before R3: cheap, a dev tool only, and it can be undone.
    R2 should first add a measure that sees the floor: the cheapest is a per-cell mask of where `reflectivity` > 0 (or the
    lower half), reported beside the grid mean, plus one run at `MOTION_SCALE=1` with `unitsPerFrame` 0.25 and 3.
 2. Open question 1 (more paths) unchanged.
+
+### What actually shipped in Phase R2 (2026-12-14)
+
+**Shipped** (committed on branch `reflections`; nothing under `source/game/hellwave` or `data/hellwave`, id1 untouched):
+
+- **A flicker measure that sees SSR** (`scripts/renderer-capture/`, dev tools only): `flicker.mjs` gets a streaming
+  `FlickerAccumulator` (`flicker()` wraps it, same output as before), the lower half of the grid (`lowerHalf`),
+  `packBrightness`, `differenceMask` and `maskedFlicker`. `motion.mjs` keeps the frames of all four settings (packed to
+  1/64 level, replayed out of the page in 48 MB batches) and measures two masks after the runs: **probe** (pixels where
+  "ssr off, probes on" and "ssr off, probes off" differ by more than 2 levels: what probes touch) and **ssr** (where
+  "ssr on, probes on" and "ssr off, probes on" differ: what SSR touches). Each run reports mean, lower half and both
+  masked means with their coverage; `<mask>-mask-<mode>-first.png` shows a mask. `MOTION_UNITS` overrides the path's
+  `unitsPerFrame`. `capture.mjs` gets `CAPTURE_VIEWS=<file>` (a views file's views as `10-<name>.png`) and
+  `CAPTURE_DEBUG=1,5` (each also with `r_envprobe_debug` set); `views/hw_doom-reflections.json` gets the ceiling view
+  `ssr-walk-ceiling`. `harness.mjs`: a console retry leads with a space (the first keystroke after the drawer opens was
+  swallowed on every attempt, `]_envprobe_debug 1`), and a failed command reports the console's last lines.
+- **The probe atlas** (Design C, `plans/reflections.md` section S): new `renderer/lighting/EnvProbeAtlas.ts` (static
+  facade): one `TEXTURE_2D_ARRAY` of octahedral maps, edge 2 × `r_envprobe_size`, `EnvProbeBaker.LevelsOf(size)` levels
+  (5 at 64: 128 to 8), `RGBA16F` with distance in alpha (`RGBA8` in LDR), one layer per probe, made with `texStorage3D`;
+  the data texture `RGBA32F`, one row of `PROBE_DATA_TEXELS` = 11 texels per probe (0 origin + max lod, 1 box mins +
+  light, 2 box maxs + shown, 3 to 8 the ambient cube +X, −X, +Y, −Y, +Z, −Z, 9 influence mins + blend margin, 10
+  influence maxs; 9 and 10 hold the projection box and margin 0 until R3). `writeRow(s)`, `bind(program)`,
+  `attach(target, place, level)`, `copy(from, to)` (blit per level), `createBakeTexture()`, `memoryBytes`.
+  `MAX_PROBE_LAYERS` = 256 (WebGL 2's guaranteed minimum): `EnvProbes.#placeSites` caps `env_cubemap` entities and
+  `r_envprobe_max` to it.
+- `include/octahedral.glsl` (`octahedralEncode`/`octahedralDecode`, Quake axes, folded on −Z so the upper hemisphere is
+  the inner diamond). `include/envprobe.glsl` reads everything per probe from the data texture by slot
+  (`probeTexel(index, texel)`), samples `sampler2DArray` with `textureLod`; `envprobe-filter.frag` writes one level of a
+  layer per draw (`octahedralDecode(vTexCoord)`, no `uFace`).
+- **Draws bind slots**: `EnvProbe.texture` → `bake: EnvProbeBake | null` (`{ texture: GLRenderTexture | null, ambient }`,
+  `null` texture = the bake sits in its probe's layer). `EnvProbes.bind` binds the atlas (unit 15 `tEnvProbes`, 16
+  `tEnvProbeData`) and writes `uProbeSlots` (ivec2, −1 none) plus the per-draw floats; the 14 probe uniforms per program
+  (origin, box, max lod, light, ambient, ×2) are gone from all seven programs. `DefaultTextures.blackCube` →
+  `blackProbeArray` and `emptyProbeData`. `RenderTarget.attachColorLayer`/`attachColorTexture`.
+- **Kept bakes** (`EnvProbeBaker`): the shown bake is the layer; a kept bake that is not shown is a 2D octahedral texture
+  of the same size. Showing a kept bake swaps it with the layer by blits through one spare texture
+  (`#moveIntoLayer`/`#keepShownBake`); a job for the shown variant filters straight into the layer.
+  `EnvProbeVariantCache.contains`. `r_envprobe_list` prints the atlas (edge, levels, layers) and each probe's layer.
+
+**Deviations:** none in substance from Design C. Chosen inside it: blits, not `copyTexSubImage`, for the swaps (float
+formats); one global spare texture instead of one per probe; `MAX_PROBE_LAYERS` a constant instead of a query (the
+placement runs without a context in tests and on the server); no gutter at the octahedral edges (see Verification).
+
+**Tests:** `shader-programs.test.ts`: the per-uniform copy tests folded into "every program that reflects has the probe
+atlas on unit 15, its data on 16 and the probe slots". `env-probes.test.ts`: `bind` rewritten for slots (none → −1 and
+strength 0, cached per key, debug), "takes no more env_cubemap entities than the atlas has layers".
+`env-probe-baker.test.ts`: the atlas storage (`texStorage3D(TEXTURE_2D_ARRAY, 5, RGBA16F, 128, 128, 1)`), memory
+(layer + data row + bake resources), the filter draws into the layer, the data row, a read-back rewrites rows, a kept
+variant copied out and swapped in (blit counts 5/15/25, memory 2× and 3× a layer), one variant needs no blit.
+`recordingContext.ts`: `TEXTURE_2D_ARRAY`, `RGBA32F`. Octahedral round trip checked in JS (7e-16, upper hemisphere
+inside the diamond) and by glslang compile and link of every program (`shader-library.test.ts`). `npm test`: 3727 pass,
+0 fail. `npm run typecheck`: 0 errors. ESLint clean on the touched files.
+
+**Measurement** (`ssr-walk`, real GPU (AMD Radeon 890M, radv), production builds of the R1 tree (HEAD, in a separate
+worktree) and of the R2 tree, the same materials). The new baseline, taken on the R1 tree before any atlas work, and R2
+beside it. Mean / lower half / probe mask / ssr mask (the masks cover 63.6 to 63.9% and 26.3 to 26.8% of the pixels):
+
+| Run | Setting | R1 (baseline) | R2 |
+|---|---|---|---|
+| quarter, 1 unit, paused | ssr on, probes on | 3.090 / 3.712 / 3.606 / 4.314 | 3.090 / 3.713 / 3.606 / 4.314 |
+| | ssr off, probes on | 3.082 / 3.698 / 3.594 / 4.305 | 3.082 / 3.697 / 3.594 / 4.305 |
+| | ssr on, probes off | 3.122 / 3.823 / 3.666 / 4.492 | 3.122 / 3.823 / 3.667 / 4.492 |
+| | ssr off, probes off | 3.122 / 3.823 / 3.666 / 4.492 | 3.122 / 3.823 / 3.667 / 4.492 |
+| quarter, 1 unit, running | ssr on, probes on | 3.093 / 3.713 / 3.612 / 4.325 | 3.093 / 3.713 / 3.610 / 4.323 |
+| | ssr off, probes on | 3.086 / 3.698 / 3.600 / 4.318 | 3.086 / 3.698 / 3.599 / 4.318 |
+| | ssr on, probes off | 3.126 / 3.824 / 3.672 / 4.502 | 3.126 / 3.824 / 3.671 / 4.503 |
+| | ssr off, probes off | 3.135 / 3.824 / 3.680 / 4.501 | 3.167 / 3.824 / 3.703 / 4.502 |
+| full, 1 unit, paused | ssr on, probes on | 4.864 / 4.967 / 5.643 / 5.798 | 4.864 / 4.966 / 5.644 / 5.798 |
+| | ssr off, probes on | 4.845 / 4.929 / 5.613 / 5.765 | 4.845 / 4.929 / 5.614 / 5.765 |
+| | ssr on, probes off | 4.867 / 5.079 / 5.657 / 5.997 | 4.867 / 5.078 / 5.658 / 5.996 |
+| | ssr off, probes off | 4.866 / 5.078 / 5.656 / 5.995 | 4.866 / 5.079 / 5.657 / 5.993 |
+| full, 0.25 unit, paused (313 frames) | ssr on, probes on | 0.883 / 0.868 / 0.975 / 0.994 | 0.882 / 0.867 / 0.974 / 0.993 |
+| | ssr off, probes on | 0.843 / 0.788 / 0.913 / 0.876 | 0.842 / 0.788 / 0.911 / 0.872 |
+| | ssr on, probes off | 0.854 / 0.816 / 0.928 / 0.915 | 0.854 / 0.816 / 0.928 / 0.915 |
+| | ssr off, probes off | 0.854 / 0.816 / 0.928 / 0.915 | 0.853 / 0.816 / 0.927 / 0.914 |
+| full, 3 units, paused (27 frames) | ssr on, probes on | 9.508 / 7.950 / 10.098 / 8.819 | 9.506 / 7.947 / 10.098 / 8.813 |
+| | ssr off, probes on | 9.486 / 7.910 / 10.063 / 8.782 | 9.486 / 7.910 / 10.065 / 8.779 |
+| | ssr on, probes off | 9.439 / 8.097 / 10.047 / 9.104 | 9.439 / 8.095 / 10.049 / 9.100 |
+| | ssr off, probes off | 9.438 / 8.094 / 10.046 / 9.103 | 9.440 / 8.095 / 10.050 / 9.101 |
+
+- **The measure that sees SSR** is the full-size run at 0.25 units per frame: SSR on minus off (probes on) is +0.039
+  on the grid mean, +0.080 on the lower half, +0.062 under the probe mask and **+0.118 (+13%) under the ssr mask**
+  (R1); at 1 unit per frame it is +0.008 to +0.037, at 3 units +0.022 to +0.040, lost in the step's own change. R3 and
+  R5 are judged by **"full, 0.25, ssr mask"** (`MOTION_SCALE=1 MOTION_MODES=paused MOTION_UNITS=0.25`), beside the
+  quarter-size run for continuity with R0.
+- **R2 against the baseline:** every run within 0.004 but one: the ssr mask of "ssr off, probes on" at 0.25 units is
+  0.872 against 0.876 (better), and "ssr off, probes off, running" 3.167 against 3.135 is the drifting-particle outlier
+  of R0 and R1 (worst frames 1 to 3, the difference picture shows the particles in the upper right; no probe code runs
+  with probes off). SSR's share at 0.25 units: +0.121 under the ssr mask (R1 +0.118). **The atlas does not change the
+  flicker on the path**, as expected for a phase that keeps the picture.
+- The R2 run at 0.25 units logged three `ERR_INSUFFICIENT_RESOURCES` resource loads during start-up (none in R1's);
+  its numbers match R1's, so nothing the path shows was missing.
+- Scratch outputs (not kept): `base/r1-*` and `base/r2-*` in the session's scratchpad; worst frames under each run's
+  `<setting>-<mode>/worst-*`.
+
+**Verification:**
+
+- **Frozen views** (`capture.mjs`, software GL, `CAPTURE_VIEWS=views/hw_doom-reflections.json CAPTURE_DEBUG=1,5`,
+  R1 twice for the noise, R2 once). Mean absolute difference of the right part of each view (left of x = 400 is the
+  `r_speeds` text), R1 against R1 / R1 against R2: plain views 0.07–1.03 / 0.07–1.31 (`flat5-floor` 1.03 / 1.31,
+  `starg3-wall` 0.45 / 0.91, `support3` 0.85 / 1.09, the rest within 0.5 of the noise); `r_envprobe_debug 1`
+  0.05–1.05 / 0.76–13.83; debug 5 0.06–1.07 / 0.78–52.59. So the plain picture changes by about a level, the
+  resampling the design expects. The parallax-corrected debug views change much more on walls and ceilings
+  (`ssr-walk-ceiling` debug 1 13.8 and debug 5 52.6, `starg3-wall` 9.8 / 29.3, `metal-b` 6.5 / 18.4) and little on
+  floors (`flat5-floor` 3.2 / 3.1). Debug 5 draws fract(distance / 128), so a few units of distance are tens of
+  levels; on the walls the bands only shift, but the smooth ceiling (`ssr-walk-ceiling`, its plain view does not
+  reflect: 0.0 difference) shows vertical "drips" in R2 where R1 draws clean bands.
+- **The fold**: no seam on the ceiling. A debug output that marked where the corrected direction reads within 2 texels
+  of the octahedral square's border showed the border only in a narrow strip, not where the drips are, so no gutter
+  was added (Design C's condition for one).
+- **What the drips are not** (each checked, in a separate worktree with the developer's watch build left alone):
+  the layer's contents (probe 6, read back from the atlas: colors within 0.03 and distances within 1% of R1's cube read
+  back the same way, apart from texels on silhouettes, where the level-0 copy interpolates between near and far: 35552
+  between sky 64992 and a wall); the data rows (read back from the GPU, exactly the probe's fields); the probe bound
+  (the same slot on the whole ceiling in both trees); the box projection (debug 3, the mirror without parallax, differs
+  by 1.3 levels); the normal map (debug 5 with the geometric normal still drips in R2, not in R1); a NEAREST level-0
+  copy (drips stay); NEAREST sampling (gives blocks, not drips); precision (both trees run highp). A CPU replay of the
+  parallax iteration over the read-back cube and layer gives the same bands for both (3 to 11 levels apart), but did
+  not reproduce either GPU picture (the replay's camera does not match the engine's view), so the cause is not found:
+  see Left open 1.
+- `r_envprobe_list`, a size switch (`r_envprobe_size`) and a kept bake swapped in by a switched light were **not**
+  checked in a browser (unit tests cover the swap's blits and memory).
+
+**Docs:** `docs/reflections.md` (what a probe knows, kept bakes, prefiltering, "Storage: the atlas", memory, ambient
+cost, `r_envprobe_list`, the variants row, the code list with `EnvProbeAtlas` and `octahedral.glsl`),
+`docs/shader-chunks.md` (`envprobe.glsl`, `octahedral.glsl`), `docs/browser-verification.md` (the masks, the step
+size, `MOTION_UNITS`, `CAPTURE_VIEWS`/`CAPTURE_DEBUG`, `EnvProbes`/`EnvProbeAtlas` on `window.engine`, the console
+retry). `window.engine` gets `EnvProbes` and `EnvProbeAtlas` (`bootstrap/createBrowserClient.ts`) for read-backs.
+
+**Decided without the developer:**
+
+1. The masks come from the four runs (a setting on against off, more than 2 levels apart) instead of a reflectivity
+   mask: no engine change, and it measures exactly what probes and SSR touch. The plan's "lower half" is reported
+   too. A probe mask alone covered 64% of the picture, so the SSR mask was added.
+2. SSR is judged at full size, 0.25 units per frame (the only run where it shows clearly, +13% under its mask).
+3. The frames are kept out of the page, packed to 1/64 level and replayed in 48 MB batches, so four settings fit in
+   memory at full size; the R0 run order is kept.
+4. `MAX_PROBE_LAYERS` = 256, a constant (WebGL 2's guaranteed minimum) instead of `MAX_ARRAY_TEXTURE_LAYERS`: placement
+   runs without a context; a map with more `env_cubemap` entities keeps its first 256.
+5. One spare texture for all swaps; copies are blits, one per level, which work the same for every format of the
+   atlas; the influence texels 9 and 10 hold the projection box with margin 0 until R3.
+6. No gutter at the octahedral border (the border check above found nothing there).
+7. `capture.mjs` gets `CAPTURE_VIEWS`/`CAPTURE_DEBUG` and the views file a ceiling view, rather than a separate
+   script.
+8. The R2 frozen-view difference on parallax-corrected debug views is logged, not fixed: the flicker numbers do not
+   move, the plain views change by about a level, and every part of the atlas checked equals R1. Stopping R2 for it
+   would hold up R3, which replaces how a surface picks probes anyway; pixels are judged by the numbers.
+
+**Left open:**
+
+1. **Parallax-corrected debug views differ from R1's on walls and ceilings** (above). Not explained: layer, rows,
+   slots, box projection and normals are ruled out. Next leads: run `ssr-walk-ceiling` with `r_envprobe_parallax 0`
+   and 1 at one `PARALLAX_STEPS` against two, or have the shader write the first iteration's distance into the
+   picture in both trees, to see which step departs; or replay the iteration on the CPU with the engine's own camera
+   (`Camera.refdef` and the projection from the page, not a hand-made one). Watch it in R3, which rebuilds the
+   per-pixel probe choice on top of the same lookup.
+2. Silhouette texels: the level-0 copy samples the scratch cube linearly, so distances on a silhouette are averages of
+   near and far (R1's 1:1 copy had none). Harmless on the path (numbers equal), but a nearest read of the alpha at
+   level 0 (a second sampler object on the scratch cube) is the fix if R3's measurements point at it.
+3. Not verified in a browser: `r_envprobe_list`, an `r_envprobe_size` switch, a kept bake swapped in by a light.
+4. Open question 1 (more paths) unchanged.

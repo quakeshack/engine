@@ -10,7 +10,9 @@
  * - It is served on `[port]` (default 3101) with `/qfs/*` proxied to a running dedicated server, which is left
  *   alone. `DEDICATED_PORT` overrides its port (default 3000). Both must run the same game (`id1` unless
  *   `CAPTURE_GAME` says otherwise). `CAPTURE_MAP` loads that map with the `map` command instead of the new-game menu
- *   path, and `CAPTURE_MSAA` sets `gl_msaa` before the first view.
+ *   path, and `CAPTURE_MSAA` sets `gl_msaa` before the first view. `CAPTURE_VIEWS` names a file of `views/` whose
+ *   views (`origin`, `angles`) are captured after the fixed ones, as `10-<name>.png`, and for every value of the
+ *   comma-separated `CAPTURE_DEBUG` once more with `r_envprobe_debug` at it (`10-<name>-debug<value>.png`).
  * - `playwright` is not a dependency of this repo, see section 1 of the doc for how to make it importable.
  *
  * The scene is the map the new-game menu path starts (`start`), paused, with the client clock pinned and the particle generator seeded, so that two
@@ -44,6 +46,11 @@ const VIEWPORT = { width: 960, height: 600 };
 const MAP = process.env.CAPTURE_MAP ?? null;
 const GAME = process.env.CAPTURE_GAME ?? 'id1';
 const MSAA = process.env.CAPTURE_MSAA ?? null;
+
+// views of a map to capture after the fixed ones (a file of `views/`, its settings are not used) and the
+// `r_envprobe_debug` values to capture each of them with as well
+const EXTRA_VIEWS = process.env.CAPTURE_VIEWS === undefined ? [] : JSON.parse(fs.readFileSync(process.env.CAPTURE_VIEWS, 'utf8')).views;
+const DEBUG_VALUES = (process.env.CAPTURE_DEBUG ?? '').split(',').filter((value) => value !== '');
 
 // a fixed point in time: where lightstyles and entity animation are read from while the game is paused
 const PINNED_CLIENT_TIME = 5000.25;
@@ -273,6 +280,11 @@ if (MSAA !== null) {
   await page.waitForTimeout(1000);
 }
 
+// r_envprobe_debug is a cheat
+if (DEBUG_VALUES.length > 0) {
+  await enter('sv_cheats 1');
+}
+
 await enter('r_speeds 2');
 await enter('pause');
 await page.waitForTimeout(1000);
@@ -350,6 +362,21 @@ if (water !== null) {
 // the game does not recompute the view while paused, so the spawn view has to be put back explicitly
 await setCamera(spawn);
 await capture('09-spawn-again');
+
+// 6. the views of CAPTURE_VIEWS, plain and with every r_envprobe_debug value of CAPTURE_DEBUG
+for (const view of EXTRA_VIEWS) {
+  await setCamera({ origin: view.origin, angles: view.angles });
+  await capture(`10-${view.name}`);
+
+  for (const value of DEBUG_VALUES) {
+    await enter(`r_envprobe_debug ${value}`);
+    await capture(`10-${view.name}-debug${value}`);
+  }
+
+  if (DEBUG_VALUES.length > 0) {
+    await enter('r_envprobe_debug 0');
+  }
+}
 
 const setup = await page.evaluate(() => ({
   map: window.engine.CL.state.worldmodel?.name ?? null,

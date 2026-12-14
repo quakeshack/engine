@@ -7,8 +7,6 @@ in vec2 vTexCoord;
 out vec4 fragColor;
 
 uniform samplerCube tSource;
-// The face of the probe that is drawn, in the order of TEXTURE_CUBE_MAP_POSITIVE_X.
-uniform int uFace;
 // Perceptual roughness of the level that is drawn, 0 for a plain copy.
 uniform float uRoughness;
 // Edge of the source in texels.
@@ -17,7 +15,7 @@ uniform float uSourceSize;
 const int SAMPLE_COUNT = 32;
 const float PI = 3.14159265;
 
-#include "cube-face.glsl"
+#include "octahedral.glsl"
 
 /** The i-th of n points of the Hammersley sequence on the unit square. */
 vec2 hammersley(int i, int n) {
@@ -32,12 +30,13 @@ vec2 hammersley(int i, int n) {
   return vec2(float(i) / float(n), float(bits) * 2.3283064365386963e-10);
 }
 
-// Prefilters the probe for one roughness: the GGX lobe around the direction of the texel, importance sampled, and each
+// Prefilters the probe for one roughness into a level of its octahedral map: the GGX lobe around the direction of the
+// texel, importance sampled, and each
 // sample read from the mip level whose texels are as big as the part of the lobe the sample stands for, which keeps
 // 32 samples free of noise. The alpha (the distance from the probe, see envprobe-compose) is filtered the same way, so
 // each level holds the lobe's mean distance.
 void main(void) {
-  vec3 N = normalize(faceDirection(uFace, vTexCoord));
+  vec3 N = octahedralDecode(vTexCoord);
 
   if (uRoughness <= 0.0) {
     fragColor = textureLod(tSource, N, 0.0);

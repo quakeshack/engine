@@ -3,7 +3,7 @@ import { effect, moveType } from '../../../../shared/Defs.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import Con from '../../../common/Console.ts';
 import { BrushModel } from '../../../common/model/BSP.ts';
-import GL, { GLCubeTexture } from '../../GL.ts';
+import GL, { GLCubeTexture, GLRenderTexture } from '../../GL.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import R from '../../R.ts';
@@ -19,6 +19,7 @@ import LightStyles from './LightStyles.ts';
 import EnvProbeSchedule from './EnvProbeSchedule.ts';
 import EnvProbeAmbient from './EnvProbeAmbient.ts';
 import EnvProbeVariantCache from './EnvProbeVariantCache.ts';
+import EnvProbeAtlas, { type EnvProbeAtlasFormat, type EnvProbeBake, type EnvProbeBakePlace } from './EnvProbeAtlas.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -91,8 +92,11 @@ interface BakeJob {
   /** The light state the bake is made for ({@link EnvProbeSchedule.signatureOf} at the start). */
   readonly signature: string;
 
-  /** The cube map the bake is written to; it is not shown until the bake is done and still wanted. */
-  readonly texture: GLCubeTexture;
+  /**
+   * The bake being made: a new one, a kept one handed back to bake over (with its texture), or the bake the probe shows
+   * when it is the only one left, which is then baked over in its layer. Not shown until it is done and still wanted.
+   */
+  readonly bake: EnvProbeBake;
 
   /** Luminance of the light at the probe at the lightstyle values this bake is made for, see {@link EnvProbe.light}. */
   readonly light: number;
@@ -104,13 +108,15 @@ interface BakeJob {
 
 /**
  * Bakes the reflection probes at runtime: renders the map around a probe into six faces, joins what is lit and what
- * glows into one HDR image per face, and prefilters the six faces into the mip chain of the probe's cube map by
- * roughness. It is time-sliced: the first bake of the map bakes one probe a frame (six faces), later bakes
+ * glows into one HDR image per face, and prefilters the six faces into the mip chain of an octahedral map by roughness:
+ * the probe's layer of the atlas (`EnvProbeAtlas`) when the bake is to be shown, else a texture of its own. It is time-sliced: the first bake of the map bakes one probe a frame (six faces), later bakes
  * `r_envprobe_faces` faces a frame, and the probe the shaders read is only replaced when the last face is done.
  *
  * A probe is baked again when a lightstyle it sees changes its baked brightness (`EnvProbeSchedule`). The bakes of the
  * last `r_envprobe_variants` light states of each probe are kept (`EnvProbeVariantCache`), so a light that is switched
- * or cycles through a few states shows a bake it already has, in the frame the style changes, without rendering.
+ * or cycles through a few states shows a bake it already has, in the frame the style changes, without rendering. A bake
+ * is held once: the shown one in the layer, each other kept one in a 2D texture; showing a kept bake swaps the two by
+ * copying.
  *
  * What a bake leaves out and why is in `docs/reflections.md`.
  */
@@ -123,13 +129,10 @@ export class EnvProbeBaker {
   static #scratch: GLCubeTexture | null = null;
   static #job: BakeJob | null = null;
   static #schedule: EnvProbeSchedule | null = null;
-  static readonly #variants = new EnvProbeVariantCache<GLCubeTexture>();
+  static readonly #variants = new EnvProbeVariantCache<EnvProbeBake>();
 
-  /**
-   * The ambient cube of each bake, by its cube map: a texture and its cube always go together, so a kept bake shows its
-   * own cube again when it comes back, and a texture baked over in place keeps its array (the new measurement lands in it).
-   */
-  static readonly #ambientOf = new WeakMap<GLCubeTexture, Float32Array>();
+  /** A bake texture no bake holds, left by the last swap, for the next one. */
+  static #spareTexture: GLRenderTexture | null = null;
   static #emissiveScale = -1;
   static #fullbright = -1;
   static #entities: ClientEdict[] = [];
@@ -148,7 +151,7 @@ export class EnvProbeBaker {
   }
 
   /**
-   * Bytes the probes of the map and the bake resources hold, for `r_envprobe_list`.
+   * Bytes the probes of the map (the atlas and the kept bakes) and the bake resources hold, for `r_envprobe_list`.
    * @returns The size of the textures.
    */
   static get memoryBytes(): number {
@@ -158,20 +161,23 @@ export class EnvProbeBaker {
       return 0;
     }
 
-    const probeTexel = EnvProbeBaker.#probeFormat().bytes;
-    const textures = new Set<GLCubeTexture>(EnvProbeBaker.#variants.values());
+    const textures = new Set<GLRenderTexture>();
 
-    for (const probe of EnvProbes.probes) {
-      if (probe.texture !== null) {
-        textures.add(probe.texture);
+    for (const bake of EnvProbeBaker.#variants.values()) {
+      if (bake.texture !== null) {
+        textures.add(bake.texture);
       }
     }
 
-    if (EnvProbeBaker.#job !== null) {
-      textures.add(EnvProbeBaker.#job.texture);
+    const jobTexture = EnvProbeBaker.#job?.bake.texture ?? null;
+
+    for (const texture of [jobTexture, EnvProbeBaker.#spareTexture]) {
+      if (texture !== null) {
+        textures.add(texture);
+      }
     }
 
-    const probes = textures.size * FACE_COUNT * EnvProbeBaker.#levelTexels(EnvProbeBaker.#levels) * probeTexel;
+    const probes = EnvProbeAtlas.memoryBytes + textures.size * EnvProbeAtlas.bakeBytes;
     const scratch = FACE_COUNT * EnvProbeBaker.#levelTexels(Math.log2(size) + 1) * EnvProbeBaker.#bakeFormat().bytes;
     const bakeTarget = size * size * (EnvProbeBaker.#bakeFormat().bytes * 2 + 4);
 
@@ -184,6 +190,7 @@ export class EnvProbeBaker {
    */
   static Step(): void {
     if (EnvProbeAmbient.Poll()) {
+      EnvProbeAtlas.writeRows(EnvProbes.probes);
       EnvProbes.resetBinds();
     }
 
@@ -252,17 +259,20 @@ export class EnvProbeBaker {
 
   /**
    * Frees the kept bakes and forgets the schedule and a bake in progress, because the probes are gone (a new map, a
-   * disconnect). The textures the probes show are freed by `EnvProbes.Clear`, which calls this.
+   * disconnect). The atlas the probes show is freed by `EnvProbes.Clear`, which calls this.
    */
   static ForgetProbes(): void {
     EnvProbeBaker.#abandonJob();
     EnvProbeAmbient.Cancel();
 
-    for (const texture of EnvProbeBaker.#variants.values()) {
-      texture.free();
+    for (const bake of EnvProbeBaker.#variants.values()) {
+      bake.texture?.free();
+      bake.texture = null;
     }
 
     EnvProbeBaker.#variants.clear();
+    EnvProbeBaker.#spareTexture?.free();
+    EnvProbeBaker.#spareTexture = null;
     EnvProbeBaker.#schedule = null;
   }
 
@@ -322,7 +332,7 @@ export class EnvProbeBaker {
    * texel shows in alpha (`PROBE_DISTANCE_INFINITE` for the sky), which the shaders correct parallax with; RGBA8 keeps
    * no distance.
    */
-  static #probeFormat(): { internal: number; bytes: number } {
+  static #probeFormat(): EnvProbeAtlasFormat {
     return EnvProbeBaker.isHDR ? { internal: gl.RGBA16F, bytes: 8 } : { internal: gl.RGBA8, bytes: 4 };
   }
 
@@ -343,14 +353,15 @@ export class EnvProbeBaker {
 
   /**
    * Notices a change of what a probe is made of and bakes everything again: the size, the factor glowing surfaces
-   * count with, `r_fullbright`. Creates the bake resources on the first call.
+   * count with, `r_fullbright`. Creates the bake resources and the atlas on the first call and for a map with another
+   * number of probes.
    */
   static #checkSettings(): void {
     const size = EnvProbeBaker.SizeOf(rendererCvars.envProbeSize.value);
     const emissive = rendererCvars.envProbeEmissive.value;
     const fullbright = rendererCvars.fullbright.value;
 
-    if (size !== EnvProbeBaker.#size) {
+    if (size !== EnvProbeBaker.#size || EnvProbeAtlas.layers !== EnvProbes.probes.length) {
       EnvProbeBaker.#createResources(size);
     } else if (emissive !== EnvProbeBaker.#emissiveScale || fullbright !== EnvProbeBaker.#fullbright) {
       EnvProbeBaker.#markAll();
@@ -382,8 +393,9 @@ export class EnvProbeBaker {
 
     EnvProbeBaker.#job = null;
 
-    if (job !== null && job.probe.texture !== job.texture) {
-      job.texture.free();
+    if (job !== null && job.probe.bake !== job.bake) {
+      job.bake.texture?.free();
+      job.bake.texture = null;
     }
   }
 
@@ -413,12 +425,61 @@ export class EnvProbeBaker {
       return;
     }
 
-    probe.texture = known;
-    probe.ambient = EnvProbeBaker.#ambientCubeOf(known);
+    if (known !== probe.bake) {
+      EnvProbeBaker.#moveIntoLayer(index, known);
+    }
+
     probe.light = EnvProbeBaker.#lightAt(probe.origin);
     probe.maxLod = EnvProbeBaker.#levels - 1;
     EnvProbeBaker.#schedule!.clean(index);
+    EnvProbeAtlas.writeRow(index, probe);
     EnvProbes.resetBinds();
+  }
+
+  /**
+   * Shows a kept bake: the bake the layer holds is copied out into a texture of its own when it is kept too, then the
+   * kept bake is copied into the layer, and its texture is left as the spare for the next swap.
+   * @param index Index of the probe, its layer.
+   * @param kept A kept bake with a texture of its own.
+   */
+  static #moveIntoLayer(index: number, kept: EnvProbeBake): void {
+    const probe = EnvProbes.probes[index];
+
+    console.assert(kept.texture !== null, 'a kept bake that is not shown has a texture of its own');
+    EnvProbeBaker.#keepShownBake(index, null);
+    EnvProbeAtlas.copy(kept.texture!, index);
+    EnvProbeBaker.#spareTexture?.free();
+    EnvProbeBaker.#spareTexture = kept.texture;
+    kept.texture = null;
+    probe.bake = kept;
+    probe.ambient = kept.ambient;
+  }
+
+  /**
+   * Copies the bake a probe shows out of its layer into a texture of its own when the cache keeps it, because the layer
+   * is about to take another bake. A bake that is not kept is simply overwritten.
+   * @param index Index of the probe, its layer.
+   * @param holder A texture to copy into, `null` to take the spare or make one.
+   * @returns The holder when it was not needed (the caller frees it), else `null`.
+   */
+  static #keepShownBake(index: number, holder: GLRenderTexture | null): GLRenderTexture | null {
+    const shown = EnvProbes.probes[index].bake;
+
+    if (shown === null || !EnvProbeBaker.#variants.contains(index, shown)) {
+      return holder;
+    }
+
+    let texture = holder;
+
+    if (texture === null) {
+      texture = EnvProbeBaker.#spareTexture ?? EnvProbeAtlas.createBakeTexture();
+      EnvProbeBaker.#spareTexture = null;
+    }
+
+    EnvProbeAtlas.copy(index, texture);
+    shown.texture = texture;
+
+    return null;
   }
 
   /**
@@ -427,39 +488,48 @@ export class EnvProbeBaker {
    */
   static #finishJob(job: BakeJob): void {
     const schedule = EnvProbeBaker.#schedule!;
+    const { probe, bake } = job;
+    const wanted = schedule.signatureOf(job.index) === job.signature;
+    // a bake over the shown one is in the layer already; a wanted one, or the first of a probe, goes there
+    const inPlace = bake === probe.bake;
+    const shown = inPlace || wanted || probe.bake === null;
 
-    EnvProbeBaker.#filter(job.texture);
-    EnvProbeAmbient.Measure(EnvProbeBaker.#scratch!, EnvProbeBaker.#size, EnvProbeBaker.isHDR, EnvProbeBaker.#ambientCubeOf(job.texture));
     EnvProbeBaker.#job = null;
-    EnvProbeBaker.#variants.store(job.index, job.signature, job.texture)?.free();
+
+    if (shown) {
+      if (!inPlace) {
+        // the texture the new bake brought along takes the bake the layer shows now, or is not needed any more
+        EnvProbeBaker.#keepShownBake(job.index, bake.texture)?.free();
+        bake.texture = null;
+      }
+
+      EnvProbeBaker.#filter(job.index);
+    } else {
+      bake.texture ??= EnvProbeAtlas.createBakeTexture();
+      EnvProbeBaker.#filter(bake.texture);
+    }
+
+    EnvProbeAmbient.Measure(EnvProbeBaker.#scratch!, EnvProbeBaker.#size, EnvProbeBaker.isHDR, bake.ambient);
+
+    const replaced = EnvProbeBaker.#variants.store(job.index, job.signature, bake);
+
+    if (replaced !== null && replaced !== probe.bake) {
+      replaced.texture?.free();
+      replaced.texture = null;
+    }
+
     schedule.finished(job.index, job.signature);
 
-    const wanted = schedule.signatureOf(job.index) === job.signature;
-
-    if (wanted || job.probe.texture === null) {
-      job.probe.texture = job.texture;
-      job.probe.ambient = EnvProbeBaker.#ambientCubeOf(job.texture);
-      job.probe.light = job.light;
-      job.probe.maxLod = EnvProbeBaker.#levels - 1;
+    if (shown) {
+      probe.bake = bake;
+      probe.ambient = bake.ambient;
+      probe.light = job.light;
+      probe.maxLod = EnvProbeBaker.#levels - 1;
     }
 
-    job.probe.baked = wanted;
+    probe.baked = wanted;
+    EnvProbeAtlas.writeRow(job.index, probe);
     EnvProbes.resetBinds();
-  }
-
-  /**
-   * @param texture The cube map of a bake.
-   * @returns Its ambient cube, 18 floats, made (all zero) the first time it is asked for.
-   */
-  static #ambientCubeOf(texture: GLCubeTexture): Float32Array {
-    let ambient = EnvProbeBaker.#ambientOf.get(texture);
-
-    if (ambient === undefined) {
-      ambient = new Float32Array(18);
-      EnvProbeBaker.#ambientOf.set(texture, ambient);
-    }
-
-    return ambient;
   }
 
   /**
@@ -480,8 +550,7 @@ export class EnvProbeBaker {
    */
   static #createResources(size: number): void {
     for (const probe of EnvProbes.probes) {
-      probe.texture?.free();
-      probe.texture = null;
+      probe.bake = null;
       probe.baked = false;
     }
 
@@ -508,20 +577,25 @@ export class EnvProbeBaker {
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     EnvProbeBaker.#scratch = scratch;
+
+    // a layer is twice a face wide, so an octahedral map has about as many texels as the six faces of the cube
+    EnvProbeAtlas.create(size * 2, EnvProbeBaker.#levels, EnvProbes.probes.length, EnvProbeBaker.#probeFormat());
+    EnvProbeAtlas.writeRows(EnvProbes.probes);
   }
 
   /**
-   * Starts the bake of a probe for its current light state: takes the cube map to bake into (the least recently used
-   * kept bake once the probe is at its limit, else a new one) and collects the entities its faces draw.
+   * Starts the bake of a probe for its current light state: takes the bake to make (the least recently used kept bake
+   * once the probe is at its limit, else a new one) and collects the entities its faces draw.
    * @param index Index of the probe.
    */
   static #startJob(index: number): void {
     const probe = EnvProbes.probes[index];
     const limit = Math.min(MAX_VARIANTS, Math.max(1, Math.floor(rendererCvars.envProbeVariants.value)));
-    const { reuse, discard } = EnvProbeBaker.#variants.spare(index, probe.texture, limit);
+    const { reuse, discard } = EnvProbeBaker.#variants.spare(index, probe.bake, limit);
 
-    for (const texture of discard) {
-      texture.free();
+    for (const bake of discard) {
+      bake.texture?.free();
+      bake.texture = null;
     }
 
     EnvProbeBaker.#collectEntities();
@@ -530,8 +604,8 @@ export class EnvProbeBaker {
       probe,
       signature: EnvProbeBaker.#schedule!.signatureOf(index),
       light: EnvProbeBaker.#lightAt(probe.origin),
-      texture: reuse ?? EnvProbeBaker.#createProbeTexture(),
-      initial: probe.texture === null,
+      bake: reuse ?? { texture: null, ambient: new Float32Array(18) },
+      initial: probe.bake === null,
       nextFace: 0,
     };
   }
@@ -552,23 +626,6 @@ export class EnvProbeBaker {
     } finally {
       LightStyles.EndBake();
     }
-  }
-
-  /**
-   * @returns The empty cube map of a probe: the mip chain a bake fills.
-   */
-  static #createProbeTexture(): GLCubeTexture {
-    const texture = new GLCubeTexture();
-
-    texture.bind(0);
-    gl.texStorage2D(gl.TEXTURE_CUBE_MAP, EnvProbeBaker.#levels, EnvProbeBaker.#probeFormat().internal, EnvProbeBaker.#size, EnvProbeBaker.#size);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAX_LEVEL, EnvProbeBaker.#levels - 1);
-
-    return texture;
   }
 
   /**
@@ -774,11 +831,11 @@ export class EnvProbeBaker {
   }
 
   /**
-   * Prefilters the six faces of the scratch cube into the mip chain of a probe, one roughness per level, and
+   * Prefilters the six faces of the scratch cube into the mip chain of an octahedral map, one roughness per level, and
    * writes it in one go so a half-baked probe is never seen.
-   * @param target The cube map of the bake, whose faces were all rendered into the scratch cube.
+   * @param destination The probe's layer of the atlas, or the texture of a bake that is kept and not shown.
    */
-  static #filter(target: GLCubeTexture): void {
+  static #filter(destination: EnvProbeBakePlace): void {
     const saved = EnvProbeBaker.#save();
     const cubeTarget = EnvProbeBaker.#cubeTarget!;
     const levels = EnvProbeBaker.#levels;
@@ -801,14 +858,12 @@ export class EnvProbeBaker {
       gl.uniform1f(program.uSourceSize!, EnvProbeBaker.#size);
 
       for (let level = 0; level < levels; level++) {
-        gl.viewport(0, 0, EnvProbeBaker.#size >> level, EnvProbeBaker.#size >> level);
-        gl.uniform1f(program.uRoughness!, level / (levels - 1));
+        const edge = EnvProbeAtlas.edge >> level;
 
-        for (let face = 0; face < FACE_COUNT; face++) {
-          cubeTarget.attachColorCubeFace(target.texture, face, level);
-          gl.uniform1i(program.uFace!, face);
-          gl.drawArrays(gl.TRIANGLES, 0, 3);
-        }
+        EnvProbeAtlas.attach(cubeTarget, destination, level);
+        gl.viewport(0, 0, edge, edge);
+        gl.uniform1f(program.uRoughness!, level / (levels - 1));
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 
       Frame.endPass();

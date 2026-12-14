@@ -55,6 +55,8 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   DEPTH_WRITEMASK: 0x0B72,
   LINEAR_MIPMAP_LINEAR: 0x2703,
   TEXTURE_MAX_LEVEL: 0x813D,
+  TEXTURE_2D_ARRAY: 0x8C1A,
+  RGBA32F: 0x8814,
 };
 
 /** What `createRecordingContext` returns. */

@@ -132,7 +132,7 @@ void describe('EnvProbeBaker.Step', () => {
       boxMaxs: new Vector(1, 1, 1),
       styleMask: new Uint32Array(2),
       fromEntity: true,
-      texture: null,
+      bake: null,
       maxLod: 0,
       light: 0,
       baked: false,
@@ -165,7 +165,7 @@ void describe('EnvProbeBaker.Step', () => {
     const [probe] = EnvProbes.probes;
 
     assert.ok(probe.baked);
-    assert.notEqual(probe.texture, null);
+    assert.notEqual(probe.bake, null);
     assert.equal(probe.maxLod, 4, 'a 64 texel probe has five levels');
   });
 
@@ -204,17 +204,64 @@ void describe('EnvProbeBaker.Step', () => {
     assert.equal(faces.length, 0);
   });
 
-  void test('stores HDR probes as RGBA16F, color plus distance, and counts 8 bytes per texel', () => {
+  // a layer of a 64 texel probe is 128 wide with five levels: 16384 + 4096 + 1024 + 256 + 64 texels
+  const LAYER_TEXELS = 21824;
+  // the scratch cube keeps 7 levels of 64: 6 faces x 5461 texels; the bake target two RGBA16F colors and a 4 byte depth
+  const BAKE_RESOURCES = 6 * 5461 * 8 + 64 * 64 * (8 * 2 + 4);
+  // a row of the data texture: 11 RGBA32F texels
+  const DATA_ROW = 11 * 16;
+
+  void test('stores the probes as layers of one RGBA16F array, twice a face wide, with the levels of the cube', () => {
     EnvProbeBaker.Step();
 
-    const probeStorage = recording.calls('texStorage2D').filter((call) => call.includes(', 5, '));
+    const arrays = recording.calls('texStorage3D');
 
-    assert.equal(probeStorage.length, 1, 'one cube map with the five levels of a 64 texel probe');
-    assert.ok(probeStorage[0].includes('RGBA16F'), probeStorage[0]);
+    assert.deepEqual(arrays, ['texStorage3D(TEXTURE_2D_ARRAY, 5, RGBA16F, 128, 128, 1)']);
+    assert.ok(!recording.calls('texStorage2D').some((call) => call.includes('TEXTURE_CUBE_MAP, 5,')), 'no cube map per probe any more');
+    assert.equal(EnvProbeBaker.memoryBytes, LAYER_TEXELS * 8 + DATA_ROW + BAKE_RESOURCES);
+  });
 
-    // probe 6 faces x (4096 + 1024 + 256 + 64 + 16) texels x 8 bytes, scratch cube 7 levels x 8 bytes, bake target
-    // two RGBA16F colors and a 4 byte depth
-    assert.equal(EnvProbeBaker.memoryBytes, 6 * 5456 * 8 + 6 * 5461 * 8 + 64 * 64 * (8 * 2 + 4));
+  void test('filters a bake into the layer of its probe, one quad per level at the size of the level', () => {
+    EnvProbeBaker.Step();
+
+    const storage = recording.log.indexOf('texStorage3D(TEXTURE_2D_ARRAY, 5, RGBA16F, 128, 128, 1)');
+    const array = /texture \d+/.exec(recording.log.slice(0, storage).findLast((line) => line.startsWith('bindTexture(TEXTURE_2D_ARRAY'))!)![0];
+    const filterStart = recording.log.findIndex((line) => line.startsWith('framebufferTextureLayer('));
+    const filter = recording.log.slice(filterStart).filter((line) => line.startsWith('framebufferTextureLayer(') || line.startsWith('viewport(') || line.startsWith('drawArrays('));
+
+    // level, then layer: the probe is layer 0
+    assert.deepEqual(filter.slice(0, 15), [0, 1, 2, 3, 4].flatMap((level) => [
+      `framebufferTextureLayer(FRAMEBUFFER, COLOR_ATTACHMENT0, ${array}, ${level}, 0)`,
+      `viewport(0, 0, ${128 >> level}, ${128 >> level})`,
+      'drawArrays(4, 0, 3)',
+    ]));
+  });
+
+  void test('writes the data row of a probe when its bake finishes, with its origin, box, light and that it is shown', () => {
+    EnvProbeBaker.Step();
+
+    const rows = recording.invocations('texSubImage2D').filter((call) => call[4] === 11 && call[5] === 1);
+    const row = rows.at(-1)![8] as Float32Array;
+
+    assert.equal(rows.at(-1)![3], 0, 'the row of probe 0');
+    assert.deepEqual([...row.subarray(0, 12)], [100, 200, 300, 4, 0, 0, 0, 1, 1, 1, 1, 1], 'origin, last level; box mins, light; box maxs, shown');
+  });
+
+  void test('writes the data rows again when a readback of an ambient cube lands, and not otherwise', () => {
+    EnvProbeBaker.Step();
+
+    const rowsBefore = recording.calls('texSubImage2D').length;
+
+    EnvProbeBaker.Step();
+    assert.equal(recording.calls('texSubImage2D').length, rowsBefore);
+
+    readbackLands = true;
+    measured[0].out.fill(0.5);
+    EnvProbeBaker.Step();
+
+    const row = recording.invocations('texSubImage2D').at(-1)![8] as Float32Array;
+
+    assert.deepEqual([...row.subarray(12, 16)], [0.5, 0.5, 0.5, 0], 'the +X color of the ambient cube');
   });
 
   void test('keeps the depth of a face as a texture and gives the compose pass that depth and the projection of the face', () => {
@@ -317,7 +364,7 @@ void describe('EnvProbeBaker.Step', () => {
     lightstyle[4] = 'm';
     EnvProbeBaker.Step();
 
-    const lit = probe.texture;
+    const lit = probe.bake;
 
     assert.notEqual(lit, null);
     faces.length = 0;
@@ -326,7 +373,7 @@ void describe('EnvProbeBaker.Step', () => {
     clientRuntimeState.time = 10;
     EnvProbeBaker.Step();
     assert.equal(faces.length, 0, 'waits for the style to settle');
-    assert.equal(probe.texture, lit, 'the old bake is shown meanwhile');
+    assert.equal(probe.bake, lit, 'the old bake is shown meanwhile');
     assert.equal(probe.baked, false);
 
     clientRuntimeState.time = 10.3;
@@ -336,7 +383,7 @@ void describe('EnvProbeBaker.Step', () => {
       assert.equal(faces.length, frame + 1, 'one face a frame, no spike');
     }
 
-    const dark = probe.texture;
+    const dark = probe.bake;
 
     assert.notEqual(dark, lit, 'the new state got its own cube map');
     assert.equal(probe.baked, true);
@@ -346,18 +393,66 @@ void describe('EnvProbeBaker.Step', () => {
     clientRuntimeState.time = 11;
     EnvProbeBaker.Step();
 
-    assert.equal(probe.texture, lit, 'the kept bake is back in the frame the style changed');
+    assert.equal(probe.bake, lit, 'the kept bake is back in the frame the style changed');
     assert.equal(probe.baked, true);
     assert.equal(faces.length, 0);
 
     lightstyle[4] = 'a';
     clientRuntimeState.time = 12;
     EnvProbeBaker.Step();
-    assert.equal(probe.texture, dark);
+    assert.equal(probe.bake, dark);
     assert.equal(faces.length, 0);
   });
 
-  void test('with one variant a switched light bakes into the shown cube map again', () => {
+  void test('copies a kept bake out of the layer before a new one is filtered in, and swaps them when the kept one is shown again', () => {
+    const probe = EnvProbes.probes[0];
+    const lightstyle = clientRuntimeState.clientEntities.lightstyle;
+    const blits = () => recording.calls('blitFramebuffer').length;
+
+    probe.styleMask[0] = 1 << 4;
+    lightstyle[4] = 'm';
+    EnvProbeBaker.Step();
+    assert.equal(blits(), 0, 'the first bake goes straight into the layer');
+
+    lightstyle[4] = 'a';
+    clientRuntimeState.time = 10;
+    EnvProbeBaker.Step();
+    clientRuntimeState.time = 10.3;
+
+    const beforeDark = recording.log.length;
+
+    for (let frame = 0; frame < 6; frame++) {
+      EnvProbeBaker.Step();
+    }
+
+    const dark = recording.log.slice(beforeDark);
+    const firstBlit = dark.findIndex((line) => line.startsWith('blitFramebuffer('));
+    // the filter draws level 0 of the layer at its full size; faces and compose are 64 wide, a copy sets no viewport
+    const firstDraw = dark.indexOf('viewport(0, 0, 128, 128)');
+
+    assert.equal(blits(), 5, 'the lit bake, five levels, copied out to be kept');
+    assert.ok(firstBlit >= 0 && firstBlit < firstDraw, 'copied out before the dark bake is filtered over it');
+    // the layer, the lit bake in a texture of its own
+    assert.equal(EnvProbeBaker.memoryBytes, 2 * LAYER_TEXELS * 8 + DATA_ROW + BAKE_RESOURCES);
+
+    faces.length = 0;
+    lightstyle[4] = 'm';
+    clientRuntimeState.time = 11;
+    EnvProbeBaker.Step();
+
+    assert.equal(faces.length, 0);
+    assert.equal(blits(), 15, 'the dark bake copied out and the lit one in');
+    // the layer, the dark bake in a texture, and the texture the lit bake left as the spare for the next swap
+    assert.equal(EnvProbeBaker.memoryBytes, 3 * LAYER_TEXELS * 8 + DATA_ROW + BAKE_RESOURCES);
+
+    lightstyle[4] = 'a';
+    clientRuntimeState.time = 12;
+    EnvProbeBaker.Step();
+    assert.equal(blits(), 25);
+    assert.equal(EnvProbeBaker.memoryBytes, 3 * LAYER_TEXELS * 8 + DATA_ROW + BAKE_RESOURCES, 'the spare is used, not a new texture');
+  });
+
+  void test('with one variant a switched light bakes into the shown layer again and copies nothing', () => {
     restores.push(patchMembers(rendererCvars, { envProbeVariants: createCvarStub(1) }));
 
     const probe = EnvProbes.probes[0];
@@ -367,7 +462,7 @@ void describe('EnvProbeBaker.Step', () => {
     lightstyle[4] = 'm';
     EnvProbeBaker.Step();
 
-    const first = probe.texture;
+    const first = probe.bake;
 
     lightstyle[4] = 'a';
     clientRuntimeState.time = 10;
@@ -378,8 +473,9 @@ void describe('EnvProbeBaker.Step', () => {
       EnvProbeBaker.Step();
     }
 
-    assert.equal(probe.texture, first);
+    assert.equal(probe.bake, first);
     assert.equal(probe.baked, true);
+    assert.equal(recording.calls('blitFramebuffer').length, 0);
   });
 
   void test('measures the ambient cube of a bake once its six faces are rendered, into the cube the probe shows', () => {

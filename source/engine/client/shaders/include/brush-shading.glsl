@@ -68,7 +68,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // The cube map is the specular: where a probe is bound, its reflection (and SSR) shows the lamps at their place, so
   // the lightstyles' highlight along the deluxemap is only the fallback without one. Never in a bake, where it would
   // show from the probe's origin. Both tests are on uniforms: no divergence.
-  bool staticHighlight = uStaticHighlight > 0.5 && uProbeOrigin.w < 0.5;
+  bool staticHighlight = uStaticHighlight > 0.5 && uProbeSlots.x < 0;
 
   if (uPerformDotLighting) {
     float dynamicStrength = clamp(max(uDynamicShadeLight.r, max(uDynamicShadeLight.g, uDynamicShadeLight.b)), 0.0, 1.0);
@@ -194,7 +194,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // surface's own depth and hit the surface itself.
     float ssrFade = ssrWeightFade(reflectionWeight, uRoughness, SSR_MIN_WEIGHT);
 
-    if (uSSR > 0.5 && uProbeOrigin.w > 0.5 && ssrFade > 0.0) {
+    if (uSSR > 0.5 && uProbeSlots.x >= 0 && ssrFade > 0.0) {
       vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
       vec4 ssrHit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
       ssrHit.a *= ssrFade;
@@ -217,12 +217,12 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec3 emissiveColor = texel.rgb * emissiveMask;
   vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection + environmentLight;
 
-  if (uEnvProbeDebug != 0 && uProbeOrigin.w > 0.5) {
+  if (uEnvProbeDebug != 0 && uProbeSlots.x >= 0) {
     // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color, 4: the light around the surface,
     // 5: distance bands along the corrected direction
     switch (uEnvProbeDebug) {
       case 2:
-        finalColor = mix(probeDebugColor(uProbeOrigin.w), probeDebugColor(uProbeOriginB.w), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)));
+        finalColor = mix(probeDebugColor(float(uProbeSlots.x + 1)), probeDebugColor(float(uProbeSlots.y + 1)), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)));
         break;
       case 4:
         finalColor = envProbeIrradiance(vWorldPos, reflectionNormal);

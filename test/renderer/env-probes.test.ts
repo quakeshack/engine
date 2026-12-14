@@ -8,10 +8,11 @@ import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import type { BrushModel, WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
 import { WorldRenderState } from '../../source/engine/common/model/WorldRenderState.ts';
 import EnvProbes, { BrushEnvProbeWorld, type EnvProbeCollision } from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
-import GL, { type GLCubeTexture, type GLProgramInfo } from '../../source/engine/client/GL.ts';
+import GL, { type GLProgramInfo, type GLRenderTexture, type GLTextureArray } from '../../source/engine/client/GL.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { GlintSources } from '../../source/engine/client/renderer/lighting/GlintSources.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
+import { MAX_PROBE_LAYERS } from '../../source/engine/client/renderer/lighting/EnvProbeAtlas.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
@@ -112,6 +113,14 @@ void describe('EnvProbes', () => {
     assert.equal(EnvProbes.probeOfLeaf(0), -1, 'the rock took a probe');
   });
 
+  void test('takes no more env_cubemap entities than the atlas has layers', () => {
+    const lump = `{ "classname" "worldspawn" } ${'{ "classname" "env_cubemap" "origin" "64 64 64" } '.repeat(MAX_PROBE_LAYERS + 4)}`;
+
+    EnvProbes.NewMap(createWorld(lump), OPEN_COLLISION);
+
+    assert.equal(EnvProbes.probes.length, MAX_PROBE_LAYERS);
+  });
+
   void test('places probes by itself when the map has none, and the worldspawn spacing wins over the cvar', () => {
     EnvProbes.NewMap(createWorld('{ "classname" "worldspawn" }'), OPEN_COLLISION);
     const fine = EnvProbes.probes.length;
@@ -164,39 +173,28 @@ void describe('EnvProbes.bind', () => {
   let floatTargets = true;
 
   /**
-   * @param name What the cube is called in the calls.
-   * @returns A stand-in for a cube texture.
+   * @param name What the texture is called in the calls.
+   * @returns A stand-in for the atlas or its data texture.
    */
-  function fakeCube(name: string): GLCubeTexture {
-    return { bind: (unit: number) => { calls.push(`bind ${name} ${unit}`); }, free: () => {} } as unknown as GLCubeTexture;
+  function fakeTexture(name: string): GLTextureArray & GLRenderTexture {
+    return { bind: (unit: number) => { calls.push(`bind ${name} ${unit}`); }, free: () => {} } as unknown as GLTextureArray & GLRenderTexture;
   }
 
   const program = {
-    tEnvProbe: 15,
-    tEnvProbeB: 16,
-    uProbeOrigin: 'origin',
-    uProbeOriginB: 'originB',
-    uProbeBoxMinsB: 'minsB',
-    uProbeBoxMaxsB: 'maxsB',
-    uProbeMaxLodB: 'lodB',
-    uProbeLight: 'light',
-    uProbeLightB: 'lightB',
+    tEnvProbes: 15,
+    tEnvProbeData: 16,
+    uProbeSlots: 'slots',
     uEnvProbeBlend: 'blend',
     uEnvProbeOcclusion: 'occlusion',
     uEnvProbeAmbient: 'ambientScale',
     uEnvProbeParallax: 'parallax',
-    'uProbeAmbient[0]': 'ambient',
-    'uProbeAmbientB[0]': 'ambientB',
-    uProbeBoxMins: 'mins',
-    uProbeBoxMaxs: 'maxs',
-    uProbeMaxLod: 'lod',
     uEnvProbeStrength: 'strength',
     uEnvProbeDebug: 'debug',
   } as unknown as GLProgramInfo;
 
   /**
    * @param index Index the probe will have.
-   * @param baked Whether it has a cube map.
+   * @param baked Whether it has a bake.
    */
   function addProbe(index: number, baked: boolean): void {
     EnvProbes.probes.push({
@@ -206,12 +204,17 @@ void describe('EnvProbes.bind', () => {
       boxMaxs: new Vector(4, 5, 6),
       styleMask: new Uint32Array(2),
       fromEntity: true,
-      texture: baked ? fakeCube(`probe${index}`) : null,
+      bake: baked ? { texture: null, ambient: new Float32Array(18) } : null,
       maxLod: 4,
       light: 0.5 + index,
       baked,
       ambient: new Float32Array(18).fill(index + 1),
     });
+  }
+
+  /** @returns The slots the calls wrote, in order. */
+  function slotsWritten(): string[] {
+    return calls.filter((call) => call.startsWith('slots '));
   }
 
   beforeEach(() => {
@@ -220,13 +223,12 @@ void describe('EnvProbes.bind', () => {
     GL.gl = {
       uniform1f: (location: string, value: number) => { calls.push(`${location} ${value}`); },
       uniform1i: (location: string, value: number) => { calls.push(`${location} ${value}`); },
-      uniform3fv: (location: string, value: Float32Array) => { calls.push(`${location} ${[...value]}`); },
-      uniform4f: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
+      uniform2i: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
       getExtension: () => (floatTargets ? {} : null),
     } as unknown as WebGL2RenderingContext;
     publishGlReady();
     restores = [
-      patchMembers(DefaultTextures, { blackCube: fakeCube('black') }),
+      patchMembers(DefaultTextures, { blackProbeArray: fakeTexture('black'), emptyProbeData: fakeTexture('empty') }),
       patchMembers(rendererCvars, { envProbe: createCvarStub(1), envProbeStrength: createCvarStub(0.5), envProbeDebug: createCvarStub(0), envProbeBlend: createCvarStub(0.15), envProbeOcclusion: createCvarStub(1), envProbeAmbient: createCvarStub(1), envProbeParallax: createCvarStub(1) }),
     ];
     EnvProbes.Clear();
@@ -246,71 +248,29 @@ void describe('EnvProbes.bind', () => {
     GL.gl = previousContext;
   });
 
-  void test('gives a baked probe its cube map, origin with its index plus one, box and mip range', () => {
+  void test('names a baked probe by its index and writes the switches of the frame', () => {
     EnvProbes.bind(program, 1);
 
     assert.deepEqual(calls, [
-      'bind probe1 15',
-      'bind black 16',
-      'origin 10,0,0,2',
-      'mins -1,-2,-3',
-      'maxs 4,5,6',
-      'lod 4',
-      'light 1.5',
+      'bind black 15',
+      'bind empty 16',
+      'slots 1,-1',
       'strength 0.5',
       'debug 0',
       'blend 0.15',
       'occlusion 1',
       'ambientScale 1',
       'parallax 1',
-      `ambient ${new Array(18).fill(2)}`,
-      'originB 0,0,0,0',
-      `ambientB ${new Array(18).fill(0)}`,
     ]);
   });
 
-  void test('gives a pair both cube maps on their units and both origins, boxes, mip ranges and lights', () => {
+  void test('names both probes of a pair', () => {
     EnvProbes.bind(program, 0, 1);
 
-    assert.ok(calls.includes('bind probe0 15'));
-    assert.ok(calls.includes('bind probe1 16'));
-    assert.ok(calls.includes('origin 0,0,0,1'));
-    assert.ok(calls.includes('originB 10,0,0,2'));
-    assert.ok(calls.includes('lodB 4'));
-    assert.ok(calls.includes('light 0.5'));
-    assert.ok(calls.includes('lightB 1.5'));
+    assert.deepEqual(slotsWritten(), ['slots 0,1']);
   });
 
-  void test('uploads the ambient cube of each probe, 18 floats, and zeros for no secondary', () => {
-    EnvProbes.bind(program, 0, 1);
-
-    assert.ok(calls.includes(`ambient ${new Array(18).fill(1)}`));
-    assert.ok(calls.includes(`ambientB ${new Array(18).fill(2)}`));
-
-    // the trap: a probe whose cube is not measured yet (zeros) must overwrite the cube of the probe before it
-    EnvProbes.probes[2].texture = fakeCube('probe2');
-    EnvProbes.probes[2].ambient.fill(0);
-    calls.length = 0;
-    EnvProbes.bind(program, 2);
-
-    assert.ok(calls.includes(`ambient ${new Array(18).fill(0)}`));
-    assert.ok(calls.includes(`ambientB ${new Array(18).fill(0)}`));
-  });
-
-  void test('shows a measurement that lands later after resetBinds, and clamps r_envprobe_ambient to 0..1', () => {
-    restores.push(patchMembers(rendererCvars, { envProbeAmbient: createCvarStub(3) }));
-    EnvProbes.probes[0].ambient.fill(0);
-    EnvProbes.bind(program, 0);
-    EnvProbes.probes[0].ambient[0] = 0.75;
-    EnvProbes.resetBinds();
-    calls.length = 0;
-    EnvProbes.bind(program, 0);
-
-    assert.ok(calls.includes('ambientScale 1'));
-    assert.ok(calls.some((call) => call.startsWith('ambient 0.75,0,')));
-  });
-
-  void test('turns parallax correction on with the cvar and HDR probes, off with the cvar at 0 and for LDR probes', () => {
+  void test('turns parallax correction on with the cvar and HDR probes, off with the cvar at 0', () => {
     EnvProbes.bind(program, 0);
     assert.ok(calls.includes('parallax 1'));
 
@@ -329,77 +289,47 @@ void describe('EnvProbes.bind', () => {
     assert.ok(calls.includes('parallax 0'));
   });
 
-  void test('writes nothing for a repeated bind, parallax included', () => {
-    EnvProbes.bind(program, 0);
-    calls.length = 0;
-    EnvProbes.bind(program, 0);
-
-    assert.ok(!calls.some((call) => call.startsWith('parallax')));
-  });
-
-  void test('clamps the blend band to 0..0.5 and the occlusion to 0..1', () => {
-    restores.push(patchMembers(rendererCvars, { envProbeBlend: createCvarStub(7), envProbeOcclusion: createCvarStub(-2) }));
+  void test('clamps the blend band to 0..0.5, the occlusion and r_envprobe_ambient to 0..1', () => {
+    restores.push(patchMembers(rendererCvars, { envProbeBlend: createCvarStub(7), envProbeOcclusion: createCvarStub(-2), envProbeAmbient: createCvarStub(3) }));
     EnvProbes.bind(program, 0, 1);
 
     assert.ok(calls.includes('blend 0.5'));
     assert.ok(calls.includes('occlusion 0'));
+    assert.ok(calls.includes('ambientScale 1'));
   });
 
-  void test('treats a secondary that is not baked, or a missing one, as off, and keeps the primary', () => {
+  void test('treats a secondary that is not baked, or a missing one, as none, and keeps the primary', () => {
     for (const secondary of [-1, 2, 9]) {
       calls.length = 0;
       EnvProbes.resetBinds();
       EnvProbes.bind(program, 0, secondary);
 
-      assert.ok(calls.includes('bind probe0 15'), `secondary ${secondary}`);
-      assert.ok(calls.includes('bind black 16'), `secondary ${secondary}`);
-      assert.ok(calls.includes('originB 0,0,0,0'), `secondary ${secondary}`);
+      assert.deepEqual(slotsWritten(), ['slots 0,-1'], `secondary ${secondary}`);
     }
   });
 
   void test('gives no secondary without a usable primary', () => {
     EnvProbes.bind(program, 2, 1);
 
-    assert.ok(calls.includes('bind black 15'));
-    assert.ok(calls.includes('bind black 16'));
-    assert.ok(!calls.includes('bind probe1 16'));
+    assert.deepEqual(slotsWritten(), ['slots -1,-1']);
   });
 
-  void test('writes the uniforms again when only the secondary changes', () => {
-    EnvProbes.bind(program, 0, 1);
-    calls.length = 0;
-
-    EnvProbes.bind(program, 0, 1);
-    assert.ok(!calls.some((call) => call.startsWith('originB')), 'a repeat writes nothing');
-
-    EnvProbes.bind(program, 0, -1);
-    assert.ok(calls.includes('originB 0,0,0,0'));
-  });
-
-  void test('gives the black cube and a probe that is off to a draw without a probe, and one that is not baked yet', () => {
+  void test('gives no probe and a strength of 0 to a draw without a probe, and one whose probe is not baked yet', () => {
     for (const index of [-1, 2, 7]) {
       calls.length = 0;
       EnvProbes.resetBinds();
       EnvProbes.bind(program, index);
 
-      assert.deepEqual(calls, ['bind black 15', 'bind black 16', 'origin 0,0,0,0', 'originB 0,0,0,0', 'strength 0', 'debug 0'], `probe ${index}`);
+      assert.deepEqual(calls, ['bind black 15', 'bind empty 16', 'slots -1,-1', 'strength 0', 'debug 0'], `probe ${index}`);
     }
   });
 
   void test('gives no probe while a probe is baked, so that no probe reflects another', () => {
     restores.push(patchMembers(EnvProbeBaker, { baking: true }));
 
-    EnvProbes.bind(program, 0);
-
-    assert.equal(calls[0], 'bind black 15');
-    assert.ok(calls.includes('origin 0,0,0,0'));
-
-    // a kept bake of the secondary can be the cube being rendered into
-    calls.length = 0;
-    EnvProbes.resetBinds();
     EnvProbes.bind(program, 0, 1);
-    assert.ok(calls.includes('bind black 16'));
-    assert.ok(!calls.includes('bind probe1 16'));
+
+    assert.deepEqual(slotsWritten(), ['slots -1,-1']);
   });
 
   void test('gives no probe with r_envprobe 0', () => {
@@ -407,24 +337,24 @@ void describe('EnvProbes.bind', () => {
 
     EnvProbes.bind(program, 0);
 
-    assert.equal(calls[0], 'bind black 15');
+    assert.deepEqual(slotsWritten(), ['slots -1,-1']);
   });
 
-  void test('writes the uniforms once for a repeat, the cube every time, and again after resetBinds or another probe', () => {
-    EnvProbes.bind(program, 0);
+  void test('binds the textures on every call but writes the uniforms only when the slots change or after resetBinds', () => {
+    EnvProbes.bind(program, 0, 1);
     calls.length = 0;
 
-    EnvProbes.bind(program, 0);
-    assert.deepEqual(calls, ['bind probe0 15', 'bind black 16'], 'the cubes are bound again, the uniforms stay');
+    EnvProbes.bind(program, 0, 1);
+    assert.deepEqual(calls, ['bind black 15', 'bind empty 16'], 'another program may have used the units since');
 
     calls.length = 0;
-    EnvProbes.bind(program, 1);
-    assert.equal(calls.filter((call) => call.startsWith('origin ')).length, 1);
+    EnvProbes.bind(program, 0, -1);
+    assert.deepEqual(slotsWritten(), ['slots 0,-1'], 'only the secondary changed');
 
     calls.length = 0;
     EnvProbes.resetBinds();
-    EnvProbes.bind(program, 1);
-    assert.equal(calls.filter((call) => call.startsWith('origin ')).length, 1);
+    EnvProbes.bind(program, 0, -1);
+    assert.deepEqual(slotsWritten(), ['slots 0,-1']);
   });
 });
 
@@ -434,20 +364,11 @@ void describe('EnvProbes.bindEntity', () => {
   let restores: Array<() => void> = [];
 
   const program = {
-    tEnvProbe: 15,
-    tEnvProbeB: 16,
-    uProbeOrigin: 'origin',
-    uProbeOriginB: 'originB',
-    uProbeBoxMinsB: 'minsB',
-    uProbeBoxMaxsB: 'maxsB',
-    uProbeMaxLodB: 'lodB',
-    uProbeLight: 'light',
-    uProbeLightB: 'lightB',
+    tEnvProbes: 15,
+    tEnvProbeData: 16,
+    uProbeSlots: 'slots',
     uEnvProbeBlend: 'blend',
     uEnvProbeOcclusion: 'occlusion',
-    uProbeBoxMins: 'mins',
-    uProbeBoxMaxs: 'maxs',
-    uProbeMaxLod: 'lod',
     uEnvProbeStrength: 'strength',
     uEnvProbeDebug: 'debug',
     uEnvProbeParallax: 'parallax',
@@ -472,16 +393,15 @@ void describe('EnvProbes.bindEntity', () => {
       uniform1i: (location: string, value: number) => { calls.push(`${location} ${value}`); },
       uniform3fv: () => {},
       uniform4fv: (location: string, value: Float32Array) => { calls.push(`${location} ${value.length} ${value[0]} ${value[4]}`); },
-      uniform4f: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
+      uniform2i: (location: string, ...value: number[]) => { calls.push(`${location} ${value}`); },
       getExtension: () => ({}),
     } as unknown as WebGL2RenderingContext;
     publishGlReady();
 
-    const cube = { bind: (unit: number) => { calls.push(`bind probe ${unit}`); }, free: () => {} } as unknown as GLCubeTexture;
-    const black = { bind: (unit: number) => { calls.push(`bind black ${unit}`); } } as unknown as GLCubeTexture;
+    const black = { bind: (unit: number) => { calls.push(`bind black ${unit}`); } } as unknown as GLTextureArray & GLRenderTexture;
 
     restores = [
-      patchMembers(DefaultTextures, { blackCube: black }),
+      patchMembers(DefaultTextures, { blackProbeArray: black, emptyProbeData: black }),
       patchMembers(rendererCvars, {
         envProbe: createCvarStub(1),
         envProbeMax: createCvarStub(8),
@@ -497,7 +417,7 @@ void describe('EnvProbes.bindEntity', () => {
       }),
     ];
     EnvProbes.NewMap(createWorld('{ "classname" "worldspawn" } { "classname" "env_cubemap" "origin" "64 64 64" }'), OPEN_COLLISION);
-    EnvProbes.probes[0].texture = cube;
+    EnvProbes.probes[0].bake = { texture: null, ambient: new Float32Array(18) };
   });
 
   afterEach(() => {
@@ -514,16 +434,14 @@ void describe('EnvProbes.bindEntity', () => {
   void test('gives an entity the probe of the leaf it stands in and the r_envprobe_entities scale', () => {
     EnvProbes.bindEntity(program, entityAt(32));
 
-    assert.equal(calls[0], 'bind probe 15');
-    assert.ok(calls.includes('origin 64,64,64,1'));
+    assert.ok(calls.includes('slots 0,-1'));
     assert.ok(calls.includes('entities 0.25'));
   });
 
   void test('gives an entity in a leaf without a probe no reflection, but still the scale', () => {
     EnvProbes.bindEntity(program, entityAt(-32));
 
-    assert.equal(calls[0], 'bind black 15');
-    assert.ok(calls.includes('origin 0,0,0,0'), 'the shader falls back to the highlight of the static light');
+    assert.ok(calls.includes('slots -1,-1'), 'the shader falls back to the highlight of the static light');
     assert.ok(calls.includes('entities 0.25'));
   });
 
@@ -532,7 +450,7 @@ void describe('EnvProbes.bindEntity', () => {
     calls.length = 0;
     EnvProbes.bindEntity(program, entityAt(40));
 
-    assert.deepEqual(calls, ['bind probe 15', 'bind black 16', 'glintCount 0', 'entities 0.25']);
+    assert.deepEqual(calls, ['bind black 15', 'bind black 16', 'glintCount 0', 'entities 0.25']);
   });
 
   /**
