@@ -130,6 +130,7 @@ void describe('EnvProbeBaker.Step', () => {
       leaf: 7,
       boxMins: new Vector(0, 0, 0),
       boxMaxs: new Vector(1, 1, 1),
+      blendDistance: 32,
       styleMask: new Uint32Array(2),
       fromEntity: true,
       bake: null,
@@ -245,6 +246,8 @@ void describe('EnvProbeBaker.Step', () => {
 
     assert.equal(rows.at(-1)![3], 0, 'the row of probe 0');
     assert.deepEqual([...row.subarray(0, 12)], [100, 200, 300, 4, 0, 0, 0, 1, 1, 1, 1, 1], 'origin, last level; box mins, light; box maxs, shown');
+    // the shader weighs the probe by these: 1 inside the box, 0 at the blend distance outside it
+    assert.deepEqual([...row.subarray(36, 44)], [0, 0, 0, 32, 1, 1, 1, 0], 'influence mins, blend distance; influence maxs');
   });
 
   void test('writes the data rows again when a readback of an ambient cube lands, and not otherwise', () => {

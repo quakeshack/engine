@@ -144,8 +144,8 @@ void describe('ShaderPrograms.Init', () => {
 
   // The probe atlas (a sampler2DArray) and its data (an RGBA32F sampler2D) sit on the same units in every program that
   // reflects, so EnvProbeAtlas.bind can bind them by the program's own locations and never meets another sampler type
-  // there; the draw names its probes by index in uProbeSlots.
-  void test('every program that reflects has the probe atlas on unit 15, its data on 16 and the probe slots', () => {
+  // there; the draw names its probes by index in uProbeList and uProbeFallback.
+  void test('every program that reflects has the probe atlas on unit 15, its data on 16 and the probe list', () => {
     const withProbes = entries.filter((entry) => entry.textures.includes('tEnvProbes'));
 
     assert.deepEqual(withProbes.map((entry) => entry.identifier).sort(), ['alias', 'brush', 'brush-refract', 'mesh', 'player', 'skeletal', 'turbulent']);
@@ -153,7 +153,8 @@ void describe('ShaderPrograms.Init', () => {
     for (const entry of withProbes) {
       assert.equal(entry.textures.indexOf('tEnvProbes'), 15, entry.identifier);
       assert.equal(entry.textures.indexOf('tEnvProbeData'), 16, entry.identifier);
-      assert.ok(entry.uniforms.includes('uProbeSlots'), entry.identifier);
+      assert.ok(entry.uniforms.includes('uProbeList[0]'), entry.identifier);
+      assert.ok(entry.uniforms.includes('uProbeFallback'), entry.identifier);
     }
   });
 

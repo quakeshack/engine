@@ -18,15 +18,16 @@ const FACE_POINT_OFFSET = 4;
 const CENTERING_REACH = 512;
 const CENTERING_ROUNDS = 2;
 
-/** How many points of a leaf are traced from to decide which probe it takes, how far in front of a face they are, and how many probes are tried. */
 /** The narrowest free space, in units, a coverage probe is placed in. */
 const MIN_ROOM_EXTENT = 48;
+
+/** How many points of a leaf are traced from to decide which probe it takes, how far in front of a face they are, and how many probes are tried. */
 const LEAF_SAMPLES = 3;
 const SAMPLE_OFFSET = 16;
 const MAX_CANDIDATES = 8;
 
-/** How many of a leaf's sample points a secondary probe must have a clear line to. */
-const SECONDARY_MIN_CLEAR = 2;
+/** The most probes a draw weighs per pixel: the length of a candidate list, `PROBE_LIST_SIZE` in `envprobe.glsl`. */
+export const PROBE_LIST_SIZE = 8;
 
 /** Lightstyles that fit the style mask. */
 const MASK_STYLES = 64;
@@ -82,6 +83,12 @@ export interface EnvProbeFace {
 
   /** Lightstyles of the face, 255 for none. */
   readonly styles: readonly number[];
+
+  /** Minimum corner of the face's corners. */
+  readonly mins: Vector;
+
+  /** Maximum corner of the face's corners. */
+  readonly maxs: Vector;
 }
 
 /**
@@ -109,8 +116,11 @@ export interface EnvProbeWorld {
   /** Bounds of a leaf: minimum corner, then maximum corner. */
   leafBounds(leaf: number): ArrayLike<number>;
 
-  /** The faces a leaf draws. */
+  /** The faces a leaf draws; a face listed by two leafs is the same object in both. */
   leafFaces(leaf: number): Iterable<EnvProbeFace>;
+
+  /** The leafs a box touches, found by walking the tree with the box against the planes of its nodes; rock included. */
+  leafsInBox(mins: Vector, maxs: Vector): Iterable<number>;
 
   /** Fraction of the segment that is free of the world, 1 for a clear one. */
   traceFraction(start: Vector, end: Vector): number;
@@ -137,15 +147,6 @@ export interface EnvProbeAnchor {
   readonly leaf: number;
 }
 
-/** The two probes every leaf blends between. */
-export interface EnvProbeLeafPairs {
-  /** The probe each leaf takes its reflection from, -1 for none. */
-  readonly primary: Int16Array;
-
-  /** The second probe of each leaf, -1 for none. */
-  readonly secondary: Int16Array;
-}
-
 /** The box a probe's reflection is projected onto. */
 export interface EnvProbeBox {
   /** Minimum corner. */
@@ -153,6 +154,33 @@ export interface EnvProbeBox {
 
   /** Maximum corner. */
   readonly maxs: Vector;
+}
+
+/** The probes every leaf weighs per pixel, see {@link EnvProbePlacement.InfluenceLists}. */
+export interface EnvProbeInfluence {
+  /**
+   * {@link PROBE_LIST_SIZE} entries per leaf (leaf `n` at `n * PROBE_LIST_SIZE`): the probes whose influence reaches
+   * into the leaf and that it sees, smallest projection box first, then by index, -1 after the last.
+   */
+  readonly leafLists: Int16Array;
+
+  /** The leafs that had more candidates than fit their list: the largest boxes were dropped. */
+  readonly overflows: readonly number[];
+}
+
+/** Everything {@link EnvProbePlacement.Assign} finds for the probes of a map. */
+export interface EnvProbeAssignment {
+  /** Every probe's position and leaf, in the order of the sites. */
+  readonly anchors: readonly EnvProbeAnchor[];
+
+  /** The fallback probe of every leaf, from {@link EnvProbePlacement.AssignLeafs}. */
+  readonly primary: Int16Array;
+
+  /** Every probe's projection box, grown to the leafs it is the fallback of. */
+  readonly boxes: readonly EnvProbeBox[];
+
+  /** The probes every leaf weighs. */
+  readonly influence: EnvProbeInfluence;
 }
 
 /**
@@ -208,6 +236,23 @@ export class EnvProbePlacement {
     EnvProbePlacement.#coverLeafs(world, origins, maxProbes);
 
     return origins.map((origin) => ({ origin, fromEntity: false }));
+  }
+
+  /**
+   * Runs every step that follows placement, in order: the fallback of every leaf, the projection boxes grown to the leafs
+   * they serve, and the candidate lists. `EnvProbes.NewMap` and `scripts/measure-probe-influence.mts` both run this.
+   * @param world The map.
+   * @param sites Where the probes are.
+   * @param reach How far the projection boxes look for walls, in units.
+   * @param margin The blend margin, in units.
+   * @returns What was found.
+   */
+  static Assign(world: EnvProbeWorld, sites: readonly EnvProbeSite[], reach: number, margin: number): EnvProbeAssignment {
+    const anchors = sites.map((site) => ({ origin: site.origin, leaf: world.leafOfPoint(site.origin) }));
+    const primary = EnvProbePlacement.AssignLeafs(world, anchors);
+    const boxes = EnvProbePlacement.GrowBoxes(world, anchors, sites.map((site) => EnvProbePlacement.ProjectionBox(world, site.origin, reach)), primary);
+
+    return { anchors, primary, boxes, influence: EnvProbePlacement.InfluenceLists(world, anchors, boxes, margin) };
   }
 
   /**
@@ -329,21 +374,18 @@ export class EnvProbePlacement {
   }
 
   /**
-   * Picks the two probes every leaf takes its reflection from. The primary is the nearest probe the leaf can see with a
-   * clear line to its sample points (the PVS and a trace rule probes out, the distance only ranks the rest). The
-   * secondary is the nearest other probe with a clear line to at least two of the leaf's three sample points: a probe
-   * that barely sees the leaf would bring back the reflections of other rooms. The shader blends the two in space.
+   * Picks the fallback probe of every leaf: what a pixel takes where the influence of its candidate probes
+   * ({@link EnvProbePlacement.InfluenceLists}) does not add up to 1. It is the nearest probe the leaf can see with a
+   * clear line to its sample points (the PVS and a trace rule probes out, the distance only ranks the rest).
    * @param world The map.
    * @param probes The probes.
-   * @returns For every leaf the index of its primary and secondary probe, -1 for a leaf without one (solid, no probes,
-   * and for the secondary also a leaf where no second probe qualifies).
+   * @returns For every leaf the index of its probe, -1 for a leaf without one (solid, no probes).
    */
-  static AssignLeafs(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[]): EnvProbeLeafPairs {
+  static AssignLeafs(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[]): Int16Array {
     const primary = new Int16Array(world.leafCount).fill(-1);
-    const secondary = new Int16Array(world.leafCount).fill(-1);
 
     if (probes.length === 0) {
-      return { primary, secondary };
+      return primary;
     }
 
     for (let leaf = 0; leaf < world.leafCount; leaf++) {
@@ -355,11 +397,159 @@ export class EnvProbePlacement {
 
       if (samples.length > 0) {
         primary[leaf] = EnvProbePlacement.#chooseProbe(world, probes, leaf, samples);
-        secondary[leaf] = EnvProbePlacement.#chooseSecondary(world, probes, leaf, samples, primary[leaf]);
       }
     }
 
-    return { primary, secondary };
+    return primary;
+  }
+
+  /**
+   * The weight of a probe's influence at a point, as `envprobe.glsl` computes it: 1 inside its projection box, falling
+   * smoothly to 0 over `margin` units outside it, the product over the three axes. The projection box's sides lie on the
+   * room's walls, so the walls, floor and ceiling of the probe's room weigh it fully, and the margin reaches past them
+   * into the next room, which the candidate lists keep out where the probe cannot be seen.
+   * @param box The probe's projection box.
+   * @param margin The blend margin, in units.
+   * @param point The point.
+   * @returns The weight, 0 to 1.
+   */
+  static InfluenceWeight(box: EnvProbeBox, margin: number, point: Vector): number {
+    let weight = 1;
+
+    for (let axis = 0; axis < 3; axis++) {
+      const outside = Math.max(box.mins[axis] - point[axis], point[axis] - box.maxs[axis], 0);
+
+      weight *= 1 - EnvProbePlacement.#smoothstep(margin, outside);
+    }
+
+    return weight;
+  }
+
+  /**
+   * Finds the probes every leaf weighs per pixel. A probe is a candidate of a leaf when its influence (the projection
+   * box grown by `margin`) reaches into the leaf, the leaf is in the PVS of the probe's leaf and one of the leaf's sample
+   * points has a clear line to the probe: an influence that reaches through a wall into the next room stays out of it.
+   *
+   * A face listed by several leafs is drawn from whichever of them the walk reaches first, so the lists of those leafs
+   * must hold the same probes that reach the face, or the face would switch probes with the camera: every such probe one
+   * of them takes is added to the others, until no list changes. Then each list is sorted, smallest projection box first
+   * (the small room's probe wins over the hall's), ends at the first probe whose box holds the whole leaf and its faces
+   * (it takes all the weight there, nothing after it counts: the many probes of a hall share one box), and is cut at
+   * {@link PROBE_LIST_SIZE}; a cut can break the agreement, which `overflows` counts.
+   * @param world The map.
+   * @param probes The probes.
+   * @param boxes The projection boxes, one per probe.
+   * @param margin The blend margin, in units.
+   * @returns The lists.
+   */
+  static InfluenceLists(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], boxes: readonly EnvProbeBox[], margin: number): EnvProbeInfluence {
+    const candidates: Set<number>[] = Array.from({ length: world.leafCount }, () => new Set<number>());
+    const samples = new Map<number, Vector[]>();
+    const reach = boxes.map((box) => ({
+      mins: box.mins.copy().subtract(new Vector(margin, margin, margin)),
+      maxs: box.maxs.copy().add(new Vector(margin, margin, margin)),
+    }));
+
+    const rank = EnvProbePlacement.#rankBySize(boxes);
+    const drawn = new Map<number, EnvProbeBox>();
+    // a leaf that took a probe whose box holds all it draws needs no more: the list ends there (#untilCovered), and the
+    // traces of the probes after it, most of a hall's, are saved
+    const covered = new Uint8Array(world.leafCount);
+
+    for (const index of [...probes.keys()].sort((a, b) => rank[a] - rank[b])) {
+      const probe = probes[index];
+
+      for (const leaf of world.leafsInBox(reach[index].mins, reach[index].maxs)) {
+        if (covered[leaf] !== 0 || !EnvProbePlacement.#isReflectable(world.leafContents(leaf)) || !world.isRevealed(probe.leaf, leaf)) {
+          continue;
+        }
+
+        let points = samples.get(leaf);
+
+        if (points === undefined) {
+          points = EnvProbePlacement.#samplePoints(world, leaf);
+          samples.set(leaf, points);
+        }
+
+        if (!points.some((point) => world.traceFraction(point, probe.origin) >= 1)) {
+          continue;
+        }
+
+        candidates[leaf].add(index);
+
+        let bounds = drawn.get(leaf);
+
+        if (bounds === undefined) {
+          bounds = EnvProbePlacement.#drawnBounds(world, leaf);
+          drawn.set(leaf, bounds);
+        }
+
+        if (EnvProbePlacement.#holds(boxes[index], bounds)) {
+          covered[leaf] = 1;
+        }
+      }
+    }
+
+    EnvProbePlacement.#agreeOnSharedFaces(world, candidates, reach);
+
+    const leafLists = new Int16Array(world.leafCount * PROBE_LIST_SIZE).fill(-1);
+    const overflows: number[] = [];
+
+    for (let leaf = 0; leaf < world.leafCount; leaf++) {
+      const listed = [...candidates[leaf]].sort((a, b) => rank[a] - rank[b]);
+      const sorted = listed.length > 1 ? EnvProbePlacement.#untilCovered(listed, boxes, drawn.get(leaf) ?? EnvProbePlacement.#drawnBounds(world, leaf)) : listed;
+
+      if (sorted.length > PROBE_LIST_SIZE) {
+        overflows.push(leaf);
+      }
+
+      leafLists.set(sorted.slice(0, PROBE_LIST_SIZE), leaf * PROBE_LIST_SIZE);
+    }
+
+    return { leafLists, overflows };
+  }
+
+  /**
+   * Finds the probes each batch of the sorted passes weighs: a batch is drawn once for all the leafs that list it, so it
+   * takes the probes of all their lists, smallest projection box first, cut at {@link PROBE_LIST_SIZE}.
+   * @param chains The batches of every leaf, one list per leaf.
+   * @param leafLists The lists of {@link EnvProbePlacement.InfluenceLists}.
+   * @param boxes The projection boxes, one per probe, for the order.
+   * @returns The list of each batch, {@link PROBE_LIST_SIZE} entries, -1 after the last.
+   */
+  static BatchLists(chains: readonly (readonly WorldSurfaceBatch[])[], leafLists: Int16Array, boxes: readonly EnvProbeBox[]): Map<WorldSurfaceBatch, Int16Array> {
+    const union = new Map<WorldSurfaceBatch, Set<number>>();
+
+    for (let leaf = 0; leaf < chains.length; leaf++) {
+      for (const batch of chains[leaf]) {
+        let probes = union.get(batch);
+
+        if (probes === undefined) {
+          probes = new Set();
+          union.set(batch, probes);
+        }
+
+        for (let slot = 0; slot < PROBE_LIST_SIZE; slot++) {
+          const probe = leafLists[leaf * PROBE_LIST_SIZE + slot];
+
+          if (probe >= 0) {
+            probes.add(probe);
+          }
+        }
+      }
+    }
+
+    const rank = EnvProbePlacement.#rankBySize(boxes);
+    const lists = new Map<WorldSurfaceBatch, Int16Array>();
+
+    for (const [batch, probes] of union) {
+      const list = new Int16Array(PROBE_LIST_SIZE).fill(-1);
+
+      list.set([...probes].sort((a, b) => rank[a] - rank[b]).slice(0, PROBE_LIST_SIZE));
+      lists.set(batch, list);
+    }
+
+    return lists;
   }
 
   /**
@@ -627,26 +817,133 @@ export class EnvProbePlacement {
   }
 
   /**
-   * Chooses the second probe of a leaf: the nearest one the leaf can see, other than the primary, with a clear line to
-   * enough of its sample points.
-   * @returns Index of the probe, -1 when none qualifies.
+   * Adds to every leaf the candidates of the other leafs that list one of its faces, as far as their influence reaches
+   * the face (see {@link EnvProbePlacement.InfluenceLists}), until nothing changes. A candidate only ever joins a list,
+   * so it ends.
+   * @param reach The influence of every probe: its projection box grown by the margin.
    */
-  static #chooseSecondary(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, samples: readonly Vector[], primary: number): number {
-    const { seen } = EnvProbePlacement.#rankCandidates(world, probes, leaf, samples);
-    const needed = Math.min(SECONDARY_MIN_CLEAR, samples.length);
+  static #agreeOnSharedFaces(world: EnvProbeWorld, candidates: Set<number>[], reach: readonly EnvProbeBox[]): void {
+    const faceLeafs = new Map<EnvProbeFace, number[]>();
 
-    for (const entry of seen.slice(0, MAX_CANDIDATES)) {
-      if (entry.index === primary) {
-        continue;
-      }
+    for (let leaf = 0; leaf < world.leafCount; leaf++) {
+      for (const face of world.leafFaces(leaf)) {
+        const leafs = faceLeafs.get(face);
 
-      const clear = samples.filter((sample) => world.traceFraction(sample, entry.probe.origin) >= 1).length;
-
-      if (clear >= needed) {
-        return entry.index;
+        if (leafs === undefined) {
+          faceLeafs.set(face, [leaf]);
+        } else {
+          leafs.push(leaf);
+        }
       }
     }
 
-    return -1;
+    const shared = [...faceLeafs].filter(([, leafs]) => leafs.length > 1);
+    let changed = true;
+
+    while (changed) {
+      changed = false;
+
+      for (const [face, leafs] of shared) {
+        for (const leaf of leafs) {
+          for (const probe of candidates[leaf]) {
+            // where the weight of the probe is 0 on the whole face, the lists may differ: the shader adds nothing for it
+            if (!EnvProbePlacement.#boxesOverlap(reach[probe], face)) {
+              continue;
+            }
+
+            for (const other of leafs) {
+              if (!candidates[other].has(probe)) {
+                candidates[other].add(probe);
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Ends a sorted list after the first probe whose projection box holds everything the leaf draws: inside its box a
+   * probe weighs 1, so every probe after it weighs 0 there. A face listed by another leaf too gets the same weights from
+   * both lists (the probe that covers it is in both, before the ones cut).
+   * @param bounds What the leaf draws, {@link EnvProbePlacement.#drawnBounds}.
+   * @returns The list, cut after the covering probe.
+   */
+  static #untilCovered(sorted: number[], boxes: readonly EnvProbeBox[], bounds: EnvProbeBox): number[] {
+    const covering = sorted.findIndex((probe) => EnvProbePlacement.#holds(boxes[probe], bounds));
+
+    return covering < 0 ? sorted : sorted.slice(0, covering + 1);
+  }
+
+  /**
+   * @returns Whether a probe's projection box holds a box: the probe weighs 1 everywhere in it.
+   */
+  static #holds(box: EnvProbeBox, inner: EnvProbeBox): boolean {
+    return [0, 1, 2].every((axis) => box.mins[axis] <= inner.mins[axis] && box.maxs[axis] >= inner.maxs[axis]);
+  }
+
+  /**
+   * @returns The bounds of a leaf and of every face it lists: a leaf lists a face whole, also where it reaches past the
+   * leaf.
+   */
+  static #drawnBounds(world: EnvProbeWorld, leaf: number): EnvProbeBox {
+    const bounds = world.leafBounds(leaf);
+    const mins = new Vector(bounds[0], bounds[1], bounds[2]);
+    const maxs = new Vector(bounds[3], bounds[4], bounds[5]);
+
+    for (const face of world.leafFaces(leaf)) {
+      for (let axis = 0; axis < 3; axis++) {
+        mins[axis] = Math.min(mins[axis], face.mins[axis]);
+        maxs[axis] = Math.max(maxs[axis], face.maxs[axis]);
+      }
+    }
+
+    return { mins, maxs };
+  }
+
+  /**
+   * Not a spatial query on the map: it tests whether the influence weight ({@link EnvProbePlacement.InfluenceWeight}, a
+   * box by design) can be above 0 anywhere on a face.
+   * @returns Whether two boxes overlap.
+   */
+  static #boxesOverlap(a: EnvProbeBox, b: EnvProbeBox): boolean {
+    for (let axis = 0; axis < 3; axis++) {
+      if (a.mins[axis] > b.maxs[axis] || b.mins[axis] > a.maxs[axis]) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * @returns The rank of every probe in the order the lists are sorted in: smaller projection box (by volume) first, then
+   * lower index.
+   */
+  static #rankBySize(boxes: readonly EnvProbeBox[]): Int32Array {
+    const volume = (box: EnvProbeBox): number => (box.maxs[0] - box.mins[0]) * (box.maxs[1] - box.mins[1]) * (box.maxs[2] - box.mins[2]);
+    const order = boxes.map((box, index) => ({ index, volume: volume(box) })).sort((a, b) => a.volume - b.volume || a.index - b.index);
+    const rank = new Int32Array(boxes.length);
+
+    for (const [position, entry] of order.entries()) {
+      rank[entry.index] = position;
+    }
+
+    return rank;
+  }
+
+  /**
+   * @returns 0 at 0, 1 at `edge` and beyond, smooth between: GLSL's `smoothstep(0.0, edge, value)`; a step at 0 for an
+   * edge of 0.
+   */
+  static #smoothstep(edge: number, value: number): number {
+    if (edge <= 0) {
+      return value > 0 ? 1 : 0;
+    }
+
+    const t = Math.min(Math.max(value / edge, 0), 1);
+
+    return t * t * (3 - 2 * t);
   }
 }

@@ -10,8 +10,8 @@ grows with them. The roughness and reflectivity of a material, which the reflect
 
 A probe is a point in a map. Later, the surroundings are rendered from there into a cube map that nearby surfaces
 reflect. Every map has a set of them, made when the map loads (`EnvProbes.NewMap`, called from `R.NewMap` after the
-display lists exist), and every leaf of the map, every translucent or liquid batch and every entity is assigned the
-probe it will take its reflection from.
+display lists exist), and every leaf of the map, every translucent or liquid batch and every entity is given the probes
+it weighs per pixel and the one it falls back to.
 
 ### Where probes are placed
 
@@ -66,25 +66,47 @@ World geometry behind a sky face draws over the sky in the probe. LDR probes (no
 distances and keep the box only. `r_envprobe_parallax 0` turns the distances off (box only); `r_envprobe_debug 3` turns off
 both; mode 5 shows the distances as bands.
 
-### Which probe a surface takes
+### Influence: which probes a pixel takes
 
-Every leaf has a pair of probes, a primary and a secondary. Every leaf is a fragment of a room, so up to three points of it are traced from (a central
-one and points in front of its faces): among the eight nearest probes in its PVS, the one with a clear line to the most
-points wins, nearest first on a tie. Distance only ranks what the PVS and the traces did not already rule out, so a probe
-behind a wall is not taken just because it is near. Without a probe in the PVS the nearest one with a clear line wins,
-then the nearest. The **secondary** is the nearest other probe in the PVS with a clear line to at least two of the three
-points: a probe that barely sees the leaf would bring back reflections of other rooms. Many leafs have none (one probe in
-the room). A translucent or liquid batch takes the pair of the lowest leaf that lists it; an entity the pair of the leaf
-its light is sampled in (`EnvProbes.leafOfEntity`). Rock and sky leafs have none.
+A probe **influences** the space around it: its weight is 1 inside its projection box (the room its traces found, see
+"What a probe knows") and falls smoothly to 0 over `r_envprobe_blend_distance` units (64) outside it, the product of a
+`smoothstep` per axis (`EnvProbePlacement.InfluenceWeight`, `probeInfluence` in `include/envprobe.glsl`). The box's sides
+lie on the room's walls, so the walls, the floor and the ceiling weigh the probe fully, and the margin reaches into the
+next room, where the two probes blend.
 
-### Blending two probes
+A draw gets a **list** of up to eight probes (`uProbeList`, two `ivec4`) and a **fallback** (`uProbeFallback`). Per pixel
+the shader walks the list smallest box first; each probe takes its weight times what the probes before it left, and what
+the list leaves goes to the fallback (`envProbeBlend`, after Unreal's reflection captures). A small room's probe so covers
+its room alone, and a hall's probe fills around it. A probe weighed less than 0.004 is not read; the others are scaled up
+to make up for it. The reflection, the specular occlusion, the ambient cube and the irradiance all take the same weights,
+computed once per fragment.
 
-A surface with a pair blends the two reflections by its distances `dA` and `dB` to the probe origins:
-`weightB = smoothstep(0.5 - w, 0.5 + w, dA / (dA + dB))`, `w` = `r_envprobe_blend` (0 to 0.5). The weight is 0.5 on the
-plane equally far from both probes and depends on nothing else, so two leafs that carry the same pair (usually swapped
-primary and secondary) agree at their border, and a large floor shows a gradient where it used to show an edge. Each probe
-is parallax-corrected with its own box and distances. Outside the band the shader reads one cube map. `r_envprobe_blend 0` gives one probe
-per surface again. A seam is left only where the band meets a third probe: leafs whose pairs differ.
+The lists are made when the map loads (`EnvProbePlacement.InfluenceLists`):
+
+- **Candidates of a leaf:** every probe whose influence (box plus margin) reaches into the leaf, found by walking the BSP
+  tree with that box against the node planes, that the leaf is in the PVS of, and that one of the leaf's sample points
+  (a central one and points in front of its faces) has a clear line to. A box that reaches through a wall into the next
+  room does not bring its probe there.
+- **Agreement on shared faces:** Quake lists a face in every leaf it touches, and it is drawn from whichever of them the
+  walk reaches first. Every probe one of those leafs takes that reaches the face is added to the others, until no list
+  changes, so the face gets the same weights whichever copy is drawn: no probe switches with the camera.
+- **Order and length:** smallest projection box (by volume) first, then by index. A list ends at the first probe whose box
+  holds everything the leaf draws (its bounds and its faces): that probe takes all the weight there, which keeps the many
+  grid probes of a hall, which share one box, out of the list. More than eight candidates are cut, the largest boxes
+  first; a cut can break the agreement, and the `developer 1` line counts the leafs it happened to.
+- **Fallback:** the nearest probe the leaf sees with a clear line to the most of its sample points
+  (`EnvProbePlacement.AssignLeafs`; distance only ranks what the PVS and the traces did not rule out). Where the fallbacks
+  of two leafs that list one face differ and the list leaves weight there, that part of the face can still switch.
+- A translucent or liquid batch takes the probes of all the leafs that list it and the fallback of the lowest; an entity
+  the list and fallback of the leaf its light is sampled in (`EnvProbes.leafOfEntity`); a brush entity its leaf's. Rock
+  and sky leafs have none.
+
+`scripts/measure-probe-influence.mts` runs the same steps on a BSP in Node and prints the list sizes, the cut leafs, the
+shared faces whose leafs weigh a probe differently (0 where no list is cut), and the face area the fallback weighs on. On
+hw_doom at the defaults (64 probes, margin 64): 3851 leafs with faces, 809 of them with an empty list, 34 cut; 1910 faces
+listed by two or more leafs, 18 of them weighed differently (all next to a cut list); the fallback weighs on 24% of the
+face area (mostly fully, mean 0.91), and on 1.6% of it the fallbacks of the listing leafs differ. With
+`r_envprobe_max 128`: 15.5% and 1.5%.
 
 ### Specular occlusion
 
@@ -163,9 +185,10 @@ map is in Quake axes with the fold on −Z: the upper hemisphere fills the inner
 never reads near the fold; a ceiling does, where bilinear filtering across the fold is off by up to half a texel
 (`r_envprobe_debug 1` on a smooth ceiling shows whether that is visible). What the shaders know of a probe is a row of an
 `RGBA32F` **data texture**, read with `texelFetch` by index: origin and last level, box and light, whether it is shown,
-the six colors of the ambient cube, and the influence box the per-pixel blending will read. A row is written when its
-probe's bake, light or ambient cube changes, never per draw. A draw names its probes in `uProbeSlots` (two indices, −1 for
-none); the atlas is on unit 15 (`tEnvProbes`) and the data on 16 (`tEnvProbeData`) of every program that reflects.
+the six colors of the ambient cube, and the influence (the projection box and the blend distance). A row is written when
+its probe's bake, light or ambient cube changes, never per draw. A draw names its probes in `uProbeList` and
+`uProbeFallback` (indices, −1 for none, see "Influence"); the atlas is on unit 15 (`tEnvProbes`) and the data on 16
+(`tEnvProbeData`) of every program that reflects.
 
 **Memory:** an HDR layer is (2 × size)² × 8 bytes × about 4/3 (an LDR one 4 bytes): at size 64, 175 KB per probe (a cube
 was 262 KB), 64 probes about 11 MB, at 128 about 45 MB, plus each kept bake not shown the same again and 176 bytes of data
@@ -341,8 +364,8 @@ second set of attachments:
 
 ## Reflections on models
 
-Alias, mesh, skeletal and player models take the probe of the leaf their lighting point is in (`EnvProbes.bindEntity`,
-once per draw), the same point their light is sampled at. Models have no specular map, so every model reflects, like a
+Alias, mesh, skeletal and player models take the probes of the leaf their lighting point is in (`EnvProbes.bindEntity`,
+once per draw), the same point their light is sampled at, weighed per pixel like a surface's. Models have no specular map, so every model reflects, like a
 dielectric: Fresnel F0 0.04 at the roughness the program already uses for its highlight (`include/entity-lighting.glsl`):
 
 ```
@@ -383,7 +406,7 @@ lobe, sharp on smooth surfaces and wide on rough ones. This section is what find
   brightness (`light / 300`, clamped to 0.25 to 4); else the nearest light entity within 96 units with a clear line does.
   A light entity alone never makes a source: a fill light in mid-air must not reflect as a floating orb.
 - **Per probe:** each probe lists the sources it can see (PVS, then a trace from its origin), the strongest 32. A model
-  takes the lists of its two probes. Without probes (`r_envprobe 0`) there are no sources.
+  takes the lists of the probes of its leaf (its list and its fallback). Without probes (`r_envprobe 0`) there are no sources.
 - **When:** the faces are found when the map loads (`Glints.NewMap`, at the end of `EnvProbes.NewMap`); decorations arrive
   with the server's static entities, so `Glints.Update` adds them once the signon is complete and again when their number
   changes.
@@ -397,7 +420,7 @@ probes that list it; `r_envprobe_list` adds the number of sources per probe. `de
 read as the analytic highlight it had replaced; the code stays, and `r_envprobe_glints 8` shows them. The sources are still
 found when a map loads (`r_envprobe_glint_list`).
 
-Models (alias, mesh, player and skeletal, the view model included) add the glints of the sources their two probes list
+Models (alias, mesh, player and skeletal, the view model included) add the glints of the sources their probes list
 to their specular. Per draw the CPU picks the 8 strongest for the entity's lighting point (brighter, nearer, bigger and
 facing the entity score higher; a face lights only its front side) and uploads their centers, radii and radiance
 (`GlintSources.Select`, `Glints.bind`, called from `EnvProbes.bindEntity`). The fragment shader
@@ -425,8 +448,8 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
   GPU result is read back without waiting, so a probe's cube appears a few frames after its bake; until then the surface
   looks as it did before probes (the ratio below is 1, the add-on 0). `r_envprobe_list` prints the six colors of each probe,
   or "ambient not measured".
-- **Evaluated** along a normal as `N.x² · cube(x side) + N.y² · cube(y side) + N.z² · cube(z side)`, mixed between the two
-  probes of a surface by the same blend weight as the reflection.
+- **Evaluated** along a normal as `N.x² · cube(x side) + N.y² · cube(y side) + N.z² · cube(z side)`, mixed between the
+  probes of a surface by the same weights as the reflection; a probe whose cube is not measured yet is left out.
 - **Models** (alias, mesh, player, skeletal, the view model) multiply their flat ambient light by the cube's color in the
   direction of the normal divided by the cube's average (at most 4 times), so the side facing a red wall is red and the side
   facing away from the light is darker, while the average stays the model's own ambient light. `r_envprobe_ambient` (0 to 1)
@@ -455,24 +478,27 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
 | `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown layer again. |
-| `r_envprobe_blend` | `0.15` | Half width of the band around the plane equally far from two probes where they are blended, 0 to 0.5. `0` = one probe per surface. |
+| `r_envprobe_blend_distance` | `64` | How far outside its box (its room) a probe's influence falls from 1 to 0, in units: where the rooms of two probes meet, their reflections blend over this distance. Takes effect on the next map. |
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
 | `r_envprobe_glints` | `0` | Brightness scale of the glints of glowing things on models, `8` for a start. `0` = off (parked, see "Glints"). |
 | `r_envprobe_ambient` | `1` | How much the ambient cube shapes the ambient light of models, 0 to 1. `0` = flat, the same from every side. |
 | `r_envprobe_environment` | `0` | `environmentLight` of world materials without the key, 0 to 1. |
 | `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
-| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by the blend weight (checks the assignment and shows the band). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
+| `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by their weights (checks the lists and shows where probes blend). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the strongest probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
 | `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
 | `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, its layer and whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory and the atlas's size, levels and layers. |
 
-The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps (hw_village, 2630 leafs, 37
-probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
+The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps before the influence lists
+(hw_village, 2630 leafs, 37 probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms). The lists trace from
+every leaf to the probes that reach it: in Node on hw_doom 26 000 traces, about 300 ms on top of the 600 ms Node takes
+for the placement and assignment before them (the browser has not been measured since).
 
 ### Known limits
 
-- Two probes at most: a seam is left where the blend band meets a third probe. A model that walks between probes blends
-  smoothly, but a re-baked probe still swaps instantly.
+- Eight probes per draw at most; a leaf with more candidates drops the largest boxes, and a face it shares with another
+  leaf can then switch. Where the list leaves weight, the fallback takes it, and the fallbacks of two leafs that list one
+  face can differ. A re-baked probe still swaps instantly.
 - Specular occlusion compares the static light only; a surface lit by a dynamic light still reflects dimmed.
 - A brush material that does not reflect has no highlight of the baked lights where a probe is bound: it is matte until it
   gets a `reflectivity`. The world has no highlight of dynamic lights (brush entities and models do).
@@ -483,15 +509,17 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
   and dynamically lit surfaces) over-brighten, because the emissive output the history adds back as glow holds them too
   (see "What the history holds"). No SSR in a context without float render targets.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
-- A surface is lit by its leaf's probe only: a reflection of an object that stands in another room's probe is not there.
+- A surface weighs only the probes its leaf can see: a reflection of an object that stands in another room's probe is not
+  there.
 
 ## Code
 
-- `source/engine/client/renderer/lighting/EnvProbePlacement.ts`: the placement, plain logic over an `EnvProbeWorld`
-  (queries on the map), tested without a renderer.
+- `source/engine/client/renderer/lighting/EnvProbePlacement.ts`: the placement, the fallbacks, the boxes and the
+  influence lists, plain logic over an `EnvProbeWorld` (queries on the map), tested without a renderer.
+  `scripts/measure-probe-influence.mts` runs it on a BSP and measures the lists.
 - `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, the world adapter over a
-  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf` and `bindBatch` (the probe
-  indices and switches of a draw).
+  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf`, `bindBatch` and
+  `bindEntity` (the probe list, fallback and switches of a draw).
 - `source/engine/client/renderer/lighting/EnvProbeAtlas.ts`: the array of octahedral layers and the data texture, the
   rows, the copies of kept bakes in and out of a layer.
 - `source/engine/client/renderer/lighting/EnvProbeSchedule.ts` and `EnvProbeVariantCache.ts`: which probe is dirty and
@@ -510,5 +538,6 @@ probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms).
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and
   its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table of the scratch cube.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX
-  prefilter into an octahedral level; `include/envprobe.glsl`: the lookup by index with parallax correction;
+  prefilter into an octahedral level; `include/envprobe.glsl`: the weights of a draw's probes per pixel (`envProbeBlend`) and the lookup by index with
+  parallax correction;
   `include/octahedral.glsl`: the octahedral mapping.

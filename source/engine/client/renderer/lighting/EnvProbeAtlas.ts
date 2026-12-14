@@ -20,7 +20,7 @@ eventBus.subscribe('gl.shutdown', () => {
 /**
  * Texels in a probe's row of the data texture: 0 the origin and the last mip level, 1 the box's minimum corner and the
  * light at the probe, 2 the box's maximum corner and whether the probe is shown, 3 to 8 the six colors of the ambient
- * cube, 9 the influence box's minimum corner and its blend margin, 10 its maximum corner. `envprobe.glsl` reads them by
+ * cube, 9 the influence box's minimum corner and its blend distance (outside the box), 10 its maximum corner. `envprobe.glsl` reads them by
  * these numbers.
  */
 export const PROBE_DATA_TEXELS = 11;
@@ -193,8 +193,8 @@ export class EnvProbeAtlas {
       row.set(ambient.subarray(side * 3, side * 3 + 3), (3 + side) * 4);
     }
 
-    // the influence box (plans/reflections-rework.md, D): the projection box with no blend margin until Phase R3 reads it
-    row.set([boxMins[0], boxMins[1], boxMins[2], 0], 9 * 4);
+    // the influence: weight 1 inside the projection box, falling to 0 over the blend distance outside it
+    row.set([boxMins[0], boxMins[1], boxMins[2], probe.blendDistance], 9 * 4);
     row.set([boxMaxs[0], boxMaxs[1], boxMaxs[2], 0], 10 * 4);
 
     EnvProbeAtlas.#data.bind(0);

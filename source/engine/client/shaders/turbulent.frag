@@ -104,7 +104,7 @@ void main(void) {
   // The surroundings the surface mirrors, weighted by Fresnel so it shows at grazing angles and little looking down.
   // uReflection is one value per draw, like uRefraction. Without a probe there is nothing to reflect and the
   // surface must not darken toward black, hence the check.
-  if (uReflection > 0.0 && uProbeSlots.x >= 0) {
+  if (uReflection > 0.0 && hasEnvProbe()) {
     vec3 faceNormal = normalize(vFaceNormal);
     vec3 viewDirection = normalize(vViewVec);
     // the face's plane spanned by two vectors that are not aligned to its texture, only the waves need a direction
@@ -115,7 +115,7 @@ void main(void) {
     vec3 waveNormal = normalize(faceNormal + waveTangent * slope.x + waveBitangent * slope.y);
 
     float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
-    vec3 reflection = sampleEnvProbe(vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
+    vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
 
     // what is on screen replaces the probe's picture where the ray meets it, both in lit units (the spread is taken
     // before the branch, whose side differs per fragment)

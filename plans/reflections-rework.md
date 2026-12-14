@@ -4,11 +4,12 @@
 
 Branch `reflections` (engine; id1 is not touched). Plan written 2026-12-14.
 **Done: Phase R0 (measure first, committed f4e08b32), Phase R1 (cleanup, committed 2f16760f), Phase R2 (the probe
-atlas and a flicker measure that sees SSR, 2026-12-14, committed on `reflections`).**
-**Next: Phase R3 (influence boxes).** Judge it by the full-size run at 0.25 units per frame under the ssr and probe
-masks (R2's Measurement: the baseline table), beside the quarter-size run. R2 left one unexplained difference open
-(its "Left open" 1: parallax-corrected debug views on walls and ceilings differ from R1's, the flicker numbers do
-not); keep an eye on it in R3's frozen views. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
+atlas and a flicker measure that sees SSR, committed 1f3ca5c1), Phase R3 (influence boxes, 2026-12-14, committed on
+`reflections`).**
+**Next: Phase R4 (scene targets and composite).** It needs a fork settled first (open question 3: four draw buffers for
+the opaque pass only or in every scene program; `surface` resolved by sample 0 or rendered without MSAA). Before R4
+leans on frozen views: `capture.mjs` does not check that a console command took (R3 "Left open" 2). R2's unexplained
+debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
 **Committed with this plan (2026-12-14):** `ssrWeightFade` in `include/ssr.glsl` (the hit's confidence fades in from
@@ -85,6 +86,9 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
 - **Removed in the cleanup:** the leaf probe pairs and `r_envprobe_blend`; the SSR debug views `r_envprobe_debug` 6 to
   9; the global tuning cvars `r_envprobe_reflectivity` and `r_envprobe_roughness`. **Kept:** glints (parked).
 - **Measure before fixing:** every phase that changes pixels is judged by the same camera paths and numbers (R0).
+- **Influence (R3, 2026-12-14):** the blend margin lies **outside** the projection box (weight 1 inside, 0 at 64 units
+  out), not inside as Design D first said: the box's faces are the room's walls. `env_cubemap` gets **no** key for an
+  influence box of its own; the traced box serves (as Source).
 
 ## Goals
 
@@ -141,24 +145,30 @@ influence box (D) gets its place in the data row now (mins, maxs, blend margin) 
 ### D. Influence boxes and per-pixel weights (R3)
 
 - **The influence box** of a probe is its projection box (`GrowBoxes`, already in the data row) with a **blend
-  margin** inside its faces (`r_envprobe_blend_distance`, 64 units): the weight is 1 deeper inside than the margin,
-  falls to 0 at the faces (`smoothstep` of the distance to the nearest face over the margin, the product over axes).
+  margin** outside its faces (`r_envprobe_blend_distance`, 64 units): the weight is 1 inside the box and falls to 0
+  over the margin outside it (`smoothstep` of the distance outside, the product over axes). *Changed in R3 with the
+  developer (2026-12-14):* the plan had the margin inside the faces, but the projection box's faces lie on the room's
+  walls (1 unit out), so every wall, floor and ceiling would have weighed ~0.
 - **Blending:** probes sorted smallest box first (the inner room's probe wins over the hall's); per pixel each probe
   takes `weight × remaining`, `remaining −= that`, until nothing remains or the list ends (Unreal's ordering). What
   remains goes to the **fallback**, the primary of the leaf (`AssignLeafs`' primary, kept), so no pixel is black where
   a probe is near.
-- **Candidate lists** (at most `PROBE_LIST_SIZE` = 8): for every leaf, the probes whose influence box overlaps the leaf's
-  bounds **and** that the leaf can see (PVS and the traces `AssignLeafs` already makes), smallest box first, then index;
-  computed in `EnvProbes.NewMap`. A face listed by two leafs: both lists hold every probe whose box covers the face (the
-  face lies in both leafs' bounds), so the per-pixel result is the same whichever copy is drawn, **as long as neither
-  list overflows**: an overflow drops the same probes from both (same sort), counted in the `DPrint` line, and a test
-  checks the invariant. Batches (liquids, glass) the union of their leafs; entities the list of their lighting point's
+- **Candidate lists** (at most `PROBE_LIST_SIZE` = 8): for every leaf, the probes whose influence box reaches the leaf
+  **and** that the leaf can see (PVS and the traces `AssignLeafs` already makes), smallest box first, then index;
+  computed in `EnvProbes.NewMap`. *As built in R3:* the leafs a box reaches are found by walking the BSP with the box
+  (`EnvProbeWorld.leafsInBox`, `boxOnPlaneSide`), not by AABB tests. Visibility differs between leafs, so a face listed
+  by two leafs would not get the same probes by itself: every probe one listing leaf takes that reaches the face is
+  added to the others until nothing changes. A list ends at the first probe whose box holds everything the leaf draws
+  (its bounds and its faces: Quake lists a face whole in a leaf, also where it reaches past it): nothing after it weighs
+  there. The invariant then holds **as long as no list is cut**, counted in the `DPrint` line, checked by a test and by
+  the influence script. Batches (liquids, glass) the union of their leafs; entities the list of their lighting point's
   leaf; brush entities their leaf. Uploaded as `uProbeList` (two `ivec4`), cached per program.
 - **Shader** (`envprobe.glsl`): `sampleEnvProbe` loops over the list, skips a probe whose weight is under 0.004, reads
   its data row, parallax and atlas layer; occlusion, ambient and irradiance weighted the same way. Debug 2 shows the
   weights as probe colors.
 - **Removed:** the secondary (`AssignLeafs`' second pass, `SECONDARY_MIN_CLEAR`), `bind(primary, secondary)`,
-  `envProbeBlendWeight`, `r_envprobe_blend`, the `B` uniforms and `tEnvProbeB`. Glints take the sources of the list.
+  `envProbeBlendWeight`, `r_envprobe_blend`, the `B` uniforms and `tEnvProbeB` (the last two already went in R2 with
+  `uProbeSlots`). Glints take the sources of the list.
 - **Leak through walls:** an influence box can reach past a wall into the next room; the visibility filter of the lists
   keeps a probe out of leafs that cannot see it. Measured on hw_doom with a script (below) before the shader work.
 - **`scripts/measure-probe-influence.mts`** (dev tool, like `measure-bsp-memory.mts`): loads a BSP, places and assigns
@@ -222,7 +232,7 @@ B. Pixels change only for a material without `reflectivity` while a global cvar 
 C. The picture stays but for the resampling: frozen views before and after, `r_envprobe_debug 1` on a smooth ceiling
 (the fold).
 
-### Phase R3: influence boxes
+### Phase R3: influence boxes (done 2026-12-14)
 D. The influence script first, then the lists, the shader loop, the removals. Measured: the floor path (the streak
 holds), the blade path, debug 2 on a large floor (a gradient).
 
@@ -272,15 +282,18 @@ H. Ends with the PR offered.
 ## Open questions
 
 1. **R0:** whether the blade and lamp-streak screenshots need paths of their own beside `ssr-walk` (confirm on screen). Still open: only `ssr-walk` exists.
-2. **R3:** the blend margin (64 units?) and whether `env_cubemap` gets a key for its own influence box (other engines:
-   Source's `env_cubemap` has none; Unreal's capture has a box) — default: no key, the traced box.
 3. **R4:** four draw buffers for the opaque pass only, or four outputs in every scene program; `surface` resolved by
    sample 0 or rendered without MSAA.
 4. **R5:** rays per pixel and resolution of the march for rough surfaces, decided by the cost measured in R4 and R5.
-5. **R3/R7:** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
-   64, 11% at 128).
+5. **R7:** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
+   64, 11% at 128; R3's influence script: the fallback weighs on 24.4% of hw_doom's face area at 64, 15.5% at 128).
 6. **R2 left:** why the parallax-corrected debug views (`r_envprobe_debug` 1 and 5) differ from R1's on walls and
    ceilings (R2 "Left open" 1).
+7. **R3 left, R7:** in a hall the first probe whose box holds a leaf takes all its weight, so a hall's grid probes,
+   which share one box, collapse to one probe (debug 2 on `flat5-floor` is one color in R3, several in R2). Parallax
+   correction fits that one probe to the hall; whether that looks worse than the nearest probe did is for the
+   developer at the browser. If it does: shrink the boxes GrowBoxes widens, or make the influence of a grid probe a
+   box around it rather than its room.
 
 ## Phase log
 
@@ -581,3 +594,127 @@ retry). `window.engine` gets `EnvProbes` and `EnvProbeAtlas` (`bootstrap/createB
    level 0 (a second sampler object on the scratch cube) is the fix if R3's measurements point at it.
 3. Not verified in a browser: `r_envprobe_list`, an `r_envprobe_size` switch, a kept bake swapped in by a light.
 4. Open question 1 (more paths) unchanged.
+
+### What actually shipped in Phase R3 (2026-12-14)
+
+**Shipped** (committed on branch `reflections`; nothing under `source/game/hellwave` or `data/hellwave`, id1
+untouched):
+
+- **Placement** (`EnvProbePlacement.ts`): `AssignLeafs` returns the fallback (`Int16Array`, the old primary); the
+  secondary, `SECONDARY_MIN_CLEAR`, `#chooseSecondary` and `EnvProbeLeafPairs` are gone. New: `PROBE_LIST_SIZE` = 8,
+  `InfluenceWeight(box, margin, point)` (the shader's weight on the CPU), `InfluenceLists(world, probes, boxes,
+  margin)` → `{ leafLists, overflows }` (candidates by `leafsInBox` + PVS + a clear line from a sample point; probes
+  taken smallest box first and a leaf skipped once a taken box holds everything it draws; agreement on shared faces to a
+  fixed point; sorted, ended at the covering probe, cut at 8), `BatchLists`, `Assign(world, sites, reach, margin)` (the
+  steps after placement, for `NewMap` and the script). `EnvProbeWorld` gets `leafsInBox` (the BSP walked with
+  `boxOnPlaneSide`, `BrushEnvProbeWorld.#collectLeafs`); `EnvProbeFace` gets `mins`/`maxs`.
+- **EnvProbes.ts:** `EnvProbe.blendDistance`; `bind(program, list, fallback)` writes `uProbeList[0]` (`uniform4iv`) and
+  `uProbeFallback`, takes unbaked probes out (slot kept), strength 0 only when nothing is left, caches per program by
+  the 9 values; `bindLeaf`, `bindBatch`, `bindEntity` call it; `probesOfLeaf`, `probesOfBatch` new, `probeOfEntity`
+  removed (unused); `PROJECTION_REACH` exported. `Glints.bind(program, point, list, fallback)`.
+  `EnvProbeAtlas.writeRow`: texel 9 w is the blend distance. Cvar `r_envprobe_blend` → `r_envprobe_blend_distance`
+  (64, next map).
+- **Shaders** (`include/envprobe.glsl`): `uProbeList` (`ivec4[2]`), `uProbeFallback`; `EnvProbeBlend` (9 weights),
+  `envProbeBlend(worldPos)` (computed once per fragment), `envProbeNoBlend`, `blendProbe`, `hasEnvProbe`,
+  `probeInfluence`, `strongestProbe`; `sampleEnvProbe`, `envProbeOcclusion`, `envProbeIrradiance`,
+  `envProbeAmbientRatio`, `envProbeDistanceBands` take the blend (weights under 0.004 not read, the rest scaled up).
+  `brush-shading.glsl` computes the blend only when the material reflects, takes environment light or a debug view is
+  on (a uniform test); debug 2 sums the probe colors by weight; debug 5 uses the strongest probe.
+  `entity-lighting.glsl` and `turbulent.frag` follow. `ShaderPrograms.ts`: the two uniforms in all seven programs,
+  `uEnvProbeBlend` out.
+- **`scripts/measure-probe-influence.mts`** (dev tool): runs `Assign` on a BSP in Node; prints list sizes, cut leafs,
+  shared faces whose listing leafs weigh a probe differently at sample points (split by whether a cut list is
+  involved), faces with differing fallbacks, the face area the fallback weighs on and where it can switch.
+
+**Deviations from Design D:**
+
+1. The margin is outside the box (decided with the developer, see Decisions).
+2. The plan's invariant ("both lists hold every probe whose box covers the face") does not hold by itself: visibility
+   differs between leafs. Added the agreement pass; measured, it is what the invariant test catches (disabling it fails
+   "gives both leafs every probe that reaches the face").
+3. Lists end at the first probe whose box holds what the leaf draws: without it 476 of 3851 leafs overflowed on
+   hw_doom (a hall's grid probes share one box) and 133 shared faces disagreed; with it 34 overflow. A leaf's faces
+   reach past its bounds (Quake lists a face whole), so "what it draws" is bounds plus faces: with bounds alone the
+   fallback area moved (24.4 → 24.9%), with faces it is exact again.
+4. Probes are processed smallest box first and covered leafs skipped: 48 000 → 26 000 traces, 544 → 300 ms in Node on
+   hw_doom, same weights (fallback area and agreement unchanged).
+5. `uProbeList` as `ivec4[2]` as planned; the leaf boxes by BSP walk, not by overlap with the leaf's bounds (the
+   architecture rule). The two box tests that remain (`#boxesOverlap`, `#holds`) test the support of the influence
+   weight, which is a box by design, not the map.
+
+**Tests:** `env-probe-placement.test.ts`: the test world gets face bounds, one object per face and `leafsInBox`; the
+secondary tests replaced by `InfluenceWeight` (full weight on the box's sides, the falloff and product, no margin),
+`InfluenceLists` (no probe through a wall, a margin into an open room, order, ending at a covering box, not ending
+when a face reaches past the leaf, overflow keeps the smallest boxes and names the leaf, a shared face gets every probe
+that reaches it, a probe that does not reach the face is not handed over), `BatchLists`. `env-probes.test.ts`: `bind`
+rewritten for list and fallback (unbaked probes out, fallback or list alone, strength 0, baking, `r_envprobe 0`, caching
+of list and fallback, per program), `NewMap` checks `blendDistance` and `probesOfLeaf`/`probesOfBatch`.
+`env-probe-baker.test.ts`: the influence texels of the data row. `shader-programs.test.ts`, `renderer-init.test.ts`
+follow the uniforms and the cvar. glslang compiles and links every program. `npm test`: 3733 pass, 0 fail.
+`npm run typecheck`: 0 errors. ESLint clean on the touched files.
+
+**Measurement:**
+
+- **Influence script on hw_doom** (64 probes, margin 64): 3851 leafs with faces: 809 empty lists, 1982 with one probe,
+  ..., 58 with eight; 34 cut. 1910 of 11979 faces listed by two or more leafs: 18 weighed differently, **0 of them
+  without a cut list**; 677 with different fallbacks. The fallback weighs on **24.4%** of the face area (mean 0.91
+  there); where it does and the listing leafs' fallbacks differ: **1.6%** (what can still switch). No probe at all:
+  0.0%. At `--max 128`: 15.5% and 1.5% (56 cut).
+- **`ssr-walk`, real GPU (AMD Radeon 890M, radv), production build of the working tree, same materials as R1 and R2**
+  (`doom.qsmat.json` last changed 00:33). Mean / lower half / probe mask / ssr mask:
+
+  | Run | Setting | R2 | R3 |
+  |---|---|---|---|
+  | full, 0.25 unit, paused | ssr on, probes on | 0.882 / 0.867 / 0.974 / 0.993 | 0.882 / 0.869 / 0.976 / 0.991 |
+  | | ssr off, probes on | 0.842 / 0.788 / 0.911 / 0.872 | 0.842 / 0.787 / 0.912 / 0.870 |
+  | | ssr on, probes off | 0.854 / 0.816 / 0.928 / 0.915 | 0.852 / 0.816 / 0.927 / 0.912 |
+  | | ssr off, probes off | 0.853 / 0.816 / 0.927 / 0.914 | 0.853 / 0.816 / 0.928 / 0.913 |
+  | quarter, 1 unit, paused | ssr on, probes on | 3.090 / 3.713 / 3.606 / 4.314 | 3.094 / 3.714 / 3.600 / 4.311 |
+  | | ssr off, probes on | 3.082 / 3.697 / 3.594 / 4.305 | 3.086 / 3.698 / 3.586 / 4.299 |
+  | quarter, 1 unit, running | ssr on, probes on | 3.093 / 3.713 / 3.610 / 4.323 | 3.098 / 3.715 / 3.609 / 4.321 |
+  | | ssr off, probes on | 3.086 / 3.698 / 3.599 / 4.318 | 3.095 / 3.698 / 3.600 / 4.322 |
+  | | ssr on, probes off | 3.126 / 3.824 / 3.671 / 4.503 | 3.294 / 3.824 / 3.693 / 4.492 |
+
+  SSR's share under its mask at 0.25 units: +0.121 (R2 +0.121). **R3 does not move the flicker on `ssr-walk`**: the walk
+  stays in one room, where the old pairs did not switch. The one outlier ("ssr on, probes off, running" 3.294, worst
+  frames 20 to 23) is the running-game outlier of R0 to R2 (probes off: no probe code runs). The paths that would show
+  R3's change (the floor under the lamp column, the blade) still do not exist (open question 1).
+- Placement and lists in Node on hw_doom: 230 ms placement, 350 ms assignment and boxes, 300 ms lists.
+
+**Verification:**
+
+- The GPU runs above are the browser pass for the paths (pages booted hw_doom with all settings; no browser left).
+- **Frozen views** (`capture.mjs`, software GL, `CAPTURE_VIEWS=views/hw_doom-reflections.json CAPTURE_DEBUG=1,2,5`, R2
+  built in a separate worktree): one full R2 capture, one R3 capture with 39 of 49 views (the rest of the R3 and the
+  second R2 capture failed: console timeouts and one page crash, on both trees). **Debug 2 shows the change:** on
+  `metal-b` the pillar is a blue and a green band with a hard edge in R2 and a smooth blue-to-green gradient in R3; on
+  `flat5-floor` R2 tints the floor in three probes' colors with edges, R3 in one (see open question 7). No pixel
+  comparison: R2's "plain" `flat5-floor` came out with debug 5 still on (the `r_envprobe_debug 0` after the previous
+  view was swallowed), so that capture's plain views are not trustworthy.
+- Not verified: the frozen plain views before and after, `r_envprobe_debug` 1 and 5 on walls and ceilings (R2's open
+  difference), models and liquids weighing several probes, the load time in the browser, a probe that bakes while
+  others are shown (a slot that turns from -1 to its index).
+
+**Docs:** `docs/reflections.md` ("Which probe a surface takes" and "Blending two probes" → "Influence: which probes a
+pixel takes" with the script's numbers; the data row, models, ambient cube, glints, the cvar table, debug 2 and 5,
+load time, known limits, code list), `docs/shader-chunks.md` (`envprobe.glsl`'s row).
+
+**Decided without the developer:**
+
+1. The agreement pass, the ending at a covering box and the smallest-first skipping (deviations 2 to 4): each keeps the
+   per-pixel weights the plan asked for and was measured.
+2. The fallback stays the per-leaf primary, as planned, though it can differ between leafs that list one face (1.6% of
+   hw_doom's face area); making it per face would be the "one leaf's pair per face" the developer found worse.
+3. Probes that are not baked are -1 in their slot, not compacted: the shader skips -1, and the cache compares slots.
+4. The blend is computed in `brush-shading.glsl` only when the material reflects, takes environment light or a debug
+   view is on, so matte walls do not read eight data rows.
+
+**Left open:**
+
+1. Open question 7 (one probe per hall), for the developer at the browser: `r_envprobe_debug 2` shows it.
+2. `capture.mjs` (`harness.mjs` `enter`) does not check that a cvar took; a swallowed `r_envprobe_debug 0` poisons the
+   next plain view. Fix before R4's no-pixel-change proof: read the cvar back after `enter`.
+3. The capture harness failed 5 of 7 attempts today on software GL (console timeouts, one crash), on both trees; not
+   investigated.
+4. Open questions 1 and 6 unchanged.
+5. Committed with the developer's go.

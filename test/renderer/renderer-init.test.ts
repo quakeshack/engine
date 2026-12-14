@@ -131,7 +131,7 @@ void describe('R.Init', () => {
       'r_envprobe_entities',
       'r_envprobe_faces',
       'r_envprobe_variants',
-      'r_envprobe_blend',
+      'r_envprobe_blend_distance',
       'r_envprobe_occlusion',
       'r_envprobe_glints',
       'r_envprobe_ambient',

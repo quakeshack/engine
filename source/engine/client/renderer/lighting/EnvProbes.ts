@@ -15,7 +15,7 @@ import { EntityLighting } from './EntityLighting.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
 import EnvProbeAtlas, { MAX_PROBE_LAYERS, type EnvProbeBake } from './EnvProbeAtlas.ts';
 import Glints from './Glints.ts';
-import { EnvProbePlacement, type EnvProbeFace, type EnvProbeSite, type EnvProbeWorld } from './EnvProbePlacement.ts';
+import { EnvProbePlacement, PROBE_LIST_SIZE, type EnvProbeFace, type EnvProbeSite, type EnvProbeWorld } from './EnvProbePlacement.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -28,7 +28,7 @@ eventBus.subscribe('gl.shutdown', () => {
 });
 
 /** How far the walls around a probe are searched for, in units: the longest a Quake map is wide. */
-const PROJECTION_REACH = 4096;
+export const PROJECTION_REACH = 4096;
 
 /** A reflection probe: a point the surroundings are baked from, and what the shaders need to sample the bake. */
 export interface EnvProbe {
@@ -43,6 +43,12 @@ export interface EnvProbe {
 
   /** Maximum corner of the box the reflection is first projected onto, see {@link EnvProbe.boxMins}. */
   readonly boxMaxs: Vector;
+
+  /**
+   * How far outside its box the probe's influence falls from 1 to 0, in units (`r_envprobe_blend_distance` when the map
+   * was loaded): inside the box a pixel weighs it fully (`EnvProbePlacement.InfluenceWeight`).
+   */
+  readonly blendDistance: number;
 
   /** The lightstyles the probe sees, 64 bits in two words. */
   readonly styleMask: Uint32Array;
@@ -129,6 +135,14 @@ export class BrushEnvProbeWorld implements EnvProbeWorld {
     }
   }
 
+  leafsInBox(mins: Vector, maxs: Vector): number[] {
+    const leafs: number[] = [];
+
+    this.#collectLeafs(0, mins, maxs, leafs);
+
+    return leafs;
+  }
+
   traceFraction(start: Vector, end: Vector): number {
     return this.#collision.traceStaticWorldLine(start, end).fraction;
   }
@@ -145,7 +159,31 @@ export class BrushEnvProbeWorld implements EnvProbeWorld {
   }
 
   /**
-   * @returns The face with its center, from the corners of its edges.
+   * Walks the tree down every side of a node's plane the box touches.
+   * @param reference A node (its index), or a leaf (`~index`).
+   */
+  #collectLeafs(reference: number, mins: Vector, maxs: Vector, leafs: number[]): void {
+    if (reference < 0) {
+      leafs.push(~reference);
+
+      return;
+    }
+
+    const model = this.#model;
+    const nodes = model.nodeTable;
+    const sides = Vector.boxOnPlaneSide(mins, maxs, model.planes[nodes.planeNums[reference]]);
+
+    if ((sides & 1) !== 0) {
+      this.#collectLeafs(nodes.children[reference * 2], mins, maxs, leafs);
+    }
+
+    if ((sides & 2) !== 0) {
+      this.#collectLeafs(nodes.children[reference * 2 + 1], mins, maxs, leafs);
+    }
+  }
+
+  /**
+   * @returns The face with its center and bounds, from the corners of its edges.
    */
   #faceOf(faceIndex: number): EnvProbeFace {
     let result = this.#faces.get(faceIndex);
@@ -154,16 +192,23 @@ export class BrushEnvProbeWorld implements EnvProbeWorld {
       const model = this.#model;
       const face = model.faces[faceIndex];
       const center = new Vector();
+      const mins = new Vector(Infinity, Infinity, Infinity);
+      const maxs = new Vector(-Infinity, -Infinity, -Infinity);
 
       for (let index = 0; index < face.numedges; index++) {
         const edge = model.surfedges[face.firstedge + index];
         const vertex = model.vertexes[edge >= 0 ? model.edges[edge][0] : model.edges[-edge][1]];
 
         center.add(vertex);
+
+        for (let axis = 0; axis < 3; axis++) {
+          mins[axis] = Math.min(mins[axis], vertex[axis]);
+          maxs[axis] = Math.max(maxs[axis], vertex[axis]);
+        }
       }
 
       center.multiply(1 / Math.max(face.numedges, 1));
-      result = { center, normal: face.normal, styles: face.styles };
+      result = { center, normal: face.normal, styles: face.styles, mins, maxs };
       this.#faces.set(faceIndex, result);
     }
 
@@ -174,10 +219,16 @@ export class BrushEnvProbeWorld implements EnvProbeWorld {
 /** Scratch copy of the point `bindEntity` lights an entity at. */
 const entityPoint = new Vector();
 
+/** Scratch list of the probes a draw weighs, after the ones that cannot be shown were taken out. */
+const usableList = new Int32Array(PROBE_LIST_SIZE);
+
+/** A list of no probes. */
+const NO_PROBES = new Int16Array(PROBE_LIST_SIZE).fill(-1);
+
 /**
- * The reflection probes of the current map: where they are, which one each leaf, batch and entity takes its reflection
- * from, and which lightstyles each one sees. Placement is plain logic (`EnvProbePlacement`); this is the state of the
- * loaded map around it. It holds no pixels yet: the probes are not baked.
+ * The reflection probes of the current map: where they are, which probes each leaf, batch and entity weighs per pixel
+ * and falls back to, and which lightstyles each one sees. Placement is plain logic (`EnvProbePlacement`); this is the
+ * state of the loaded map around it.
  */
 export class EnvProbes {
   /** The probes of the map, in the order they were placed: the ones the map asked for, else the automatic ones. */
@@ -185,10 +236,11 @@ export class EnvProbes {
 
   static #worldmodel: BrushModel | null = null;
   static #leafProbes: Int16Array = new Int16Array(0);
-  static #leafSecondary: Int16Array = new Int16Array(0);
+  static #leafLists: Int16Array = new Int16Array(0);
   static #batchProbes = new Map<WorldSurfaceBatch, number>();
-  static #batchSecondary = new Map<WorldSurfaceBatch, number>();
-  static readonly #boundProbes = new Map<GLProgramInfo, number>();
+  static #batchLists = new Map<WorldSurfaceBatch, Int16Array>();
+  /** What each program was last given: the list, then the fallback. */
+  static readonly #boundLists = new Map<GLProgramInfo, Int32Array>();
 
   /**
    * Registers the console command. Called once by `R.Init()`.
@@ -200,8 +252,8 @@ export class EnvProbes {
   }
 
   /**
-   * Places the probes of the map that was just loaded and assigns them to its leafs and batches. Needs the display lists,
-   * so it runs after the models are prepared.
+   * Places the probes of the map that was just loaded and finds, for its leafs and batches, the probes they weigh and
+   * the one they fall back to. Needs the display lists, so it runs after the models are prepared.
    * @param worldmodel The world.
    * @param collision Traces and contents of the static world.
    */
@@ -215,15 +267,9 @@ export class EnvProbes {
     const started = performance.now();
     const world = new BrushEnvProbeWorld(worldmodel, collision);
     const sites = EnvProbes.#placeSites(worldmodel, world);
+    const blendDistance = Math.max(rendererCvars.envProbeBlendDistance.value, 0);
 
-    const anchors = sites.map((site) => ({ origin: site.origin, leaf: world.leafOfPoint(site.origin) }));
-    const pairs = EnvProbePlacement.AssignLeafs(world, anchors);
-    const boxes = EnvProbePlacement.GrowBoxes(
-      world,
-      anchors,
-      sites.map((site) => EnvProbePlacement.ProjectionBox(world, site.origin, PROJECTION_REACH)),
-      pairs.primary,
-    );
+    const { anchors, primary, boxes, influence } = EnvProbePlacement.Assign(world, sites, PROJECTION_REACH, blendDistance);
 
     for (const [index, site] of sites.entries()) {
       EnvProbes.probes.push({
@@ -231,6 +277,7 @@ export class EnvProbes {
         leaf: anchors[index].leaf,
         boxMins: boxes[index].mins,
         boxMaxs: boxes[index].maxs,
+        blendDistance,
         styleMask: EnvProbePlacement.StyleMask(world, anchors[index].leaf),
         fromEntity: site.fromEntity,
         bake: null,
@@ -242,16 +289,16 @@ export class EnvProbes {
     }
 
     EnvProbes.#worldmodel = worldmodel;
-    EnvProbes.#leafProbes = pairs.primary;
-    EnvProbes.#leafSecondary = pairs.secondary;
+    EnvProbes.#leafProbes = primary;
+    EnvProbes.#leafLists = influence.leafLists;
 
     const state = WorldRenderState.of(worldmodel);
     const chains = state.turbulentChains.map((chain, leaf) => [...chain, ...state.transparentBatches[leaf]]);
 
-    EnvProbes.#batchProbes = EnvProbePlacement.AssignBatches(chains, pairs.primary);
-    EnvProbes.#batchSecondary = EnvProbePlacement.AssignBatches(chains, pairs.secondary);
+    EnvProbes.#batchProbes = EnvProbePlacement.AssignBatches(chains, primary);
+    EnvProbes.#batchLists = EnvProbePlacement.BatchLists(chains, influence.leafLists, boxes);
 
-    Con.DPrint(`Env probes: ${EnvProbes.probes.length} in ${(performance.now() - started).toFixed(1)} ms\n`);
+    Con.DPrint(`Env probes: ${EnvProbes.probes.length} in ${(performance.now() - started).toFixed(1)} ms, ${influence.overflows.length} leafs with more than ${PROBE_LIST_SIZE} candidates\n`);
     Glints.NewMap(worldmodel, world, EnvProbes.probes);
   }
 
@@ -265,49 +312,65 @@ export class EnvProbes {
     Glints.Clear();
     EnvProbes.#worldmodel = null;
     EnvProbes.#leafProbes = new Int16Array(0);
-    EnvProbes.#leafSecondary = new Int16Array(0);
+    EnvProbes.#leafLists = new Int16Array(0);
     EnvProbes.#batchProbes.clear();
-    EnvProbes.#batchSecondary.clear();
-    EnvProbes.#boundProbes.clear();
+    EnvProbes.#batchLists.clear();
+    EnvProbes.#boundLists.clear();
   }
 
   /**
-   * Forgets which probe each program was given, so the next {@link EnvProbes.bind} writes its uniforms again. Run when
+   * Forgets which probes each program was given, so the next {@link EnvProbes.bind} writes its uniforms again. Run when
    * the frame starts and whenever something else may have written them (a bake).
    */
   static resetBinds(): void {
-    EnvProbes.#boundProbes.clear();
+    EnvProbes.#boundLists.clear();
   }
 
   /**
-   * Gives a program the two probes a draw reflects: the atlas and the data texture on its `tEnvProbes` and
-   * `tEnvProbeData` units (every call: another program may have used the units), the indices of the two probes in
-   * `uProbeSlots`, and the frame-wide switches, among them `uEnvProbeParallax`: 1 when `r_envprobe_parallax` is on and
-   * the probes are HDR (their alpha holds distances). What the shaders know of a probe is its row of the data texture
-   * (`EnvProbeAtlas.writeRow`), written when its bake changes, not here. A probe that is not baked yet, no probe (-1) and
-   * every draw of a bake (so that no probe reflects another, and a layer being filtered into is never sampled) get slot
-   * -1 and a strength of 0. Without a usable primary the secondary is -1 too.
+   * Gives a program the probes a draw weighs: the atlas and the data texture on its `tEnvProbes` and `tEnvProbeData`
+   * units (every call: another program may have used the units), the list in `uProbeList` and the fallback in
+   * `uProbeFallback`, and the frame-wide switches, among them `uEnvProbeParallax`: 1 when `r_envprobe_parallax` is on
+   * and the probes are HDR (their alpha holds distances). The shader weighs the list per pixel by each probe's influence
+   * (`envprobe.glsl`, the data row of `EnvProbeAtlas.writeRow`), and what the list leaves gets the fallback. A probe that
+   * is not baked yet is -1, and so is every probe during a bake (so that no probe reflects another, and a layer being
+   * filtered into is never sampled); with nothing left the strength is 0. Written only when it differs from what the
+   * program was given last.
    * @param program A program that includes `envprobe.glsl`, the brush and model programs.
-   * @param primary Index into {@link EnvProbes.probes} of the probe the surface mostly reflects, -1 for none.
-   * @param secondary Index of the probe blended in near the middle between the two, -1 for none.
+   * @param list Indices into {@link EnvProbes.probes}, {@link PROBE_LIST_SIZE} entries, smallest box first, -1 unused.
+   * @param fallback Index of the probe that takes what the list leaves, -1 for none.
    */
-  static bind(program: GLProgramInfo, primary: number, secondary = -1): void {
+  static bind(program: GLProgramInfo, list: ArrayLike<number>, fallback: number): void {
     const usable = !EnvProbeBaker.baking && rendererCvars.envProbe.value !== 0;
-    const slotA = usable && (EnvProbes.probes[primary]?.bake ?? null) !== null ? primary : -1;
-    const slotB = slotA >= 0 && (EnvProbes.probes[secondary]?.bake ?? null) !== null ? secondary : -1;
+    let any = false;
+
+    for (let slot = 0; slot < PROBE_LIST_SIZE; slot++) {
+      const probe = usable ? list[slot] ?? -1 : -1;
+
+      usableList[slot] = probe >= 0 && (EnvProbes.probes[probe]?.bake ?? null) !== null ? probe : -1;
+      any ||= usableList[slot] >= 0;
+    }
+
+    const fallbackSlot = usable && (EnvProbes.probes[fallback]?.bake ?? null) !== null ? fallback : -1;
 
     EnvProbeAtlas.bind(program);
 
-    const key = (slotA + 1) * 65536 + (slotB + 1);
+    let bound = EnvProbes.#boundLists.get(program);
 
-    if (EnvProbes.#boundProbes.get(program) === key) {
+    if (bound !== undefined && bound[PROBE_LIST_SIZE] === fallbackSlot && EnvProbes.#sameList(bound)) {
       return;
     }
 
-    EnvProbes.#boundProbes.set(program, key);
-    gl.uniform2i(program.uProbeSlots!, slotA, slotB);
+    if (bound === undefined) {
+      bound = new Int32Array(PROBE_LIST_SIZE + 1);
+      EnvProbes.#boundLists.set(program, bound);
+    }
 
-    if (slotA < 0) {
+    bound.set(usableList);
+    bound[PROBE_LIST_SIZE] = fallbackSlot;
+    gl.uniform4iv(program['uProbeList[0]']!, usableList);
+    gl.uniform1i(program.uProbeFallback!, fallbackSlot);
+
+    if (!any && fallbackSlot < 0) {
       gl.uniform1f(program.uEnvProbeStrength!, 0.0);
       gl.uniform1i(program.uEnvProbeDebug!, 0);
 
@@ -316,7 +379,6 @@ export class EnvProbes {
 
     gl.uniform1f(program.uEnvProbeStrength!, rendererCvars.envProbeStrength.value);
     gl.uniform1i(program.uEnvProbeDebug!, rendererCvars.envProbeDebug.value);
-    gl.uniform1f(program.uEnvProbeBlend!, Math.min(Math.max(rendererCvars.envProbeBlend.value, 0), 0.5));
     gl.uniform1f(program.uEnvProbeOcclusion!, Math.min(Math.max(rendererCvars.envProbeOcclusion.value, 0), 1));
     gl.uniform1f(program.uEnvProbeAmbient!, Math.min(Math.max(rendererCvars.envProbeAmbient.value, 0), 1));
     // LDR probes have no distances in their alpha
@@ -324,21 +386,21 @@ export class EnvProbes {
   }
 
   /**
-   * Binds the pair of probes of a world leaf.
+   * Binds the probes of a world leaf.
    * @param program A program that includes `envprobe.glsl`.
    * @param leaf Index of a leaf of the world, -1 for none.
    */
   static bindLeaf(program: GLProgramInfo, leaf: number): void {
-    EnvProbes.bind(program, EnvProbes.probeOfLeaf(leaf), EnvProbes.#leafSecondary[leaf] ?? -1);
+    EnvProbes.bind(program, EnvProbes.probesOfLeaf(leaf), EnvProbes.probeOfLeaf(leaf));
   }
 
   /**
-   * Binds the pair of probes of a batch of the sorted passes.
+   * Binds the probes of a batch of the sorted passes.
    * @param program A program that includes `envprobe.glsl`.
    * @param batch A liquid or translucent batch.
    */
   static bindBatch(program: GLProgramInfo, batch: WorldSurfaceBatch): void {
-    EnvProbes.bind(program, EnvProbes.probeOfBatch(batch), EnvProbes.#batchSecondary.get(batch) ?? -1);
+    EnvProbes.bind(program, EnvProbes.#batchLists.get(batch) ?? NO_PROBES, EnvProbes.probeOfBatch(batch));
   }
 
   /**
@@ -354,32 +416,45 @@ export class EnvProbes {
     const leaf = EnvProbes.#leafOfPoint(entityPoint);
 
     EnvProbes.bindLeaf(program, leaf);
-    Glints.bind(program, entityPoint, EnvProbes.probeOfLeaf(leaf), EnvProbes.#leafSecondary[leaf] ?? -1);
+    Glints.bind(program, entityPoint, EnvProbes.probesOfLeaf(leaf), EnvProbes.probeOfLeaf(leaf));
     gl.uniform1f(program.uEnvProbeEntities!, rendererCvars.envProbeEntities.value);
   }
 
   /**
    * @param leaf Index of a leaf of the world.
-   * @returns The probe the leaf takes its reflection from, -1 for none.
+   * @returns The probe the leaf falls back to where its list does not cover a pixel, -1 for none.
    */
   static probeOfLeaf(leaf: number): number {
     return EnvProbes.#leafProbes[leaf] ?? -1;
   }
 
   /**
+   * @param leaf Index of a leaf of the world.
+   * @returns The probes the leaf weighs per pixel, {@link PROBE_LIST_SIZE} entries, -1 after the last (a view, not a
+   * copy).
+   */
+  static probesOfLeaf(leaf: number): Int16Array {
+    if (leaf < 0 || (leaf + 1) * PROBE_LIST_SIZE > EnvProbes.#leafLists.length) {
+      return NO_PROBES;
+    }
+
+    return EnvProbes.#leafLists.subarray(leaf * PROBE_LIST_SIZE, (leaf + 1) * PROBE_LIST_SIZE);
+  }
+
+  /**
    * @param batch A batch of the sorted passes (a liquid or a translucent surface).
-   * @returns The probe of the lowest leaf that lists it, -1 for none.
+   * @returns The fallback probe of the lowest leaf that lists it, -1 for none.
    */
   static probeOfBatch(batch: WorldSurfaceBatch): number {
     return EnvProbes.#batchProbes.get(batch) ?? -1;
   }
 
   /**
-   * @param entity An entity.
-   * @returns The probe of the leaf its light is sampled in, -1 for none.
+   * @param batch A batch of the sorted passes.
+   * @returns The probes it weighs per pixel: those of every leaf that lists it, {@link PROBE_LIST_SIZE} entries.
    */
-  static probeOfEntity(entity: ClientEdict): number {
-    return EnvProbes.probeOfLeaf(EnvProbes.leafOfEntity(entity));
+  static probesOfBatch(batch: WorldSurfaceBatch): Int16Array {
+    return EnvProbes.#batchLists.get(batch) ?? NO_PROBES;
   }
 
   /**
@@ -388,6 +463,19 @@ export class EnvProbes {
    */
   static leafOfEntity(entity: ClientEdict): number {
     return EnvProbes.#leafOfPoint(EntityLighting.GetEntityLightSamplePoint(entity));
+  }
+
+  /**
+   * @returns Whether a program's list is the one in `usableList`.
+   */
+  static #sameList(bound: Int32Array): boolean {
+    for (let slot = 0; slot < PROBE_LIST_SIZE; slot++) {
+      if (bound[slot] !== usableList[slot]) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   static #leafOfPoint(point: Vector): number {

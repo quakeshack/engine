@@ -125,8 +125,8 @@ export class RendererCvars {
   /** `r_envprobe_variants`: bakes of different light states kept per probe. */
   envProbeVariants: Cvar = null!;
 
-  /** `r_envprobe_blend`: half width of the blend band between two probes. */
-  envProbeBlend: Cvar = null!;
+  /** `r_envprobe_blend_distance`: how far outside its box a probe's influence fades out, in units. */
+  envProbeBlendDistance: Cvar = null!;
 
   /** `r_envprobe_occlusion`: strength of specular occlusion on the probe reflection. */
   envProbeOcclusion: Cvar = null!;
@@ -195,7 +195,7 @@ export class RendererCvars {
     this.envProbeEntities = new Cvar('r_envprobe_entities', '1', Cvar.FLAG.ARCHIVE, 'Scales the reflection probe reflection on models; 0 = the highlight of the nearest static light, as before probes.');
     this.envProbeFaces = new Cvar('r_envprobe_faces', '1', Cvar.FLAG.ARCHIVE, 'Faces of a reflection probe that are baked per frame once the map is baked.');
     this.envProbeVariants = new Cvar('r_envprobe_variants', '4', Cvar.FLAG.ARCHIVE, 'Bakes of different light states kept per reflection probe (1 to 8), so a switched or cycling light shows a kept bake instead of baking again. 1 keeps none.');
-    this.envProbeBlend = new Cvar('r_envprobe_blend', '0.15', Cvar.FLAG.ARCHIVE, 'Half width (0 to 0.5) of the band around the plane equally far from two reflection probes where their reflections are blended; 0 = one probe per surface.');
+    this.envProbeBlendDistance = new Cvar('r_envprobe_blend_distance', '64', Cvar.FLAG.ARCHIVE, 'How far outside the room of a reflection probe its reflection fades out, in units: where the rooms of two probes meet, their reflections blend over this distance. Takes effect on the next map.');
     this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
     this.envProbeGlints = new Cvar('r_envprobe_glints', '0', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights), 8 for a start. 0 = off.');
     this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probe) shapes its ambient light, 0 to 1. 0 = flat, the same from every side.');

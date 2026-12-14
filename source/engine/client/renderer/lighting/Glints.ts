@@ -37,6 +37,9 @@ const scaledRadiance = new Float32Array(MAX_GLINTS * 4);
 /** What {@link Glints.bind} selected for the draw. */
 const selection = new GlintSelection();
 
+/** Scratch: the source lists of the probes of a draw, the list's then the fallback's, `null` for none. */
+const sourceLists: (Int32Array | null)[] = [];
+
 
 /**
  * The glint sources of the loaded map: its glowing faces and its glowing static decorations as spheres, linked to the
@@ -115,26 +118,35 @@ export class Glints {
   }
 
   /**
-   * Gives a model program the glints of one draw: the strongest {@link MAX_GLINTS} sources of the entity's two probes,
+   * Gives a model program the glints of one draw: the strongest {@link MAX_GLINTS} sources of the entity's probes,
    * seen from `point`, with their current lightstyle value, as `uGlintPosition`, `uGlintRadiance` and `uGlintCount`.
    * The radiance is scaled by `r_envprobe_glints` in a copy, `selection` stays unscaled. Count 0 (nothing else written)
-   * while baking, with `r_envprobe_glints` or `r_envprobe` at 0 and without a primary probe, so a count of an earlier
-   * draw never survives into one of those.
+   * while baking, with `r_envprobe_glints` or `r_envprobe` at 0 and without any probe, so a count of an earlier draw
+   * never survives into one of those.
    * @param program A model program with the glint uniforms.
    * @param point The point the entity is lit at.
-   * @param primary Index of the probe the entity mostly reflects, -1 for none.
-   * @param secondary Index of the second probe, -1 for none.
+   * @param list The probes the entity weighs (`EnvProbes.probesOfLeaf`), -1 unused.
+   * @param fallback Index of the probe it falls back to, -1 for none.
    */
-  static bind(program: GLProgramInfo, point: Vector, primary: number, secondary: number): void {
+  static bind(program: GLProgramInfo, point: Vector, list: ArrayLike<number>, fallback: number): void {
     const scale = rendererCvars.envProbeGlints.value;
+    let any = fallback >= 0;
 
-    if (EnvProbeBaker.baking || scale <= 0 || rendererCvars.envProbe.value === 0 || primary < 0) {
+    for (let slot = 0; slot < list.length; slot++) {
+      sourceLists[slot] = list[slot] >= 0 ? Glints.listOf(list[slot]) : null;
+      any ||= list[slot] >= 0;
+    }
+
+    sourceLists.length = list.length;
+    sourceLists.push(fallback >= 0 ? Glints.listOf(fallback) : null);
+
+    if (EnvProbeBaker.baking || scale <= 0 || rendererCvars.envProbe.value === 0 || !any) {
       gl.uniform1i(program.uGlintCount!, 0);
 
       return;
     }
 
-    const count = GlintSources.Select(Glints.#sources, [Glints.listOf(primary), Glints.listOf(secondary)], point, LightStyles.lightstylevalue_a, selection);
+    const count = GlintSources.Select(Glints.#sources, sourceLists, point, LightStyles.lightstylevalue_a, selection);
 
     if (count > 0) {
       const used = count * 4;

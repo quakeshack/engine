@@ -68,7 +68,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // The cube map is the specular: where a probe is bound, its reflection (and SSR) shows the lamps at their place, so
   // the lightstyles' highlight along the deluxemap is only the fallback without one. Never in a bake, where it would
   // show from the probe's origin. Both tests are on uniforms: no divergence.
-  bool staticHighlight = uStaticHighlight > 0.5 && uProbeSlots.x < 0;
+  bool staticHighlight = uStaticHighlight > 0.5 && !hasEnvProbe();
 
   if (uPerformDotLighting) {
     float dynamicStrength = clamp(max(uDynamicShadeLight.r, max(uDynamicShadeLight.g, uDynamicShadeLight.b)), 0.0, 1.0);
@@ -174,6 +174,14 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the reflection mask, on a material whose
   // F0 is above 0 (opt-in per material). In the probe's units, which are those of the lit
   // color, so it goes in before gamma.
+  // How much each probe of the draw counts here, read once for the reflection, the light of the surroundings and the
+  // debug views; a surface that needs none of them (a uniform test, no divergence) skips the reads of the data rows.
+  EnvProbeBlend probeBlend = envProbeNoBlend();
+
+  if (uReflectivity > 0.0 || uEnvironmentLight > 0.0 || uEnvProbeDebug != 0) {
+    probeBlend = envProbeBlend(vWorldPos);
+  }
+
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
   vec3 reflection = vec3(0.0);
   vec3 reflected = reflect(-reflectionView, reflectionNormal);
@@ -187,14 +195,14 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     vec3 faceNormal = normalize(vNormal);
     float horizon = horizonOcclusion(reflected, faceNormal);
     float reflectionWeight = reflectionFresnel * reflectionMask * uEnvProbeStrength * horizon;
-    vec3 probeReflection = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(vWorldPos, surfaceLight);
+    vec3 probeReflection = sampleEnvProbe(probeBlend, vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(probeBlend, surfaceLight);
 
     // what is on screen replaces the probe's picture where the ray meets it; without a probe there is no
     // screen-space reflection either. The ray is bent just above the plane, or its first step would lie behind the
     // surface's own depth and hit the surface itself.
     float ssrFade = ssrWeightFade(reflectionWeight, uRoughness, SSR_MIN_WEIGHT);
 
-    if (uSSR > 0.5 && uProbeSlots.x >= 0 && ssrFade > 0.0) {
+    if (uSSR > 0.5 && hasEnvProbe() && ssrFade > 0.0) {
       vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
       vec4 ssrHit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
       ssrHit.a *= ssrFade;
@@ -209,29 +217,35 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec3 environmentLight = vec3(0.0);
 
   if (uEnvironmentLight > 0.0) {
-    environmentLight = texel.rgb * envProbeIrradiance(vWorldPos, reflectionNormal)
-      * envProbeOcclusion(vWorldPos, surfaceLight) * uEnvironmentLight * uEnvProbeStrength;
+    environmentLight = texel.rgb * envProbeIrradiance(probeBlend, reflectionNormal)
+      * envProbeOcclusion(probeBlend, surfaceLight) * uEnvironmentLight * uEnvProbeStrength;
   }
 
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;
   vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection + environmentLight;
 
-  if (uEnvProbeDebug != 0 && uProbeSlots.x >= 0) {
-    // 1 and 3: a mirror, 2: the probe the surface takes its reflection from, as a color, 4: the light around the surface,
-    // 5: distance bands along the corrected direction
+  if (uEnvProbeDebug != 0 && hasEnvProbe()) {
+    // 1 and 3: a mirror, 2: the probes the surface takes its reflection from, as colors weighed like the probes, 4: the
+    // light around the surface, 5: distance bands along the corrected direction
     switch (uEnvProbeDebug) {
       case 2:
-        finalColor = mix(probeDebugColor(float(uProbeSlots.x + 1)), probeDebugColor(float(uProbeSlots.y + 1)), envProbeBlendWeight(vWorldPos)) * (0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0)));
+        finalColor = vec3(0.0);
+
+        for (int slot = 0; slot < PROBE_BLEND_SLOTS; slot++) {
+          finalColor += probeDebugColor(float(blendProbe(slot) + 1)) * probeBlend.weights[slot];
+        }
+
+        finalColor *= 0.5 + 0.5 * dot(reflectionNormal, vec3(0.0, 0.0, 1.0));
         break;
       case 4:
-        finalColor = envProbeIrradiance(vWorldPos, reflectionNormal);
+        finalColor = envProbeIrradiance(probeBlend, reflectionNormal);
         break;
       case 5:
-        finalColor = envProbeDistanceBands(vWorldPos, reflectionNormal, reflectionView);
+        finalColor = envProbeDistanceBands(probeBlend, vWorldPos, reflectionNormal, reflectionView);
         break;
       default:
-        finalColor = sampleEnvProbe(vWorldPos, reflectionNormal, reflectionView, 0.0);
+        finalColor = sampleEnvProbe(probeBlend, vWorldPos, reflectionNormal, reflectionView, 0.0);
         break;
     }
   }

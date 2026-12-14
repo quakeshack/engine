@@ -4,13 +4,30 @@ import { describe, test } from 'node:test';
 import { content } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
 import type { WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
-import { EnvProbePlacement, type EnvProbeFace, type EnvProbeWorld } from '../../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
+import { EnvProbePlacement, PROBE_LIST_SIZE, type EnvProbeFace, type EnvProbeWorld } from '../../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
+import { assertNear } from '../support/assertions.ts';
 
 /** A room of the test world: a box of open space, drawn with the given styles. */
 interface Room {
   readonly mins: readonly [number, number, number];
   readonly maxs: readonly [number, number, number];
   readonly styles?: readonly number[];
+}
+
+/**
+ * A face of the test world, a square of `size` units around its center in the plane of its normal (one of the axes).
+ * @returns The face.
+ */
+function createFace(center: Vector, normal: Vector, size = 64, styles: readonly number[] = [0, 255, 255, 255]): EnvProbeFace {
+  const half = new Vector(size / 2, size / 2, size / 2);
+
+  for (let axis = 0; axis < 3; axis++) {
+    if (normal[axis] !== 0) {
+      half[axis] = 0;
+    }
+  }
+
+  return { center, normal, styles, mins: center.copy().subtract(half), maxs: center.copy().add(half) };
 }
 
 /**
@@ -23,15 +40,15 @@ interface Room {
 function createWorld(rooms: readonly Room[], sees: readonly (readonly [number, number])[] = []): EnvProbeWorld {
   const roomAt = (point: Vector): number => rooms.findIndex((room) => [0, 1, 2].every((axis) => point[axis] > room.mins[axis] && point[axis] < room.maxs[axis]));
   const leafOfPoint = (point: Vector): number => roomAt(point) + 1;
-  const faceOf = (leaf: number): EnvProbeFace[] => {
-    const room = rooms[leaf - 1];
-
-    return room === undefined ? [] : [{
-      center: new Vector((room.mins[0] + room.maxs[0]) / 2, (room.mins[1] + room.maxs[1]) / 2, room.mins[2]),
-      normal: new Vector(0, 0, 1),
-      styles: room.styles ?? [0, 255, 255, 255],
-    }];
-  };
+  // the floor of each room, one object per face, as the real world hands out
+  const floors = rooms.map((room): EnvProbeFace => ({
+    center: new Vector((room.mins[0] + room.maxs[0]) / 2, (room.mins[1] + room.maxs[1]) / 2, room.mins[2]),
+    normal: new Vector(0, 0, 1),
+    styles: room.styles ?? [0, 255, 255, 255],
+    mins: new Vector(room.mins[0], room.mins[1], room.mins[2]),
+    maxs: new Vector(room.maxs[0], room.maxs[1], room.mins[2]),
+  }));
+  const faceOf = (leaf: number): EnvProbeFace[] => (leaf === 0 ? [] : [floors[leaf - 1]]);
 
   return {
     mins: new Vector(Math.min(...rooms.map((room) => room.mins[0])), Math.min(...rooms.map((room) => room.mins[1])), Math.min(...rooms.map((room) => room.mins[2]))),
@@ -42,6 +59,8 @@ function createWorld(rooms: readonly Room[], sees: readonly (readonly [number, n
     leafContents: (leaf) => (leaf === 0 ? content.CONTENT_SOLID : content.CONTENT_EMPTY),
     leafBounds: (leaf) => [...rooms[leaf - 1].mins, ...rooms[leaf - 1].maxs],
     leafFaces: faceOf,
+    // the rock and every room the box overlaps; the real world walks its tree
+    leafsInBox: (mins, maxs) => [0, ...rooms.flatMap((room, index) => ([0, 1, 2].every((axis) => mins[axis] < room.maxs[axis] && maxs[axis] > room.mins[axis]) ? [index + 1] : []))],
     traceFraction: (start, end) => {
       const point = new Vector();
       const at = (fraction: number): boolean => {
@@ -307,7 +326,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       { origin: new Vector(500, 1024, 128), leaf: 1 }, // 300 units from the east room's center, through the wall
       { origin: new Vector(800, 20, 128), leaf: 2 }, // 1000 units, in the room
     ];
-    const assignment = EnvProbePlacement.AssignLeafs(world, probes).primary;
+    const assignment = EnvProbePlacement.AssignLeafs(world, probes);
 
     assert.equal(assignment[2], 1);
     assert.equal(assignment[1], 0);
@@ -322,7 +341,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       { origin: new Vector(800, 20, 128), leaf: 2 }, // 1000 units, in the room
     ];
 
-    assert.equal(EnvProbePlacement.AssignLeafs(world, probes).primary[2], 1);
+    assert.equal(EnvProbePlacement.AssignLeafs(world, probes)[2], 1);
   });
 
   void test('falls back to the nearest probe when none sees the leaf', () => {
@@ -333,7 +352,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       { origin: new Vector(100, 1024, 128), leaf: 1 },
     ];
 
-    assert.equal(EnvProbePlacement.AssignLeafs(world, probes).primary[3], 0);
+    assert.equal(EnvProbePlacement.AssignLeafs(world, probes)[3], 0);
   });
 
   void test('still gives a leaf without faces a probe, but not the rock or the sky, and survives bounds that are not finite', () => {
@@ -344,7 +363,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
       leafFaces: (leaf) => (leaf === 2 || leaf === 1 ? [] : world.leafFaces(leaf)),
       leafContents: (leaf) => (leaf === 0 ? content.CONTENT_SKY : content.CONTENT_SLIME),
     };
-    const assignment = EnvProbePlacement.AssignLeafs(bare, [{ origin: new Vector(100, 1024, 128), leaf: 1 }]).primary;
+    const assignment = EnvProbePlacement.AssignLeafs(bare, [{ origin: new Vector(100, 1024, 128), leaf: 1 }]);
 
     assert.equal(assignment[0], -1, 'the sky took a probe');
     assert.equal(assignment[2], 0);
@@ -352,103 +371,173 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
   });
 
   void test('leaves every leaf without a probe when there are none', () => {
-    const pairs = EnvProbePlacement.AssignLeafs(createWorld([west]), []);
+    assert.ok(EnvProbePlacement.AssignLeafs(createWorld([west]), []).every((probe) => probe === -1));
+  });
+});
 
-    assert.ok(pairs.primary.every((probe) => probe === -1));
-    assert.ok(pairs.secondary.every((probe) => probe === -1));
+void describe('EnvProbePlacement.InfluenceWeight', () => {
+  const box = { mins: new Vector(0, 0, 0), maxs: new Vector(512, 512, 256) };
+
+  // the box's sides are the room's walls: a margin inside them would leave walls and floors without the probe
+  void test('weighs the probe fully inside its box and on its sides', () => {
+    assert.equal(EnvProbePlacement.InfluenceWeight(box, 64, new Vector(256, 256, 128)), 1);
+    assert.equal(EnvProbePlacement.InfluenceWeight(box, 64, new Vector(256, 256, 0)), 1);
+    assert.equal(EnvProbePlacement.InfluenceWeight(box, 64, new Vector(512, 0, 256)), 1);
   });
 
-  // One long room with a probe at each end; the middle of the room is where the blend happens.
-  const hall: Room = { mins: [0, 0, 0], maxs: [2048, 512, 256] };
-
-  void test('gives a leaf in one room the nearer probe as primary and the other as secondary', () => {
-    const world = createWorld([hall]);
-    const probes = [
-      { origin: new Vector(256, 256, 128), leaf: 1 },
-      { origin: new Vector(1792, 256, 128), leaf: 1 },
-    ];
-    const pairs = EnvProbePlacement.AssignLeafs(world, probes);
-
-    assert.equal(pairs.primary[1], 0);
-    assert.equal(pairs.secondary[1], 1);
+  void test('falls smoothly to 0 over the margin outside the box, the product over the axes', () => {
+    assertNear(EnvProbePlacement.InfluenceWeight(box, 64, new Vector(544, 256, 128)), 0.5);
+    assertNear(EnvProbePlacement.InfluenceWeight(box, 64, new Vector(544, 256, -32)), 0.25);
+    assertNear(EnvProbePlacement.InfluenceWeight(box, 64, new Vector(256, -16, 128)), 1 - 0.15625, 1e-9);
+    assert.equal(EnvProbePlacement.InfluenceWeight(box, 64, new Vector(576, 256, 128)), 0);
   });
 
-  void test('gives the secondary the other probe, never the primary, and none with only one probe', () => {
-    const world = createWorld([hall]);
-    const pairs = EnvProbePlacement.AssignLeafs(world, [{ origin: new Vector(256, 256, 128), leaf: 1 }]);
-
-    assert.equal(pairs.primary[1], 0);
-    assert.equal(pairs.secondary[1], -1);
+  void test('ends at the box without a margin', () => {
+    assert.equal(EnvProbePlacement.InfluenceWeight(box, 0, new Vector(512, 256, 128)), 1);
+    assert.equal(EnvProbePlacement.InfluenceWeight(box, 0, new Vector(513, 256, 128)), 0);
   });
+});
 
-  void test('takes no secondary from a room the leaf cannot see, even when it is the only other probe', () => {
+void describe('EnvProbePlacement.InfluenceLists', () => {
+  /** @returns The list of a leaf, without the unused entries. */
+  const listOf = (lists: Int16Array, leaf: number): number[] => [...lists.subarray(leaf * PROBE_LIST_SIZE, (leaf + 1) * PROBE_LIST_SIZE)].filter((probe) => probe >= 0);
+
+  // Two rooms 32 units apart that see each other through a window: the margin reaches through the wall.
+  const west: Room = { mins: [0, 0, 0], maxs: [512, 512, 256] };
+  const east: Room = { mins: [544, 0, 0], maxs: [1056, 512, 256] };
+  const westBox = { mins: new Vector(-1, -1, -1), maxs: new Vector(513, 513, 257) };
+  const eastBox = { mins: new Vector(543, -1, -1), maxs: new Vector(1057, 513, 257) };
+
+  void test('keeps a probe whose influence reaches through a wall out of the room behind it', () => {
     const world = createWorld([west, east], [[0, 1]]);
-    const probes = [
-      { origin: new Vector(100, 1024, 128), leaf: 1 },
-      { origin: new Vector(800, 1024, 128), leaf: 2 },
-    ];
-    const pairs = EnvProbePlacement.AssignLeafs(world, probes);
+    const probes = [{ origin: new Vector(256, 256, 128), leaf: 1 }, { origin: new Vector(800, 256, 128), leaf: 2 }];
+    const { leafLists, overflows } = EnvProbePlacement.InfluenceLists(world, probes, [westBox, eastBox], 64);
 
-    // the west room is in the PVS of the east one, but a wall is between the probe and the leaf's points
-    assert.equal(pairs.primary[1], 0);
-    assert.equal(pairs.secondary[1], -1);
-    assert.equal(pairs.primary[2], 1);
-    assert.equal(pairs.secondary[2], -1);
+    assert.deepEqual(listOf(leafLists, 1), [0]);
+    assert.deepEqual(listOf(leafLists, 2), [1]);
+    assert.deepEqual(listOf(leafLists, 0), [], 'the rock took a probe');
+    assert.deepEqual(overflows, []);
   });
 
-  void test('requires two clear points for a secondary: one clear point is not enough', () => {
-    const base = createWorld([hall]);
-    const world: EnvProbeWorld = {
-      ...base,
-      // three faces, so the leaf has three sample points: its center and one in front of two of the faces
-      leafFaces: () => [500, 1000, 1500].map((x) => ({ center: new Vector(x, 256, 0), normal: new Vector(0, 0, 1), styles: [0, 255, 255, 255] })),
+  void test('lists a probe whose influence reaches into an open room next to it', () => {
+    // the same rooms with nothing between them: the west probe's margin reaches 31 units into the east room
+    const world = createWorld([west, east], [[0, 1]]);
+    const open: EnvProbeWorld = { ...world, traceFraction: () => 1 };
+    const probes = [{ origin: new Vector(256, 256, 128), leaf: 1 }, { origin: new Vector(800, 256, 128), leaf: 2 }];
+    const { leafLists } = EnvProbePlacement.InfluenceLists(open, probes, [westBox, eastBox], 64);
+
+    assert.deepEqual(listOf(leafLists, 2), [0, 1]);
+    // without the margin the west box ends at 513, short of the east room
+    assert.deepEqual(listOf(EnvProbePlacement.InfluenceLists(open, probes, [westBox, eastBox], 0).leafLists, 2), [1]);
+  });
+
+  void test('sorts a list smallest box first, then by index', () => {
+    const world = createWorld([west]);
+    const probes = [0, 1, 2, 3].map(() => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
+    // none of them holds the whole room, so all count somewhere in it
+    const boxes = [300, 100, 200, 100].map((size) => ({ mins: new Vector(256 - size, 0, 0), maxs: new Vector(256 + size, 400, 256) }));
+    const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 64);
+
+    assert.deepEqual(listOf(leafLists, 1), [1, 3, 2, 0]);
+  });
+
+  // In a hall the grid's probes share one box: the first takes all the weight, the others would only fill the list.
+  void test('ends a list at the first probe whose box holds the whole leaf', () => {
+    const world = createWorld([west]);
+    const probes = [0, 1, 2].map(() => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
+    const small = { mins: new Vector(200, 200, 0), maxs: new Vector(300, 300, 256) };
+    const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, [westBox, small, westBox], 64);
+
+    assert.deepEqual(listOf(leafLists, 1), [1, 0]);
+  });
+
+  // a leaf lists a face whole, and the part of it beyond the leaf weighs the probes outside the box
+  void test('does not end a list at a box that holds the leaf but not a face of it that reaches past the leaf', () => {
+    const base = createWorld([west]);
+    const wide = createFace(new Vector(500, 256, 0), new Vector(0, 0, 1), 128);
+    const world: EnvProbeWorld = { ...base, leafFaces: (leaf) => (leaf === 1 ? [wide] : []) };
+    const probes = [0, 1].map(() => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
+    const hall = { mins: new Vector(-1, -1, -1), maxs: new Vector(700, 513, 257) };
+    const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, [westBox, hall], 64);
+
+    assert.deepEqual(listOf(leafLists, 1), [0, 1]);
+  });
+
+  void test('keeps the smallest boxes of a leaf with too many candidates and counts it', () => {
+    const world = createWorld([west]);
+    const count = PROBE_LIST_SIZE + 2;
+    const probes = Array.from({ length: count }, () => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
+    // probe n's box grows with n, but the last two are the smallest
+    const boxes = probes.map((_, index) => {
+      const size = index >= PROBE_LIST_SIZE ? index - PROBE_LIST_SIZE + 1 : index + 10;
+
+      return { mins: new Vector(256 - size, 256 - size, 0), maxs: new Vector(256 + size, 256 + size, 256) };
+    });
+    const { leafLists, overflows } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 64);
+
+    assert.deepEqual(listOf(leafLists, 1), [8, 9, 0, 1, 2, 3, 4, 5]);
+    assert.deepEqual(overflows, [1]);
+  });
+
+  // The bug the lists replace: a face listed by two leafs is drawn from whichever the walk reaches first. When one of
+  // them does not list a probe that reaches the face, the face changes its reflection with the camera.
+  void describe('a face listed by two leafs', () => {
+    const hall: Room = { mins: [0, 0, 0], maxs: [2048, 512, 256] };
+    const shared = createFace(new Vector(1024, 256, 0), new Vector(0, 0, 1));
+    const own = [createFace(new Vector(512, 256, 0), new Vector(0, 0, 1)), createFace(new Vector(1536, 256, 0), new Vector(0, 0, 1))];
+    /** @returns The hall cut in two leafs at x = 1024 that see each other; both list the face on the cut. */
+    const split = (traceFraction: EnvProbeWorld['traceFraction']): EnvProbeWorld => {
+      const base = createWorld([hall]);
+
+      return {
+        ...base,
+        leafCount: 3,
+        leafOfPoint: (point) => (base.pointContents(point) === content.CONTENT_SOLID ? 0 : point[0] < 1024 ? 1 : 2),
+        leafBounds: (leaf) => (leaf === 1 ? [0, 0, 0, 1024, 512, 256] : [1024, 0, 0, 2048, 512, 256]),
+        leafFaces: (leaf) => (leaf === 0 ? [] : [own[leaf - 1], shared]),
+        leafsInBox: (mins, maxs) => [0, ...[1, 2].filter((leaf) => (leaf === 1 ? mins[0] < 1024 : maxs[0] > 1024))],
+        isRevealed: () => true,
+        traceFraction,
+      };
     };
-    const probes = [
-      { origin: new Vector(256, 256, 128), leaf: 1 },
-      { origin: new Vector(1792, 256, 128), leaf: 1 },
-    ];
-    const blockedPoints = (clearHeights: readonly number[]): EnvProbeWorld => ({
-      ...world,
-      traceFraction: (start, end) => (end[0] === 1792 && !clearHeights.includes(start[2]) ? 0.5 : world.traceFraction(start, end)),
+    const probes = [{ origin: new Vector(256, 256, 128), leaf: 1 }, { origin: new Vector(1792, 256, 128), leaf: 2 }];
+
+    void test('gives both leafs every probe that reaches the face, though one of them cannot see it', () => {
+      // Each box reaches over the cut onto the shared face (x 992 to 1056). The east leaf's points have no line to the
+      // west probe; the east box does not reach the west leaf's bounds at all.
+      const world = split((start, end) => (end[0] === 256 && start[0] > 1024 ? 0.5 : 1));
+      const boxes = [{ mins: new Vector(0, 0, 0), maxs: new Vector(1100, 512, 256) }, { mins: new Vector(1050, 0, 0), maxs: new Vector(2048, 512, 256) }];
+      const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 0);
+
+      assert.deepEqual(listOf(leafLists, 1), [1, 0]);
+      assert.deepEqual(listOf(leafLists, 2), [1, 0]);
     });
 
-    // the center (z 128) is clear, the points in front of the faces (z 16) are not
-    assert.equal(EnvProbePlacement.AssignLeafs(blockedPoints([128]), probes).secondary[1], -1);
-    assert.equal(EnvProbePlacement.AssignLeafs(blockedPoints([128, 16]), probes).secondary[1], 1);
+    void test('does not hand over a probe that does not reach the shared face', () => {
+      // the west box reaches over the cut beside the shared face (y 224 to 288), not onto it; the east leaf's points
+      // have no line to the west probe
+      const world = split((start, end) => (end[0] === 256 && start[0] > 1024 ? 0.5 : 1));
+      const boxes = [{ mins: new Vector(0, 0, 0), maxs: new Vector(1100, 200, 256) }, { mins: new Vector(1100, 0, 0), maxs: new Vector(2048, 512, 256) }];
+      const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 0);
+
+      assert.deepEqual(listOf(leafLists, 1), [0]);
+      assert.deepEqual(listOf(leafLists, 2), [1]);
+    });
   });
+});
 
-  void test('keeps looking for a secondary after a primary that sees every point', () => {
-    const world = createWorld([hall]);
-    const probes = [
-      { origin: new Vector(1000, 256, 128), leaf: 1 },
-      { origin: new Vector(1500, 256, 128), leaf: 1 },
-      { origin: new Vector(100, 256, 128), leaf: 1 },
-    ];
-    const pairs = EnvProbePlacement.AssignLeafs(world, probes);
+void describe('EnvProbePlacement.BatchLists', () => {
+  void test('gives a batch the probes of every leaf that lists it once, smallest box first', () => {
+    const batch = { texture: 1 } as unknown as WorldSurfaceBatch;
+    const leafLists = new Int16Array(3 * PROBE_LIST_SIZE).fill(-1);
+    const boxes = [10, 30, 20].map((size) => ({ mins: new Vector(0, 0, 0), maxs: new Vector(size, size, size) }));
 
-    assert.equal(pairs.primary[1], 0);
-    assert.equal(pairs.secondary[1], 1);
-  });
+    leafLists.set([1, 0], PROBE_LIST_SIZE);
+    leafLists.set([2, 1], 2 * PROBE_LIST_SIZE);
 
-  void test('hands the same pair, swapped, to the two sides of the plane between two probes', () => {
-    // The hall cut in two leafs at x = 1024 that see each other and the whole hall.
-    const base = createWorld([hall]);
-    const split: EnvProbeWorld = {
-      ...base,
-      leafCount: 3,
-      leafOfPoint: (point) => (base.pointContents(point) === content.CONTENT_SOLID ? 0 : point[0] < 1024 ? 1 : 2),
-      leafBounds: (leaf) => (leaf === 1 ? [0, 0, 0, 1024, 512, 256] : [1024, 0, 0, 2048, 512, 256]),
-      leafFaces: (leaf) => [{ center: new Vector(leaf === 1 ? 512 : 1536, 256, 0), normal: new Vector(0, 0, 1), styles: [0, 255, 255, 255] }],
-      isRevealed: () => true,
-    };
-    const probes = [
-      { origin: new Vector(256, 256, 128), leaf: 1 },
-      { origin: new Vector(1792, 256, 128), leaf: 2 },
-    ];
-    const pairs = EnvProbePlacement.AssignLeafs(split, probes);
+    const lists = EnvProbePlacement.BatchLists([[], [batch], [batch]], leafLists, boxes);
 
-    assert.deepEqual([pairs.primary[1], pairs.secondary[1]], [0, 1]);
-    assert.deepEqual([pairs.primary[2], pairs.secondary[2]], [1, 0]);
+    assert.deepEqual([...lists.get(batch)!], [0, 2, 1, -1, -1, -1, -1, -1]);
   });
 });
 

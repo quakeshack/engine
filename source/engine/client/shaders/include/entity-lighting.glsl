@@ -35,7 +35,9 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vViewVec);
   // the ambient light, shaped by what is around the model: brighter or colored on the sides that face light
-  vec3 ambientLight = uAmbientLight * mix(vec3(1.0), envProbeAmbientRatio(vWorldPos, N), uEnvProbeAmbient);
+  // how much each probe of the draw counts here, read once for the ambient cube and the reflection
+  EnvProbeBlend probeBlend = envProbeBlend(vWorldPos);
+  vec3 ambientLight = uAmbientLight * mix(vec3(1.0), envProbeAmbientRatio(probeBlend, N), uEnvProbeAmbient);
 
   // Top-down shadow — fades smoothly to fully-lit at the coverage edge (no hard clip).
   float shadow = sampleLocalShadow(tShadowMap, vShadowCoord);
@@ -73,11 +75,11 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   vec3 dynamicSpecular = ggxSpecular(N, V, dynamicLightDirection, specularRoughness, ENTITY_F0) * uDynamicShadeLight * pointShadow;
   vec3 staticSpecular;
 
-  if (uProbeSlots.x >= 0 && uEnvProbeEntities > 0.0) {
+  if (hasEnvProbe() && uEnvProbeEntities > 0.0) {
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness);
-    vec3 probeReflection = sampleEnvProbe(vWorldPos, N, V, specularRoughness)
-      * envProbeOcclusion(vWorldPos, dot(uAmbientLight, LUMINANCE_WEIGHTS));
+    vec3 probeReflection = sampleEnvProbe(probeBlend, vWorldPos, N, V, specularRoughness)
+      * envProbeOcclusion(probeBlend, dot(uAmbientLight, LUMINANCE_WEIGHTS));
 
     // what is on screen replaces the probe's picture where the ray meets it: only on the rim, where the Fresnel has
     // risen well above F0 (the Fresnel never drops below F0, so a plain weight test would march every fragment)
