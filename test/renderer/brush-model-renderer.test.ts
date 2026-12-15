@@ -94,9 +94,10 @@ void describe('brush bloom terms in the emissive output', () => {
     assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0, 0]);
   });
 
-  void test('with bloom off a draw writes 0, so the reflection history does not boost reflections as glow', () => {
-    // the bug: the history added these terms back at r_envprobe_emissive, so a floor that screen-space reflections
-    // read back reflected itself twice as bright each frame and turned white at grazing angles
+  void test('with bloom off a draw writes 0, so screen-space reflections do not boost reflections as glow', () => {
+    // the bug: the last frame's picture SSR marched (since replaced) added these terms back at r_envprobe_emissive, so
+    // a floor that reflected itself grew twice as bright each frame and turned white at grazing angles; this frame's
+    // passes add them back too
     restores.push(patchMembers(rendererCvars, { bloom: { value: 0 } }));
 
     assert.equal(brushBloomDlightScale(), 0);
@@ -750,6 +751,26 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     } finally {
       restore();
     }
+  });
+
+  void test('an entity marches the screen with glass that refracts or a liquid that reflects, not with plain glass or water', () => {
+    // every brush entity asked for the picture of the forward march, a door without glass too: 1.9 ms at 1080p
+    const renderer = new BrushModelRenderer();
+    const glass = createEntityModel(MaterialFlags.MF_NONE, MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
+    const pane = createEntityModel(MaterialFlags.MF_TRANSPARENT);
+    const water = createEntityModel(MaterialFlags.MF_TURBULENT);
+    const world = createWorld(undefined);
+
+    restores.push(patchMembers(clientRuntimeState, { worldmodel: world }), patchMembers(rendererCvars, { envProbe: { value: 1 } }));
+    renderer.prepareRefraction(world);
+
+    assert(renderer.entityMarchesScreen(glass, createEntity(glass, 1.0)));
+    assert(!renderer.entityMarchesScreen(pane, createEntity(pane, 1.0)));
+    assert(!renderer.entityMarchesScreen(water, createEntity(water, 1.0)));
+
+    world.worldspawnInfo._qs_waterreflection = '1';
+
+    assert(renderer.entityMarchesScreen(water, createEntity(water, 1.0)));
   });
 
   void test('nothing refracts after the pass, a draw outside it must not sample its copies', () => {

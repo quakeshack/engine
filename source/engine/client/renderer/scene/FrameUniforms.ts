@@ -1,7 +1,6 @@
 import { eventBus } from '../../../common/EventBus.ts';
 import GL from '../../GL.ts';
 import ShadowMap from '../lighting/ShadowMap.ts';
-import ReflectionHistory from '../postprocess/ReflectionHistory.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera from './Camera.ts';
 
@@ -31,9 +30,6 @@ export interface FrameUniformOverrides {
   /** `false` writes a radius of 0 for the three point lights. */
   readonly pointLights: boolean;
 
-  /** `false` turns screen-space reflections off. */
-  readonly ssr: boolean;
-
   /**
    * `false` turns the highlights of static light off (`uStaticHighlight` 0): the world's lightstyle highlight and a
    * model's highlight of its nearest light. A highlight depends on where it is seen from, so one baked into a probe
@@ -43,10 +39,10 @@ export interface FrameUniformOverrides {
 }
 
 /**
- * The overrides of a probe bake: linear light, no fog, no shadows, no dynamic point lights, no screen-space reflections
- * and no highlights of static light.
+ * The overrides of a probe bake: linear light, no fog, no shadows, no dynamic point lights and no highlights of static
+ * light. A bake has no screen-space reflections either: it draws only the opaque programs, which do not march.
  */
-export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: false, pointLights: false, ssr: false, staticHighlight: false };
+export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: false, pointLights: false, staticHighlight: false };
 
 /**
  * The uniforms that have one value per frame and are the same for every draw: the view, the gamma, the global
@@ -99,23 +95,8 @@ class FrameUniforms {
       if (program.uPerspective !== undefined) {
         gl.uniformMatrix4fv(program.uPerspective, false, Camera.perspective);
       }
-      if (program.uSSR !== undefined) {
-        gl.uniform1f(program.uSSR, overrides?.ssr === false || !ReflectionHistory.usable ? 0.0 : 1.0);
-      }
       if (program.uStaticHighlight !== undefined) {
         gl.uniform1f(program.uStaticHighlight, overrides?.staticHighlight === false ? 0.0 : 1.0);
-      }
-      if (program.uHistoryViewOrigin !== undefined) {
-        gl.uniform3fv(program.uHistoryViewOrigin, ReflectionHistory.viewOrigin);
-      }
-      if (program.uHistoryViewAngles !== undefined) {
-        gl.uniformMatrix3fv(program.uHistoryViewAngles, false, ReflectionHistory.viewAngles);
-      }
-      if (program.uHistoryPerspective !== undefined) {
-        gl.uniformMatrix4fv(program.uHistoryPerspective, false, ReflectionHistory.perspective);
-      }
-      if (program.uHistoryMaxLod !== undefined) {
-        gl.uniform1f(program.uHistoryMaxLod, ReflectionHistory.maxLod);
       }
       if (program.uGamma !== undefined) {
         gl.uniform1f(program.uGamma, overrides?.gamma ?? rendererCvars.gamma.value);

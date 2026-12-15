@@ -117,18 +117,10 @@ void main(void) {
     float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
     vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
 
-    // what is on screen replaces the probe's picture where the ray meets it, both in lit units (the spread is taken
-    // before the branch, whose side differs per fragment)
-    vec3 reflected = reflect(-viewDirection, waveNormal);
-    float reflectionSpread = ssrPixelSpread(reflected);
-
-    float ssrFade = ssrWeightFade(fresnel, LIQUID_ROUGHNESS, SSR_MIN_WEIGHT);
-
-    if (uSSR > 0.5 && ssrFade > 0.0) {
-      vec4 ssrHit = traceScreenSpaceReflection(vWorldPos, reflected, LIQUID_ROUGHNESS, reflectionSpread, faceNormal);
-      ssrHit.a *= ssrFade;
-      reflection = mix(reflection, ssrHit.rgb, ssrHit.a);
-    }
+    // what is on screen replaces the probe's picture where the ray meets it, both in lit units (the branch around
+    // this is on uniforms, so the march's derivatives see the whole quad)
+    vec4 screen = marchScreenReflection(vWorldPos, reflect(-viewDirection, waveNormal), LIQUID_ROUGHNESS, faceNormal, fresnel);
+    reflection = mix(reflection, screen.rgb, screen.a);
 
     // baked at gamma 1, shown at the display's
     reflection = pow(reflection, vec3(uGamma));

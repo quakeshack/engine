@@ -1,9 +1,11 @@
 import Vector from '../../../../shared/Vector.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
-import GL, { GLRenderTexture } from '../../GL.ts';
+import GL, { GLRenderTexture, type GLProgramInfo } from '../../GL.ts';
 import Frame from '../frame/Frame.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
+import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
+import DefaultTextures from '../resources/DefaultTextures.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera from '../scene/Camera.ts';
 import PostProcess from './PostProcess.ts';
@@ -42,7 +44,10 @@ const HISTORY_WEIGHT = 0.95;
  *    confidence, into a texture of its own;
  * 5. the write-back (`ssr-writeback`) of the pixels it changed into the scene, multisampled or not.
  *
- * Liquids and glass are drawn after this, blended, and still march the last frame's picture (`ReflectionHistory`).
+ * Liquids and glass are drawn after this, blended, and march in their own fragments (`ssr.glsl`): through the same
+ * pyramid, reading what they hit in a picture of the opaque scene after the composite, at half resolution and
+ * mipmapped (`ssr-source`), which the transparent pass asks for when it has a liquid or glass that may march
+ * ({@link ScreenSpaceReflections.PrepareForwardMarch}).
  * The view model keeps its probe's reflection: it is drawn with a projection of its own.
  */
 export default class ScreenSpaceReflections {
@@ -74,6 +79,18 @@ export default class ScreenSpaceReflections {
   /** The composite at full resolution: the new color, alpha 1 where it changed. */
   static #composite: RenderTarget | null = null;
 
+  /** The picture liquids and glass reflect: half resolution, mipmapped, lit units (`ssr-source.frag`). */
+  static #source: RenderTarget | null = null;
+
+  /** The highest mip level of `#source`. */
+  static #sourceMaxLod = 0;
+
+  /** Whether the passes ran in this frame, so `#source` can be made from what they left. */
+  static #ranThisFrame = false;
+
+  /** Whether `#source` holds this frame's picture. */
+  static #sourceReady = false;
+
   /** Counts the frames, for the directions a rough surface draws. */
   static #frame = 0;
 
@@ -81,6 +98,15 @@ export default class ScreenSpaceReflections {
   static readonly #previousViewOrigin = new Vector();
   static readonly #previousViewAngles = new Float32Array(9);
   static readonly #previousPerspective = new Float32Array(16);
+
+  /**
+   * Whether the frame should have screen-space reflections: `r_ssr` and `r_envprobe` are on and the probes are baked
+   * into float textures. Without that the probes alone reflect, and the opaque pass writes no reflection outputs.
+   * @returns True when the frame asks for the outputs the passes read.
+   */
+  static wanted(): boolean {
+    return rendererCvars.ssr.value !== 0 && rendererCvars.envProbe.value !== 0 && EnvProbeBaker.isHDR;
+  }
 
   /**
    * Whether the frame has what the passes read: the scene is captured and its opaque pass wrote the reflection and
@@ -96,6 +122,9 @@ export default class ScreenSpaceReflections {
    * opaque pass and before anything blended; does nothing when the frame has no reflection outputs.
    */
   static Run(): void {
+    ScreenSpaceReflections.#ranThisFrame = false;
+    ScreenSpaceReflections.#sourceReady = false;
+
     if (!ScreenSpaceReflections.applicable) {
       ScreenSpaceReflections.#valid = false;
       return;
@@ -135,6 +164,7 @@ export default class ScreenSpaceReflections {
     FrameProfiler.begin('composite');
     ScreenSpaceReflections.#compose(width, height);
     FrameProfiler.end();
+
     FrameProfiler.begin('write-back');
     ScreenSpaceReflections.#writeBack(output!, width, height);
     FrameProfiler.end();
@@ -147,10 +177,119 @@ export default class ScreenSpaceReflections {
   }
 
   /**
+   * Makes sure the picture liquids and glass reflect is there for this frame (`ssr-source.frag`): this frame's opaque
+   * scene after the composite, halved, in the units of the probes and mipmapped. The transparent pass asks for it before
+   * it draws anything, when it has something that may march (`TransparentPass.MayMarchScreen`), so a frame without
+   * liquids or glass that march pays nothing. Made at most once a frame, then drawing goes back to the scene. Does
+   * nothing when the passes did not run in this frame.
+   */
+  static PrepareForwardMarch(): void {
+    if (!ScreenSpaceReflections.#ranThisFrame || ScreenSpaceReflections.#sourceReady) {
+      return;
+    }
+
+    const output = RenderTarget.bound;
+    const savedViewport = gl.getParameter(gl.VIEWPORT) as Int32Array;
+
+    // what was drawn since the composite is in the scene before it is read, and the pass draws without vertex arrays
+    GL.StreamFlush();
+
+    if (GL.currentVAO !== null) {
+      GL.UnbindVAO();
+    }
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+
+    ScreenSpaceReflections.#makePicture();
+
+    output!.bind();
+    gl.viewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+  }
+
+  /**
+   * Draws the picture of {@link ScreenSpaceReflections.PrepareForwardMarch} and its levels, leaving its target bound.
+   * Depth test, culling and blending are off, no vertex array is bound.
+   */
+  static #makePicture(): void {
+    const width = Math.max(1, Math.ceil(PostProcess.width / 2));
+    const height = Math.max(1, Math.ceil(PostProcess.height / 2));
+    const composite = ScreenSpaceReflections.#composite!.colorTexture(0);
+
+    ScreenSpaceReflections.#source ??= new RenderTarget({
+      name: 'ssr-source',
+      color: [{ storage: 'texture', filter: 'linear', format: 'rgba16f' }],
+      depth: null,
+    });
+
+    const target = ScreenSpaceReflections.#source;
+
+    if (target.width !== width || target.height !== height) {
+      target.resize(width, height);
+    }
+
+    const program = GL.UseProgram('ssr-source')!;
+
+    Frame.beginPass('ssr-source', target, PostProcess.colorTexture, [composite, PostProcess.emissiveTexture!, PostProcess.surfaceTexture!, PostProcess.depthTexture!]);
+    target.bind();
+    gl.viewport(0, 0, width, height);
+
+    PostProcess.colorTexture!.bind(program.tColor!);
+    composite.bind(program.tComposite!);
+    PostProcess.emissiveTexture!.bind(program.tEmissive!);
+    PostProcess.surfaceTexture!.bind(program.tSurface!);
+    PostProcess.depthTexture!.bind(program.tDepth!);
+    gl.uniform1f(program.uEmissiveScale!, rendererCvars.envProbeEmissive.value);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    Frame.endPass();
+
+    target.colorTexture(0).bind(0);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    ScreenSpaceReflections.#sourceMaxLod = Math.floor(Math.log2(Math.max(width, height)));
+    ScreenSpaceReflections.#sourceReady = true;
+  }
+
+  /**
+   * Gives a program that marches in its fragments (`turbulent`, `brush-refract`; `ssr.glsl`) the depth pyramid and the
+   * picture of {@link ScreenSpaceReflections.PrepareForwardMarch}, and `uSSR` 1; without the picture (no screen
+   * pass this frame, or it was not asked for) empty textures and `uSSR` 0, so the probes alone reflect.
+   * @param program The program in use.
+   */
+  static bindForwardMarch(program: GLProgramInfo): void {
+    if (!ScreenSpaceReflections.#sourceReady) {
+      gl.uniform1f(program.uSSR!, 0.0);
+      ScreenSpaceReflections.unbindForwardMarch(program);
+      return;
+    }
+
+    gl.uniform1f(program.uSSR!, 1.0);
+    gl.uniform1i(program.uHiZLevels!, ScreenSpaceReflections.#pyramidLevels);
+    gl.uniform1f(program.uScreenReflectionMaxLod!, ScreenSpaceReflections.#sourceMaxLod);
+    ScreenSpaceReflections.#pyramid!.bind(program.tHiZ!);
+    ScreenSpaceReflections.#source!.colorTexture(0).bind(program.tScreenReflection!);
+  }
+
+  /**
+   * Puts empty textures on the units of {@link ScreenSpaceReflections.bindForwardMarch}, so the pyramid and the
+   * picture are not left where another program samples its own maps.
+   * @param program The program the units belong to.
+   */
+  static unbindForwardMarch(program: GLProgramInfo): void {
+    DefaultTextures.null_texture.bind(program.tHiZ!);
+    DefaultTextures.null_texture.bind(program.tScreenReflection!);
+  }
+
+  /**
    * Forgets the last result: after a map change, or while the passes did not run.
    */
   static invalidate(): void {
     ScreenSpaceReflections.#valid = false;
+    ScreenSpaceReflections.#ranThisFrame = false;
+    ScreenSpaceReflections.#sourceReady = false;
   }
 
   /**
@@ -165,7 +304,10 @@ export default class ScreenSpaceReflections {
     ScreenSpaceReflections.#march = null;
     ScreenSpaceReflections.#resolved.fill(null);
     ScreenSpaceReflections.#composite = null;
+    ScreenSpaceReflections.#source = null;
     ScreenSpaceReflections.#valid = false;
+    ScreenSpaceReflections.#ranThisFrame = false;
+    ScreenSpaceReflections.#sourceReady = false;
   }
 
   /**
@@ -181,6 +323,7 @@ export default class ScreenSpaceReflections {
     }
 
     ScreenSpaceReflections.#composite?.free();
+    ScreenSpaceReflections.#source?.free();
     ScreenSpaceReflections.Forget();
   }
 
@@ -397,7 +540,8 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * Keeps the camera of this frame for the temporal pass of the next one, and counts the frame.
+   * Keeps the camera of this frame for the temporal pass of the next one, counts the frame and notes that the passes
+   * ran, so the picture of the forward march can be made from what they left.
    */
   static #remember(): void {
     ScreenSpaceReflections.#previousViewOrigin.set(Camera.refdef.vieworg);
@@ -411,6 +555,7 @@ export default class ScreenSpaceReflections {
     }
 
     ScreenSpaceReflections.#valid = true;
+    ScreenSpaceReflections.#ranThisFrame = true;
     ScreenSpaceReflections.#frame = (ScreenSpaceReflections.#frame + 1) % 1024;
   }
 }

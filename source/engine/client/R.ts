@@ -15,7 +15,6 @@ import { MeshModel } from '../common/model/MeshModel.ts';
 import { SpriteModel } from '../common/model/SpriteModel.ts';
 import { IQMModel } from '../common/model/IQMModel.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
-import ReflectionHistory from './renderer/postprocess/ReflectionHistory.ts';
 import ScreenSpaceReflections from './renderer/postprocess/ScreenSpaceReflections.ts';
 import BloomEffect from './renderer/postprocess/BloomEffect.ts';
 import ColorGradeEffect from './renderer/postprocess/ColorGradeEffect.ts';
@@ -307,7 +306,6 @@ class R {
     }
     Camera.UpdateMatrices();
     FrameUniforms.Upload();
-    ReflectionHistory.bindForFrame();
     gl.enable(gl.DEPTH_TEST);
   }
 
@@ -355,10 +353,10 @@ class R {
     PostProcess.requestSceneCapture(rendererCvars.drawturbulents.value !== 0 || worldmodel.fogVolumes.length > 0
       || (waterfogEnabled && isUnderwater && rendererCvars.drawturbulents.value !== 0)
       || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel))
-      || ReflectionHistory.wanted());
+      || ScreenSpaceReflections.wanted());
 
     // what screen-space reflections will read of the opaque pass: its reflection and the surfaces it came from
-    PostProcess.requestSurfaceOutputs(ReflectionHistory.wanted());
+    PostProcess.requestSurfaceOutputs(ScreenSpaceReflections.wanted());
   }
 
   /**
@@ -622,7 +620,6 @@ class R {
     Visibility.Reset();
 
     Fog.NewMap();
-    ReflectionHistory.invalidate();
     ScreenSpaceReflections.invalidate();
     SkyBox.Make();
     EnvProbes.NewMap(clientRuntimeState.worldmodel!); // after PrepareModels: batches are assigned from the display lists
@@ -643,7 +640,6 @@ class R {
     SkyBox.Clear();
     EnvProbeBaker.Clear();
     EnvProbes.Clear();
-    ReflectionHistory.invalidate();
     ScreenSpaceReflections.invalidate();
   }
 

@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { describe, test } from 'node:test';
+import { afterEach, describe, test } from 'node:test';
 
 import TransparentPass, { REFRACTION_MAX_SHIFT, TransparentKind, type TransparentItem } from '../../source/engine/client/renderer/scene/TransparentPass.ts';
 import type { ScreenRect } from '../../source/engine/client/renderer/scene/Camera.ts';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
-import type { WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
+import { BrushModel, type WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
+import { SpriteModel } from '../../source/engine/common/model/SpriteModel.ts';
+import { BaseMaterial, MaterialFlags } from '../../source/engine/client/renderer/models/Materials.ts';
+import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
+import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
+import { BrushModelRenderer } from '../../source/engine/client/renderer/models/BrushModelRenderer.ts';
+import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import { assertNear } from '../support/assertions.ts';
+import { patchMembers } from '../support/clientState.ts';
 
 void describe('TransparentPass.Compare', () => {
   void test('sorts farther items first', () => {
@@ -221,5 +228,111 @@ void describe('TransparentPass.PlanCopyRects', () => {
     const chunk = readFileSync(new URL('../../source/engine/client/shaders/include/refraction.glsl', import.meta.url), 'utf8');
 
     assert.equal(Number(/const float REFRACTION_MAX_SHIFT = ([\d.]+);/.exec(chunk)![1]), REFRACTION_MAX_SHIFT);
+  });
+});
+
+// The picture liquids and glass reflect is made only for a pass that has one (ScreenSpaceReflections.PrepareForwardMarch):
+// left out for a kind that marches, that kind mirrors only its probe; asked for by every pass, it costs a frame
+// without liquids or glass a full-screen pass.
+void describe('TransparentPass.MayMarchScreen', () => {
+  const brushRenderer = new BrushModelRenderer();
+  let restores: Array<() => void> = [];
+
+  afterEach(() => {
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+
+    restores = [];
+  });
+
+  /**
+   * An item of the pass.
+   * @param kind What it is.
+   * @param data What it draws, an entity for `TransparentKind.Entity`.
+   * @returns The item.
+   */
+  function item(kind: TransparentKind, data: TransparentItem['data'] = { texture: 0 } as WorldSurfaceBatch): TransparentItem {
+    return { dist: 100, kind, data };
+  }
+
+  /**
+   * Installs a world whose one liquid material is texture 0 of its chains.
+   * @param waterReflection The worldspawn's `_qs_waterreflection`, `undefined` when the map does not opt in.
+   * @param reflectivity The liquid material's own `reflectivity`, `null` for none.
+   * @returns The world.
+   */
+  function useWorld(waterReflection: string | undefined, reflectivity: number | null): BrushModel {
+    const world = {
+      textures: [{ reflectivity } as unknown as BaseMaterial],
+      worldspawnInfo: { _qs_waterreflection: waterReflection },
+    } as unknown as BrushModel;
+
+    restores.push(patchMembers(clientRuntimeState, { worldmodel: world }));
+    restores.push(patchMembers(rendererCvars, { envProbe: { value: 1 } }));
+
+    return world;
+  }
+
+  /**
+   * @returns Whether the item may march in a pass over the given world.
+   */
+  function mayMarch(entry: TransparentItem, world: BrushModel | null = null): boolean {
+    return TransparentPass.MayMarchScreen(entry, brushRenderer, world);
+  }
+
+  /**
+   * An entity of the pass.
+   * @param model Its model.
+   * @returns The entity, with only the model a decision reads.
+   */
+  function entity(model: BrushModel | SpriteModel): ClientEdict {
+    return { model } as unknown as ClientEdict;
+  }
+
+  void test('asks for it for a liquid that reflects and glass that refracts', () => {
+    assert.ok(mayMarch(item(TransparentKind.Turbulent), useWorld('1', null)));
+    assert.ok(mayMarch(item(TransparentKind.RefractiveWorldSurface)));
+  });
+
+  void test('asks for it for the glass of a brush entity only within the distance its glass refracts at', () => {
+    const glass = new BrushModel('*1');
+    const material = new BaseMaterial('glass', 64, 64);
+
+    material.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
+    glass.textures.push(material);
+    glass.chains.push([0, 0, 6]);
+    restores.push(patchMembers(PostProcess, { active: true }));
+    restores.push(patchMembers(rendererCvars, { refraction: { value: 1 }, refractionDistance: { value: 1024 }, drawturbulents: { value: 1 } }));
+    brushRenderer.prepareRefraction(useWorld(undefined, null));
+    restores.push(() => { brushRenderer.prepareRefraction(null); });
+
+    const pane = { model: glass, alpha: 1.0 } as unknown as ClientEdict;
+    // beyond r_refraction_distance the glass is drawn by `brush`, which does not march
+    const far = { dist: 2048, kind: TransparentKind.Entity, data: pane };
+
+    assert.ok(mayMarch(item(TransparentKind.Entity, pane)));
+    assert.equal(mayMarch(far), false);
+    assert.equal(mayMarch(item(TransparentKind.Entity, entity(new BrushModel('*2')))), false);
+  });
+
+  void test('does not ask for it for a liquid that does not reflect, unless its material does', () => {
+    // a map without _qs_waterreflection (hw_doom) made the picture in every frame that showed its slime: 0.6 to 1 ms
+    assert.equal(mayMarch(item(TransparentKind.Turbulent), useWorld(undefined, null)), false);
+    assert.ok(mayMarch(item(TransparentKind.Turbulent), useWorld(undefined, 0.05)));
+  });
+
+  void test('does not ask for it for what does not march', () => {
+    const others = [
+      // translucent surfaces that do not refract are drawn by `brush`, which does not march
+      item(TransparentKind.WorldSurface),
+      item(TransparentKind.FogVolume),
+      item(TransparentKind.Entity, entity(new SpriteModel('sprites/flame.spr'))),
+      item(TransparentKind.Sprite),
+      item(TransparentKind.Decal),
+      item(TransparentKind.Particle),
+    ];
+
+    assert.deepEqual(others.filter((entry) => mayMarch(entry)), []);
   });
 });

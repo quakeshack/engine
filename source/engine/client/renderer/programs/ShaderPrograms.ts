@@ -57,7 +57,7 @@ class ShaderPrograms {
 
       // rendering brush models (water is down below)
       Promise.resolve(GL.CreateProgram('brush',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale', 'uRoughness', 'uReflectivity', 'uEnvironmentLight', 'uReflectMask', 'uStaticHighlight', 'uLightSpecular', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale', 'uRoughness', 'uReflectivity', 'uEnvironmentLight', 'uReflectMask', 'uStaticHighlight', 'uLightSpecular', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax'],
           [
             ['aPosition', gl.FLOAT, 3],
             ['aTexCoord', gl.FLOAT, 4],
@@ -66,14 +66,14 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData', 'tReflectionHistory'])),
+          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData'])),
 
       // Translucent brush surfaces that refract what is behind them (MF_REFRACT); no shadow maps, see brush-refract.frag.
       // A sampler gets the unit of its index. tShadowMap is not sampled here and only keeps unit 10 as `brush` has it:
       // WebGL rejects a draw whose 2D shadow sampler finds a texture without compare mode, and the scene copies bound
       // to 11 to 13 meet only the cube shadow samplers of the other programs there, which read another target.
       Promise.resolve(GL.CreateProgram('brush-refract',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale', 'uRoughness', 'uReflectivity', 'uEnvironmentLight', 'uReflectMask', 'uStaticHighlight', 'uLightSpecular', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uRefraction', 'uScreenSize', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale', 'uRoughness', 'uReflectivity', 'uEnvironmentLight', 'uReflectMask', 'uStaticHighlight', 'uLightSpecular', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uRefraction', 'uScreenSize', 'uHiZLevels', 'uScreenReflectionMaxLod', 'uSSR'],
           [
             ['aPosition', gl.FLOAT, 3],
             ['aTexCoord', gl.FLOAT, 4],
@@ -82,14 +82,12 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tDepth', 'tSceneColor', null, null, 'tEnvProbes', 'tEnvProbeData', 'tReflectionHistory'])),
+          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tDepth', 'tSceneColor', null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ'])),
 
       // the two passes that turn a baked reflection probe face into the prefiltered cube map, see EnvProbeBaker
       Promise.resolve(GL.CreateProgram('envprobe-compose', ['uEmissiveScale', 'uPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
       // measures how much a texture glows, see EmissionMeter
       Promise.resolve(GL.CreateProgram('emission-measure', ['uLuminanceBias'], [], ['tDiffuse', 'tLuminance'])),
-      // the half-resolution picture of the last frame that screen-space reflections march through, see ReflectionHistory
-      Promise.resolve(GL.CreateProgram('reflection-history', ['uGamma', 'uPerspective', 'uEmissiveScale', 'uTemporalBlend', 'uViewOrigin', 'uViewAngles', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective'], [], ['tColor', 'tEmissive', 'tDepth', 'tPrevious'])),
       // screen-space reflections, the passes of ScreenSpaceReflections in their order
       Promise.resolve(GL.CreateProgram('ssr-hiz', ['uHalve'], [], ['tSource'])),
       Promise.resolve(GL.CreateProgram('ssr-march',
@@ -102,6 +100,8 @@ class ShaderPrograms {
         ['tHit', 'tRay', 'tHistory'])),
       Promise.resolve(GL.CreateProgram('ssr-composite', ['uPerspective', 'uGamma', 'uFogColor', 'uDebug'], [], ['tColor', 'tDepth', 'tReflection', 'tSurface', 'tResolved', 'tRay'])),
       Promise.resolve(GL.CreateProgram('ssr-writeback', [], [], ['tComposite'])),
+      // the picture liquids and glass reflect, made when the transparent pass asks for it
+      Promise.resolve(GL.CreateProgram('ssr-source', ['uGamma', 'uFogColor', 'uEmissiveScale'], [], ['tColor', 'tComposite', 'tEmissive', 'tSurface', 'tDepth'])),
       Promise.resolve(GL.CreateProgram('envprobe-filter', ['uRoughness', 'uSourceSize'], [], ['tSource'])),
       // the light around a probe from six sides, see EnvProbeAmbient
       Promise.resolve(GL.CreateProgram('envprobe-ambient', ['uSourceLod'], [], ['tSource'])),
@@ -145,7 +145,7 @@ class ShaderPrograms {
 
       // rendering water brushes
       Promise.resolve(GL.CreateProgram('turbulent',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uTime', 'uInterpolation', 'uLightstyleInterpolation', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uAlpha', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uScreenSize', 'uWaterFogDensity', 'uCameraInside', 'uRefraction', 'uBloomSpecularScale', 'uReflection', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uTime', 'uInterpolation', 'uLightstyleInterpolation', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uAlpha', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uScreenSize', 'uWaterFogDensity', 'uCameraInside', 'uRefraction', 'uBloomSpecularScale', 'uReflection', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHiZLevels', 'uScreenReflectionMaxLod', 'uSSR'],
           [
             ['aPosition', gl.FLOAT, 3],
             ['aTexCoord', gl.FLOAT, 4],
@@ -154,7 +154,7 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tDeluxemap', 'tDepth', 'tSceneColor', null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tReflectionHistory'])),
+          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tDeluxemap', 'tDepth', 'tSceneColor', null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ'])),
 
       // depth-only pre-pass for turbulent surface boundary (underwater fog)
       Promise.resolve(GL.CreateProgram('turbulent-depth',

@@ -121,7 +121,6 @@ void describe('R.Init', () => {
       'r_refraction',
       'r_refraction_distance',
       'r_ssr',
-      'r_ssr_temporal',
       'r_ssr_debug',
       'r_envprobe',
       'r_envprobe_max',

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
-import GL from '../../source/engine/client/GL.ts';
+import GL, { GLRenderTexture } from '../../source/engine/client/GL.ts';
 import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import RenderTarget from '../../source/engine/client/renderer/frame/RenderTarget.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
 import ScreenSpaceReflections from '../../source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts';
+import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
@@ -184,6 +185,156 @@ void describe('ScreenSpaceReflections', () => {
 
       // color, emissive, reflection, surface, then depth
       assert.equal(blits.length, 5);
+    });
+  });
+
+  // Liquids and glass are drawn after the passes and march in their own fragments, through the pyramid, reading a
+  // picture of the opaque scene that the transparent pass asks for when it has something that may march.
+  void describe('the forward march of liquids and glass', () => {
+    /** A liquid's program: uniforms named by their locations, the two samplers on units of their own. */
+    const liquid = new Proxy({}, {
+      get: (_target, property) => {
+        switch (property) {
+          case 'tScreenReflection':
+            return 17;
+          case 'tHiZ':
+            return 18;
+          default:
+            return String(property);
+        }
+      },
+    }) as unknown as GLProgramInfo;
+
+    /** What `DefaultTextures.null_texture` is in these tests: a texture of the recording context. */
+    let emptyTexture: string = null!;
+    let restoreTextures: () => void = null!;
+
+    beforeEach(() => {
+      const texture = new GLRenderTexture();
+
+      // the recording context's textures are labeled objects
+      emptyTexture = (texture.texture as unknown as { label: string }).label;
+      restoreTextures = patchMembers(DefaultTextures, { null_texture: texture });
+    });
+
+    afterEach(() => {
+      restoreTextures();
+    });
+
+    /**
+     * What a unit holds after the calls recorded so far.
+     * @param unit The texture unit.
+     * @returns The label of the 2D texture bound there last, `null` for none.
+     */
+    function boundOn(unit: number): string | null {
+      let active = -1;
+      let bound: string | null = null;
+
+      for (const line of recording.log) {
+        const activation = /^activeTexture\((\d+)\)$/.exec(line);
+
+        if (activation !== null) {
+          active = Number(activation[1]) - recording.gl.TEXTURE0;
+          continue;
+        }
+
+        const binding = /^bindTexture\(TEXTURE_2D, (.+)\)$/.exec(line);
+
+        if (binding !== null && active === unit) {
+          bound = binding[1];
+        }
+      }
+
+      return bound;
+    }
+
+    /**
+     * The texture bound last before a call.
+     * @param prefix The start of the call's line.
+     * @returns Its label.
+     */
+    function boundBefore(prefix: string): string {
+      const index = recording.log.findIndex((line) => line.startsWith(prefix));
+      const binding = recording.log.slice(0, index).findLast((line) => line.startsWith('bindTexture(TEXTURE_2D, '))!;
+
+      return binding.slice('bindTexture(TEXTURE_2D, '.length, -1);
+    }
+
+    void test('makes the picture once a frame, at half the scene size rounded up, with every level, and binds it with the pyramid', () => {
+      drawOpaque(641, 481, 0, true);
+      ScreenSpaceReflections.Run();
+      const pyramid = boundBefore('texStorage2D(');
+
+      recording.log.length = 0;
+      ScreenSpaceReflections.PrepareForwardMarch();
+      // a second liquid in the same frame finds it made
+      ScreenSpaceReflections.PrepareForwardMarch();
+
+      assert.equal(recording.calls('drawArrays').length, 1);
+      assert.equal(recording.calls('generateMipmap').length, 1);
+      assert.ok(recording.calls('viewport').includes('viewport(0, 0, 321, 241)'));
+
+      const picture = boundBefore('generateMipmap(');
+
+      ScreenSpaceReflections.bindForwardMarch(liquid);
+
+      assert.equal(boundOn(17), picture);
+      assert.equal(boundOn(18), pyramid);
+      assert.deepEqual(uniformValues('uniform1f', 'uSSR'), [[1]]);
+      // 321 × 241: 2^8 = 256 <= 321 < 512
+      assert.deepEqual(uniformValues('uniform1f', 'uScreenReflectionMaxLod'), [[8]]);
+      // the march set it as well: what the liquid gets is the last value
+      assert.deepEqual(uniformValues('uniform1i', 'uHiZLevels').at(-1), [10]);
+    });
+
+    void test('goes back to drawing into the scene, with the viewport it had', () => {
+      drawOpaque(640, 480, 4, true);
+      ScreenSpaceReflections.Run();
+      const output = RenderTarget.bound;
+
+      recording.log.length = 0;
+      ScreenSpaceReflections.PrepareForwardMarch();
+
+      assert.equal(RenderTarget.bound, output);
+      assert.equal(recording.calls('viewport').at(-1), 'viewport(0, 0, 640, 480)');
+      assert.deepEqual(recording.calls('enable'), ['enable(DEPTH_TEST)', 'enable(CULL_FACE)']);
+    });
+
+    // a liquid would mirror black where its rays hit, or a picture of another frame
+    void test('marches nothing until the transparent pass asked for this frame\'s picture', () => {
+      ScreenSpaceReflections.bindForwardMarch(liquid);
+
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.bindForwardMarch(liquid);
+      ScreenSpaceReflections.PrepareForwardMarch();
+      ScreenSpaceReflections.bindForwardMarch(liquid);
+      PostProcess.end();
+
+      // the next frame: the last frame's picture is not this one's
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.bindForwardMarch(liquid);
+
+      // before any pass, after the pass but before the picture, with it, and in the next frame
+      assert.deepEqual(uniformValues('uniform1f', 'uSSR'), [[0], [0], [1], [0]]);
+      assert.equal(boundOn(17), emptyTexture);
+      assert.equal(boundOn(18), emptyTexture);
+    });
+
+    // r_ssr 0 after a frame with it: what the last screen pass left is not this frame's
+    void test('makes no picture in a frame whose screen pass did not run', () => {
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+      PostProcess.end();
+
+      drawOpaque(640, 480, 0, false);
+      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.PrepareForwardMarch();
+      ScreenSpaceReflections.bindForwardMarch(liquid);
+
+      assert.deepEqual(recording.calls('drawArrays'), []);
+      assert.deepEqual(uniformValues('uniform1f', 'uSSR'), [[0]]);
     });
   });
 });

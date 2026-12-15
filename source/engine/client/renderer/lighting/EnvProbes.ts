@@ -219,6 +219,9 @@ export class BrushEnvProbeWorld implements EnvProbeWorld {
 /** Scratch copy of the point `bindEntity` lights an entity at. */
 const entityPoint = new Vector();
 
+/** Scratch point `leafOfBrushEntity` looks the leaf up at. */
+const brushEntityCenter = new Vector();
+
 /** Scratch list of the probes a draw weighs, after the ones that cannot be shown were taken out. */
 const usableList = new Int32Array(PROBE_LIST_SIZE);
 
@@ -458,11 +461,22 @@ export class EnvProbes {
   }
 
   /**
-   * @param entity An entity.
-   * @returns The leaf its light is sampled in, -1 without a world.
+   * The leaf whose probes a brush entity reflects: the one at the middle of its bounds, moved by its origin. Not the one
+   * at its origin: an inline submodel keeps world coordinates, so a door or a wall that has not moved has the origin
+   * 0 0 0 wherever it is in the map, often inside rock, which has no probes (every glass `func_wall` of a map reflected
+   * nothing). Rotation is ignored, as in the bounds the transparent pass sorts by.
+   * @param clmodel The entity's brush model.
+   * @param entity The brush entity.
+   * @returns The leaf, -1 without a world.
    */
-  static leafOfEntity(entity: ClientEdict): number {
-    return EnvProbes.#leafOfPoint(EntityLighting.GetEntityLightSamplePoint(entity));
+  static leafOfBrushEntity(clmodel: BrushModel, entity: ClientEdict): number {
+    const origin = entity.worldOrigin;
+
+    for (let axis = 0; axis < 3; axis++) {
+      brushEntityCenter[axis] = origin[axis] + (clmodel.mins[axis] + clmodel.maxs[axis]) * 0.5;
+    }
+
+    return EnvProbes.#leafOfPoint(brushEntityCenter);
   }
 
   /**

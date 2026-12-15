@@ -552,4 +552,34 @@ void describe('EnvProbes.bindEntity', () => {
 
     assert.ok(calls.includes('glintCount 1'));
   });
+
+  void describe('leafOfBrushEntity', () => {
+    /**
+     * @param origin Where the entity is: 0 0 0 for a door or a wall that has not moved.
+     * @returns A brush entity whose model lies in front of the plane, x 16 to 48, in world coordinates.
+     */
+    function brushEntityAt(origin: Vector): [BrushModel, ClientEdict] {
+      const model = { mins: new Vector(16, 48, 48), maxs: new Vector(48, 80, 80) } as unknown as BrushModel;
+
+      return [model, { worldOrigin: origin } as unknown as ClientEdict];
+    }
+
+    void test('takes the leaf where the geometry is, not the rock at the origin of an unmoved entity', () => {
+      // the bug: every func_wall of hw_doom (its glass) took the leaf at 0 0 0, which is rock there: no probe at all
+      const [model, entity] = brushEntityAt(new Vector(0, 0, 0));
+
+      EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(model, entity));
+
+      assert.ok(calls.includes('list 0,-1,-1,-1,-1,-1,-1,-1'));
+      assert.ok(calls.includes('fallback 0'));
+    });
+
+    void test('follows the entity when it moves: its bounds move with its origin', () => {
+      const [model, entity] = brushEntityAt(new Vector(-64, 0, 0));
+
+      EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(model, entity));
+
+      assert.ok(calls.includes('list -1,-1,-1,-1,-1,-1,-1,-1') && calls.includes('fallback -1'), 'moved into the rock, x -48 to -16');
+    });
+  });
 });

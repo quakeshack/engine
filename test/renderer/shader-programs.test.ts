@@ -158,26 +158,18 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
-  // Since Phase R5 the opaque pass is reflected by the screen pass after it (ScreenSpaceReflections); what is drawn
-  // after it, liquids and glass, still marches the last frame's picture (brush shares glass's chunk and leaves it
-  // unused). A program whose shader declares the history but does not list it reads unit 0 there.
-  void test('every program that marches the last frame has its history on unit 17 and what marches through it', () => {
-    const declaring = entries
-      .filter((entry) => /\buniform\s+sampler2D\s+tReflectionHistory\b/.test(library.build(entry.identifier).fragment.source))
+  // The opaque pass is reflected by the screen pass after it (ScreenSpaceReflections), which swaps the probe's
+  // reflection for the screen's; what is drawn after it, liquids and glass, marches the same pyramid itself (ssr.glsl).
+  // An opaque program that marched as well would have its reflection swapped twice, and `brush` would declare more
+  // samplers than WebGL 2 guarantees.
+  void test('only the programs drawn after the screen pass march what is on screen', () => {
+    const marching = entries
+      .filter((entry) => !entry.identifier.startsWith('ssr-'))
+      .filter((entry) => /\buniform\s+sampler2D\s+tHiZ\b/.test(library.build(entry.identifier).fragment.source))
       .map((entry) => entry.identifier)
       .sort();
-    const withHistory = entries.filter((entry) => entry.textures.includes('tReflectionHistory'));
 
-    assert.deepEqual(withHistory.map((entry) => entry.identifier).sort(), declaring);
-    assert.deepEqual(declaring, ['brush', 'brush-refract', 'turbulent']);
-
-    for (const entry of withHistory) {
-      assert.equal(entry.textures.indexOf('tReflectionHistory'), 17, entry.identifier);
-
-      for (const uniform of ['uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR']) {
-        assert.ok(entry.uniforms.includes(uniform), `${entry.identifier} lists ${uniform}`);
-      }
-    }
+    assert.deepEqual(marching, ['brush-refract', 'turbulent']);
   });
 
   // While screen-space reflections are on, the sky and the opaque pass (the view model, the world, brush entities and

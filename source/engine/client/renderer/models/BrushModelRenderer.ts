@@ -10,6 +10,7 @@ import type { Face, BaseModel } from '../../../common/model/BaseModel.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import Mesh from './Mesh.ts';
 import PostProcess from '../postprocess/PostProcess.ts';
+import ScreenSpaceReflections from '../postprocess/ScreenSpaceReflections.ts';
 import * as Def from '../../../common/Def.ts';
 import { content } from '../../../../shared/Defs.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
@@ -74,9 +75,9 @@ export function resolveBrushBloomContributionStrength(strength: number): number 
 
 /**
  * Whether a brush draw adds its dynamic light, highlight and reflection to the emissive output: only while bloom, the
- * one reader that wants them, is on, and never in a probe bake. The bake and the reflection history add the emissive
- * output back at `r_envprobe_emissive` as glow, so these terms would come back about twice as bright there, and in the
- * history a reflection that screen-space reflections read back would grow with every frame.
+ * one reader that wants them, is on, and never in a probe bake. The bake and screen-space reflections (`ssr-march`,
+ * `ssr-source`) add the emissive output back at `r_envprobe_emissive` as glow, so these terms would come back about
+ * twice as bright there.
  * @returns Whether the bloom terms go to the emissive output.
  */
 function brushBloomTermsWritten(): boolean {
@@ -731,6 +732,15 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
+   * How much a liquid of the world reflects: the map opted in with `_qs_waterreflection` or its material has a
+   * `reflectivity`, and reflection probes are on. One that does not reflect does not march what is on screen either.
+   * @returns F0 for its draw, 0 when it does not reflect.
+   */
+  reflectionOfWorldTurbulentChain(clmodel: BrushModel, chain: WorldSurfaceBatch): number {
+    return this.#liquidReflectionOf(clmodel.textures[chain.texture] as BaseMaterial);
+  }
+
+  /**
    * How strongly a brush entity refracts in this pass: the strongest of its glass and of its liquids that are drawn
    * translucent. Above 0 the scene has to be copied before it.
    * @returns The strength, 0 when nothing of it refracts.
@@ -760,6 +770,33 @@ export class BrushModelRenderer extends ModelRenderer {
     }
 
     return strongest;
+  }
+
+  /**
+   * Whether a brush entity marches what is on screen in this pass (`ssr.glsl`): it has glass that refracts, which
+   * `brush-refract` draws, or a liquid that reflects. Like {@link BrushModelRenderer.refractionOfEntity} it reads the
+   * distance set last, see {@link BrushModelRenderer.setRefractionDistance}.
+   * @returns True when one of its surfaces may march.
+   */
+  entityMarchesScreen(model: BrushModel, entity: ClientEdict): boolean {
+    if (this.#hasRefractingGlass(model, entity)) {
+      return true;
+    }
+
+    if (rendererCvars.drawturbulents.value === 0) {
+      return false;
+    }
+
+    for (let i = 0; i < model.chains.length; i++) {
+      const material = model.textures[model.chains[i][0]] as BaseMaterial;
+
+      if ((material.flags & MaterialFlags.MF_TURBULENT) !== 0 && (material.flags & MaterialFlags.MF_SKIP) === 0
+        && this.#liquidReflectionOf(material) > 0.0) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -801,13 +838,14 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * Binds what `brush-refract` samples of the scene: the depth and color copies the transparent pass made before the
-   * refracting run. The strength is set per material, see {@link BrushModelRenderer.#setGlassDrawUniforms}. Undo with
-   * `_unbindSceneInputs`.
+   * refracting run, and what its reflections march through (`ScreenSpaceReflections.bindForwardMarch`). The strength
+   * is set per material, see {@link BrushModelRenderer.#setGlassDrawUniforms}. Undo with `_unbindSceneInputs`.
    */
   #bindRefractionInputs(program: GLProgramInfo): void {
     PostProcess.depthCopy!.depthTexture!.bind(program.tDepth!);
     PostProcess.colorCopy!.colorTexture(0).bind(program.tSceneColor!);
     gl.uniform2f(program.uScreenSize!, PostProcess.width, PostProcess.height);
+    ScreenSpaceReflections.bindForwardMarch(program);
   }
 
   /**
@@ -853,11 +891,13 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * Binds what the turbulent shader samples of the scene: the depth drawn so far (`PostProcess.sceneDepthCopy`, which
-   * copies it again only when it changed) and the color copy the transparent pass made before the refracting
-   * liquids. Without the scene capture the units get empty textures.
+   * copies it again only when it changed), the color copy the transparent pass made before the refracting liquids and
+   * what their reflections march through (`ScreenSpaceReflections.bindForwardMarch`). Without the scene capture the
+   * units get empty textures.
    */
   _bindTurbulentSceneInputs(program: GLProgramInfo): void {
     gl.uniform1f(program.uCameraInside!, Visibility.viewContents <= content.CONTENT_WATER ? 1.0 : 0.0);
+    ScreenSpaceReflections.bindForwardMarch(program);
 
     if (!PostProcess.active) {
       DefaultTextures.null_texture.bind(program.tDepth!);
@@ -884,6 +924,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
     DefaultTextures.null_texture.bind(program.tDepth!);
     DefaultTextures.null_texture.bind(program.tSceneColor!);
+    ScreenSpaceReflections.unbindForwardMarch(program);
   }
 
   /**
@@ -1611,7 +1652,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
-    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       return;
@@ -1657,7 +1698,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
-    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, e));
 
     if (refractive) {
       this.#bindRefractionInputs(program);
@@ -1726,7 +1767,7 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     this._bindTurbulentSceneInputs(program);
-    EnvProbes.bindLeaf(program, EnvProbes.leafOfEntity(e));
+    EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       this._unbindSceneInputs(program);

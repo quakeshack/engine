@@ -8,7 +8,6 @@ import { publishGlReady } from '../support/glEvents.ts';
 import type Cvar from '../../source/engine/common/Cvar.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
-import ReflectionHistory from '../../source/engine/client/renderer/postprocess/ReflectionHistory.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import FrameUniforms, { ENV_PROBE_BAKE_UNIFORMS } from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
 import { assertNear } from '../support/assertions.ts';
@@ -295,44 +294,6 @@ void describe('FrameUniforms.Upload', () => {
     ShadowMap.pointLightRadii[0] = 0;
   });
 
-  /**
-   * Makes the history report that it holds a frame, for as long as the callback runs.
-   * @param usable What `ReflectionHistory.usable` answers.
-   * @param body What to run with it.
-   */
-  function withHistoryUsable(usable: boolean, body: () => void): void {
-    Object.defineProperty(ReflectionHistory, 'usable', { configurable: true, get: () => usable });
-
-    try {
-      body();
-    } finally {
-      delete (ReflectionHistory as unknown as Record<string, unknown>).usable;
-    }
-  }
-
-  void test('switches screen-space reflections on only when the history holds a frame', () => {
-    GL.programs = [fakeProgram('uSSR')];
-
-    withHistoryUsable(false, () => {
-      FrameUniforms.Upload();
-      assert.deepEqual(calls.at(-1), ['uniform1f', 'uSSR', 0.0]);
-    });
-
-    withHistoryUsable(true, () => {
-      FrameUniforms.Upload();
-      assert.deepEqual(calls.at(-1), ['uniform1f', 'uSSR', 1.0]);
-    });
-  });
-
-  void test('a probe bake has no screen-space reflections, even with a history', () => {
-    GL.programs = [fakeProgram('uSSR')];
-
-    withHistoryUsable(true, () => {
-      FrameUniforms.Upload(ENV_PROBE_BAKE_UNIFORMS);
-      assert.deepEqual(calls.at(-1), ['uniform1f', 'uSSR', 0.0]);
-    });
-  });
-
   void test('a probe bake turns the highlights of static light off, the frame\'s own view keeps them', () => {
     // a highlight baked into a probe would be seen from the probe's origin by every viewer, so the bake must write 0
     GL.programs = [fakeProgram('uStaticHighlight')];
@@ -342,18 +303,5 @@ void describe('FrameUniforms.Upload', () => {
 
     FrameUniforms.Upload();
     assert.deepEqual(calls.at(-1), ['uniform1f', 'uStaticHighlight', 1.0]);
-  });
-
-  void test('writes the camera of the history, not the camera of the frame', () => {
-    GL.programs = [fakeProgram('uHistoryViewOrigin', 'uHistoryMaxLod', 'uViewOrigin')];
-    Camera.refdef.vieworg.setTo(5, 6, 7);
-    ReflectionHistory.viewOrigin.setTo(1, 2, 3);
-
-    FrameUniforms.Upload();
-
-    const written = Object.fromEntries(calls.slice(1).map(([, location, ...values]) => [location, values]));
-
-    assert.deepEqual([...(written.uHistoryViewOrigin[0] as Float32Array)], [1, 2, 3]);
-    assert.deepEqual([...(written.uViewOrigin[0] as Float32Array)], [5, 6, 7]);
   });
 });

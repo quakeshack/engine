@@ -3,7 +3,6 @@
 #include "brush-fragment-inputs.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
-#include "ssr.glsl"
 #include "hash.glsl"
 
 /** A color that tells probes apart in the debug view; black for none (index 0). */
@@ -25,15 +24,23 @@ vec3 pointLightAttenuation(vec3 lightPos, float lightRadius, vec3 lightColor) {
 }
 
 /**
- * Shades the surface. shadow is the top-down shadow factor (1 = lit), pointDlight the light of the point lights that
- * are not in the baked dlight texture. color and emissive come out with gamma and fog applied, alpha is the texel's
- * alpha times uAlpha. marchHistory marches the last frame's picture for the reflection (ssr.glsl): glass, which is
- * drawn after the opaque pass; the opaque pass leaves it to the screen pass that follows it (ScreenSpaceReflections),
- * which swaps the probe's picture by the weight the outputs carry. reflection is what color holds of the reflection
- * (RGB, added before gamma and fog) and its weight (A, 0 where nothing reflects or a debug view replaced the color),
- * reflectionNormal the normal it was taken along: for the outputs of the opaque pass (reflection-outputs.glsl).
+ * A lit color of shadeBrushSurface as it is drawn: gamma applied, then fog.
+ * @param lit The lit color, or the lit emissive.
  */
-void shadeBrushSurface(float shadow, vec3 pointDlight, bool marchHistory, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
+vec3 brushDisplayColor(vec3 lit) {
+  return mix(uFogColor, pow(lit, vec3(uGamma)), vFog);
+}
+
+/**
+ * Shades the surface. shadow is the top-down shadow factor (1 = lit), pointDlight the light of the point lights that
+ * are not in the baked dlight texture. color and emissive come out lit, before gamma and fog (brushDisplayColor puts
+ * them on), alpha is the texel's alpha times uAlpha. reflection is what color holds of the probe's reflection (RGB)
+ * and its weight (A, 0 where nothing reflects or a debug view replaced the color), reflectionNormal the normal it was
+ * taken along; emissive holds the reflection times uBloomSpecularScale. The opaque pass writes them for the screen
+ * pass that follows it (reflection-outputs.glsl, ScreenSpaceReflections), which swaps the probe's picture for the
+ * screen's by that weight; glass, drawn after the screen pass, swaps it itself (brush-refract.frag).
+ */
+void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
   // Combine texture samples at the start
   vec4 textureA = texture(tTextureA, vTexCoord.xy);
   vec4 textureB = texture(tTextureB, vTexCoord.xy);
@@ -189,8 +196,6 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, bool marchHistory, out ve
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
   reflection = vec4(0.0);
   vec3 reflected = reflect(-reflectionView, reflectionNormal);
-  // out here: the branch below differs per texel of the reflection mask, and derivatives need the whole quad
-  float reflectionSpread = ssrPixelSpread(reflected);
 
   // F0 0 is a material that reflects nothing: the roughness-limited Fresnel alone would still rise at grazing angles.
   if (reflectionMask > 0.0 && uReflectivity > 0.0) {
@@ -200,19 +205,6 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, bool marchHistory, out ve
     float horizon = horizonOcclusion(reflected, faceNormal);
     float reflectionWeight = reflectionFresnel * reflectionMask * uEnvProbeStrength * horizon;
     vec3 probeReflection = sampleEnvProbe(probeBlend, vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(probeBlend, surfaceLight);
-
-    // what is on screen replaces the probe's picture where the ray meets it; without a probe there is no
-    // screen-space reflection either. The ray is bent just above the plane, or its first step would lie behind the
-    // surface's own depth and hit the surface itself.
-    float ssrFade = ssrWeightFade(reflectionWeight, uRoughness, SSR_MIN_WEIGHT);
-
-    // a constant per program, so the opaque one compiles without the march
-    if (marchHistory && uSSR > 0.5 && hasEnvProbe() && ssrFade > 0.0) {
-      vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-      vec4 ssrHit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
-      ssrHit.a *= ssrFade;
-      probeReflection = mix(probeReflection, ssrHit.rgb, ssrHit.a);
-    }
 
     reflection = vec4(probeReflection * reflectionWeight, reflectionWeight);
   }
@@ -256,19 +248,11 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, bool marchHistory, out ve
     }
   }
 
-  // Apply gamma correction using pow on vec3 (single operation instead of 3)
-  finalColor = pow(finalColor, vec3(uGamma));
-
-  // Apply fog
-  finalColor = mix(uFogColor, finalColor, vFog);
-
   color = finalColor;
   alpha = texel.a * uAlpha;
 
   emissiveColor += texel.rgb * surfaceDlight * uBloomDlightScale;
   emissiveColor += (specularColor + reflection.rgb) * uBloomSpecularScale;
-  emissiveColor = pow(emissiveColor, vec3(uGamma));
-  emissiveColor = mix(uFogColor, emissiveColor, vFog);
   emissive = emissiveColor;
 
   // a debug view is all the color holds (the emissive above keeps the reflection, as it always did)

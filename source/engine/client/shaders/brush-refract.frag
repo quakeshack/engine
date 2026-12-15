@@ -8,9 +8,11 @@ layout(location = 1) out vec4 fragEmissive;
 
 #include "brush-shading.glsl"
 #include "refraction.glsl"
+#include "ssr.glsl"
 
 // A translucent brush surface that refracts what is behind it (glass, a material with MF_REFRACT). It is shaded like
-// `brush`, except that it receives no shadows: it lets the light through. The point lights still light it.
+// `brush`, except that it receives no shadows: it lets the light through. The point lights still light it. It is drawn
+// after the screen pass (ScreenSpaceReflections), so it reflects what is on screen by marching itself (ssr.glsl).
 void main(void) {
   vec3 pointDlight = pointLightAttenuation(uPointLightPos0, uPointLightRadius0, uPointLightColor0)
                     + pointLightAttenuation(uPointLightPos1, uPointLightRadius1, uPointLightColor1)
@@ -22,8 +24,22 @@ void main(void) {
   // glass is drawn after the opaque pass and keeps its reflection in its color only
   vec4 reflection;
   vec3 reflectionNormal;
-  // glass is drawn after the opaque pass and the screen pass: it marches the last frame's picture (until Phase R6)
-  shadeBrushSurface(1.0, pointDlight, true, color, emissive, alpha, reflection, reflectionNormal);
+  shadeBrushSurface(1.0, pointDlight, color, emissive, alpha, reflection, reflectionNormal);
+
+  // What is on screen replaces the probe's picture where the reflected ray meets it, by the reflection's weight, in
+  // the lit color as the screen pass swaps it in the opaque one (ssr-composite.frag), and in the emissive, which holds
+  // the reflection for bloom. A bumped normal can mirror the view below the face: the ray is lifted just above it, or
+  // it would start behind the face. Out of any branch: the march takes derivatives. Without a probe the weight still
+  // holds the Fresnel (of a black reflection), but the screen only ever refines the probe: no march.
+  vec3 faceNormal = normalize(vNormal);
+  vec3 reflected = reflect(-normalize(vViewVec), reflectionNormal);
+  vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
+  float marchWeight = hasEnvProbe() ? reflection.a : 0.0;
+  vec4 screen = marchScreenReflection(vWorldPos, marchDirection, uRoughness, faceNormal, marchWeight);
+  vec3 swap = screen.a * (screen.rgb * reflection.a - reflection.rgb);
+
+  color = brushDisplayColor(color + swap);
+  emissive = brushDisplayColor(emissive + swap * uBloomSpecularScale);
 
   // The normal map bends what is seen through the surface; a flat one (no map) bends nothing, like flat glass.
   vec2 distortion = texture(tNormal, vTexCoord.xy).xy * 2.0 - 1.0;

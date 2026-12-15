@@ -11,6 +11,7 @@ import type { BrushModelRenderer } from '../models/BrushModelRenderer.ts';
 import type { ModelRenderer } from '../models/ModelRenderer.ts';
 import { modelRendererRegistry } from '../models/ModelRendererRegistry.ts';
 import PostProcess from '../postprocess/PostProcess.ts';
+import ScreenSpaceReflections from '../postprocess/ScreenSpaceReflections.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera, { type ScreenRect } from './Camera.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
@@ -401,6 +402,13 @@ class TransparentPass {
 
     TransparentPass.PlanCopyRects(items, copyBefore, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, copyRects);
 
+    // the picture liquids and glass reflect is of the opaque scene, made before anything blended is drawn over it
+    if (TransparentPass.#anyMayMarchScreen(items)) {
+      FrameProfiler.begin('reflected picture');
+      ScreenSpaceReflections.PrepareForwardMarch();
+      FrameProfiler.end();
+    }
+
     gl.depthMask(false);
 
     TransparentPass.#spriteRenderer = modelRendererRegistry.getRendererForModelClass(SpriteModel);
@@ -453,6 +461,56 @@ class TransparentPass {
     TransparentPass.#brushRenderer = null;
     TransparentPass.#spriteRenderer = null;
     TransparentPass.#currentDecalTexture = null;
+  }
+
+  /**
+   * Whether an item may reflect what is on screen through the forward march (`ssr.glsl`), so the picture it reads has
+   * to be made (`ScreenSpaceReflections.PrepareForwardMarch`): a liquid of the world that reflects, glass of the world
+   * that refracts, or a brush entity with either. A liquid that does not reflect (the map did not opt in, its material
+   * has no `reflectivity`) and glass that does not refract (drawn by `brush`, or beyond `r_refraction_distance`) do
+   * not march; sprites, particles, decals, fog volumes and models do not either.
+   * @param item An item of the pass.
+   * @param brushRenderer The renderer that draws the liquids and glass, `null` for none.
+   * @param worldmodel The world of the pass, `null` for none.
+   * @returns True when the item may march.
+   */
+  static MayMarchScreen(item: TransparentItem, brushRenderer: BrushModelRenderer | null, worldmodel: BrushModel | null): boolean {
+    if (brushRenderer === null) {
+      return false;
+    }
+
+    switch (item.kind) {
+      case TransparentKind.Turbulent:
+        return worldmodel !== null && brushRenderer.reflectionOfWorldTurbulentChain(worldmodel, item.data as WorldSurfaceBatch) > 0.0;
+      case TransparentKind.RefractiveWorldSurface:
+        return true;
+      case TransparentKind.Entity: {
+        const entity = item.data as ClientEdict;
+
+        if (!(entity.model instanceof BrushModel)) {
+          return false;
+        }
+
+        // whether its glass refracts, and so is drawn by brush-refract, depends on its distance
+        brushRenderer.setRefractionDistance(item.dist);
+        return brushRenderer.entityMarchesScreen(entity.model, entity);
+      }
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * @returns Whether an item of the pass may march what is on screen ({@link TransparentPass.MayMarchScreen}).
+   */
+  static #anyMayMarchScreen(items: readonly TransparentItem[]): boolean {
+    for (const item of items) {
+      if (TransparentPass.MayMarchScreen(item, TransparentPass.#brushRenderer, TransparentPass.#worldmodel)) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**

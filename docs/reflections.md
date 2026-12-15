@@ -97,9 +97,10 @@ The lists are made when the map loads (`EnvProbePlacement.InfluenceLists`):
 - **Fallback:** the nearest probe the leaf sees with a clear line to the most of its sample points
   (`EnvProbePlacement.AssignLeafs`; distance only ranks what the PVS and the traces did not rule out). Where the fallbacks
   of two leafs that list one face differ and the list leaves weight there, that part of the face can still switch.
-- A translucent or liquid batch takes the probes of all the leafs that list it and the fallback of the lowest; an entity
-  the list and fallback of the leaf its light is sampled in (`EnvProbes.leafOfEntity`); a brush entity its leaf's. Rock
-  and sky leafs have none.
+- A translucent or liquid batch takes the probes of all the leafs that list it and the fallback of the lowest; a model
+  the list and fallback of the leaf its light is sampled in (`EnvProbes.bindEntity`); a brush entity those of the leaf
+  at the middle of its bounds (`EnvProbes.leafOfBrushEntity`), not at its origin, which is 0 0 0 for a door or a wall
+  that has not moved, often inside rock. Rock and sky leafs have none.
 
 `scripts/measure-probe-influence.mts` runs the same steps on a BSP in Node and prints the list sizes, the cut leafs, the
 shared faces whose leafs weigh a probe differently (0 where no list is cut), and the face area the fallback weighs on. On
@@ -274,19 +275,20 @@ color' = (color × alpha × (1 - F) + reflection × F) / alpha'
 
 Blended over what is behind it, or composed with the refraction copy, this is `mix(behind, reflection, F)` for the water
 column. With bloom on, the reflection also goes to the emissive output (`r_bloom_specular_strength`), like the
-highlights (see "What the history holds" for why not with bloom off). A liquid in a
+highlights (see "Glow and bloom" under "Screen-space reflections" for why not with bloom off). A liquid in a
 leaf without a baked probe does not reflect and is drawn as before.
 
 ## Screen-space reflections
 
 Every surface that reflects (see above: world and brush entity surfaces whose `reflectivity` is above 0, liquids, glass and models)
 shows what is on screen where its reflected ray meets it, and the probe where it does not. `r_ssr 0` gives the probe alone.
-Two mechanisms do it (`plans/reflections-rework.md`; the second goes in its Phase R6):
+Two mechanisms do it, both over this frame (`plans/reflections-rework.md`, Phases R5 and R6):
 
-- **Opaque surfaces** (the world, brush entities, models): a **screen pass over this frame**, right after the opaque
-  pass and before anything blended (`postprocess/ScreenSpaceReflections.ts`, below).
-- **Liquids and glass**, which are drawn after it, blended: their shader **marches the picture of the last frame**
-  (`include/ssr.glsl` and the history, further below).
+- **Opaque surfaces** (the world, brush entities, models): a **screen pass**, right after the opaque pass and before
+  anything blended (`postprocess/ScreenSpaceReflections.ts`, below).
+- **Liquids and glass**, which are drawn after it, blended: their shader **traces its own rays** through the screen
+  pass's depth pyramid and reads a picture of the opaque scene as the screen pass left it (`include/ssr.glsl`, further
+  below).
 
 ### The screen pass (opaque surfaces)
 
@@ -332,84 +334,17 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   probe's did through `r_bloom_specular_strength`). Everything blended is drawn after it, multisampled as before.
 - **Debug** (`r_ssr_debug`, cheat): `1` the confidence (white: the screen replaces all of the probe), `2` the screen's
   reflection alone, `3` where the rays hit, as screen coordinates in red and green. Only reflecting opaque pixels show it.
-- **Over-brightening, as in the history below:** the glow is read from the emissive output, which with bloom on also
-  carries highlights and reflections.
+- **Glow and bloom:** the glow added back comes from the emissive output. With bloom off (`r_bloom 0`, the default) the
+  brush programs write only glow there (`brushBloomSpecularScale` and `brushBloomDlightScale` are 0), so what is on
+  screen reflects as a probe holds it. With bloom on, the emissive output also carries highlights, reflections and
+  dynamic light (`r_bloom_specular_strength`, `r_bloom_dlight_strength`, 0.33 each): in a screen-space reflection those
+  are about 1 + 0.33 × `r_envprobe_emissive` times too bright, where a probe has them right. Telling glow from highlight
+  would need a third scene attachment, so with bloom on it stays. The picture liquids and glass read (below) adds the
+  glow back the same way.
 - **Cost:** `r_speeds 2` shows the pass's sections under `screen-space reflections` (`resolve`, `depth pyramid`,
   `march`, `temporal`, `composite`, `write-back`). Measured at 1080p on an integrated GPU (Radeon 890M, 2026-12-15),
   the five draws take 1.6 to 3.4 ms (the march up to 1.5 ms of it); a multisampled scene adds the resolve before them,
   2.5 to 4.1 ms at `gl_msaa 4`, on top of what the outputs cost the opaque pass (below).
-
-### The march of the last frame (liquids and glass)
-
-- **The history** (`postprocess/ReflectionHistory.ts`): right after the scene is resolved (`ScreenFrame.#resolve`, before
-  the effects, the game's stack and the HUD) the `reflection-history` program halves it into an RGBA16F texture with mips.
-  The color is in the units of the probes (display gamma undone, glow added again at `r_envprobe_emissive`, so a lamp
-  reflects as bright as in a probe), the alpha is the linear view depth of the nearest source texel, and 0 where only the
-  view model is ("no data", never a hit). The four source texels are averaged weighted by 1 / (1 + luminance) (Karis), so
-  one bright speck (a lamp's texel, a highlight) cannot own its block and every mip above it, and its reflection does
-  not blink with each sub-pixel move of the camera; an even block averages as before.
-  **Blended over frames** (`r_ssr_temporal`, on by default): the scene itself crawls under sub-texel moves of the
-  camera (fine texture detail, highlights on bumped surfaces), and every reflection of it flickered with it while the
-  hits held still (measured with SSR debug views since removed: the confidence, the landing point and the mip level
-  steady, the color not). So each capture keeps 90% of the last one (about ten frames): the halved texel is taken back to the
-  world by its depth and the frame's camera and projected with the last capture's camera (the camera alone, there are
-  no motion vectors). The old color counts only where the last capture held about the same depth there (within 5%,
-  any of the four texels a bilinear read mixes; else it is a disocclusion), and it is clamped to the range of the
-  4 × 4 source texels around the block, so a door that opens or a monster that moves does not leave a ghost. Both
-  colors are weighted by 1 / (1 + luminance), as in the halving. The depth is always the new frame's: the march tests
-  against the frame as it was. Two targets take turns (one written, the last one read). Nothing is kept on the first
-  capture after a map change, a resize, `r_ssr` turned on or a GL restart. It keeps the camera it was captured with (`viewOrigin`, `viewAngles`,
-  `perspective`) and the shaders project with that one, so camera motion and teleports need no detection: a ray that
-  leaves the old view misses. The history is on unit 17 of every program that reflects (`tReflectionHistory`; black until
-  there is a frame). It exists only with `r_ssr`, `r_envprobe` and a context that renders to float textures
-  (`EXT_color_buffer_float`); without that there is no SSR and the probes alone reflect. A map change, a resize, turning
-  `r_ssr` off and a GL restart forget it. Since the screen pass, only liquids and glass read it.
-- **The march** (`include/ssr.glsl`, `traceScreenSpaceReflection`): from the surface along the reflected view
-  direction in world space, 24 steps of 8 units growing by 1.15 (about 1500 units), each projected with the history's
-  camera and compared with the history's depth (one texel's, unfiltered: a filtered depth between a near and a far
-  texel is a surface that is not there, which rays hit as ghosts along silhouettes). A candidate is where the ray goes
-  behind the depth: from in front of it within one step, however long the step is, or less than `SSR_THICKNESS` (32
-  units) behind it after it was hidden. Four binary steps narrow it down, and it is a hit when the narrowed point is
-  less than `SSR_THICKNESS` behind the depth (deeper, the ray passed behind the edge of something) and not on the
-  reflecting surface's own plane; otherwise the march goes on. Testing only the step's end (as before 2026-12-11)
-  skipped a wall whenever a step longer than the thickness (beyond about 160 units) landed deeper behind it, which
-  depends on the distance: bands of hits and misses across a floor seen at a grazing angle. Thin things smaller than a
-  step can still be missed.
-  The plane test (`SSR_PLANE_TEXELS`): a point within two history texels of the reflecting surface's plane is that
-  surface. A ray that leaves a plane never meets it again, but the history is half resolution and keeps the nearest
-  depth of four texels, so a floor at a grazing angle reads up to a texel's size closer than it is and would hit itself.
-  Glass and liquids pass their face's plane.
-- **Confidence** fades to 0 over the last 10% of the picture toward its edges, over the last part of the march, for rays
-  pointing back at the eye and with roughness (full below 0.4, gone at 0.7). The reflection is
-  `mix(probe × occlusion, screen, confidence)`, in lit units, before gamma, everywhere the same.
-- **Blur:** a cone by roughness and travelled distance picks the mip of the history (`SSR_CONE_SPREAD`), so a rough or far
-  reflection is blurrier than a sharp or near one. The cone is never narrower than the pixel's own footprint
-  (`ssrPixelSpread`, how far the reflected directions of neighboring pixels point apart, from derivatives): on a bumped
-  surface one pixel's rays cover a wide area, and a sharp read there picks a different spot with every move of the
-  camera. The callers take it before their march branch, where derivatives are still defined.
-- **Where it runs:** `brush-shading.glsl` for glass (`brush-refract.frag`; `brush.frag` passes `marchHistory` false and
-  leaves it to the screen pass), `turbulent.frag` (liquids, mixed before gamma). Models no longer march. A fragment
-  marches only where `ssrWeightFade` is above 0: its reflection weight times
-  the roughness fade of the confidence (so a surface of roughness 0.7 or more never marches) must exceed a threshold,
-  and the hit's confidence rises from 0 at the threshold to full at twice it. A hard switch there made a fragment whose
-  weight sits near the threshold jump between the probe and the screen, which rarely agree: a flat face (the view
-  model's blade) all at once as N·V crossed it, a bumped wall texel by texel (the Doom pack's 0.03 at roughness 0.5
-  weighs 0.022 head-on). The weight is Fresnel × reflection mask × strength (× horizon) against `SSR_MIN_WEIGHT`
-  (0.02). A probe bake has no SSR (`uSSR` 0).
-- **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects: the screen is only ever the
-  refinement of the probe.
-- **What the history holds:** the whole last frame, transparent surfaces, particles and sprites included (they get
-  reflected, unlike in a probe); moving things one frame late; what this frame newly uncovers is not in it and falls to
-  the probe. The glow it adds back comes from the emissive output. With bloom off (`r_bloom 0`, the default) the brush
-  programs write only glow there (`brushBloomSpecularScale` and `brushBloomDlightScale` are 0), so the history matches
-  the probes. With bloom on, the emissive output also carries highlights, reflections and dynamic light
-  (`r_bloom_specular_strength`, `r_bloom_dlight_strength`, 0.33 each): in SSR those are about 1 + 0.33 ×
-  `r_envprobe_emissive` times too bright, where a probe has them right, and a reflection that SSR reads back from
-  another reflecting surface is boosted again every frame (two facing mirrors can run away to white). Telling glow from
-  highlight would need a third scene attachment, so with bloom on it stays.
-  The reflecting surface itself is in it; the plane test of the march keeps it from hitting itself.
-- **Front to back:** `Visibility` lists the visible leafs of the world front to back, so the depth test rejects most hidden
-  fragments before they march.
 - **What the opaque pass writes for the screen pass** (the rework's Phase R4, `plans/reflections-rework.md`): while SSR is on (`r_ssr`, `r_envprobe`, float
   targets), the scene has two more color attachments, `PostProcess.reflectionTexture` (RGBA8 as the color: the
   reflection the color holds, as the shader added it before gamma and fog, so already weighted; in alpha that weight,
@@ -429,11 +364,63 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   opaque pass and the resolve; with RGBA8 and no clear they add about 5 ms there (the writes and the resolve), and
   0.25 to 0.45 ms without MSAA (`gpu-bench.mjs`, numbers in the plan's R4 log). With `r_ssr 0` they are released and
   nothing is drawn into them.
-- **Cost:** a half-resolution full-screen draw and a mip chain per frame (`r_speeds 2`, section `reflection history`;
-  with `r_ssr_temporal` 16 source texels per history texel instead of 4, and 5 reads of the last capture), a second
-  history target (about 5.5 MB at 1080p), and
-  the march of the reflecting fragments: 24 history reads, and 5 more for each candidate the march narrows down. Not
-  measured on a real GPU yet (see the plan).
+
+### The forward march (liquids and glass)
+
+Liquids and glass are drawn after the screen pass, blended over the scene, so it cannot change them: their own shader
+traces the ray (`include/ssr.glsl`), the same trace as the screen pass's (`include/ssr-trace.glsl`), through the same
+depth pyramid of this frame.
+
+- **The picture** (`ssr-source.frag`, `ScreenSpaceReflections.PrepareForwardMarch()`): what their rays read where they
+  hit. The transparent pass makes it before it draws anything, only when one of its items may march
+  (`TransparentPass.MayMarchScreen`: a liquid that reflects, glass that refracts at its distance, a brush entity with
+  either), at most once a frame and only in a frame the screen pass ran. It is the opaque scene after the screen pass's
+  composite, halved into an RGBA16F texture with every mip level,
+  in the units of the probes (gamma and fog taken out, the glow added again at `r_envprobe_emissive`, so a lamp reflects
+  as bright as in a probe). The four pixels are averaged weighted by 1 / (1 + luminance) (Karis), so one bright speck (a
+  lamp's texel, a highlight) cannot own its texel and every level above it, and its reflection does not blink with each
+  sub-pixel move of the camera. In alpha, how far a texel can be trusted: the share of its pixels that something drew
+  (not the view model, not the void) and that fog does not hide. The color is premultiplied by it, so a level above
+  averages only what can be trusted; a hit reads `rgb / a` and takes `a` into its confidence.
+- **The march** (`marchScreenReflection`): one ray per fragment and frame, traced as the screen pass traces it (min-Z
+  through the pyramid, up to 64 steps and 2048 units, `SSR_THICKNESS`, and the plane test against the surface's own
+  face). Glass lifts its mirror direction above its face as its probe reflection does (`HORIZON_MARCH_LIFT`), liquids
+  reflect about their waves' normal. No temporal pass follows: what is drawn blended over the scene is in no target a
+  later pass could blend. A ray toward the eye is not traced: its hit would have no confidence (below), and a pane seen
+  head-on traced every fragment for nothing.
+- **Confidence:** as in the screen pass (`screenHitConfidence`: the screen's edges, the end of the ray, rays toward the
+  eye, how deep behind the depth the hit was), times the picture's trust at the hit; a miss has none. The probe's part
+  is swapped for the screen's in proportion to it, in lit units before gamma and fog: glass as the composite does,
+  `lit + confidence × (screen × weight − reflection)` (`brush-refract.frag`), liquids `mix(probe, screen, confidence)`
+  before their Fresnel (`turbulent.frag`).
+- **Blur:** a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe: a cone by
+  roughness and travelled distance (`SSR_CONE_SPREAD`) picks the level, a texel of the picture being two pixels. The
+  cone is never narrower than the pixel's own footprint (`ssrPixelSpread`, how far the reflected directions of
+  neighboring pixels point apart, from derivatives): on a wavy liquid one pixel's rays cover a wide area, and a sharp
+  read there picks a different spot with every move of the camera. `marchScreenReflection` takes it before it branches,
+  where derivatives are still defined, so its callers call it outside any branch of their own.
+- **Where it runs:** `brush-refract.frag` (glass that refracts, within `r_refraction_distance`) and `turbulent.frag`
+  (liquids); nothing else marches. Translucent surfaces that do not refract, and glass beyond the refraction distance,
+  are drawn by `brush`, which does not: they keep the probe alone (see "Known limits"). A fragment marches only where
+  `ssrWeightFade` is above 0: its reflection weight (glass: Fresnel × reflection mask × strength × horizon, liquids:
+  their Fresnel) must exceed `SSR_MIN_WEIGHT` (0.02), and the hit's confidence rises from 0 there to full at twice it.
+  A hard switch made a fragment whose weight sits near the threshold jump between the probe and the screen, which
+  rarely agree. Roughness does not stop the march, it only blurs it. The programs take the pyramid and the picture on
+  units 17 and 18 (`tScreenReflection`, `tHiZ`; `ScreenSpaceReflections.bindForwardMarch`); `uSSR` 0 (no picture this
+  frame, `r_ssr 0`) leaves them the probe.
+- **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects: the screen is only ever the
+  refinement of the probe.
+- **What the picture holds:** this frame's opaque scene with the screen pass's reflections in it, moving things where
+  they are. Nothing blended is in it: a liquid does not reflect glass, another liquid, sprites or particles (the last
+  frame's picture, before Phase R6, held them). The coronas are drawn into the scene's color before the transparent
+  pass, so they are in it without MSAA and not with it (the picture then reads the copy resolved before them), except
+  where the screen pass changed a pixel. The reflecting surface is not in it; the view model counts as nothing drawn.
+- **Cost:** in a frame that draws something that marches, the picture (a half-resolution full-screen draw that reads
+  five full-resolution textures, and its mip chain; `r_speeds 2`, section `reflected picture` under `transparent`), its
+  target (about 5.5 MB with mips at 1080p), and the march of the reflecting fragments at full resolution: up to 64
+  reads of the pyramid, one of the picture. Measured at 1080p on a Radeon 890M without MSAA (`gpu-bench`, Phase R6 of
+  `plans/reflections-rework.md`): 1.7 ms for the picture's draw, 0.3 ms for its mips, 0.7 ms for the march of a glass
+  pane seen at a grazing angle; with MSAA 4 the whole was 1.1 to 1.8 ms.
 
 ## Reflections on models
 
@@ -546,8 +533,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_size` | `64` | Edge of a probe face in texels, 32 to 256, rounded to a power of two. Bakes everything again. |
 | `r_envprobe_strength` | `1` | Scales every probe reflection. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
-| `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass over this frame, liquids and glass by the march of the last frame; `0` = probe only. |
-| `r_ssr_temporal` | `1` | Blends the last frame's picture that liquids and glass march with the frames before (reprojected by the camera, depth-checked, clamped to the new frame's range), so detail that crawls while the camera moves does not flicker in their reflections; `0` = that frame alone, for comparing. The screen pass always blends its own result. |
+| `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
@@ -578,10 +564,13 @@ for the placement and assignment before them (the browser has not been measured 
   gets a `reflectivity`. The world has no highlight of dynamic lights (brush entities and models do).
 - Probes do not move; a probe placed inside a wall or outside the map is baked from where it is.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
-- Screen-space reflections show only what was on screen last frame: nothing behind the camera or off screen (the probe
-  takes over there), moving things a frame late, and fogged surfaces (and with `r_bloom 1` also highlights, reflections
-  and dynamically lit surfaces) over-brighten, because the emissive output the history adds back as glow holds them too
-  (see "What the history holds"). No SSR in a context without float render targets.
+- Screen-space reflections show only what is on screen: nothing behind the camera or off screen (the probe takes over
+  there). With `r_bloom 1` highlights, reflections and dynamically lit surfaces over-brighten in them, because the
+  emissive output they add back as glow holds those too (see "Glow and bloom"). No SSR in a context without float render
+  targets.
+- Liquids and glass reflect only the opaque scene: no other liquid or glass, no sprites or particles. Translucent
+  surfaces that do not refract, and refracting glass beyond `r_refraction_distance`, are drawn without a march and keep
+  the probe alone: a glass pane's reflection changes from the screen's to the probe's where it crosses that distance.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - A surface weighs only the probes its leaf can see: a reflection of an object that stands in another room's probe is not
   there.
@@ -603,10 +592,11 @@ for the placement and assignment before them (the browser has not been measured 
 - `source/engine/client/renderer/lighting/GlintSources.ts`: merging, linking and per-probe lists of glint sources and the
   per-draw selection, plain logic over a small world interface. `Glints.ts` reads the map into it; `EmissionMeter.ts` and
   `shaders/emission-measure.*` measure how much a texture glows. `Glints.bind` uploads the selection, `shaders/include/glints.glsl` shades it.
-- `source/engine/client/renderer/postprocess/ReflectionHistory.ts` and `shaders/reflection-history.*`: the picture of the
-  last frame and its camera.
-- `source/engine/client/shaders/include/ssr.glsl`: the march; `brush-shading.glsl`, `turbulent.frag` and
-  `entity-lighting.glsl` use it.
+- `source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts` and `shaders/ssr-*`: the screen pass (depth
+  pyramid, march, temporal pass, composite, write-back) and the picture liquids and glass read (`PrepareForwardMarch`,
+  `bindForwardMarch`); `TransparentPass.MayMarchScreen` decides whether a frame needs that picture.
+- `source/engine/client/shaders/include/ssr-trace.glsl`: the trace through the depth pyramid, for `ssr-march.frag` and
+  `include/ssr.glsl`; `include/ssr.glsl`: the forward march, which `brush-refract.frag` and `turbulent.frag` use.
 - `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
   `LiquidReflectance` resolve its strength.
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and

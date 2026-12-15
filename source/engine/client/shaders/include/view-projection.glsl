@@ -1,4 +1,4 @@
-// The engine's camera convention, for a camera given as uniforms (the frame's or the reflection history's): the 3 × 3
+// The engine's camera convention, for a camera given as uniforms (the frame's or the last frame's): the 3 × 3
 // rotation takes an offset from the camera's origin into view space, where y is the depth along the view, and the
 // projection takes (x, z, -y).
 

@@ -19,11 +19,20 @@ them): still **about +5 ms of GPU time a frame at MSAA 4, 1080p** on the Radeon 
 **Phase R5 (the SSR pass): done (2026-12-15), committed on `reflections`**, decided and verified on the GPU without
 the developer (their standing go: commit each phase once confirmed to work, go on in the same session). Opaque
 surfaces reflect this frame's screen (`ScreenSpaceReflections`); liquids and glass keep the old march. The lamp turn's
-visible jumps are gone (SSR layer ≥ 8 levels 0.037% → 0.002%), a one-level shimmer stays. **For the developer, before
-R6:** (1) look at the lamp column while turning and at `r_ssr_debug 1`; (2) **the cost**: SSR on is 20 to 21 ms of
-scene GPU time at MSAA 4 against 8.5 to 10 off (R4's outputs, a 2.5 to 4 ms mid-frame resolve, 1.6 to 3.4 ms of
-passes), 6 to 7.6 against 2.4 to 3.3 at MSAA 0; the cuts and the one fork (blended passes without MSAA while SSR is
-on) are in R5's "Left open" 1. **Next: Phase R6 (liquids, glass and removal of the old march)**, in a new session.
+visible jumps are gone (SSR layer ≥ 8 levels 0.037% → 0.002%), a one-level shimmer stays. **The developer's look
+(2026-12-15): "I can confirm the SSR flicker to be gone, the effect is subtle and nice."** Still open for them: **the
+cost**: SSR on is 20 to 21 ms of scene GPU time at MSAA 4 against 8.5 to 10 off (R4's outputs, a 2.5 to 4 ms
+mid-frame resolve, 1.6 to 3.4 ms of passes), 6 to 7.6 against 2.4 to 3.3 at MSAA 0; the cuts and the one fork
+(blended passes without MSAA while SSR is on) are in R5's "Left open" 1.
+**Phase R6 (liquids, glass and removal of the old march): done (2026-12-15), verified on the GPU, committed on
+`reflections`** under the standing go. Liquids and glass trace their rays through this frame's depth pyramid and read
+a picture of the opaque scene (`ssr-source`), made only when something that marches is in view; `ReflectionHistory`
+and `r_ssr_temporal` are gone. On the way: brush entities took the probes of the map's origin (rock on hw_doom), so
+no glass or door of hw_doom reflected anything before R6; fixed. **Cost:** the picture is about 2 ms at 1080p without
+MSAA (1.7 draw, 0.3 mips) in frames with glass or a reflecting liquid in view, the glass march 0.7 ms at a grazing
+pane (R6 "Left open" 1). **For the developer:** a look at the glass (hw_doom, `pane-graze-near` 300 −870 72 yaw 250)
+and the water (hw_e1m2), in motion; open question 9 (glass beyond `r_refraction_distance` does not march).
+**Next: Phase R7 (tuning), in a new session**, starting with the picture's cost.
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -317,11 +326,11 @@ measured (`gpu-bench`, MSAA 4).
 ### Phase R5: the SSR pass (done 2026-12-15)
 F. Opaque surfaces reflect the screen. Measured on all paths against R0's baseline and R3; `gpu-bench`.
 
-### Phase R6: liquids, glass and removal of the old march
+### Phase R6: liquids, glass and removal of the old march (done 2026-12-15)
 G. Measured on a pool and the glass views; the old history and its cvar gone.
 
 ### Phase R7: tuning
-H. Ends with the PR offered.
+H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left open" 1). Ends with the PR offered.
 
 ## Documentation
 
@@ -334,7 +343,8 @@ H. Ends with the PR offered.
   boxes"; `r_envprobe_blend` → `r_envprobe_blend_distance`).
 - **R4, R5:** `docs/reflections.md` ("Screen-space reflections" rewritten), `docs/shader-chunks.md`,
   `docs/frame-profiling.md` (the new `r_speeds 2` sections), `docs/console.md` conventions for `r_ssr_debug`.
-- **R6:** `docs/reflections.md` (liquids and glass), `docs/refraction.md` if it names the history.
+- **R6:** `docs/reflections.md` (liquids and glass), `docs/refraction.md` if it names the history. Done: both, and
+  `docs/shader-chunks.md` and `README.md`'s reflections line (it said "from the last frame").
 - **R7:** `docs/qsmat-format.md` ("Tuning reflections"), `README.md`'s reflections line.
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
@@ -351,7 +361,8 @@ H. Ends with the PR offered.
 - **R4:** `post-process*.test.ts` (four attachments, resolve of both new targets, the draw buffers per pass);
   `shader-programs.test.ts` (outputs).
 - **R5, R6:** the pass order and the targets it reads and writes (`frame.test.ts` style, `Frame.beginPass`
-  assertions); the temporal resolve's state (forgotten on resize and map change), as `reflection-history.test.ts` today.
+  assertions); the temporal resolve's state (forgotten on resize and map change), as `reflection-history.test.ts`
+  did (removed in R6 with the history).
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
@@ -377,6 +388,14 @@ H. Ends with the PR offered.
    when a visible leaf has sky surfaces. So the call is there; whether the sky renderer draws into the bake's two-output
    target, with the bake's camera and uniforms, is where to look. Start with `r_envprobe_debug` on a probe that faces an
    open sky, then the sky renderer's `render()` under `EnvProbeBaker.#renderFace`.
+
+9. **R6 left, for the developer:** glass beyond `r_refraction_distance` (1024) and translucent surfaces that do not
+   refract are drawn by `brush`, which does not march, so they keep the probe alone and a pane's reflection changes from
+   the screen's to the probe's where it crosses the distance. Options: (a) leave it (the probe at a distance, where
+   the screen's detail matters less); (b) draw them with `brush-refract` at `uRefraction` 0 beyond the distance (they
+   march, but lose the shadows `brush` gives them, and need the scene copy bound); (c) a program of its own for
+   translucent non-refracting surfaces (`brush` plus the march, within the 16 samplers: `brush` has 15, the march
+   needs 2, so one of its inputs has to go). Recommendation: (a) until the developer sees the pop, then (b).
 
 ## Phase log
 
@@ -1351,3 +1370,192 @@ the old march until R6. The turn flicker's large jumps are gone (measured below)
      (`turn-capture.mjs`, `stabilized.mjs`, `boundary.mjs`, `strip.mjs`, `still-hist.mjs`, `r5-sections.mjs`,
      `lamp-still.json`, the settings files, the spatial variant's shader) are copied to
      `/home/cr/.cache/quakeshack-reflections-scripts/` for R6 and R7.
+
+### What actually shipped in Phase R6 (2026-12-15)
+
+Design G: liquids and glass march this frame instead of the last one, and the last frame's history is gone.
+**Verified on the GPU** (with the developer's go, "ok, you have my go with GPU", after the session's permission
+classifier had refused the first run) and **committed on `reflections`** under the standing go. The GPU turned up a bug
+older than R6 (brush entities took the probes of the map's origin, deviation 6) and two costs (the march of glass seen
+head-on, deviation 7; the picture made for things that do not march, deviation 8), all fixed in the phase. What stays
+is the picture's own cost, about 2 ms at 1080p without MSAA on the Radeon 890M: Left open 1, R7's first job.
+
+- **Shipped (uncommitted):**
+  - **`include/ssr-trace.glsl`** (new): the screen-space ray of both marches, moved out of `ssr-march.frag`: it owns
+    `tHiZ`, `uHiZLevels`, `uViewOrigin`, `uViewAngles` and the limits (`SSR_MAX_ITERATIONS` 64, `SSR_MAX_LEVEL` 7,
+    `SSR_MAX_DISTANCE` 2048, `SSR_THICKNESS` 32, `SSR_EDGE_FADE` 0.1, `SSR_PLANE_TEXELS` 2); `viewToScreen`,
+    `screenRay(origin, direction, size, start, delta)` (the ray clipped to the screen, the near and far planes and its
+    length; it was inline in `ssr-march`), `traceDepthPyramid` (verbatim), `screenRayFacing(direction)` (the facing
+    term: 0 for a ray whose dot product with the view's forward axis is 0 or less, 1 from 0.3 on) and
+    `screenHitConfidence(hitUV, hitDistance, direction, gap)` (edge × ending × facing × solid; `ssr-march` multiplies
+    its fog term on top). `ssr-march.frag` includes it; its output is unchanged.
+  - **`include/ssr.glsl`** (rewritten): the forward march. `tScreenReflection`, `uScreenReflectionMaxLod`, `uSSR`;
+    `ssrWeightFade(weight, threshold)` (no roughness: the cap is gone), `ssrPixelSpread`,
+    `traceScreenSpaceReflection` (the pyramid trace, then the level of the picture from the cone, a picture texel being
+    two pixels; `rgb / a`, confidence × `a`) and the entry point `marchScreenReflection(origin, direction, roughness,
+    planeNormal, weight)`, which takes the derivatives before it branches and does not trace a ray toward the eye
+    (deviation 7).
+  - **`ssr-source.{vert,frag}`** (new, the `r_speeds` section `reflected picture` under `transparent`): the picture
+    the forward march reads. Half resolution, RGBA16F, mipmapped after the draw; per 2 × 2 the composite over the
+    resolved color (`mix(color, composite, composite.a)`), gamma and fog taken out, the glow added at
+    `r_envprobe_emissive`, Karis-weighted; in alpha the trust (drawn: not the view model, not the far plane; fog
+    smoothstep from `DISPLAY_COLOR_MIN_FOG` to twice it), the color premultiplied by it.
+  - **`ScreenSpaceReflections`**: `wanted()` (from `ReflectionHistory`: `r_ssr`, `r_envprobe`, a float context);
+    `PrepareForwardMarch()` (makes the picture once a frame, only after `Run()` ran this frame; keeps the bound target,
+    viewport, depth test and culling as it found them; the draw is `#makePicture()`); `bindForwardMarch(program)`
+    (`uSSR` 1, the pyramid on `tHiZ`,
+    the picture on `tScreenReflection`, their levels; `uSSR` 0 and the empty texture on both units when there is no
+    picture this frame) and `unbindForwardMarch(program)`. `invalidate()`, `Forget()` and `Shutdown()` cover the
+    picture's target.
+  - **`TransparentPass.MayMarchScreen(item, brushRenderer, worldmodel)`**: a liquid of the world that reflects
+    (`BrushModelRenderer.reflectionOfWorldTurbulentChain`, new), a refracting world surface, or a brush entity whose
+    glass refracts at its distance or whose liquid reflects (`BrushModelRenderer.entityMarchesScreen`, new, after
+    `setRefractionDistance(item.dist)`). `Render()` asks for the picture before it draws anything when an item may
+    march, so nothing blended is in it (deviation 8).
+  - **`BrushModelRenderer`**: `#bindRefractionInputs` and `_bindTurbulentSceneInputs` bind the forward march (the
+    latter before its early return when `PostProcess` is inactive), `_unbindSceneInputs` unbinds it.
+  - **Shaders**: `brush-shading.glsl` no longer includes `ssr.glsl`; `shadeBrushSurface(shadow, pointDlight, color,
+    emissive, alpha, reflection, reflectionNormal)` returns color and emissive lit (before gamma and fog), and
+    `brushDisplayColor(lit)` applies those. `brush.frag` calls it on both; `brush-refract.frag` first swaps the probe's
+    part for the screen's as `ssr-composite` does, `lit + confidence × (screen × weight − reflection)`, on color and on
+    emissive (× `uBloomSpecularScale`), the march direction lifted above the face (`HORIZON_MARCH_LIFT`), and only
+    with a probe (`hasEnvProbe()`, as the old march: without one the weight still holds the Fresnel of a black
+    reflection). `turbulent.frag`: `mix(reflection, screen, confidence)` before its Fresnel, as before.
+  - **Removed:** `ReflectionHistory.ts`, `reflection-history.{vert,frag}`, the `reflection-history` program,
+    `r_ssr_temporal` (`RendererCvars.ssrTemporal`), the history uniforms and `tReflectionHistory` of `brush`,
+    `brush-refract` and `turbulent`, the `ssr` override and the `uSSR`/`uHistory*` uploads of `FrameUniforms`, the
+    capture in `ScreenFrame.#resolve`, R's `bindForFrame` and `invalidate` calls (R asks
+    `ScreenSpaceReflections.wanted()` for the capture and the outputs).
+  - **Programs**: `brush-refract` and `turbulent` take `tScreenReflection` and `tHiZ` on units 17 and 18 and
+    `uHiZLevels`, `uScreenReflectionMaxLod`, `uSSR`; `brush` declares none of them (15 samplers, was 16). `ssr-source`
+    registered after `ssr-writeback`.
+  - **`EnvProbes.leafOfBrushEntity(clmodel, entity)`** replaces `leafOfEntity` (only the three brush entity draws of
+    `BrushModelRenderer` used it): the leaf at the middle of the entity's bounds moved by its `worldOrigin`, not the
+    leaf at its origin. See deviation 6.
+- **Deviations:**
+  1. **The march left `shadeBrushSurface`.** With the pyramid and the picture `brush` would declare 17 samplers (the
+     test "no fragment shader samples more than 16 textures": WebGL 2 guarantees 16), since a chunk owns its uniforms
+     and there is no `#ifdef`. So `shadeBrushSurface` stops before gamma and fog, `brush` never includes `ssr.glsl`, and
+     glass swaps in its own `main`. A hook the program defines (a prototype in the chunk) was rejected: one function
+     defined in two files, which the chunks have no precedent for.
+  2. **A picture of its own, made lazily** (Design G said "this frame's opaque color"): the color is in display units
+     at full resolution, without mips, and with the view model and the void in it; the march needs lit units, a cone
+     of levels and a trust. It is made only in a frame that draws something that may march.
+  3. **The trace is shared** (`ssr-trace.glsl`), not in the design: one pyramid traversal for both marches.
+  4. **Glass swaps at its weight** (`screen × weight − reflection`, as the composite) where the old march mixed
+     `mix(probe × occlusion, screen, confidence)`: glass and opaque surfaces now agree on what the screen replaces.
+  5. The bloom test of `brush-model-renderer.test.ts` keeps its assertion, renamed: the last frame's picture is gone,
+     but `ssr-march` and `ssr-source` add the emissive output back too.
+  6. **A bug older than R6, fixed in it: brush entities took the probes of the map's origin.** Found on the GPU when
+     the glass did not reflect even at `r_envprobe_strength 4`. `leafOfEntity` looked the leaf up at the entity's light
+     sample point, its origin; an inline submodel keeps world coordinates, so every `func_wall` and every door that has
+     not moved has the origin 0 0 0, and on hw_doom 0 0 0 is rock (leaf 0, `CONTENT_SOLID`): no probe list, no
+     fallback. Every glass pane of hw_doom (all are `func_wall`s or a `func_door`) reflected nothing, and since its
+     march needed a probe (R5's and R6's), no screen either; reflective doors and walls the same (but the screen pass
+     still gave opaque ones a screen reflection, Left open 6). Fixed in R6 because the phase's glass cannot be seen to
+     work without it; it changes every brush entity that reflects. Since Phase 7 at least (`git log -S leafOfEntity`).
+  7. **A ray toward the eye is not traced** (`screenRayFacing` in `marchScreenReflection`): its hit would have no
+     confidence. Glass seen head-on traced every fragment for nothing: 0.9 to 1.1 ms at `glass-pane` (MSAA 0).
+  8. **Only what marches asks for the picture.** The first build asked for any liquid (hw_doom's slime, which does not
+     reflect: the map has no `_qs_waterreflection`) and any brush entity (every door); `MayMarchScreen` now asks the
+     renderer the questions its draw answers.
+- **Tests:** `screen-space-reflections.test.ts` (4 new, 11 in all: the picture made once a frame at half the scene's
+  size rounded up, with mips, and bound with the pyramid; the scene's target, viewport, depth test and culling back
+  afterwards; nothing marched until the transparent pass asked for this frame's picture, the empty texture on both
+  units; no picture in a frame the screen pass did not run).
+  `transparent-sorting.test.ts` (4 new, `MayMarchScreen`: a reflecting liquid and refracting glass ask; a liquid that
+  does not reflect does not, unless its material does; a brush entity's glass asks within the refraction distance and
+  not beyond it, an entity without marching surfaces not; what does not march). `brush-model-renderer.test.ts` (1 new,
+  `entityMarchesScreen`). `shader-programs.test.ts`: "only the programs drawn after the screen pass march what is on
+  screen" (the programs outside `ssr-*` that declare `tHiZ` are `brush-refract` and `turbulent`) replaces the history
+  test. `frame-uniforms.test.ts` loses its three SSR and history tests, `reflection-history.test.ts` is gone,
+  `renderer-init.test.ts` loses `r_ssr_temporal`. `env-probes.test.ts` (2 new, `leafOfBrushEntity`: an unmoved
+  entity whose origin is in rock takes the probe of the leaf its geometry is in; the bounds move with its origin).
+  Last runs: `npm test` 3756 pass, 0 fail; `npm run typecheck` 0 errors; ESLint clean on every changed file; glslang
+  compiles and links every program.
+- **Verification** (Radeon 890M, ANGLE on Vulkan, headless Chromium, 1920 × 1080, hellwave; scripts, views and
+  results in `/home/cr/.cache/claude-scratch/5164e0f6/`: `scripts/r6-smoke.mjs`, `scripts/views-r6-*.json`,
+  `bench-r6*.json`). Every run: `glError` 0, no console errors (ANGLE's performance warnings only), no browser left
+  afterwards.
+  - **Smoke** (hw_doom; `ssr0`, `ssr1`, `speeds` with `r_speeds 2`): draws; the `ssr0`/`ssr1` difference at
+    `flat5-floor` was a monster walking in and a damage tint, not SSR; `reflected picture` shows under `transparent`.
+  - **Glass.** The glass reflected nothing, in R5 as in R6, even at `r_envprobe_strength 4`: deviation 6. Facts for
+    the views: all of hw_doom's glass (DEV_GLASS, `test.qsmat.json`: transparent, refracting, reflectivity 0.6,
+    roughness 0.1; its specular mask about 0.59, alpha 0.33) is in brush entities: `func_wall` 219 (a pane at x 244 to
+    252, y −1152 to −896, z 16 to 144, and more), a small `func_door` window at x −1015 to −969, y −415 to −409, z
+    169 to 199. (The earlier note here, a DEV_GLASS box at x −1024 to −976 and `glass-pane`/`glass-spot` beyond the
+    refraction distance, was wrong: that box is the door's window, and `glass-pane` stands 48 units from the pane.)
+    After the fix, at `pane-graze-near` (300 −870 72, yaw 250, along the pane) SSR on against off changes 124,732
+    pixels by more than 6 (18,000 before the fix, the frame's noise): a streaky reflection of the room in the upper
+    pane. At `glass-pane` (300 −1000 70, yaw 180, head-on) the probe changes 135,000 pixels and SSR 1,011, as it
+    should: a ray toward the eye has no confidence.
+  - **Water** (hw_e1m2, which opts in with `_qs_waterreflection`; `water-graze-east` 420 0 220 pitch 10,
+    `water-graze-north` 1200 −700 220 pitch 8 yaw 90), R6 against R5 (`dist-v3`) and again on the final build: SSR
+    darkens the far edge of the water by the base of the wall behind it. R5's bright ellipses on the water (in its SSR
+    only: ripple rings reflecting themselves through the last frame's picture, likely) are gone. The difference
+    between the builds is mostly the water's animation.
+  - **Frozen views** (hw_doom, `CAPTURE_DEBUG=1`, two captures each of R6 and R5): apart from the `r_speeds` overlay
+    (about 4,500 pixels, whose section names changed) only the glass views differ (deviation 6). `compare.mjs` was
+    not run.
+  - **Cost** (`gpu-bench`, `bench-r6-attr.json`, scene GPU ms with SSR on, two rounds; SSR off is the same in every
+    build). The variants were built from a copy of the tree (`variant-tree/`), one line changed each:
+
+    | Build (MSAA 0) | flat5-floor | metal-a | pane-graze-near | glass-pane |
+    |---|---:|---:|---:|---:|
+    | R5 (`dist-v3`) | 7.35–7.79 | 6.31–6.46 | 9.36–9.70 | 11.35–11.62 |
+    | R6, first build | 9.39–9.54 | 8.35–8.61 | 12.48–12.60 | 14.67–14.87 |
+    | R6 with deviation 7 | 9.51–9.74 | 8.37–8.40 | 12.40–12.42 | 13.73–13.79 |
+    | R6 final (deviations 7, 8) | 9.53–9.65 | 6.40–6.50 | 12.50–12.51 | |
+    | variant: the picture, no march | 9.47–9.72 | 6.41–6.54 | 11.83 | |
+    | variant: the picture without its mips | 9.26–9.34 | | | |
+    | variant: no picture (so no march) | 7.54–7.56 | 6.43–6.64 | 9.65–9.68 | |
+
+    With MSAA 4: R5 21.47–21.76, 21.40–21.71, 25.93–25.99; R6 (deviation 8, picture made as below) 22.67–22.79,
+    21.50–21.51, 27.67–27.78. So, without MSAA: **the picture's draw 1.7 ms, its mips 0.3 ms, the glass march 0.7 ms**
+    at `pane-graze-near` and nothing measurable at `flat5-floor` (glass in its pass has the picture made, and the left
+    40% of the view looks refracted, but its march costs nothing the bench sees; why was not looked into). `metal-a`
+    has no glass and no reflecting liquid in view: since deviation 8 it makes no picture. **Tried and taken out
+    again:** making the picture inside `Run()` (between the composite and the write-back, in the frame after one that
+    asked), on the guess that leaving and re-entering the scene's targets in the transparent pass was the cost:
+    9.51–9.53 at `flat5-floor`, 12.36–12.49 at the pane, no gain at MSAA 0 or 4, so the simpler lazy path stays.
+    The draw reads five full-resolution textures (color, composite, emissive, surface, depth: about 66 MB a frame at
+    1080p), likely bandwidth on an integrated GPU; not profiled further.
+  - **Not seen:** the developer's look at the glass and the water, and whether glass at roughness 0.1 shimmers in
+    motion (Left open 4).
+  - **Rules broken, and what happened:** a one-second unit test run (`transparent-sorting.test.ts`) ran while a
+    `gpu-bench` run was going, against "no test run next to a GPU run". The first chain of the final benches ran in
+    zsh, which does not split `set -- $run`: its runs got wrong arguments and were stopped by PID within two minutes,
+    nothing left running; the chains run as `sh` scripts since.
+- **Docs:** `docs/reflections.md` (the SSR introduction; "The forward march (liquids and glass)" replaces "The march
+  of the last frame"; "Glow and bloom" replaces the history's over-brightening paragraph; the outputs paragraph moved to
+  the screen pass; the cvar table without `r_ssr_temporal`; known limits; the code list, which also had no entry for
+  `ScreenSpaceReflections`; which leaf's probes a brush entity takes; the measured cost), `docs/shader-chunks.md`
+  (`ssr-trace.glsl` new with `screenRayFacing`, `ssr.glsl`, `brush-shading.glsl`, and the includers of `depth`,
+  `display-color`, `luminance`, `view-projection`), `docs/refraction.md`, `README.md` (no longer "from the last
+  frame").
+- **Left open:**
+  1. **The picture's cost** (Verification, "Cost"): about 2 ms at 1080p without MSAA (1.7 draw, 0.3 mips), in every
+     frame with glass that refracts or a liquid that reflects in view; R6 in all is 2 to 3 ms over R5 there. Ways in,
+     for R7 with the developer: read fewer textures (without MSAA the scene's color already holds the composite after
+     the write-back, so `tComposite` is read for nothing there); a quarter-resolution picture for the blurrier levels;
+     one bilinear tap per 2 × 2 instead of four fetches (loses the Karis weights and the per-pixel trust); make the
+     emissive part of the composite. Profile first (`r_speeds 2` and a variant per idea, as above).
+  2. **Glass beyond `r_refraction_distance`, and translucent surfaces that do not refract, do not march**: `brush`
+     draws them, and it no longer marches (since R5, which gave `brush` `marchHistory` false and did not log that
+     non-refracting translucent surfaces lost their screen reflection). A refracting pane's reflection changes from
+     the screen's to the probe's where it crosses the distance (1024 by default). A fork for the developer (open
+     question 9).
+  3. Liquids and glass reflect only the opaque scene: other liquids, glass, sprites and particles were in the last
+     frame's picture and are not in this one. The coronas are in it without MSAA only (drawn into the scene's color
+     before the transparent pass; with MSAA the picture reads the copy resolved before them).
+  4. One ray per fragment and frame with no temporal pass: whether glass at roughness 0.1 shimmers where hits come and
+     go is for the developer's look in motion (frozen views cannot show it).
+  5. The glass march is at full resolution, one ray per fragment (0.7 ms for a pane at a grazing angle); the screen
+     pass marches one ray per 2 × 2. Cheaper glass would trace at half resolution and upsample, which a blended draw
+     cannot do in its own fragments. For R7 if a scene with much glass shows it.
+  6. **Found while writing this log, R5's and not changed here:** `brush.frag` writes its reflection weight to the
+     outputs with or without a probe (black probe × Fresnel), so the screen pass gives an opaque brush surface a screen
+     reflection where no probe is bound (a leaf with none and no fallback, a probe not baked yet). Models and liquids
+     gate on `hasEnvProbe()`, and R6's glass does now. Whether opaque brush surfaces should too (the docs say the
+     screen only refines the probe) is a pixel change for R7 or the developer.
+  7. R5's Left open 1 (the cost, and its fork), open questions 6 and 8, untouched.

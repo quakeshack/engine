@@ -95,8 +95,6 @@ export class RendererCvars {
 
   /** `r_ssr`: whether what reflects shows what is on screen, with the reflection probe where the ray misses. */
   ssr: Cvar = null!;
-  /** `r_ssr_temporal`: whether the picture liquids and glass march (the last frame's) is blended over frames. */
-  ssrTemporal: Cvar = null!;
   /** `r_ssr_debug`: shows a stage of the screen pass over opaque surfaces instead of the picture, see `docs/reflections.md`. */
   ssrDebug: Cvar = null!;
 
@@ -187,7 +185,6 @@ export class RendererCvars {
     this.refractionDistance = new Cvar('r_refraction_distance', '1024', Cvar.FLAG.ARCHIVE, 'Distance in units up to which liquids and glass refract, fading out before it; farther ones are blended, which saves a copy of the scene. 0 = no limit.');
 
     this.ssr = new Cvar('r_ssr', '1', Cvar.FLAG.ARCHIVE, 'Screen-space reflections: what reflects shows what is on screen where its reflected ray meets it, the reflection probe elsewhere. 0 = probe only.');
-    this.ssrTemporal = new Cvar('r_ssr_temporal', '1', Cvar.FLAG.ARCHIVE, 'Blends the last frame\'s picture that liquids and glass reflect with the frames before, reprojected by the camera, so detail that crawls while the camera moves does not flicker in their reflections. 0 = that frame alone (for comparing).');
     this.ssrDebug = new Cvar('r_ssr_debug', '0', Cvar.FLAG.CHEAT, 'Screen-space reflection debugging on opaque surfaces: 1 = how much the screen replaces the probe (white: all of it), 2 = the screen\'s reflection alone, 3 = where the rays hit, as screen coordinates in red and green.');
     this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
     this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
