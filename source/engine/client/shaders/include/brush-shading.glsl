@@ -35,12 +35,14 @@ vec3 brushDisplayColor(vec3 lit) {
 /**
  * Shades the surface. shadow is the top-down shadow factor (1 = lit), pointDlight the light of the point lights that
  * are not in the baked dlight texture. color and emissive come out lit, before gamma and fog (brushDisplayColor puts
- * them on), alpha is the texel's alpha times uAlpha. reflection is what color holds of the reflection (RGB): the
- * probe's, or where the draw has a picture of its plane (a material with the `reflect` key, PlanarReflections) the
- * mirrored scene's; and its weight (A, 0 where nothing reflects or a debug view replaced the color), reflectionNormal
- * the normal it was taken along; emissive holds the reflection times uBloomSpecularScale. The opaque pass writes them
- * for the screen pass that follows it (reflection-outputs.glsl, ScreenSpaceReflections), which swaps that base for the
- * screen's by that weight; glass, drawn after the screen pass, swaps it itself (brush-refract.frag).
+ * them on), alpha is the texel's alpha times uAlpha. The color holds the reflection: the probe's, or where the draw
+ * has a picture of its plane (a material with the `reflect` key, PlanarReflections) the mirrored scene's, and emissive
+ * holds it times uBloomSpecularScale. reflection is the part of it the screen may swap (RGB, weighted) and its weight
+ * (A): the probe's reflection, none where nothing reflects, a debug view replaced the color, or the draw has a picture
+ * (it shows the mirror image the screen would only approximate, plans/reflections-rework.md, R9a); reflectionNormal
+ * is the normal it was taken along. The opaque pass writes them for the screen pass that follows it
+ * (reflection-outputs.glsl, ScreenSpaceReflections), which swaps that part for the screen's by that weight; glass,
+ * drawn after the screen pass, swaps it itself (brush-refract.frag).
  */
 void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
   // Combine texture samples at the start
@@ -271,6 +273,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   emissiveColor += (specularColor + reflection.rgb) * uBloomSpecularScale;
   emissive = emissiveColor;
 
-  // a debug view is all the color holds (the emissive above keeps the reflection, as it always did)
-  reflection *= float((uEnvProbeDebug == 0 || !hasEnvProbe()) && (uPlanarReflectionDebug != 1 || uPlanarReflection <= 0.0));
+  // a debug view is all the color holds (the emissive above keeps the reflection, as it always did), and a picture of
+  // the plane is the reflection the screen leaves alone
+  reflection *= float((uEnvProbeDebug == 0 || !hasEnvProbe()) && uPlanarReflection <= 0.0);
 }

@@ -178,15 +178,16 @@ void describe('PostProcess surface outputs', () => {
     });
 
     // nothing draws into the two outputs after the opaque pass: resolving them again would cost a full pass each
-    void test('leaves the end of that frame to resolve color, emissive and depth, and the next frame all again', () => {
+    void test('leaves the end of that frame to resolve color and emissive, and the next frame all four again', () => {
       beginScene(4, true);
       PostProcess.resolveSurfaceOutputs();
       recording.log.length = 0;
 
       PostProcess.end();
 
+      // no effect samples the depth here (post-process-depth-sampling.test.ts has one that does)
       assert.deepEqual(recording.calls('readBuffer'), ['readBuffer(COLOR_ATTACHMENT0)', 'readBuffer(COLOR_ATTACHMENT1)']);
-      assert.equal(recording.calls('blitFramebuffer').length, 3);
+      assert.equal(recording.calls('blitFramebuffer').length, 2);
 
       beginScene(4, true);
       recording.log.length = 0;

@@ -825,29 +825,44 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * Whether a brush entity marches what is on screen in this pass (`ssr.glsl`): it has glass that refracts, which
-   * `brush-refract` draws, or a liquid that reflects. Like {@link BrushModelRenderer.refractionOfEntity} it reads the
-   * distance set last, see {@link BrushModelRenderer.setRefractionDistance}.
+   * `brush-refract` draws, or a liquid that reflects, on a plane that has no planar reflection this frame (one that has
+   * reflects its picture instead, `PlanarReflections.hasPicture`). Like {@link BrushModelRenderer.refractionOfEntity}
+   * it reads the distance set last, see {@link BrushModelRenderer.setRefractionDistance}.
    * @returns True when one of its surfaces may march.
    */
   entityMarchesScreen(model: BrushModel, entity: ClientEdict): boolean {
-    if (this.#hasRefractingGlass(model, entity)) {
-      return true;
-    }
-
-    if (rendererCvars.drawturbulents.value === 0) {
-      return false;
-    }
+    const liquids = rendererCvars.drawturbulents.value !== 0;
 
     for (let i = 0; i < model.chains.length; i++) {
-      const material = model.textures[model.chains[i][0]] as BaseMaterial;
+      const chain = model.chains[i];
+      const material = model.textures[chain[0]] as BaseMaterial;
+      const marches = this.#refractsGlassChain(material, entity)
+        || (liquids && (material.flags & MaterialFlags.MF_TURBULENT) !== 0 && (material.flags & MaterialFlags.MF_SKIP) === 0
+          && this.#liquidReflectionOf(material) > 0.0);
 
-      if ((material.flags & MaterialFlags.MF_TURBULENT) !== 0 && (material.flags & MaterialFlags.MF_SKIP) === 0
-        && this.#liquidReflectionOf(material) > 0.0) {
+      if (marches && !BrushModelRenderer.#chainHasPicture(model, chain, entity)) {
         return true;
       }
     }
 
     return false;
+  }
+
+  /**
+   * Whether a chain of a brush entity lies on a plane that has a planar reflection this frame, where the entity puts
+   * the plane.
+   * @returns True when the chain's draw reflects a picture.
+   */
+  static #chainHasPicture(clmodel: BrushModel, chain: number[], entity: ClientEdict): boolean {
+    if (chain.length <= 3) {
+      return false;
+    }
+
+    const moved = BrushModelRenderer.#movedPlane;
+
+    BrushModelRenderer.EntityPlane(clmodel.chainPlanes[chain[3]], entity.lerp.origin, entity.lerp.rotationMatrix, moved);
+
+    return PlanarReflections.hasPicture(moved);
   }
 
   /**

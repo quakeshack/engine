@@ -240,6 +240,8 @@ export default class ScreenSpaceReflections {
     PostProcess.surfaceTexture!.bind(program.tSurface!);
     PostProcess.depthTexture!.bind(program.tDepth!);
     gl.uniform1f(program.uEmissiveScale!, rendererCvars.envProbeEmissive.value);
+    // without MSAA the write-back went into the color itself, so the composite need not be read again
+    gl.uniform1i(program.uCompositeInColor!, PostProcess.msaaSamples === 0 ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 

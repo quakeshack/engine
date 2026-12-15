@@ -287,6 +287,23 @@ void describe('ScreenSpaceReflections', () => {
       assert.deepEqual(uniformValues('uniform1i', 'uHiZLevels').at(-1), [10]);
     });
 
+    // under MSAA the write-back went into the multisampled target, and the resolved color is from before it
+    void test('reads the composite apart from the color only when the scene is multisampled', () => {
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+      recording.log.length = 0;
+      ScreenSpaceReflections.PrepareForwardMarch();
+
+      assert.deepEqual(uniformValues('uniform1i', 'uCompositeInColor').at(-1), [1]);
+
+      drawOpaque(640, 480, 4, true);
+      ScreenSpaceReflections.Run();
+      recording.log.length = 0;
+      ScreenSpaceReflections.PrepareForwardMarch();
+
+      assert.deepEqual(uniformValues('uniform1i', 'uCompositeInColor').at(-1), [0]);
+    });
+
     void test('goes back to drawing into the scene, with the viewport it had', () => {
       drawOpaque(640, 480, 4, true);
       ScreenSpaceReflections.Run();

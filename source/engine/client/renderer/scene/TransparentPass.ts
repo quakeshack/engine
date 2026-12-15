@@ -14,6 +14,7 @@ import PostProcess from '../postprocess/PostProcess.ts';
 import ScreenSpaceReflections from '../postprocess/ScreenSpaceReflections.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera, { type ScreenRect } from './Camera.ts';
+import PlanarReflections from './PlanarReflections.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
 import RenderStats from './RenderStats.ts';
 
@@ -466,9 +467,10 @@ class TransparentPass {
   /**
    * Whether an item may reflect what is on screen through the forward march (`ssr.glsl`), so the picture it reads has
    * to be made (`ScreenSpaceReflections.PrepareForwardMarch`): a liquid of the world that reflects, glass of the world
-   * that refracts, or a brush entity with either. A liquid that does not reflect (the map did not opt in, its material
-   * has no `reflectivity`) and glass that does not refract (drawn by `brush`, or beyond `r_refraction_distance`) do
-   * not march; sprites, particles, decals, fog volumes and models do not either.
+   * that refracts, or a brush entity with either, unless the plane it lies on has a planar reflection this frame
+   * (`PlanarReflections.hasPicture`: the picture is its reflection then). A liquid that does not reflect (the map did
+   * not opt in, its material has no `reflectivity`) and glass that does not refract (drawn by `brush`, or beyond
+   * `r_refraction_distance`) do not march; sprites, particles, decals, fog volumes and models do not either.
    * @param item An item of the pass.
    * @param brushRenderer The renderer that draws the liquids and glass, `null` for none.
    * @param worldmodel The world of the pass, `null` for none.
@@ -480,10 +482,13 @@ class TransparentPass {
     }
 
     switch (item.kind) {
-      case TransparentKind.Turbulent:
-        return worldmodel !== null && brushRenderer.reflectionOfWorldTurbulentChain(worldmodel, item.data as WorldSurfaceBatch) > 0.0;
+      case TransparentKind.Turbulent: {
+        const batch = item.data as WorldSurfaceBatch;
+
+        return worldmodel !== null && brushRenderer.reflectionOfWorldTurbulentChain(worldmodel, batch) > 0.0 && !TransparentPass.#hasPicture(batch);
+      }
       case TransparentKind.RefractiveWorldSurface:
-        return true;
+        return !TransparentPass.#hasPicture(item.data as WorldSurfaceBatch);
       case TransparentKind.Entity: {
         const entity = item.data as ClientEdict;
 
@@ -498,6 +503,14 @@ class TransparentPass {
       default:
         return false;
     }
+  }
+
+  /**
+   * @returns Whether a batch of the world lies on a plane that has a planar reflection this frame, which it reflects
+   * instead of marching the screen.
+   */
+  static #hasPicture(batch: WorldSurfaceBatch): boolean {
+    return batch.plane !== null && PlanarReflections.hasPicture(batch.plane);
   }
 
   /**

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import GL from '../../source/engine/client/GL.ts';
 import RenderTarget from '../../source/engine/client/renderer/frame/RenderTarget.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
+import UnderwaterFogEffect from '../../source/engine/client/renderer/postprocess/UnderwaterFogEffect.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
@@ -71,6 +72,13 @@ void describe('PostProcess.copySceneDepth', () => {
     assert.equal(recording.calls('blitFramebuffer').length, 3);
   });
 
+  /**
+   * @returns What the blits since the log was cleared resolved, in order.
+   */
+  function blitted(): string[] {
+    return recording.calls('blitFramebuffer').map((call) => call.includes('COLOR_BUFFER_BIT') ? 'color' : 'depth');
+  }
+
   void test('the scene is resolved once, by end(), however many copies were made', () => {
     beginScene(4);
 
@@ -79,9 +87,27 @@ void describe('PostProcess.copySceneDepth', () => {
     recording.log.length = 0;
     PostProcess.end();
 
-    // two color attachments and the depth
-    assert.deepEqual(recording.calls('blitFramebuffer').map((call) => call.includes('COLOR_BUFFER_BIT') ? 'color' : 'depth'), ['color', 'color', 'depth']);
+    // the two color attachments; no effect reads the depth
+    assert.deepEqual(blitted(), ['color', 'color']);
     assert.equal(RenderTarget.bound, null);
+  });
+
+  void test('the end resolves the depth as well while an effect that samples it is applied, and only then', () => {
+    const underwaterFog = new UnderwaterFogEffect();
+
+    PostProcess.addEffect(underwaterFog);
+
+    underwaterFog.active = true;
+    beginScene(4);
+    PostProcess.end();
+
+    assert.deepEqual(blitted(), ['color', 'color', 'depth']);
+
+    underwaterFog.active = false;
+    beginScene(4);
+    PostProcess.end();
+
+    assert.deepEqual(blitted(), ['color', 'color']);
   });
 
   void test('is never the depth texture of the scene, which the framebuffer draws into', () => {

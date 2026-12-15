@@ -31,12 +31,13 @@ void main(void) {
   // the lit color as the screen pass swaps it in the opaque one (ssr-composite.frag), and in the emissive, which holds
   // the reflection for bloom. A bumped normal can mirror the view below the face: the ray is lifted just above it, or
   // it would start behind the face. Out of any branch: the march takes derivatives. Without a probe the weight still
-  // holds the Fresnel (of a black reflection), but the screen only ever refines a base: no march unless the plane's
-  // picture is that base (shadeBrushSurface then scales the weight by what the picture covers).
+  // holds the Fresnel (of a black reflection), but the screen only ever refines the probe: no march then, and none
+  // where the plane has a picture (shadeBrushSurface leaves nothing to swap, the transparent pass may not even have
+  // made the screen's picture).
   vec3 faceNormal = normalize(vNormal);
   vec3 reflected = reflect(-normalize(vViewVec), reflectionNormal);
   vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-  float marchWeight = hasEnvProbe() || uPlanarReflection > 0.0 ? reflection.a : 0.0;
+  float marchWeight = hasEnvProbe() ? reflection.a : 0.0;
   vec4 screen = marchScreenReflection(vWorldPos, marchDirection, uRoughness, faceNormal, marchWeight);
   vec3 swap = screen.a * (screen.rgb * reflection.a - reflection.rgb);
 

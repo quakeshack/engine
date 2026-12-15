@@ -58,7 +58,7 @@ void describe('brush bloom terms in the emissive output', () => {
     GL.gl = recording.gl;
     publishGlReady(recording.gl);
     restores = [
-      patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 } }),
+      patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 }, planarReflectionsBlur: { value: 0 } }),
       patchMembers(PostProcess, { active: false }),
       patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
       patchMembers(DefaultTextures, { fullbright_texture: texture, null_texture: texture }),
@@ -777,6 +777,32 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     world.worldspawnInfo._qs_waterreflection = '1';
 
     assert(renderer.entityMarchesScreen(water, createEntity(water, 1.0)));
+  });
+
+  // R9a: over a planar reflection the march replaced the mirror image with streaks, and its picture cost 1 to 2 ms
+  void test('an entity does not march where its glass lies on a plane that has a planar reflection, the plane where the entity puts it', () => {
+    const renderer = new BrushModelRenderer();
+    const glass = createEntityModel(MaterialFlags.MF_NONE, MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
+    const world = createWorld(undefined);
+    const origin = new Vector(100, 0, 0);
+    const pane = { model: glass, alpha: 1.0, origin, worldOrigin: origin, lerp: { origin, rotationMatrix: new Vector().toRotationMatrix() } } as unknown as ClientEdict;
+
+    // the glass chain lies on x = 8 in the model, x = 108 where the entity is; only that has a picture
+    glass.chains[1].push(0);
+    glass.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
+    restores.push(
+      patchMembers(clientRuntimeState, { worldmodel: world }),
+      patchMembers(rendererCvars, { envProbe: { value: 1 } }),
+      patchMembers(PlanarReflections, { hasPicture: (plane: Plane) => plane.normal[0] === 1 && plane.dist === 108 }),
+    );
+    renderer.prepareRefraction(world);
+
+    assert(!renderer.entityMarchesScreen(glass, pane));
+
+    // more glass of the entity, on no plane: it marches
+    glass.chains.push([1, 6, 6]);
+
+    assert(renderer.entityMarchesScreen(glass, pane));
   });
 
   void test('nothing refracts after the pass, a draw outside it must not sample its copies', () => {
@@ -1887,7 +1913,7 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
     publishGlReady(recording.gl);
     bound = [];
     restores = [
-      patchMembers(rendererCvars, { bloom: { value: 0 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 } }),
+      patchMembers(rendererCvars, { bloom: { value: 0 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 }, planarReflectionsBlur: { value: 0 } }),
       patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
       patchMembers(LightStyles, { lightstyle_texture_a: texture, lightstyle_texture_b: texture }),
       patchMembers(MaterialBinder, { Emit: () => undefined, Bind: () => undefined }),

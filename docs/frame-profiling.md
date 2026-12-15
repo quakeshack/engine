@@ -41,6 +41,10 @@ most cpu: prediction 1.63 ms, most gpu: world 4.17 ms
 - **calls** is how often the section ran per drawn frame, left empty for once.
 - **host** is the host frame (network, client, local server, prediction, sound). It runs before the browser asks for
   the drawing and is measured on the CPU only, per drawn frame: two host frames between two drawn frames count twice.
+- **msaa resolve** (under `post-process`) is the multisampled scene resolved into the textures the effects read, at
+  the end of the scene: color and emissive, and the depth only while an effect that samples it is applied (the
+  underwater fog). A frame with screen-space reflections resolves once more after its opaque pass, its section
+  `resolve` under `screen-space reflections`.
 - **planar reflections** (under `scene`, before `setup`) is the mirrored views of the frame's planes, of liquids and of
   surfaces with the `reflect` key (`docs/reflections.md`, "Planar reflections"): `mirrored view`, with the sections of
   what it draws nested in it (`brush models`, `alias models`, ...), and `compose`, which joins a picture with its glow

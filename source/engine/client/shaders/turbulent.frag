@@ -128,8 +128,9 @@ void main(void) {
     fresnel *= mix(planar.a, 1.0, float(probe));
 
     // what is on screen replaces that where the ray meets it, all in lit units (the branch around this is on
-    // uniforms, so the march's derivatives see the whole quad)
-    vec4 screen = marchScreenReflection(vWorldPos, reflectedDirection, LIQUID_ROUGHNESS, faceNormal, fresnel);
+    // uniforms, so the march's derivatives see the whole quad); not over a picture, which shows the mirror image the
+    // screen would only approximate (uPlanarReflection is one value per draw)
+    vec4 screen = marchScreenReflection(vWorldPos, reflectedDirection, LIQUID_ROUGHNESS, faceNormal, uPlanarReflection > 0.0 ? 0.0 : fresnel);
     reflection = mix(reflection, screen.rgb, screen.a);
 
     // baked at gamma 1, shown at the display's

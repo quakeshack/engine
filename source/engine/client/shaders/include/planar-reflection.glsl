@@ -11,6 +11,8 @@ uniform sampler2D tPlanarReflection;
 uniform float uPlanarReflection;
 // r_planar_reflections_debug: 1 shows the picture alone.
 uniform int uPlanarReflectionDebug;
+// r_planar_reflections_blur: 1 reads the level of the surface's roughness, 0 always level 0 (the picture has no mips).
+uniform float uPlanarReflectionBlur;
 
 // Where a wave or a normal map tilts the reflected ray, the picture is read where the tilted ray is this far from the
 // surface, in units. The picture has no distances, so this stands in for how far away what it shows is: the tilt
@@ -23,12 +25,12 @@ const float PLANAR_REFLECTION_LOOKUP_DISTANCE = 64.0;
  * cancel out: the cone's radius, roughness × REFLECTION_CONE_SPREAD × d, over the width of a texel at the reflected
  * point's depth 2d, 4d / (P[1][1] × height), is the same at every distance.
  * @param roughness Perceptual roughness of the surface: 0 reads level 0, a sharp mirror.
- * @returns The level, 0 or more; the sampler clamps it to the last one.
+ * @returns The level, 0 or more; the sampler clamps it to the last one. Always 0 while r_planar_reflections_blur is 0.
  */
 float planarReflectionLevel(float roughness) {
   float texels = roughness * REFLECTION_CONE_SPREAD * uPerspective[1][1] * float(textureSize(tPlanarReflection, 0).y) * 0.25;
 
-  return log2(max(texels, 1.0));
+  return log2(max(texels, 1.0)) * uPlanarReflectionBlur;
 }
 
 /**

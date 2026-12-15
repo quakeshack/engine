@@ -62,10 +62,17 @@ planes take the probes of the leafs their faces lie in, a plane is a candidate o
 frustum, and the picture is mipmapped (`RenderTarget`'s mip chain, SSR's picture moved onto it too) and read at the
 cone of the material's roughness, liquids at theirs ("R8b's forks" 2). **Cost:** the mips 0.13 to 0.20 ms a plane.
 **A running `vite build --watch` has to be restarted** to find the new chunk `include/reflection-cone.glsl`.
-**Next: Phase R9 (tuning), in a new session**: the cost of R6's picture and of a plane, then the R7, R8 and R8b items
-listed under Phasing and in their "Left open". Still for the developer: a look at the panes and the water in motion
-(the blur at `DEV_GLASS`'s roughness 0.1 and the liquids' 0.2), and R8 "Left open" 3 (entities without leafs are
-never PVS-culled).
+**R9 is split in three (2026-12-15, the developer): R9a costs, R9b planar, R9c look and correctness, then the PR.**
+**Phase R9a (costs): done (2026-12-15), verified on the GPU, committed on `reflections`** with the developer's go. Shipped: the end of an MSAA frame resolves the depth only for an effect that samples it (0.5 to 0.8 ms every MSAA
+frame), SSR's picture reads the composite only under MSAA (about 1 ms where glass or water is in view), and **no
+screen-space reflection over a planar picture** (open question 12, the developer's call: the march put streaks over
+the mirror image at a grazing pane; 0.3 to 1.6 ms). The MSAA fork was measured (1 to 5 ms) and declined: every opaque
+silhouette against water or glass loses its anti-aliasing. **During R9a the developer had the planar blur switched
+off** (`r_planar_reflections_blur`, default 0), suspecting it of a new flicker: their look decides (R9a "Left open" 1).
+**Next: Phase R9b (planar), in a new session**: R7's "Left open" 1 to 3 (the CPU of a plane, hidden water that costs a
+mirrored view, the waterline spots, back with the blur off) and R8's (hidden panes winning the budget, the `reflect`
+lookup distance). Then R9c, then the PR. Still for the developer: the blur's flicker, the panes and the water in
+motion, and R8 "Left open" 3 (entities without leafs are never PVS-culled).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -189,7 +196,8 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   4. **Where:** in this plan before tuning, same branch and PR: R7 liquids, R8 glass and mirrors, R9 tuning (was R7).
      Tuning SSR and the picture's cost before the base under them changes would be done twice.
   5. **Layering:** probe, then planar on its plane, then SSR on top where it is confident (the developer's words: "as
-     a fallback/base and SSR is on top of that").
+     a fallback/base and SSR is on top of that"). *Changed in R9a* ("R9a's forks" 2): SSR refines the probe only, never
+     a planar picture.
 - **R8's forks (2026-12-15, the developer, all as recommended but the third):**
   1. **The key is `"reflect": <distort>`**, a number like `refraction`: DarkPlaces' `dp_reflect` (FTE reads it as
      `reflect` in its `dp` namespace), its first parameter only. Having the key opts in; the value scales how far the
@@ -236,6 +244,36 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   2. **Liquids blur at their cone too:** they read the picture at the level of their fixed roughness
      (`LIQUID_ROUGHNESS` 0.2), as their screen march already does, so there is no seam where it fades; hw_e1m2's
      water's mirror image gets soft (level about 4.6 at 1080p).
+- **R9's scope (2026-12-15, the developer, all as recommended):**
+  1. **R9 is split in three phases**, one session each, then the PR: **R9a costs** (R5's screen pass and resolves
+     under MSAA, R6's picture, open question 12), **R9b planar** (hidden planes winning the budget, the mirrored view's
+     CPU, the waterline spots and the `reflect` lookup distance), **R9c look and correctness** (open question 8's sky
+     fix, `r_envprobe_strength` on the pictures, R6 "Left open" 6, open questions 5, 7, 9).
+  2. **The MSAA fork (R5 "Left open" 1): measure, then decide.** R9a first takes the cuts that change no pixel, then
+     builds the variant whose blended passes draw into the resolved scene while SSR is on (no second resolve), with its
+     time and a frozen-view pair of water and glass edges, and the developer decides on those.
+  3. **Open question 8 (the probes' sky) is fixed in R9 on this branch** (R9c): confirmed on the GPU first at the
+     developer's spot, then a fix that keeps the sky's texels infinitely far for the parallax.
+  4. **The planar blur is off (2026-12-15, the developer, during R9a):** "can you turn off the reflection blur? I'm
+     suspecting it is causing our beloved flickering issues again, but this time not on the SSR but in the planar
+     reflection". Built as `r_planar_reflections_blur` (archived, default 0; 1 is R8b's blur), so the developer can
+     flip it live: off, every surface reads level 0 and the picture gets no mips. A likely mechanism, from the code
+     and not measured: `generateMipmap` averages plainly, so a bright texel of the aliased half-resolution picture
+     (a lamp, a highlight, glow at `r_envprobe_emissive` 3) that comes and goes owns a texel of level 3 or 4 and
+     blinks as a large soft blob; SSR's picture guards against exactly that with Karis weights (`ssr-source.frag`).
+     If the developer confirms the flicker is the blur's, R9c tries a Karis-weighted first level for the planar
+     picture before the blur comes back on.
+- **R9a's forks (2026-12-15, the developer, both as recommended):**
+  1. **The MSAA fork: keep MSAA on the blended passes.** Measured (R9a's log): drawing them into the resolved scene
+     while SSR is on saves 1 to 2 ms at MSAA 4 on views without glass and about 5 ms at a grazing pane, but every
+     opaque silhouette seen against water or glass loses its anti-aliasing, not only their own edges (a blended
+     surface tests depth per pixel against one resolved sample: the view model's edge over hw_e1m2's water is
+     stair-stepped). Not built.
+  2. **Open question 12: no screen-space reflection over a planar picture.** Reverses the layering of the planar
+     decisions' 5 ("SSR on top") for surfaces whose plane has a picture this frame: at a grazing pane the march
+     replaced the mirror image with stretched streaks (113,000 pixels), and it costs the march (0.3 to 1.4 ms at the
+     pane) and, in frames where only such surfaces would march, the forward march's picture (about 1 to 2 ms). The
+     screen still refines the probe on every surface without a picture (over the budget, no key, no plane).
 
 ## Goals
 
@@ -503,13 +541,25 @@ Measured as R8 was: the paused before/after pairs at the panes against R8 (`SMOK
 `pane-graze-near` and `glass-pane` (the scene and "+ … mirrored"), and a smoke in a room with several panes, each pane
 checked to reflect with and without the picture.
 
-### Phase R9: tuning (was R7 until 2026-12-15)
-H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left open" 1), and whether the forward march
-still pays for itself on surfaces with a planar base (open question 12). R7's "Left open" 1 to 3 (the CPU of a plane,
-hidden water that still costs a mirrored view, the waterline spots) and R8's (hidden panes that win the budget: since
-R8b only those in the frustum behind a wall, the
-lookup distance of the `reflect` key, `r_envprobe_strength` on brush surfaces' pictures) and, if the developer wants
-it there, open question 8's sky fix. Ends with the PR offered.
+### Phase R9: tuning (was R7 until 2026-12-15; split in three, decisions "R9's scope")
+H. Three sessions, then the PR offered.
+
+#### Phase R9a: costs
+The cost of R5's screen pass (its "Left open" 1: the composite and write-back, the pyramid, the depth resolved twice,
+R4's bytes) and of R6's picture (its "Left open" 1: the textures it reads, its resolution, its taps), each measured as a
+variant before it ships; the cuts that change no pixel ship. Then the MSAA fork measured (blended passes into the
+resolved scene while SSR is on: time, and frozen-view pairs of water and glass edges) for the developer to decide, and
+whether the forward march still pays for itself on surfaces with a planar base (open question 12).
+
+#### Phase R9b: planar
+R7's "Left open" 1 to 3 (the CPU of a plane, hidden water that still costs a mirrored view, the waterline spots) and
+R8's (hidden panes that win the budget: since R8b only those in the frustum behind a wall; the lookup distance of the
+`reflect` key).
+
+#### Phase R9c: look and correctness
+Open question 8's sky fix (decided for R9), `r_envprobe_strength` on brush surfaces' pictures (R8 deviation 5), R6
+"Left open" 6 (opaque brush surfaces get a screen reflection without a probe), open questions 5, 7 and 9, and R9a's
+fork if it is still open. Ends with the PR offered.
 
 ## Documentation
 
@@ -614,8 +664,7 @@ it there, open question 8's sky fix. Ends with the PR offered.
     shadow maps are drawn for the view anyway; R7 "Verification"), so they stay on.
 11. **Settled (2026-12-15):** the planar picture gets the blur at SSR's cone (option b). See the decisions ("R8's
     review"); built in Phase R8b.
-12. **R9:** with a planar base under liquids and glass, whether the forward march on them still pays for its picture
-    (about 2 ms, R6). The developer decided SSR stays on top; R9 measures what it adds there.
+12. **Settled (2026-12-15, R9a):** no screen-space reflection over a planar picture (decisions, "R9a's forks" 2).
 
 ## Phase log
 
@@ -2253,3 +2302,111 @@ developer's go (2026-12-15), the plan with it. The GPU found two bugs of the fir
   5. The level takes what the picture shows to be as far behind the mirror as the eye is in front: something touching
      the mirror blurs as much as the far wall (documented under the known limits).
   6. R8's "Left open" 3 to 7 untouched.
+
+### What actually shipped in Phase R9a (2026-12-15)
+
+R9 was split in three with the developer (decisions, "R9's scope"); R9a is the costs. Two cuts that change no pixel,
+the MSAA fork measured and declined, open question 12 measured and settled (no screen-space reflection over a planar
+picture), and, at the developer's request during the phase, the planar blur switched off behind a cvar.
+**Verified on the GPU** (Radeon 890M); **committed on `reflections`** with the developer's go (2026-12-15).
+
+- **Shipped (committed on `reflections`):**
+  1. **The end of a multisampled frame resolves the depth only for an effect that samples it**
+     (`PostProcess.resolveMSAA`, `#effectsSampleDepth`: an active effect of the renderer, or a stackable one while the
+     game has a stack, whose `sampledTextures` lists `PostProcess.depthTexture`; today only the underwater fog).
+     `#resolveInto(pass, attachments, depth)`; the opaque pass's resolve for SSR still takes the depth. Nothing else
+     reads the resolved depth after the scene (every pass while drawing reads `depthCopy` or a target of its own).
+     Every MSAA frame, SSR or not. The end's resolve is a section of its own, `msaa resolve` under `post-process`.
+  2. **The SSR picture reads the composite only under MSAA** (`ssr-source.frag`'s `uCompositeInColor`, set by
+     `#makePicture` from `PostProcess.msaaSamples`): without MSAA the write-back has put it into the scene's color
+     already. Only pixel difference: without MSAA the coronas (drawn into the color before the transparent pass) are
+     now in the picture where they overlap a reflecting pixel too, as they already were everywhere else.
+  3. **No screen-space reflection over a planar picture** (decisions, "R9a's forks" 2). `PlanarReflections.hasPicture
+     (plane)`; `TransparentPass.MayMarchScreen` leaves out a world liquid or glass batch whose plane has a picture,
+     `BrushModelRenderer.entityMarchesScreen` an entity whose every marching chain lies on one (its plane moved with the
+     entity, `#chainHasPicture`), so the forward march's picture is made only for something that marches. Shaders:
+     `shadeBrushSurface`'s `reflection` out is now the part the screen may swap, none for a draw with a picture
+     (`brush` writes a weight of 0, so the screen pass leaves an opaque mirror's picture alone; `brush-refract` does not
+     march, its `marchWeight` no longer counts the picture as a base); `turbulent` gives the march no weight over a
+     picture. Per draw (`uPlanarReflection`), not per pixel: the spots where a picture has nothing keep the probe
+     without the screen, whatever else is in view.
+  4. **`r_planar_reflections_blur`** (archived, default 0; decisions, "R9's scope" 4): 0 reads the picture at level 0
+     and skips its mips (`PlanarReflections.#blurred`, `uPlanarReflectionBlur` in `planarReflectionLevel`), 1 is R8b's
+     blur. R7's spots along the waterline are back with it off (the blur's partial coverage had filled them).
+- **Deviations:** the plan's other cost ideas were looked at and not built: composing straight into the multisampled
+  target (R5 "Left open" 1) would take the composite away from the forward march's picture under MSAA, which needs it,
+  and whether a frame needs that picture is only known in the transparent pass; the pyramid from half resolution
+  changes pixels (the forward march traces from level 0 at full resolution) for part of 0.5 to 0.7 ms; R4's outputs
+  are 4 bytes each already, no format with fewer holds what they carry; a quarter-resolution picture or one bilinear
+  tap per 2 × 2 change pixels and lose the Karis weights. The shipped cut 2 took most of the picture's draw anyway
+  (about 1 ms of the 1.7).
+- **Tests:** `post-process-depth-sampling.test.ts` (the end resolves no depth without an effect that samples it; new:
+  with the underwater fog active it does, inactive it does not), `post-process-surface-outputs.test.ts` (the frame
+  after the opaque resolve resolves color and emissive only), `screen-space-reflections.test.ts` (new: the composite is
+  read apart from the color only under MSAA), `transparent-sorting.test.ts` (new: a world liquid or glass on a plane
+  with a picture does not ask for the forward march's picture, one on another plane or none does),
+  `brush-model-renderer.test.ts` (new: an entity's glass on a plane with a picture does not march, the plane taken
+  where the entity puts it; more glass on no plane does; the blur cvar stubbed), `renderer-init.test.ts` (the cvar).
+  Last runs: `npm test` 3802 pass, 0 fail (glslang compiles and links every program); `npm run typecheck` clean;
+  ESLint clean on every changed file.
+- **Verification** (Radeon 890M, ANGLE on Vulkan, headless Chromium, hellwave, 1920 × 1080 for the benches, 1280 × 720
+  for the paused screenshots; scripts, builds and results in `/home/cr/.cache/claude-scratch/r9a/`:
+  `scripts/r9a-measure.sh`, `scripts/r9a-final.sh`, `scripts/run-lib.sh`, `scripts/bench-*.json`, `scripts/shots.json`,
+  `scripts/r9a-smoke.mjs` (R8b's smoke), `scripts/pairs.py`, `sheets/`; builds `dist-b0` (the tree before the cuts, blur
+  cvar in), `dist-b1` (cuts 1 and 2), `dist-fork` and `dist-oq12` (variants from `tree-fork/` and `tree-oq12/`, copies
+  of the tree with one change each), `dist-final` (the shipped tree)). One browser at a time, every PID checked gone,
+  no build, test or source edit next to a run (the developer used the notebook meanwhile). Every run `glError` 0, no
+  console errors (ANGLE's performance warnings only).
+  - **Cost** (`gpu-bench`, scene GPU ms + the mirrored views, two rounds; views `flat5-floor` / `metal-a` /
+    `pane-graze-near` on hw_doom):
+
+    | Build | MSAA 4, SSR off | MSAA 4, SSR on | MSAA 0, SSR on | MSAA 0, SSR off |
+    |---|---|---|---|---|
+    | b0 | 9.33–9.36 / 10.12–10.59 / 12.92–13.13 | 23.01–23.23 / 22.28–22.34 / 28.84–29.62 | 9.76–9.85 / 6.52–6.65 / 12.60–12.70 | 3.08–3.13 / 3.32–3.36 / 4.06–4.08 |
+    | b1 (cuts 1, 2) | 8.49–9.12 / 9.56–9.70 / 12.23–12.32 | 22.59–22.68 / 21.58–21.71 / 28.35–28.61 | 8.73–9.00 / 6.52–6.59 / 11.55–11.57 | 2.49–3.68 / 3.25–3.42 / 3.96–4.24 |
+    | fork (on b1) | 8.43–8.86 / 9.76–10.15 / 12.08–12.14 | 20.42–21.74 / 20.38–21.47 / 23.41–23.46 | | |
+    | oq12 (on b1, march only) | | – / – / 26.92–28.05 | – / – / 11.01–11.25 | |
+    | final (shipped) | | – / – / 26.97–26.98 | – / – / 10.90–10.94 | |
+
+    hw_e1m2's water (`water-graze-east` / `-north`, SSR on): b1 22.42–22.61 / 22.89–23.25 at MSAA 4, 7.42–7.61 /
+    7.62–7.82 at MSAA 0; oq12 22.11–22.41 / 22.18–22.37, 6.94–7.23 / 7.14–7.15; final 22.25–22.48 / 22.53–23.05,
+    7.03–7.12 / 6.92–7.07. The mirrored views are unchanged (0.7 to 1.2 ms). So: **cut 1 saves 0.5 to 0.8 ms on every
+    MSAA frame; cut 2 about 1 ms in frames that make the SSR picture without MSAA** (flat5-floor and the pane have
+    glass in view; metal-a makes none); **no march over the picture 0.3 to 0.6 ms more at the pane and the water**, up
+    to 1.6 ms at the pane with MSAA. At the grazing pane in all: 28.84–29.62 → 26.97–26.98 ms at MSAA 4, 12.60–12.70 →
+    10.90–10.94 at MSAA 0.
+  - **The fork** (paused pairs, b1 against the fork, `sheets/fork-*`): the whole-frame differences are the scene (a
+    shutter of the building left of `pane-graze-near` stood at another moment, the water animates on real time), but
+    the crops show what the fork costs: the view model's edge over the water (`fork-water-viewmodel.png`) and in front
+    of the pane (`fork-glass-pane-zoom.png`) is stair-stepped in the fork, smooth in b1. A blended surface drawn into
+    the resolved scene tests depth per pixel against one sample, so every opaque silhouette against water or glass
+    loses its MSAA, not only the blended surfaces' own edges. Its 5 ms at the pane are the end's resolve, the
+    picture's composite read and the refraction copies (2 color, 2 depth) blitting from a single-sampled target.
+    Declined by the developer.
+  - **Open question 12** (paused pairs, b1 against oq12, `sheets/oq12-*`): at `pane-graze-near` the march replaced the
+    picture's mirror image of the overhang and the room with stretched white streaks over most of the pane (113,589
+    pixels by more than 8); `glass-pane` (head-on, no ray marches) 124 pixels; the water's differences cannot be told
+    from its animation. The shipped build against oq12: 62 pixels at the pane (the HUD clock), 1 head-on.
+  - **Not seen:** an opaque mirror (`brush` with the key) under the new rule on the GPU (no map has one; R8's
+    `SMOKE_MIRROR` would show it); the blur cvar's look in motion, which is the developer's; R7's waterline spots with
+    the blur off (expected back, not looked at).
+- **Docs:** `docs/reflections.md` (the layers of "Planar reflections": the screen refines the probe only; "Who draws
+  it"; the blur's cvar, paragraph and table row; the forward march's picture: asked for only off planes with a
+  picture, the composite read under MSAA only, its cost), `docs/post-process-effects.md` (`sampledTextures` decides
+  whether a multisampled frame resolves the depth), `docs/frame-profiling.md` (`msaa resolve`), `docs/shader-chunks.md`
+  (`brush-shading.glsl`'s `reflection`), `README.md` (the rendering line: SSR on everything else that reflects).
+  JSDoc: `PostProcess.resolveMSAA`, `depthTexture`, `#effectsSampleDepth`; `PlanarReflections.hasPicture`, `#blurred`,
+  the class; `TransparentPass.MayMarchScreen`; `BrushModelRenderer.entityMarchesScreen`; `shadeBrushSurface`,
+  `writeReflectionOutputs`.
+- **Left open:**
+  1. **For the developer:** whether the planar flicker is the blur's (`r_planar_reflections_blur 1` against 0, in
+     motion). If it is: R9c tries a Karis-weighted first level for the planar picture (as `ssr-source` does) before
+     the blur comes back on, or leaves it off.
+  2. **The refraction copies under MSAA** (found with the fork): two color and two depth copies blit from the
+     multisampled target at the pane, about 2 to 3 ms of the fork's 5. Not SSR's cost; for R9b, R9c or later.
+  3. The opaque pass's outputs under MSAA (R4's +4 to 5 ms) and the mid-frame resolve (2.5 to 4 ms) are still the bulk
+     of SSR's cost at MSAA 4; nothing in R9a touches them. SSR on is about 22 ms against 9 off there.
+  4. R5's other "Left open" (the one-level shimmer, the developer's look at moving reflections) and R6's 2 to 6
+     untouched; R7's, R8's and R8b's go to R9b and R9c as planned.
+  5. The scratch builds and variant trees stay in `/home/cr/.cache/claude-scratch/r9a/` until the developer has seen
+     this.

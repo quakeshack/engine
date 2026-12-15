@@ -288,12 +288,15 @@ everywhere else.
 Liquids, and brush surfaces whose material has the `reflect` key (glass, mirrors, polished floors:
 [qsmat-format.md](qsmat-format.md)), reflect a picture of the scene mirrored about their plane, rendered each frame,
 instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled on FTE's portals and DarkPlaces'
-`dp_reflect`). Per pixel, in lit units before the Fresnel weight, three layers:
+`dp_reflect`). Per pixel, in lit units before the Fresnel weight:
 
 1. **The probe**, as above: the base everywhere.
 2. **The planar picture** replaces it where the mirrored view drew something (`include/planar-reflection.glsl`).
-3. **Screen-space reflections** replace that where their ray meets what is on screen and is confident: the forward
-   march for liquids and glass, the screen pass for an opaque mirror (below).
+3. **Screen-space reflections** refine only the probe: on a surface whose plane has no picture this frame they replace
+   the probe where their ray meets what is on screen and is confident (the forward march for liquids and glass, the
+   screen pass for an opaque mirror, below). Over a picture they do not run: the picture is the mirror image the screen
+   can only approximate, and at a grazing pane the march put stretched streaks over it (`plans/reflections-rework.md`,
+   R9a). The transparent pass makes the forward march's picture only for surfaces without a planar one.
 
 Without a probe, a surface reflects only where its picture has something (the Fresnel weight is scaled by the
 picture's coverage there). A plane the budget leaves out reflects as a surface without the key: its probe, the screen
@@ -334,7 +337,9 @@ only the probe.
   picture is read where the tilted ray is 64 units from the surface (`PLANAR_REFLECTION_LOOKUP_DISTANCE`): the picture
   has no distances. A brush surface's normal map does the same, that distance scaled by the material's `reflect` value
   (0: its own pixel whatever the normal map). A lookup beyond the picture's edge reads the edge.
-- **The blur.** The picture is mipmapped after its compose, and a surface reads the level of its roughness: the cone
+- **The blur** (`r_planar_reflections_blur`, off by default: suspected of making planar reflections flicker, under
+  investigation). While it is on, the picture is mipmapped after its compose, and a surface reads the level of its
+  roughness; off, every surface reads level 0, a sharp mirror, and the picture has no mips. The level is the cone
   the forward march blurs what it hits with (`REFLECTION_CONE_SPREAD`, `include/reflection-cone.glsl`), so there is no
   seam where the march fades. The picture has no distances: what it shows is taken to be as far behind the mirror as
   the eye is in front, and then the level does not depend on the distance, `log2(roughness × 0.5 × P[1][1] × picture
@@ -342,10 +347,10 @@ only the probe.
   roughness of 0.01, about 3.6 for glass at 0.1, 4.6 for liquids at their fixed 0.2 (`LIQUID_ROUGHNESS`).
   The picture is premultiplied by what was drawn, so a level averages only that, and where it reaches past the edge of
   what was drawn the probe shows through in proportion.
-- **Who draws it.** Liquids (`turbulent`) and glass within `r_refraction_distance` (`brush-refract`) march the screen
-  on top of the picture. Opaque mirrors (`brush`) write it into the reflection output, where the screen pass replaces it
-  with the screen's where that is confident. Translucent surfaces that do not refract, and glass beyond the distance,
-  are drawn by `brush` with the picture and without a march.
+- **Who draws it.** Liquids (`turbulent`), glass within `r_refraction_distance` (`brush-refract`) and opaque mirrors
+  (`brush`) read it; none of them takes a screen-space reflection over it (`shadeBrushSurface` leaves the screen nothing
+  to swap, the liquid passes the march no weight). Translucent surfaces that do not refract, and glass beyond the
+  distance, are drawn by `brush` with the picture and without a march.
 - **Cost:** a plane is a second view of the scene: on the developer's notebook (Radeon 890M, 1080p) about 1 ms of GPU
   for its picture at half the scene's size (0.9 to 1.0 ms for hellwave's hw_e1m2 water, 1.1 to 1.4 ms for a hw_doom
   pane), and about 3 ms of CPU (its visibility and draw calls). `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture. `r_speeds 2`
@@ -447,8 +452,9 @@ depth pyramid of this frame.
 - **The picture** (`ssr-source.frag`, `ScreenSpaceReflections.PrepareForwardMarch()`): what their rays read where they
   hit. The transparent pass makes it before it draws anything, only when one of its items may march
   (`TransparentPass.MayMarchScreen`: a liquid that reflects, glass that refracts at its distance, a brush entity with
-  either), at most once a frame and only in a frame the screen pass ran. It is the opaque scene after the screen pass's
-  composite, halved into an RGBA16F texture with every mip level,
+  either, unless the plane it lies on has a planar reflection this frame), at most once a frame and only in a frame the
+  screen pass ran. It is the opaque scene after the screen pass's composite (without MSAA the scene's color holds it
+  already; under MSAA the composite's own texture is read too), halved into an RGBA16F texture with every mip level,
   in the units of the probes (gamma and fog taken out, the glow added again at `r_envprobe_emissive`, so a lamp reflects
   as bright as in a probe). The four pixels are averaged weighted by 1 / (1 + luminance) (Karis), so one bright speck (a
   lamp's texel, a highlight) cannot own its texel and every level above it, and its reflection does not blink with each
@@ -491,11 +497,12 @@ depth pyramid of this frame.
   pass, so they are in it without MSAA and not with it (the picture then reads the copy resolved before them), except
   where the screen pass changed a pixel. The reflecting surface is not in it; the view model counts as nothing drawn.
 - **Cost:** in a frame that draws something that marches, the picture (a half-resolution full-screen draw that reads
-  five full-resolution textures, and its mip chain; `r_speeds 2`, section `reflected picture` under `transparent`), its
-  target (about 5.5 MB with mips at 1080p), and the march of the reflecting fragments at full resolution: up to 64
-  reads of the pyramid, one of the picture. Measured at 1080p on a Radeon 890M without MSAA (`gpu-bench`, Phase R6 of
-  `plans/reflections-rework.md`): 1.7 ms for the picture's draw, 0.3 ms for its mips, 0.7 ms for the march of a glass
-  pane seen at a grazing angle; with MSAA 4 the whole was 1.1 to 1.8 ms.
+  four full-resolution textures, five under MSAA, and its mip chain; `r_speeds 2`, section `reflected picture` under
+  `transparent`), its target (about 5.5 MB with mips at 1080p), and the march of the reflecting fragments at full
+  resolution: up to 64 reads of the pyramid, one of the picture. Measured at 1080p on a Radeon 890M without MSAA
+  (`gpu-bench`, Phases R6 and R9a of `plans/reflections-rework.md`): about 0.7 ms for the picture's draw since it no
+  longer reads the composite there (1.7 ms before), 0.3 ms for its mips, 0.7 ms for the march of a glass pane seen at a
+  grazing angle; with MSAA 4 the whole was 1.1 to 1.8 ms.
 
 ## Reflections on models
 
@@ -612,6 +619,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `reflect` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
 | `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing. |
+| `r_planar_reflections_blur` | `0` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels); `0`: always the sharp picture. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |

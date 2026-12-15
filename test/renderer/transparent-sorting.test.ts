@@ -14,6 +14,9 @@ import { BrushModelRenderer } from '../../source/engine/client/renderer/models/B
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import { assertNear } from '../support/assertions.ts';
 import { patchMembers } from '../support/clientState.ts';
+import PlanarReflections from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
+import { Plane } from '../../source/engine/common/model/BaseModel.ts';
+import Vector from '../../source/shared/Vector.ts';
 
 void describe('TransparentPass.Compare', () => {
   void test('sorts farther items first', () => {
@@ -314,6 +317,20 @@ void describe('TransparentPass.MayMarchScreen', () => {
     assert.ok(mayMarch(item(TransparentKind.Entity, pane)));
     assert.equal(mayMarch(far), false);
     assert.equal(mayMarch(item(TransparentKind.Entity, entity(new BrushModel('*2')))), false);
+  });
+
+  // R9a: over a planar reflection the march replaced the mirror image with streaks, and its picture cost 1 to 2 ms
+  void test('does not ask for it for a liquid or glass of the world whose plane has a planar reflection this frame', () => {
+    const pictured = new Plane(new Vector(0, 0, 1), 32);
+    const other = new Plane(new Vector(0, 0, 1), 64);
+    const world = useWorld('1', null);
+
+    restores.push(patchMembers(PlanarReflections, { hasPicture: (plane: Plane) => plane === pictured }));
+
+    assert.equal(mayMarch(item(TransparentKind.Turbulent, { texture: 0, plane: pictured } as WorldSurfaceBatch), world), false);
+    assert.equal(mayMarch(item(TransparentKind.RefractiveWorldSurface, { texture: 0, plane: pictured } as WorldSurfaceBatch)), false);
+    assert.ok(mayMarch(item(TransparentKind.Turbulent, { texture: 0, plane: other } as WorldSurfaceBatch), world));
+    assert.ok(mayMarch(item(TransparentKind.RefractiveWorldSurface, { texture: 0, plane: null } as WorldSurfaceBatch)));
   });
 
   void test('does not ask for it for a liquid that does not reflect, unless its material does', () => {

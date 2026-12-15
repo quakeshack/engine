@@ -17,8 +17,10 @@ out vec4 fragColor;
 
 // The scene's color, resolved after the opaque pass; without MSAA the screen pass has written its composite into it.
 uniform sampler2D tColor;
-// The screen pass's composite: the new color, alpha 1 where it changed a pixel.
+// The screen pass's composite: the new color, alpha 1 where it changed a pixel. Read only under MSAA.
 uniform sampler2D tComposite;
+// 1 when tColor holds the composite already (the scene is not multisampled), 0 when tColor is the resolve before it.
+uniform int uCompositeInColor;
 uniform sampler2D tEmissive;
 // The fog factor of each pixel, in alpha.
 uniform sampler2D tSurface;
@@ -42,8 +44,15 @@ void main(void) {
     ivec2 texel = min(corner + ivec2(i & 1, i >> 1), last);
     float depth = texelFetch(tDepth, texel, 0).r;
     float fog = texelFetch(tSurface, texel, 0).a;
-    vec4 composite = texelFetch(tComposite, texel, 0);
-    vec3 display = mix(texelFetch(tColor, texel, 0).rgb, composite.rgb, composite.a);
+    vec3 display = texelFetch(tColor, texel, 0).rgb;
+
+    // one value per draw: the whole pass takes the same side
+    if (uCompositeInColor == 0) {
+      vec4 composite = texelFetch(tComposite, texel, 0);
+
+      display = mix(display, composite.rgb, composite.a);
+    }
+
     vec3 lit = min(displayToLit(display, fog) + displayToLit(texelFetch(tEmissive, texel, 0).rgb, fog) * uEmissiveScale, vec3(65000.0));
     // what nothing drew (the far plane) keeps an earlier frame's fog factor, and the view model is never hit
     float drawn = step(VIEW_MODEL_DEPTH_FAR, depth) * (1.0 - step(1.0, depth));

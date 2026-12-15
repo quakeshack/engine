@@ -172,7 +172,8 @@ export default class PostProcess {
   /**
    * Depth texture of the scene. Once the scene is resolved it is what the effects of the chain read; while the scene
    * is drawn it is attached to the framebuffer (unless the frame is multisampled), so a pass samples
-   * {@link PostProcess.sceneDepthCopy} instead.
+   * {@link PostProcess.sceneDepthCopy} instead. A multisampled frame resolves it at its end only when an effect that
+   * is applied lists it in its {@link PostProcessEffect.sampledTextures}: an effect that reads it has to.
    * @returns The texture, `null` before {@link PostProcess.init}.
    */
   static get depthTexture(): GLRenderTexture | null {
@@ -624,15 +625,16 @@ export default class PostProcess {
 
   /**
    * Resolve the multisampled FBO to the texture-backed scene FBO.
-   * Blits both color and depth so the texture FBO has valid data for
-   * the effect pipeline. After this call, the
-   * texture FBO is bound as the active FRAMEBUFFER.
+   * Blits color and emissive, and the depth when an effect that is applied samples it, so the texture FBO has what the
+   * effect pipeline reads. After this call, the texture FBO is bound as the active FRAMEBUFFER.
    */
   static resolveMSAA(): void {
     const scene = PostProcess.scene!;
 
-    // the reflection and surface outputs only once a frame: nothing draws into them after the opaque pass
-    PostProcess.#resolveInto('msaa-resolve', scene.optionalAttached && !PostProcess.#surfaceOutputsResolved ? 4 : 2);
+    // the reflection and surface outputs only once a frame: nothing draws into them after the opaque pass; the depth
+    // only for an effect that samples it, every other pass of the frame is over (about 0.3 to 0.6 ms multisampled at
+    // 1080p on an integrated GPU, plans/reflections-rework.md, Phase R9a)
+    PostProcess.#resolveInto('msaa-resolve', scene.optionalAttached && !PostProcess.#surfaceOutputsResolved ? 4 : 2, PostProcess.#effectsSampleDepth());
 
     // the part of the frame that was multisampled is over: what is drawn from here on goes into the resolved scene
     Frame.continueIn(scene);
@@ -652,18 +654,38 @@ export default class PostProcess {
       return;
     }
 
-    PostProcess.#resolveInto('msaa-resolve-opaque', 4);
+    PostProcess.#resolveInto('msaa-resolve-opaque', 4, true);
     PostProcess.msaaTarget!.bind();
     PostProcess.#surfaceOutputsResolved = true;
   }
 
   /**
-   * Blits the first color attachments and the depth of the multisampled target into the scene's textures, as a pass
-   * of its own, and leaves the scene bound.
+   * Whether an effect that may be applied to this frame's scene samples its depth ({@link PostProcessEffect.sampledTextures}):
+   * one of the renderer's that is active, or one the game can stack while the game has a stack. Nothing else reads
+   * the resolved depth once the scene is drawn.
+   * @returns True when the end of the scene has to resolve the depth as well.
+   */
+  static #effectsSampleDepth(): boolean {
+    const depth = PostProcess.depthTexture;
+    const stacked = PostProcess.entries.hasEntries();
+
+    for (const effect of PostProcess.effects) {
+      if ((effect.active || (effect.stackable && stacked)) && effect.sampledTextures.includes(depth!)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Blits the first color attachments, and the depth when asked, of the multisampled target into the scene's textures,
+   * as a pass of its own, and leaves the scene bound.
    * @param pass What the pass is called in the frame's record.
    * @param attachments How many color attachments, from the first.
+   * @param depth Whether the depth is resolved too.
    */
-  static #resolveInto(pass: string, attachments: number): void {
+  static #resolveInto(pass: string, attachments: number, depth: boolean): void {
     const w = PostProcess.width;
     const h = PostProcess.height;
     const scene = PostProcess.scene!;
@@ -679,7 +701,11 @@ export default class PostProcess {
     }
 
     scene.reattach();
-    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+
+    if (depth) {
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    }
+
     scene.bind();
     Frame.endPass();
   }
@@ -704,7 +730,9 @@ export default class PostProcess {
     }
 
     if (PostProcess.msaaSamples > 0) {
+      FrameProfiler.begin('msaa resolve');
       PostProcess.resolveMSAA();
+      FrameProfiler.end();
     }
     Frame.endPass();
     RenderTarget.unbind();
