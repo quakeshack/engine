@@ -41,7 +41,8 @@ void emitEntityVertex(vec3 localPosition, vec3 localNormal, vec2 texCoord) {
   vNormal = worldNormal;
   vLightVec = lightDir;
   vDynamicLightVec = dynamicLightDir;
-  vViewVec = normalize(uViewOrigin - worldPos);
+  // not normalized, see brush-vertex.glsl
+  vViewVec = uViewOrigin - worldPos;
 
   // fog distance (world position)
   vFog = computeFog(length(worldPos - uViewOrigin));

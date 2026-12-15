@@ -41,7 +41,8 @@ void main(void) {
   vHasLightmap = aTangent.z;
 
   vFaceNormal = normalize(uAngles * aBitangent);
-  vViewVec = normalize(uViewOrigin - worldPos);
+  // not normalized, see brush-vertex.glsl
+  vViewVec = uViewOrigin - worldPos;
   vWorldPos = worldPos;
 
   vFog = computeFog(length(worldPos - uViewOrigin));

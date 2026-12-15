@@ -244,5 +244,25 @@ void describe('ShaderLibrary', () => {
       assert.deepEqual(withBlend, []);
       assert.ok(readSources(new URL('include/', SHADER_DIRECTORY), ['.glsl'])['fog-vertex.glsl'].includes('isNoFog'));
     });
+
+    // Unit vectors interpolated across a face weigh every corner alike, however far it is from the eye: on a floor
+    // face of hw_doom 200 units across the fragment's view direction came out 2.26° off, the reflected rays bent
+    // behind a pillar and screen-space reflections drew a dark crack under it. The vector from the surface to the eye
+    // is linear in the position and interpolates exactly; the fragment normalizes it.
+    void test('no vertex stage normalizes the view vector it hands to the fragment', () => {
+      const failures: string[] = [];
+
+      for (const identifier of realLibrary.programIdentifiers) {
+        const { vertex } = realLibrary.build(identifier);
+
+        for (const [assignment] of vertex.source.matchAll(/\bvViewVec\s*=[^;]*;/g)) {
+          if (/\bnormalize\s*\(/.test(assignment)) {
+            failures.push(`${identifier}: ${assignment}`);
+          }
+        }
+      }
+
+      assert.deepEqual(failures, []);
+    });
   });
 });

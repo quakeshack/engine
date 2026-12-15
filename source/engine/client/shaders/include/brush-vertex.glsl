@@ -56,7 +56,10 @@ void emitBrushVertex() {
 
   // Calculate view-related vectors once (shared for both paths)
   vec3 worldToView = worldPos - uViewOrigin;
-  vViewVec = normalize(-worldToView);
+  // From the surface to the eye, not normalized: the vector is linear in the position, so it interpolates exactly and
+  // the fragment normalizes it. Unit vectors interpolated across a large face weigh every corner alike, however far
+  // it is: on a floor face 200 units across the view direction came out 2.26° off and bent every reflection.
+  vViewVec = -worldToView;
 
   // Calculate distance once for both lighting and fog
   float distToView = length(worldToView);

@@ -6,9 +6,16 @@ Branch `reflections` (engine; id1 is not touched). Plan written 2026-12-14.
 **Done: Phase R0 (measure first, committed f4e08b32), Phase R1 (cleanup, committed 2f16760f), Phase R2 (the probe
 atlas and a flicker measure that sees SSR, committed 1f3ca5c1), Phase R3 (influence boxes, 2026-12-14, committed on
 `reflections`).**
-**Next: Phase R4 (scene targets and composite).** It needs a fork settled first (open question 3: four draw buffers for
-the opaque pass only or in every scene program; `surface` resolved by sample 0 or rendered without MSAA). Before R4
-leans on frozen views: `capture.mjs` does not check that a console command took (R3 "Left open" 2). R2's unexplained
+**Turn-flicker investigation: done (2026-12-15), cause agreed with the developer.** See "Investigation: reflections
+flicker while only turning", its "Analysis (2026-12-15)" and "What shipped: the view-vector fix (2026-12-15)" at the
+end of the log. Two findings: (1) the dark crack under the lamp column was mostly a **vertex-stage bug**: `vViewVec`
+was normalized per vertex and interpolated, so on large faces the fragment's view direction was off (2.26° there) and
+reflected rays bent behind the column. **Fixed and committed on its own** (2026-12-15, verified: frozen views on the
+GPU, the developer's smoke test). (2) The **flicker while turning** is SSR's per-pixel binary hit/miss decision on
+the bumped floor, never averaged by `r_ssr_temporal`: R5's job, as designed.
+**Phase R4 (scene targets, no composite): implemented in the working tree, verification in progress** (2026-12-15;
+forks settled with the developer, see Decisions). The developer (2026-12-15): once it is confirmed to work, commit
+it without waiting and go on with R5 in the same session. R2's unexplained
 debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -89,6 +96,32 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
 - **Influence (R3, 2026-12-14):** the blend margin lies **outside** the projection box (weight 1 inside, 0 at 64 units
   out), not inside as Design D first said: the box's faces are the room's walls. `env_cubemap` gets **no** key for an
   influence box of its own; the traced box serves (as Source).
+- **Turn-flicker investigation (2026-12-15):** the developer agreed with the cause. (1) The **view-vector fix** lands
+  now, as its own commit on `reflections` before R4 (vertex stages stop normalizing `vViewVec`). (2) The flicker is
+  fixed by **R5 as designed**, no stop-gap; `lamp-turn` joins R5's acceptance. (3) **`ssr-walk`'s eye is corrected** to
+  z 46.9 (it was the player's origin) and R4 takes a new baseline on it; R0 to R3's numbers stay as history.
+- **R4's forks (2026-12-15, open question 3 and one found while reading the code), all as recommended:**
+  1. **The color keeps the reflection.** Design E had the opaque color written without it and a composite adding it
+     back (`color += reflection.rgb`). That is not exact: the shaders add the reflection **before** gamma (`gamma`
+     0.8 by default) and fog, so a composite would undo and redo both on every reflecting pixel every frame, with a
+     mid-frame resolve even with SSR off, and under MSAA the edges between reflecting and matte surfaces would come out
+     off (the nonlinear step runs on the averaged pixel). Instead the opaque pass writes the picture exactly as before,
+     and the `reflection` target holds the reflection the color holds, weighted, with its weight; R5's composite swaps
+     it for SSR only where SSR has an answer (gamma and fog undone and redone there, the fog factor stored per pixel).
+     R4 changes no pixel by construction. SSR's source color then holds the probe reflections (a mirror in a mirror),
+     with no feedback, since the SSR result is not in it.
+  2. **Four draw buffers in the opaque pass only** (world, brush entities, models, the view model); sky, coronas,
+     particles, decals, liquids and glass keep two. Blended draws must not touch the new targets, and WebGL2 cannot
+     switch blending per attachment without `OES_draw_buffers_indexed`.
+  3. **`surface` is multisampled with the scene and blit-resolved (averaged).** The plan's two options do not exist in
+     WebGL2: GLSL ES 3.00 has no `sampler2DMS` (no `texelFetch` of sample 0), and all attachments of one framebuffer
+     share one sample count (so "without MSAA" means drawing the reflecting surfaces twice). An edge pixel gets a
+     normal between its surfaces' normals. *Chosen inside it, without the developer (see R4's log):* the developer
+     was offered the normal in view space, hemisphere-octahedral; built is **world space, full octahedral**
+     (`octahedral.glsl`, signed around 128/255). In 8 bits a view-space normal of a flat floor changes as the camera
+     turns and steps by up to about a degree, which would make a mirror floor's reflection jump while turning (R5's
+     target); in world space a flat floor or wall keeps one code, and an untilted floor and wall are exact. The fold
+     (downward normals) only matters at a ceiling's MSAA edges.
 
 ## Goals
 
@@ -177,22 +210,28 @@ influence box (D) gets its place in the data row now (mins, maxs, blend margin) 
 
 ### E. Scene targets for the SSR pass (R4)
 
-- **Two more scene outputs** in the opaque pass: `reflection` (`RGBA16F`: the probe reflection already weighted by
-  Fresnel × mask × strength × occlusion in RGB, the reflection weight in A) and `surface` (`RGBA8`: the normal
-  octahedral-encoded in RG, roughness in B, A 1 where the pass may replace the probe). The opaque color is written
-  **without** the reflection; the composite adds it back. Not-reflecting surfaces write zeros.
-- **Programs:** the opaque world, brush entities and models write four outputs. The other scene passes (sky,
-  transparent, particles, decals, coronas) keep two: the opaque pass enables four draw buffers and the rest two, or
-  every scene program declares four (fork, R4).
-- **MSAA:** the two targets are multisampled with the scene and resolved with it; a normal is not averaged, so
-  `surface` is resolved by taking sample 0 (a `texelFetch` resolve pass) or rendered without MSAA (fork, R4).
-- **Composite** (no SSR yet): `color += reflection.rgb` before the effects, so the picture is that of R3. Proven with a
-  before/after pair of frozen views (identical but for rounding).
+*Revised 2026-12-15 with the developer's answers to its forks (see Decisions): the color keeps the reflection, no
+composite in R4.*
+
+- **Two more scene outputs** in the opaque pass: `reflection` (`RGBA16F`: in RGB the reflection the color holds, what
+  the shader added to the lit color before gamma and fog, so already weighted by Fresnel × mask × strength × occlusion;
+  in A that weight) and `surface` (`RGBA8`: the normal the reflection was taken along, world space, octahedral, in RG;
+  roughness in B; the fog factor in A, 1 without fog). The opaque color and emissive are written **as before**.
+  Surfaces that do not reflect write zeros (weight 0).
+- **Programs:** the five that draw in the opaque pass (`brush`, `alias`, `player`, `mesh`, `skeletal`) declare four
+  outputs, through one chunk. The opaque pass (the view model, the world, the opaque entities) draws into four
+  buffers, everything else into two (sky, coronas, the transparent pass).
+- **Only while SSR is on** (`r_ssr`, `r_envprobe`, HDR probes): the two attachments of `scene` and `scene-msaa` are
+  attached and allocated then and released otherwise, so `r_ssr 0` costs nothing.
+- **MSAA:** both targets are multisampled with the scene and blit-resolved (averaged) with it.
+- **No composite yet.** R5's composite: where SSR has confidence, undo fog (the stored factor) and gamma on the color,
+  take the stored reflection out, put `mix(reflection, ssr × weight, confidence)` in, redo gamma and fog. Proven in R4
+  with a before/after pair of frozen views (identical: no program's color changes) and a read-back of the targets.
 
 ### F. The SSR pass (R5)
 
 - **Hi-Z:** a min-depth mip chain of this frame's resolved linear depth (full resolution at level 0).
-- **March** per pixel with `surface.a` > 0: reconstruct the position from depth, the normal from `surface`, march the
+- **March** per pixel with `reflection.a` > 0 (the weight; `surface.a` is the fog factor since 2026-12-15): reconstruct the position from depth, the normal from `surface`, march the
   reflected ray through the Hi-Z (screen-space, linear in depth, a thickness), **this frame's** lit color without
   reflections as the source (no feedback through the reflection); the view model's depth range is excluded.
 - **Rough surfaces:** sample the reflected direction from the GGX lobe (importance sampled, a few rays at quarter or
@@ -200,8 +239,9 @@ influence box (D) gets its place in the data row now (mins, maxs, blend margin) 
   not none: confidence is no longer faded by roughness.
 - **Temporal resolve** of the **reflection result**: reprojected by the reflected hit's depth (not the surface's),
   neighborhood-clamped, history weight 0.9; then a small spatial filter weighted by roughness.
-- **Composite:** `color += mix(reflection.rgb, ssr × reflection.a, confidence)`; confidence fades at the screen edges,
-  for rays toward the camera and on misses; nothing is a hard switch.
+- **Composite** (revised 2026-12-15, see E): where SSR has confidence, the color's reflection is swapped:
+  `linear(color) − reflection.rgb + mix(reflection.rgb, ssr × reflection.a, confidence)`, gamma and fog redone;
+  confidence fades at the screen edges, for rays toward the camera and on misses; nothing is a hard switch.
 - **Debug:** `r_ssr_debug` 1 confidence, 2 the resolved SSR alone, 3 the march's hit points; the pass reads this
   frame's color before the composite, so no debug view reads itself.
 
@@ -236,8 +276,9 @@ C. The picture stays but for the resampling: frozen views before and after, `r_e
 D. The influence script first, then the lists, the shader loop, the removals. Measured: the floor path (the streak
 holds), the blade path, debug 2 on a large floor (a gradient).
 
-### Phase R4: scene targets and composite
-E. No pixel changes: a before/after pair of frozen views. The cost of two more targets measured (`gpu-bench`, MSAA 4).
+### Phase R4: scene targets (no composite, decided 2026-12-15)
+E. No pixel changes: a before/after pair of frozen views, and the targets read back. The cost of two more targets
+measured (`gpu-bench`, MSAA 4).
 
 ### Phase R5: the SSR pass
 F. Opaque surfaces reflect the screen. Measured on all paths against R0's baseline and R3; `gpu-bench`.
@@ -282,8 +323,6 @@ H. Ends with the PR offered.
 ## Open questions
 
 1. **R0:** whether the blade and lamp-streak screenshots need paths of their own beside `ssr-walk` (confirm on screen). Still open: only `ssr-walk` exists.
-3. **R4:** four draw buffers for the opaque pass only, or four outputs in every scene program; `surface` resolved by
-   sample 0 or rendered without MSAA.
 4. **R5:** rays per pixel and resolution of the march for rough surfaces, decided by the cost measured in R4 and R5.
 5. **R7:** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
    64, 11% at 128; R3's influence script: the fallback weighs on 24.4% of hw_doom's face area at 64, 15.5% at 128).
@@ -294,6 +333,15 @@ H. Ends with the PR offered.
    correction fits that one probe to the hall; whether that looks worse than the nearest probe did is for the
    developer at the browser. If it does: shrink the boxes GrowBoxes widens, or make the influence of a grid probe a
    box around it rather than its room.
+
+8. **Reported by the developer 2026-12-15, not investigated, phase not decided:** the env probes do not show the sky on
+   hw_doom at `origin 1409 -1392.1 64` (the developer's printout; if it is the player's origin as in the turn-flicker
+   report, the eye is 22 units higher). What the code says so far: the bake does draw it: `R.RenderProbeScene` calls
+   `SkyBox.Draw()` first with depth writes off (so `envprobe-compose.frag` gives its texels `PROBE_DISTANCE_INFINITE`),
+   gated by `Visibility.skyVisible`, which the bake's own `Visibility.MarkLeafs()` (view leaf = the probe's leaf) sets
+   when a visible leaf has sky surfaces. So the call is there; whether the sky renderer draws into the bake's two-output
+   target, with the bake's camera and uniforms, is where to look. Start with `r_envprobe_debug` on a probe that faces an
+   open sky, then the sky renderer's `render()` under `EnvProbeBaker.#renderFace`.
 
 ## Phase log
 
@@ -718,3 +766,289 @@ load time, known limits, code list), `docs/shader-chunks.md` (`envprobe.glsl`'s 
    investigated.
 4. Open questions 1 and 6 unchanged.
 5. Committed with the developer's go.
+
+### Investigation: reflections flicker while only turning (2026-12-14 to 2026-12-15, done)
+
+**Report:** the reflections flicker when the developer only turns the mouse, standing still. Printout (an edict dump):
+`v_angle 3.8 229.4 0`, `origin 16.8 -55.9 24.9`. Seven screenshots of a slow right turn (HUD clock 01:32 to 01:39)
+show, on the `FLAT_FLAT5_4` floor, a dark wavy "crack" just left of the lamp column's base in some frames (3, 5, 7) and
+not in others (4, 6), and a bright streak under the lamp in the first frame that is fainter in the second. The rule
+asked for: find and measure the cause first, no code change until the developer agrees; candidates 1 (SSR), 2 (a face
+drawn from another leaf), 3 (uniform caching in `EnvProbes.bind`), 4 (models, the view model), 5 (anything else).
+
+**State: done (2026-12-15).** The investigation changed nothing in the engine; the agreed view-vector fix that came
+out of it is logged in "What shipped: the view-vector fix (2026-12-15)" below. New: `scripts/renderer-capture/paths/lamp-turn.json`
+(the turn: eye 16.8 -55.9 46.9, yaw 249.4 to 209.4 at 0.25° a frame, pitch 3.8, 40 warm-up frames, 161 measured).
+
+**Where the material is** (outside the repo; delete `/home/cr/.cache/claude-scratch/5164e0f6` when the investigation
+is done):
+
+- Scratch scripts, `/home/cr/.cache/claude-scratch/5164e0f6/scripts/`: `turn-capture.mjs` (motion.mjs's replay,
+  paused with the clock pinned; reads every cvar back from the console and fails if one did not take; writes every frame
+  full size as gzip (luminance, or RGB for `"rgb": true`), per frame the camera, the frustum and the world leafs the
+  opaque pass bound (`EnvProbes.bindLeaf` between `R.RenderScene` and `R.DrawEntitiesOnList`), and once `map.json` with
+  every leaf's list, fallback and faces, the faces' vertices and materials, and the probes). Usage:
+  `node turn-capture.mjs <distDir> <outDir> <pathFile> <settingsFile> [port]`. `leaf-switch.mjs <runDir> <setting>`
+  (which leaf drew each face in each frame, changes while in the frustum, the weight difference of the two leafs).
+  `stabilized.mjs <runDir> <spec...>` (spec = a setting or `a-minus-b`): the **world-stabilized** second difference.
+  A pure turn slides the whole picture, so the screen-space metric of motion.mjs measures mostly sliding texture;
+  here every pixel of frame t is reprojected into t-1 and t+1 with the recorded cameras (exact for a rotation) and read
+  bilinearly, so the difference is taken at one world direction; it masks the view model (from `default` against
+  `noviewmodel`, which run B does not have: give it an empty mask there) and writes heat maps and the worst frame.
+  `crop.mjs` tiles crops of frames (rows settings, columns frames).
+- Builds: `dist-diag/` (a copy of HEAD's tree in `tree/`, `node_modules` linked, plus a **diagnostic
+  `r_envprobe_debug 6`** in `brush-shading.glsl`/`ssr.glsl`: red = the march found a hit, green = the final screen
+  weight `ssrHit.a × ssrFade`, blue = `ssrFade`; gamma is applied after, so threshold red at 128). The plain HEAD build
+  was in the session scratchpad on `/tmp` (may be gone; rebuild per docs/browser-verification.md section 8).
+- **`/tmp` is out of space for frames:** it has a per-user quota and other sessions' scratch already fill it (a run
+  failed with EDQUOT after 74 MB). Frames go under `~/.cache/claude-scratch/`.
+- Runs: `run-a/` (7 settings, analyzed) and `run-b/` (6 settings, taken, **not analyzed**).
+
+**Position:** the printout is the player entity's origin, so the eye is 22 units higher (z 46.9); `info_player_start`
+stands at z 24 on the floor at 0, and the screenshots' far floor line sits well below the screen's center, as from a
+higher eye. Run A used z 24.9 as the eye (as `ssr-walk` does, which was taken from the same kind of printout: so
+`ssr-walk` probably looks from knee height; to confirm with the developer). Even so the screenshots look closer to the
+medkit (`item_health` at -128 -328 0, about 308 units from the printed origin) than any frame here, about 1.7× its
+size: the printout may be from another moment than the screenshots. Unconfirmed.
+
+**Run A** (production build of the working tree, real GPU AMD Radeon 890M radv, 960×720, fov 90, eye z 24.9, view
+model carried rigidly by the script, all 64 probes baked and shown, every cvar read back):
+
+| Signal (world-stabilized, levels of 255) | mean | lower half |
+|---|---:|---:|
+| `r_envprobe 0` (no reflections) | 0.999 | 0.810 |
+| `r_ssr 0` | 1.023 | 0.828 |
+| default (`r_ssr 1`, `r_ssr_temporal 1`) | 1.081 | 0.949 |
+| `r_ssr_temporal 0` | 1.082 | 0.950 |
+| `r_drawviewmodel 0` | 1.037 | 0.862 |
+| probe layer (`r_ssr 0` − `r_envprobe 0`) | 0.552 | 0.710 |
+| SSR layer (default − `r_ssr 0`) | 0.359 | 0.705 |
+| SSR layer, temporal off | 0.360 | 0.707 |
+| `r_envprobe_debug 2` (weights as colors) | 0.491 | 0.478 |
+
+Whole-picture means are dominated by bilinear resampling of normal-mapped detail; what decides is where the signal sits:
+
+- **Candidate 2 ruled out (measured):** over 161 frames, 72 352 face-frames in the frustum, 16 279 of them listed by
+  two or more leafs, 554 reflective faces: **0** faces whose drawing leaf changed while they were in the frustum; the
+  order of the common leafs never changed (it changes only with the view leaf, `Visibility.#walkMarkedNodes`). Also by
+  construction: `_expandLeafBoundsForSurface` grows each leaf's bounds over every face it lists, so a leaf with a face in
+  the frustum always passes `Camera.CullBox`; depth is `LESS` and every copy has the same vertices, so the first leaf in
+  the order draws the face.
+- **Candidate 3 ruled out for the world:** `r_envprobe_debug 2` stays still on the floor while turning (its worst
+  stabilized frame shows only geometry edges); the only writer of the probe uniforms is `EnvProbes.bind`, and every
+  bake path calls `resetBinds`.
+- **Candidate 4:** the view model bound leaf 509 (list 36 33 35 6 42, fallback 35) in all 161 frames: no switch on this
+  path. **Side finding, not the flicker:** every entity of the entity pass bound **leaf 0** (no probes): the probe leaf
+  of an entity is the leaf of `GetEntityLightSamplePoint`, which is the bare origin, and an item at z 0 stands on the
+  floor plane, which resolves to the solid leaf. So items on the floor (and brush entities with origin 0 0 0) get no
+  probe at all. To be checked and reported separately.
+- **`r_ssr_temporal` changes nothing (0.001)**, explained by the code: the history blends only the color; its alpha
+  (the depth the march tests) is always this frame's, half resolution, the **nearest** of four texels, read unfiltered
+  (`texelFetch`). Every hit or miss is decided anew each frame against a depth grid fixed to the screen, which a turn
+  slides the world across; the floor (roughness 0.6) reads a high mip, already blurry, so smoothing the color shows little.
+- **The crack, seen:** `run-a` frames 76 to 81 with `r_drawviewmodel 0` show the dark wavy line on the floor below and
+  left of the lamp column's base, changing shape from frame to frame, as in the screenshots 3, 5 and 7 (crop:
+  `run-a/analysis/crop-b.png`, bottom row). With the view model drawn the axe covers that spot in this framing (the
+  script's weapon offset is not the game's). In the default frames a thin arc also crosses the floor right of the blade
+  tip, absent with `r_ssr 0` (`crop-a.png`).
+- Also seen, not a reflection: in debug 2's worst frame a soft glow around the lamps changes as a lamp nears the
+  screen's edge (coronas, `DynamicLights.RenderCoronas`? bloom is off). Not looked into.
+- `traceScreenSpaceReflection`'s `facing` term uses the history camera's forward vector, so it changes with a turn by
+  construction; by its numbers (full above 0.3) it should matter only for rays steeply away from the view axis. Not
+  measured.
+
+**Leading hypothesis (candidate 1, not proven yet):** SSR hit/miss decisions flip at depth silhouettes (the lamp
+column's edges) because the march tests an unfiltered, nearest-of-four, half-resolution depth whose grid is fixed to the
+screen. A ray grazing the column hits or misses (or the binary refinement lands deeper than `SSR_THICKNESS`) depending
+on where the silhouette falls on that grid, which a turn changes every frame; the miss falls back to the probe, darker
+there: the crack. The temporal blend cannot help, as it never touches the decision.
+
+**Run B** (the diagnostic build, eye z 46.9, `r_drawviewmodel 0` in every setting, all probes baked, cvars read back):
+`default`, `notemporal`, `ssrdebug` (debug 6, temporal on, RGB), `ssrdebug-nt` (debug 6, temporal off, RGB), `nossr`,
+`noprobes`. **Steps planned on 2026-12-14 (1 to 3 done 2026-12-15, 4 is the report: see "Analysis" below):**
+
+1. Look at run B's frames: the crack at the corrected eye height (`crop.mjs` on `default` and `nossr` around the lamp
+   column's base), and whether the screenshots' framing is reached.
+2. `ssrdebug` against `ssrdebug-nt`: expected **identical** (found, confidence and fade do not read the history's color);
+   if so, that proves the temporal blend cannot stabilize the decisions.
+3. The decision flips: red of `ssrdebug` thresholded, reprojected to the neighboring frames (nearest), the share of
+   pixels whose found flips between frames at one world direction, and where (expected: the reflection of the column's
+   silhouettes, where the crack is). Then the SSR layer's stabilized heat (`default-minus-nossr`) against that map: the
+   flicker should sit on the flips.
+4. Report to the developer: the cause with these numbers, what was ruled out (above), and only then a fix proposal
+   (see below), with the in-game checks: `r_ssr 0` (the flicker should stop), `r_ssr_temporal 0` (no change expected),
+   `r_envprobe_debug 2` (colors must not change while turning), `r_drawviewmodel 0` (the crack below the lamp column
+   shows unobstructed).
+
+**Fix directions (2026-12-14; superseded by the "Fix proposal" the developer agreed to, below):** decisions that do not depend on where the screen's
+grid falls. R5 (Design F) already plans this frame's full-resolution Hi-Z and a temporal resolve of the **reflection
+result**, which would also stabilize hits and misses; a stop-gap before R5 could be a soft hit (confidence fading with
+the refined gap and with the depth step at the silhouette instead of a binary hit), or a depth that is not the nearest
+of four. Proof for any of them: `lamp-turn` before and after, the stabilized SSR layer, the crack pixels and the flip
+share of step 3, plus the developer at the browser.
+
+#### Analysis (2026-12-15)
+
+Run B analysed, four more GPU runs taken (C, D, F, G below; E failed), every cvar read back, all 64 probes baked in
+each; nothing in the engine changed. The developer, on seeing the crack: "that crack I haven't even brought up yet, it
+is also an issue": the crack is a problem in itself, not only its flicker.
+
+**Material** (all in `/home/cr/.cache/claude-scratch/5164e0f6/`, about 1 GB; delete once the view-vector fix is
+committed):
+
+- New scratch scripts in `scripts/`: `flips.mjs` (step 2: two debug settings against each other; one-frame pops of the
+  decision at one world direction), `boundary.mjs` (decision changes per pixel of hit/miss boundary, against the fade
+  mask as a control; with `--heat`, how much of a stabilized heat map sits on changing pixels), `stabcrop.mjs` (crops
+  warped into one reference frame's camera: exact for a turn, so what changes between tiles changed at one world
+  direction), `profile.mjs` (a row's values at one world direction across frames), `strip.mjs` (the run of misses with
+  a hit on both sides along the reflected column edge: how often open, width, change per frame), `why.mjs` (classifies
+  misses by debug 7 and 8), `trace-strip.mts` and `march-replay.mts` (CPU, the world BSP: trace a pixel's mirror ray;
+  replay `traceScreenSpaceReflection` against a nearest-of-four half-resolution depth traced with the history's camera;
+  `EMULATE_INTERPOLATION=1` interpolates the view vector and normal as the GPU does; `TRACE_STEPS=1` prints every
+  step). `stabilized.mjs` now skips the view-model mask when a run has no `noviewmodel`. Usage is in each file's head.
+- The diagnostic tree `tree/` (HEAD 32340c6e + diagnostics) builds into `dist-diag/`: `r_envprobe_debug` 6 (red found,
+  green final weight, blue `ssrFade`), 7 (red a candidate rejected by thickness, green by the own plane, blue hidden:
+  ≥ `SSR_THICKNESS` behind without being a candidate), 8 (red a point outside the picture, green the step of the first
+  candidate, blue found), 9 (red where the history's depth is ≥ 16 units nearer than the fragment: a depth writer the
+  picture does not show), 16 and 17 (6 and 7 with the face's flat normal). `dist-fix/` is the same tree **plus the
+  view-vector fix** (below). Builds: `VITE_GAME_DIR=hellwave VITE_BASE_DIR=librequake npx vite build --mode production`.
+- Runs: `run-b` (eye z 46.9, analysed now), `run-c` (debug 6, 7, 8; full turn), `run-d` (debug 6, 7, 16, 17; the short
+  path `scripts/lamp-turn-short.json` = `lamp-turn` frames 66 to 90, frame j there is frame 66 + j), `run-f` (debug 9
+  with and without entities, debug 16 without entities; short path), `run-g` (`dist-fix`: default, `r_ssr 0`, debug 6,
+  debug 16; full turn). Runs B, C and D agree exactly where they overlap (0 of 11.8 M and 16.6 M decisions differ): the
+  capture is deterministic.
+- **`/tmp` is over its per-user quota** (other projects' sessions hold 12 GB there): a page then never finishes `map`
+  (run E failed twice so, at `cls.signon`). Run captures with `TMPDIR=/home/cr/.cache/claude-scratch/5164e0f6/tmp`, where
+  Playwright puts the browser profile.
+
+**Step 2, `r_ssr_temporal` cannot help (proven):** debug 6 with temporal on against off: 0.0004% of pixels differ by
+more than 2 levels, 487 of 51.0 M considered decisions (0.001%). World-stabilized flicker (`stabilized.mjs`, run B, mean
+/ lower half): default 0.971 / 1.124, temporal off 0.972 / 1.126, `r_ssr 0` 0.940 / 1.062, `r_envprobe 0` 0.927 / 1.051;
+the SSR layer 0.303 / 0.592 (temporal off 0.304 / 0.594), the probe layer 0.465 / 0.675. The probe layer cannot change
+under a pure turn (position, normal and view direction fixed), so its 0.465 is the measure's floor of resampled detail:
+the SSR layer's mean is not above it; its excess sits on the decision edges (next).
+
+**Step 3, where the flicker sits:** the decision map (hit or miss) at one world direction, frame against frame:
+
+| Map | changed per frame | on a boundary | changes per boundary pixel |
+|---|---:|---:|---:|
+| SSR hit/miss (considered pixels) | 1.733% | 7.190% | 0.241 |
+| control: the fade mask (weight above the march threshold) | 0.133% | 0.464% | 0.286 |
+
+Per pixel of edge the decision is no less stable than a mask fixed to the world (0.24 against 0.29: what any binary
+pattern does on a moving grid); the hit map has 15 times the edge, because the bumped floor scatters the rays across
+silhouettes into a pattern a pixel fine. The pixels whose decision changes in ≥ 5% of their frames (5.4% of the picture)
+carry 3.4 times the SSR layer's flicker of the others (0.86 against 0.26), 16% of its total. A hit and the probe there
+differ by 7 to 15 levels, so every flip shows. (The first version of the step-3 measure required a 3 × 3 agreement in the
+neighboring frames and found 0.032% "pops": it threw away exactly the thin streaks, so it is not used.)
+
+**The crack, measured:** at eye height 46.9 the stabilized frames show a line from the lamp's base down to the left. A row
+across it (row 450 of frame 78): a run of 4 to 6 px of misses between hits on both sides (the column on the right, the
+hall behind it on the left); the probe there is 67 to 73 levels, the hits 82 to 85. Along the edge (rows 420 to 480,
+frames 70 to 86): the run is open in 72% of row-frames, 4.0 px wide, changes 0.75 px per frame and opens or closes in
+10% of steps. Debug 7: **all** 3092 strip pixel-frames are "thickness + hidden" (a candidate whose refined point lay ≥ 32
+units behind the depth read there, then more than 32 behind until the march ended); the hits beside it had no rejection.
+With the face's flat normal (debug 16) the strip stays (59%, 4.5 px) but moves half as much (0.37 px, 3.2%); with
+entities hidden it stays (62%, 4.5 px): neither the normal map nor the medkits on the rays' path cause it.
+
+**Cause of the crack: the interpolated view vector.** On the CPU every strip ray's true landing point (the underside of
+a ceiling at z 72, about 530 units off) is visible from the eye (205 of 205), and the march replayed with the exact view
+direction hits there; with debug 9 the history's depth holds nothing the picture does not show. The GPU's ray differs:
+`brush-vertex.glsl` writes `vViewVec = normalize(-worldToView)` per vertex and the fragment normalizes the interpolated
+vector again. Interpolating unit vectors weighs every vertex alike, whatever its distance; on hw_doom's face 136 (the
+floor there, a hexagon (16 −256) (−96 −256) (−96 −240) (−72 −144) (128 −144) (88 −256), z 0) the fragment's view
+direction is off by **2.26°**. The reflected ray turns with it, drifts about 10 px to the right on screen while it
+climbs, passes behind the column's edge, is rejected there by the thickness test and stays "hidden". Replayed with the
+interpolated vector, the march agrees with the GPU on **29 of 29** pixels of row 460 (with the exact vector 21 of 29:
+there only one pixel at the column's real edge misses). `entity-vertex.glsl` and `turbulent.vert` do the same (models:
+small triangles, small error; liquids: large faces). It bends every reflection and specular term on a large face, the
+probe's parallax lookup included, not only SSR; it does not flicker by itself (fixed for a fixed eye), it puts the crack
+where it is.
+
+**The fix, measured** (`dist-fix`: `vViewVec = -worldToView` / `uViewOrigin - worldPos`, unnormalized, in the three
+vertex stages; every reader normalizes already; exact, since the vector is linear in the position; glslang compiles and
+links every program). Run G against B, C and D:
+
+| | before | with the fix |
+|---|---|---|
+| strip, flat normal (open / width / change per frame / toggles) | 59% / 4.5 px / 0.37 / 3.2% | 23% / 2.7 px / 0.22 / 10.5% |
+| strip, bumped (what the player sees) | 72% / 4.0 px / 0.75 / 9.9% | 63% / 3.7 px / 0.81 / 15.8% |
+| SSR layer, stabilized (mean / lower half) | 0.303 / 0.592 | 0.303 / 0.592 |
+| hit/miss changed per frame / on a boundary | 1.73% / 7.19% | 1.95% / 7.74% |
+
+In the stabilized crops the diagonal crack is gone: the edge between the two reflections runs straight down under the
+column's edge, where a mirror puts a vertical edge. A thin vertical line stays there in some frames: rays that graze the
+silhouette within the half-resolution nearest-of-four band, and on the bumped floor rays the normal map turns behind the
+column; it still flips with the grid. So the fix corrects the crack's place and most of its width; **it does not reduce
+the flicker** (the numbers do not move).
+
+**Leading hypothesis, revised:** confirmed in part. The flicker while turning is SSR's per-pixel binary decision at
+silhouettes, changing with where the screen's grid falls, never averaged (temporal blends only the picture the march
+reads). But the silhouette band of the nearest-of-four depth is one pixel; the crack's width came from the view-vector
+bug, and the pattern's density from the bumped normals.
+
+**Fix proposal (agreed by the developer 2026-12-15, all three as proposed; see Decisions):**
+
+1. **The view-vector fix now**, on `reflections` as its own commit before R4 (it changes pixels on every large face, and
+   R4 must prove that it changes none): the three vertex stages, a shader test that no vertex stage normalizes
+   `vViewVec` (a vertex normalize is exactly the regression), `docs/shader-chunks.md` if it describes the varying, and
+   a GPU run of `lamp-turn` (the numbers above) plus frozen views before and after.
+2. **The flicker: R5 as designed**, no stop-gap: this frame's full-resolution Hi-Z (no nearest-of-four band), rays from
+   the GGX lobe and a temporal resolve of the **result** (decisions averaged over frames instead of flipping), a soft
+   composite. R5's acceptance adds `lamp-turn`: the stabilized SSR layer (0.303 / 0.592 now), `boundary.mjs`'s changes
+   per frame (1.95%) and the strip along the column (63% open). A soft hit before R5 would fade hits but misses would
+   still pop, and R5 replaces the march anyway.
+3. **In-game checks for the developer:** `r_ssr 0` (flicker and crack gone, the probe alone), `r_ssr_temporal 0` (no
+   change), `r_envprobe_debug 2` (colors still while turning).
+
+**Also found:**
+
+- `ssr-walk` looks from knee height: its z 24.9 is the player's origin from the same kind of printout (the eye is 22
+  higher). Confirmed by the developer (2026-12-15): R4 moves its eye to z 46.9 and takes a new baseline.
+- The soft glow around the lamps (a gradient over the wall, also over debug output) is drawn after the picture: debug 9
+  shows no depth there. Not looked into further.
+- `RenderCoronas` (`gl_flashblend 1` only, default 0) turns blending on but leaves depth writes on, so a corona's whole
+  fan would write depth; and its program writes one output while two draw buffers are bound. Not the cause here.
+- From the earlier half of the investigation: items on the floor bind leaf 0 (no probes), still to report separately.
+
+### What shipped: the view-vector fix (2026-12-15)
+
+Out of the turn-flicker investigation (cause and measurements in its "Analysis (2026-12-15)"), agreed by the developer
+as its own commit before R4.
+
+- **Shipped, committed on `reflections`** (its own commit, before R4): `shaders/include/brush-vertex.glsl` writes
+  `vViewVec = -worldToView` (the comment says why), `shaders/include/entity-vertex.glsl` and `shaders/turbulent.vert`
+  write `vViewVec = uViewOrigin - worldPos`; all three normalized it before. The vector is linear in the position, so
+  it interpolates exactly; every reader normalizes already (`brush-shading.glsl` twice, `entity-lighting.glsl`,
+  `turbulent.frag`). No other vertex stage hands the fragment a view vector. The commit is to hold these three, the
+  test, `scripts/renderer-capture/paths/lamp-turn.json` (the turn path of the investigation) and this plan.
+- **Tests:** `test/renderer/shader-library.test.ts`, "no vertex stage normalizes the view vector it hands to the
+  fragment": expands every program and fails on a `normalize(` in an assignment to `vViewVec` (against HEAD's shaders
+  it fails and lists alias, brush, brush-refract, mesh and the rest). The file's glslang test compiles and links every
+  program. Last runs: `npm test` 3734 pass, 0 fail; `npm run typecheck` 0 errors; ESLint clean on the test file.
+- **Docs:** none. No doc names the varying (`docs/shader-chunks.md` and `docs/reflections.md` checked).
+- **Verification so far:** run G (the diagnostic tree plus the fix) is measured in the Analysis: the diagonal crack
+  is gone, the flicker numbers do not move. Builds for the rest, in `/home/cr/.cache/claude-scratch/5164e0f6/`:
+  `dist-after` (a production build of this working tree, no diagnostics) and `dist-before` (the same with the three
+  shaders taken from HEAD, built from `before-tree/`). **Run H** (`dist-after`, `lamp-turn`, `default` and `nossr`,
+  161 frames each, every cvar read back, every probe baked): taken in `run-h/`, **not analysed**.
+- **Verification, finished (2026-12-15):**
+  1. **Run H analysed** (`stabilized.mjs run-h default nossr default-minus-nossr`): `default` 0.973 mean / 1.126 lower
+     half (worst frame 137), `nossr` 0.941 / 1.064, the SSR layer (`default-minus-nossr`) 0.304 / 0.594; run B (no
+     fix) 0.971 / 1.124, 0.940 / 1.062, 0.303 / 0.592, run G 0.303 / 0.592. The flicker does not move, as expected.
+     Stabilized crops of the lamp column's base (`stabcrop.mjs`, reference frame 78, rect 320,410,140,80, 3×, frames 70
+     to 86, rows `default` and `nossr`): run B shows the diagonal dark crack from the base down to the left, run H only
+     a faint vertical edge straight under the column; the `nossr` rows are the same in both.
+  2. **Frozen views, before and after** (`capture.mjs` on `dist-before` and `dist-after`, `hw_doom-reflections.json`
+     with `CAPTURE_DEBUG=1`, every cvar read back, the new `CAPTURE_GPU=1` on the Radeon 890M, two captures per build,
+     `compare.mjs`): only the ten mirror debug views (`r_envprobe_debug 1`) differ beyond the noise, all on large
+     reflecting faces (blocks up to 177.6 against a noise of 0.6 on `flat5-grazing`, where the floor's mirror lost a
+     colored patch that was the bent view vector); every plain view and the nine fixed views stay within the noise,
+     and the `r_speeds` lines are identical. One software-GL capture per build (`before-a`, `after-a`) agrees by eye.
+     Folders and `compare-before-after.txt` in `/home/cr/.cache/claude-scratch/5164e0f6/frozen/`.
+  3. **The developer's smoke test** at the lamp column (2026-12-15): "no longer weird zigzag borders, but still
+     flickering", as the analysis expected: the crack was the view vector, the flicker is R5's.
+  4. Committed with the developer's go (2026-12-15: "once confirmed to be working, do not wait for my approval"):
+     the three stages, the test, `paths/lamp-turn.json` and this plan; not `plans/plan-file-sync.md`, never
+     `source/game/hellwave`. The scratch directory is kept until R5 is measured (its `scripts/` are R5's acceptance:
+     `stabilized.mjs`, `boundary.mjs`, `strip.mjs`, `turn-capture.mjs`).
