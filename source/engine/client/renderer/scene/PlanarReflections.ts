@@ -108,7 +108,8 @@ export interface PlanarCandidate {
  * (`Camera.BeginMirror`: the plane is the near plane, so nothing behind the mirror shows), the leafs the surfaces' own
  * leafs see are marked, and what a probe bake draws is drawn (`R.RenderMirroredScene`: the sky, the opaque world and
  * entities, the player's own body) at `r_refractreflect_scale` of the scene's size, then joined with its glow into one
- * picture (`planar-compose.frag`). A draw finds the picture of its plane by the plane's equation
+ * picture (`planar-compose.frag`) and mipmapped: a surface reads it at the level of its roughness, the cone the screen
+ * march blurs what it hits with. A draw finds the picture of its plane by the plane's equation
  * ({@link PlanarReflections.bind}).
  */
 export default class PlanarReflections {
@@ -427,7 +428,8 @@ export default class PlanarReflections {
   }
 
   /**
-   * Joins the scene target's color and glow into a picture (`planar-compose.frag`).
+   * Joins the scene target's color and glow into a picture (`planar-compose.frag`), and fills its mip levels: a rough
+   * surface reads a blurrier one (`include/planar-reflection.glsl`).
    * @param picture The plane's picture.
    * @param width Its width.
    * @param height Its height.
@@ -458,6 +460,7 @@ export default class PlanarReflections {
     gl.uniform1f(program.uEmissiveScale!, EnvProbeBaker.isHDR ? rendererCvars.envProbeEmissive.value : 0.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
+    picture.generateMipmaps();
 
     // the pass leaves sampling to the liquids: the scene target is drawn into again for the next plane
     DefaultTextures.null_texture.bind(program.tColor!);
@@ -540,7 +543,7 @@ export default class PlanarReflections {
     while (targets.length <= index) {
       targets.push(new RenderTarget({
         name: `planar-picture-${targets.length}`,
-        color: [{ storage: 'texture', filter: 'linear', format: EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8' }],
+        color: [{ storage: 'texture', filter: 'linear', format: EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8', mipmapped: true }],
         depth: null,
       }));
     }

@@ -541,6 +541,36 @@ void describe('EnvProbePlacement.BatchLists', () => {
   });
 });
 
+void describe('EnvProbePlacement.MergeLists', () => {
+  /** Probe i's box grows with i, but for the order given: the rank of each probe. */
+  const rank = Int32Array.from([5, 9, 0, 3, 7, 1, 8, 2, 6, 4]);
+
+  void test('keeps the eight smallest boxes of more, whichever leaf lists them and in which order', () => {
+    // the four smallest come last; a list that kept the first eight, or dropped the smallest when full, fails here
+    const leafLists = new Int16Array(2 * PROBE_LIST_SIZE).fill(-1);
+    const out = new Int16Array(PROBE_LIST_SIZE);
+
+    leafLists.set([1, 6, 4, 8, 0, 9], 0);
+    leafLists.set([3, 7, 2, 5], PROBE_LIST_SIZE);
+
+    EnvProbePlacement.MergeLists([0, 1], leafLists, rank, out);
+
+    assert.deepEqual([...out], [2, 5, 7, 3, 9, 0, 8, 4]);
+  });
+
+  void test('lists a probe two leafs share once, and skips leafs the lists do not have', () => {
+    const leafLists = new Int16Array(2 * PROBE_LIST_SIZE).fill(-1);
+    const out = new Int16Array(PROBE_LIST_SIZE).fill(4);
+
+    leafLists.set([3, 0], 0);
+    leafLists.set([0, 3], PROBE_LIST_SIZE);
+
+    EnvProbePlacement.MergeLists([1, 7, -1, 0], leafLists, rank, out);
+
+    assert.deepEqual([...out], [3, 0, -1, -1, -1, -1, -1, -1]);
+  });
+});
+
 void describe('EnvProbePlacement.StyleMask', () => {
   void test('has the styles of the leafs the probe sees and not those of a sealed room', () => {
     const world = createWorld(

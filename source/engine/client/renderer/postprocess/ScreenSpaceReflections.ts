@@ -82,9 +82,6 @@ export default class ScreenSpaceReflections {
   /** The picture liquids and glass reflect: half resolution, mipmapped, lit units (`ssr-source.frag`). */
   static #source: RenderTarget | null = null;
 
-  /** The highest mip level of `#source`. */
-  static #sourceMaxLod = 0;
-
   /** Whether the passes ran in this frame, so `#source` can be made from what they left. */
   static #ranThisFrame = false;
 
@@ -221,7 +218,7 @@ export default class ScreenSpaceReflections {
 
     ScreenSpaceReflections.#source ??= new RenderTarget({
       name: 'ssr-source',
-      color: [{ storage: 'texture', filter: 'linear', format: 'rgba16f' }],
+      color: [{ storage: 'texture', filter: 'linear', format: 'rgba16f', mipmapped: true }],
       depth: null,
     });
 
@@ -246,10 +243,7 @@ export default class ScreenSpaceReflections {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
-    target.colorTexture(0).bind(0);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    ScreenSpaceReflections.#sourceMaxLod = Math.floor(Math.log2(Math.max(width, height)));
+    target.generateMipmaps();
     ScreenSpaceReflections.#sourceReady = true;
   }
 
@@ -268,7 +262,7 @@ export default class ScreenSpaceReflections {
 
     gl.uniform1f(program.uSSR!, 1.0);
     gl.uniform1i(program.uHiZLevels!, ScreenSpaceReflections.#pyramidLevels);
-    gl.uniform1f(program.uScreenReflectionMaxLod!, ScreenSpaceReflections.#sourceMaxLod);
+    gl.uniform1f(program.uScreenReflectionMaxLod!, ScreenSpaceReflections.#source!.maxMipLevel);
     ScreenSpaceReflections.#pyramid!.bind(program.tHiZ!);
     ScreenSpaceReflections.#source!.colorTexture(0).bind(program.tScreenReflection!);
   }

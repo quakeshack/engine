@@ -396,6 +396,46 @@ void describe('RenderTarget', () => {
     });
   });
 
+  void describe('mip levels', () => {
+    // a mipmapped filter on MAG_FILTER is INVALID_ENUM, and a plain one on MIN_FILTER never reads the levels
+    void test('a mipmapped texture is minified between its levels and magnified from level 0', () => {
+      new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }, { storage: 'texture', filter: 'nearest', mipmapped: true }], depth: null });
+
+      assert.deepEqual(recording.calls('texParameteri').filter((call) => call.includes('_FILTER')), [
+        'texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR_MIPMAP_LINEAR)',
+        'texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, LINEAR)',
+        'texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST_MIPMAP_NEAREST)',
+        'texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)',
+      ]);
+    });
+
+    void test('are made from the texture of the attachment asked for', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }, { storage: 'texture' }], depth: null });
+
+      // the resize leaves the second texture bound
+      target.resize(64, 32);
+      target.generateMipmaps(0);
+
+      const generated = recording.log.indexOf('generateMipmap(TEXTURE_2D)');
+
+      assert.equal(recording.log.slice(0, generated).findLast((line) => line.startsWith('bindTexture(')), 'bindTexture(TEXTURE_2D, texture 1)');
+      assert.equal(recording.calls('generateMipmap').length, 1);
+    });
+
+    void test('go up to the level of one texel along the longer side, none before the target has a size', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+
+      assert.equal(target.maxMipLevel, 0);
+
+      // 2^8 = 256 <= 321 < 512
+      target.resize(321, 241);
+      assert.equal(target.maxMipLevel, 8);
+
+      target.resize(1, 1);
+      assert.equal(target.maxMipLevel, 0);
+    });
+  });
+
   void describe('free', () => {
     void test('deletes the framebuffer and what it owns, and not an external texture', () => {
       const external = new GLRenderTexture();

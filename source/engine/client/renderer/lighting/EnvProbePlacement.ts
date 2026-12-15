@@ -450,7 +450,7 @@ export class EnvProbePlacement {
       maxs: box.maxs.copy().add(new Vector(margin, margin, margin)),
     }));
 
-    const rank = EnvProbePlacement.#rankBySize(boxes);
+    const rank = EnvProbePlacement.RankBySize(boxes);
     const drawn = new Map<number, EnvProbeBox>();
     // a leaf that took a probe whose box holds all it draws needs no more: the list ends there (#untilCovered), and the
     // traces of the probes after it, most of a hall's, are saved
@@ -518,38 +518,76 @@ export class EnvProbePlacement {
    * @returns The list of each batch, {@link PROBE_LIST_SIZE} entries, -1 after the last.
    */
   static BatchLists(chains: readonly (readonly WorldSurfaceBatch[])[], leafLists: Int16Array, boxes: readonly EnvProbeBox[]): Map<WorldSurfaceBatch, Int16Array> {
-    const union = new Map<WorldSurfaceBatch, Set<number>>();
+    const leafsOf = new Map<WorldSurfaceBatch, number[]>();
 
     for (let leaf = 0; leaf < chains.length; leaf++) {
       for (const batch of chains[leaf]) {
-        let probes = union.get(batch);
+        let leafs = leafsOf.get(batch);
 
-        if (probes === undefined) {
-          probes = new Set();
-          union.set(batch, probes);
+        if (leafs === undefined) {
+          leafs = [];
+          leafsOf.set(batch, leafs);
         }
 
-        for (let slot = 0; slot < PROBE_LIST_SIZE; slot++) {
-          const probe = leafLists[leaf * PROBE_LIST_SIZE + slot];
-
-          if (probe >= 0) {
-            probes.add(probe);
-          }
-        }
+        leafs.push(leaf);
       }
     }
 
-    const rank = EnvProbePlacement.#rankBySize(boxes);
+    const rank = EnvProbePlacement.RankBySize(boxes);
     const lists = new Map<WorldSurfaceBatch, Int16Array>();
 
-    for (const [batch, probes] of union) {
-      const list = new Int16Array(PROBE_LIST_SIZE).fill(-1);
+    for (const [batch, leafs] of leafsOf) {
+      const list = new Int16Array(PROBE_LIST_SIZE);
 
-      list.set([...probes].sort((a, b) => rank[a] - rank[b]).slice(0, PROBE_LIST_SIZE));
+      EnvProbePlacement.MergeLists(leafs, leafLists, rank, list);
       lists.set(batch, list);
     }
 
     return lists;
+  }
+
+  /**
+   * The probes a surface drawn once for several leafs weighs: those of all their lists, smallest projection box first,
+   * cut at {@link PROBE_LIST_SIZE}. For the batches of the sorted passes ({@link EnvProbePlacement.BatchLists}) and,
+   * every time a brush entity moves, its planes (`EnvProbes.probesOfLeafs`), so it allocates nothing.
+   * @param leafs The leafs; one beyond the lists has none.
+   * @param leafLists The lists of {@link EnvProbePlacement.InfluenceLists}, -1 after the last probe of each.
+   * @param rank Each probe's place in the order, from {@link EnvProbePlacement.RankBySize}.
+   * @param out Receives the list, {@link PROBE_LIST_SIZE} entries, -1 after the last.
+   */
+  static MergeLists(leafs: Iterable<number>, leafLists: Int16Array, rank: Int32Array, out: Int16Array): void {
+    let count = 0;
+
+    out.fill(-1);
+
+    for (const leaf of leafs) {
+      if (leaf < 0 || (leaf + 1) * PROBE_LIST_SIZE > leafLists.length) {
+        continue;
+      }
+
+      for (let slot = 0; slot < PROBE_LIST_SIZE; slot++) {
+        const probe = leafLists[leaf * PROBE_LIST_SIZE + slot];
+
+        if (probe < 0) {
+          break;
+        }
+
+        if (EnvProbePlacement.#listHolds(out, count, probe) || (count === PROBE_LIST_SIZE && rank[probe] > rank[out[count - 1]])) {
+          continue;
+        }
+
+        // insertion by rank; a full list drops its last, the largest box
+        let index = Math.min(count, PROBE_LIST_SIZE - 1);
+
+        while (index > 0 && rank[out[index - 1]] > rank[probe]) {
+          out[index] = out[index - 1];
+          index--;
+        }
+
+        out[index] = probe;
+        count = Math.min(count + 1, PROBE_LIST_SIZE);
+      }
+    }
   }
 
   /**
@@ -596,6 +634,19 @@ export class EnvProbePlacement {
     }
 
     return probes;
+  }
+
+  /**
+   * @returns Whether the first `count` entries of a list hold a probe.
+   */
+  static #listHolds(list: Int16Array, count: number, probe: number): boolean {
+    for (let slot = 0; slot < count; slot++) {
+      if (list[slot] === probe) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -918,10 +969,11 @@ export class EnvProbePlacement {
   }
 
   /**
+   * @param boxes The projection boxes, one per probe.
    * @returns The rank of every probe in the order the lists are sorted in: smaller projection box (by volume) first, then
    * lower index.
    */
-  static #rankBySize(boxes: readonly EnvProbeBox[]): Int32Array {
+  static RankBySize(boxes: readonly EnvProbeBox[]): Int32Array {
     const volume = (box: EnvProbeBox): number => (box.maxs[0] - box.mins[0]) * (box.maxs[1] - box.mins[1]) * (box.maxs[2] - box.mins[2]);
     const order = boxes.map((box, index) => ({ index, volume: volume(box) })).sort((a, b) => a.volume - b.volume || a.index - b.index);
     const rank = new Int32Array(boxes.length);

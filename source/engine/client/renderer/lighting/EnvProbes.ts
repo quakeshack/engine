@@ -240,6 +240,9 @@ export class EnvProbes {
   static #worldmodel: BrushModel | null = null;
   static #leafProbes: Int16Array = new Int16Array(0);
   static #leafLists: Int16Array = new Int16Array(0);
+  /** Each probe's place in the order of the lists, smallest box first (`EnvProbePlacement.RankBySize`). */
+  static #rank: Int32Array = new Int32Array(0);
+  static #generation = 0;
   static #batchProbes = new Map<WorldSurfaceBatch, number>();
   static #batchLists = new Map<WorldSurfaceBatch, Int16Array>();
   /** What each program was last given: the list, then the fallback. */
@@ -294,6 +297,7 @@ export class EnvProbes {
     EnvProbes.#worldmodel = worldmodel;
     EnvProbes.#leafProbes = primary;
     EnvProbes.#leafLists = influence.leafLists;
+    EnvProbes.#rank = EnvProbePlacement.RankBySize(boxes);
 
     const state = WorldRenderState.of(worldmodel);
     const chains = state.turbulentChains.map((chain, leaf) => [...chain, ...state.transparentBatches[leaf]]);
@@ -316,9 +320,20 @@ export class EnvProbes {
     EnvProbes.#worldmodel = null;
     EnvProbes.#leafProbes = new Int16Array(0);
     EnvProbes.#leafLists = new Int16Array(0);
+    EnvProbes.#rank = new Int32Array(0);
+    EnvProbes.#generation++;
     EnvProbes.#batchProbes.clear();
     EnvProbes.#batchLists.clear();
     EnvProbes.#boundLists.clear();
+  }
+
+  /**
+   * Counts the times the probes were placed or forgotten (every map, every disconnect): what was found from them
+   * ({@link EnvProbes.probesOfLeafs}) and kept is stale once this changes.
+   * @returns The count.
+   */
+  static get generation(): number {
+    return EnvProbes.#generation;
   }
 
   /**
@@ -461,10 +476,39 @@ export class EnvProbes {
   }
 
   /**
-   * The leaf whose probes a brush entity reflects: the one at the middle of its bounds, moved by its origin. Not the one
-   * at its origin: an inline submodel keeps world coordinates, so a door or a wall that has not moved has the origin
-   * 0 0 0 wherever it is in the map, often inside rock, which has no probes (every glass `func_wall` of a map reflected
-   * nothing). Rotation is ignored, as in the bounds the transparent pass sorts by.
+   * The probes a surface drawn once for several leafs of the world weighs, as a batch's ({@link EnvProbes.bindBatch}):
+   * those of all their lists, smallest box first. The fallback is that of the lowest of them that has one, where a
+   * batch takes the lowest leaf's: the leafs around a plane's faces include rock, which has none. For a plane of a
+   * brush entity, whose faces may lie where the middle of the entity is not (`BrushModelRenderer`: a `func_wall` with
+   * a window above and one below has its middle in the wall between them, which has no probes).
+   * @param leafs Leafs of the world.
+   * @param out Receives the list, {@link PROBE_LIST_SIZE} entries, -1 after the last.
+   * @returns The fallback, -1 for none.
+   */
+  static probesOfLeafs(leafs: readonly number[], out: Int16Array): number {
+    let lowest = -1;
+    let fallback = -1;
+
+    EnvProbePlacement.MergeLists(leafs, EnvProbes.#leafLists, EnvProbes.#rank, out);
+
+    for (const leaf of leafs) {
+      const probe = EnvProbes.#leafProbes[leaf] ?? -1;
+
+      if (probe >= 0 && (lowest < 0 || leaf < lowest)) {
+        lowest = leaf;
+        fallback = probe;
+      }
+    }
+
+    return fallback;
+  }
+
+  /**
+   * The leaf whose probes a brush entity's surfaces that lie on no plane of their own reflect (a plane's take
+   * {@link EnvProbes.probesOfLeafs} of its faces' leafs): the one at the middle of its bounds, moved by its origin. Not
+   * the one at its origin: an inline submodel keeps world coordinates, so a door or a wall that has not moved has the
+   * origin 0 0 0 wherever it is in the map, often inside rock, which has no probes (every glass `func_wall` of a map
+   * reflected nothing). Rotation is ignored, as in the bounds the transparent pass sorts by.
    * @param clmodel The entity's brush model.
    * @param entity The brush entity.
    * @returns The leaf, -1 without a world.

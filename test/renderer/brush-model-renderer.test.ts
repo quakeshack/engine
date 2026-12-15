@@ -24,11 +24,12 @@ import type { GLTexture } from '../../source/engine/client/GL.ts';
 import MaterialBinder from '../../source/engine/client/renderer/models/MaterialBinder.ts';
 import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
+import EnvProbes from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
-import type { PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
+import PlanarReflections, { type PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
 import { assertNear } from '../support/assertions.ts';
 import { content } from '../../source/shared/Defs.ts';
 
@@ -1770,22 +1771,24 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
   }
 
   /**
-   * Collects the surfaces of one entity of the model, moved up by 32 units, in a map split at x = 12: leaf 1 in front
-   * of that plane, leaf 2 behind it.
-   * @param liquids Whether liquids count.
    * @param angles The entity's angles.
+   * @returns An entity of the model, moved up by 32 units.
+   */
+  function createEntity(angles: Vector = new Vector()): ClientEdict {
+    const origin = new Vector(0, 0, 32);
+
+    // the client links no static brush entity into the tree: its own leafs are empty
+    return { model: createModel(), alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
+  }
+
+  /**
+   * Collects the surfaces of one entity in a map split at x = 12: leaf 1 in front of that plane, leaf 2 behind it.
+   * @param liquids Whether liquids count.
+   * @param entity The entity, {@link createEntity}'s by default.
    * @returns What was collected.
    */
-  function collect(liquids: boolean, angles: Vector = new Vector()): PlanarSurface[] {
-    const model = createModel();
-    const origin = new Vector(0, 0, 32);
-    // the client links no static brush entity into the tree: its own leafs are empty
-    const entity = { model, alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
-    const world = createRenderedWorld(
-      [{ firstMarkSurface: 0, numMarkSurfaces: 0 }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }],
-      { planes: [new Plane(new Vector(1, 0, 0), 12)] },
-      [{ planeNum: 0, children: [~1, ~2] }],
-    );
+  function collect(liquids: boolean, entity: ClientEdict = createEntity()): PlanarSurface[] {
+    const world = createSplitWorld();
     const out: PlanarSurface[] = [];
     const restore = patchMembers(clientRuntimeState, { worldmodel: world, clientEntities: { getEntity: () => worldspawn } });
 
@@ -1828,12 +1831,124 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
 
   void test('turns a plane\'s box with the entity', () => {
     // at yaw 90 the model's +x is the world's +y, and its +y the world's -x
-    collect(true, new Vector(0, 90, 0));
+    collect(true, createEntity(new Vector(0, 90, 0)));
 
     assert.deepEqual(boxes[0], [[-64, 8, 32], [0, 8, 96]]);
   });
 
   void test('leaves the liquids out when the view is under one, the glass not', () => {
     assert.deepEqual(collect(false).map((surface) => surface.reflectance), [0.6]);
+  });
+
+  // Found on the GPU (hw_doom, R8b): func_wall *31 holds two panes 700 units apart. With one in view, the planes of the
+  // other, behind the eye, counted as covering the whole screen (a box with a corner behind the eye does) and took the
+  // picture from the pane in view.
+  void test('leaves out a plane whose faces are out of the view, though the entity is in it', () => {
+    restores.push(patchMembers(Camera, { CullBox: (mins: Vector) => mins[0] === 8 }));
+
+    assert.deepEqual(collect(true).map((surface) => surface.plane.dist), [32]);
+    assert.deepEqual(boxes, [[[16, 0, 32], [80, 64, 32]]]);
+  });
+
+  void test('finds a plane\'s leafs again once the entity has moved, not before', () => {
+    // where a plane reaches is kept while the entity stays put: a pane that slid across the split must not keep its leaf
+    const entity = createEntity();
+
+    assert.deepEqual(collect(true, entity)[0].leafs, [2]);
+
+    entity.lerp.origin.setTo(16, 0, 32);
+
+    assert.deepEqual(collect(true, entity)[0].leafs, [1]);
+  });
+});
+
+/**
+ * @returns A map split at x = 12: leaf 1 in front of that plane, leaf 2 behind it.
+ */
+function createSplitWorld(): BrushModel {
+  return createRenderedWorld(
+    [{ firstMarkSurface: 0, numMarkSurfaces: 0 }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }],
+    { planes: [new Plane(new Vector(1, 0, 0), 12)] },
+    [{ planeNum: 0, children: [~1, ~2] }],
+  );
+}
+
+void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
+  const previousContext = GL.gl;
+  /** What each run of draws was given to reflect, in order. */
+  let bound: string[] = [];
+  let restores: Array<() => void> = [];
+
+  beforeEach(() => {
+    const texture = { bind: () => undefined };
+    const recording = createRecordingContext();
+
+    GL.gl = recording.gl;
+    publishGlReady(recording.gl);
+    bound = [];
+    restores = [
+      patchMembers(rendererCvars, { bloom: { value: 0 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 } }),
+      patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
+      patchMembers(LightStyles, { lightstyle_texture_a: texture, lightstyle_texture_b: texture }),
+      patchMembers(MaterialBinder, { Emit: () => undefined, Bind: () => undefined }),
+      patchMembers(PlanarReflections, { bind: () => undefined, unbind: () => undefined }),
+      patchMembers(EnvProbes, {
+        // the probes of some leafs stand for the leafs themselves here, and the fallback for the first
+        probesOfLeafs: (leafs: readonly number[], out: Int16Array) => {
+          out.fill(-1);
+          out.set(leafs);
+
+          return leafs[0] ?? -1;
+        },
+        leafOfBrushEntity: () => 0,
+        bindLeaf: (_program: GLProgramInfo, leaf: number) => {
+          bound.push(`the leaf of the middle, ${leaf}`);
+        },
+        bind: (_program: GLProgramInfo, list: Int16Array, fallback: number) => {
+          bound.push(`the leafs ${[...list].filter((probe) => probe >= 0).join(' ')}, fallback ${fallback}`);
+        },
+      }),
+    ];
+  });
+
+  afterEach(() => {
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+  });
+
+  // The bug (R8b, hw_doom's func_wall *39, a window above and one below): every chain took the probes of the leaf at the
+  // entity's middle, in the wall between the windows, which has none, so a pane whose plane had no picture this frame
+  // reflected nothing.
+  void test('a chain on a plane reflects the probes of the leafs its faces lie in, the rest those of the middle', () => {
+    const model = new BrushModel('*3');
+    const mirror = new BaseMaterial('mirror', 64, 64);
+    const frame = new BaseMaterial('frame', 64, 64);
+    const origin = new Vector(0, 0, 32);
+    const angles = new Vector();
+    const entity = { model, alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
+    const renderer = new BrushModelRenderer();
+
+    mirror.reflect = 0;
+    mirror.reflectivity = 0.5;
+    // the mirror on the plane x = 8 (behind the split, leaf 2 where the entity is), then the frame on none
+    Object.assign(model, {
+      submodel: true,
+      textures: [mirror, frame],
+      chains: [[0, 0, 6, 0], [1, 6, 6]],
+      chainPlanes: [new Plane(new Vector(1, 0, 0), 8)],
+      chainPlaneBounds: [{ mins: new Vector(8, 0, 0), maxs: new Vector(8, 64, 64) }],
+    });
+    restores.push(patchMembers(clientRuntimeState, { worldmodel: createSplitWorld() }));
+    renderer['_applyEntityLighting'] = () => undefined;
+    renderer['_setupBrushShaderCommon'] = () => undefined;
+    renderer['_bindBrushDeluxemap'] = () => false;
+
+    renderer['_renderOpaqueSurfaces'](model, entity, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+
+    assert.deepEqual(bound, ['the leaf of the middle, 0', 'the leafs 2, fallback 2', 'the leaf of the middle, 0']);
   });
 });

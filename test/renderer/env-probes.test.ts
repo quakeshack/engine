@@ -13,6 +13,7 @@ import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { GlintSources } from '../../source/engine/client/renderer/lighting/GlintSources.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import { MAX_PROBE_LAYERS } from '../../source/engine/client/renderer/lighting/EnvProbeAtlas.ts';
+import { PROBE_LIST_SIZE } from '../../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
@@ -162,6 +163,19 @@ void describe('EnvProbes', () => {
     assert.equal(EnvProbes.probeOfBatch({ texture: 9 } as unknown as WorldSurfaceBatch), -1);
   });
 
+  void test('gives a surface in several leafs their probes and the fallback of the lowest that has one', () => {
+    // a brush entity's plane lists the rock beside it as well (leaf 0 here, no probes): that leaf's none must not be
+    // the plane's fallback
+    const out = new Int16Array(PROBE_LIST_SIZE);
+
+    EnvProbes.NewMap(createWorld('{ "classname" "env_cubemap" "origin" "64 64 64" }'), OPEN_COLLISION);
+
+    assert.equal(EnvProbes.probesOfLeafs([0, 1], out), 0);
+    assert.deepEqual([...out], [0, -1, -1, -1, -1, -1, -1, -1]);
+    assert.equal(EnvProbes.probesOfLeafs([0], out), -1);
+    assert.deepEqual([...out], [-1, -1, -1, -1, -1, -1, -1, -1]);
+  });
+
   void test('forgets everything on Clear', () => {
     EnvProbes.NewMap(createWorld('{ "classname" "env_cubemap" "origin" "64 64 64" }'), OPEN_COLLISION);
     EnvProbes.Clear();
@@ -169,6 +183,7 @@ void describe('EnvProbes', () => {
     assert.equal(EnvProbes.probes.length, 0);
     assert.equal(EnvProbes.probeOfLeaf(1), -1);
     assert.deepEqual([...EnvProbes.probesOfLeaf(1)], [-1, -1, -1, -1, -1, -1, -1, -1]);
+    assert.equal(EnvProbes.probesOfLeafs([1], new Int16Array(PROBE_LIST_SIZE)), -1);
   });
 });
 

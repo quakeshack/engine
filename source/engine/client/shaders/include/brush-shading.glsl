@@ -212,7 +212,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // The scene mirrored about the surface's plane replaces the probe where it drew something: the real room, no
     // occlusion to guess. Without a probe the surface reflects only there. uPlanarReflection is one value per draw.
     if (uPlanarReflection > 0.0) {
-      planar = samplePlanarReflection(vWorldPos, reflected, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE * uReflectDistort);
+      planar = samplePlanarReflection(vWorldPos, reflected, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE * uReflectDistort, uRoughness);
       base = mix(base, planar.rgb, planar.a);
       reflectionWeight *= hasEnvProbe() ? 1.0 : planar.a;
     }

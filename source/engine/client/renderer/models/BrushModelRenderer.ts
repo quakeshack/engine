@@ -21,6 +21,7 @@ import ShadowMap from '../lighting/ShadowMap.ts';
 import LightSampler from '../lighting/LightSampler.ts';
 import EntityLighting from '../lighting/EntityLighting.ts';
 import EnvProbes from '../lighting/EnvProbes.ts';
+import { PROBE_LIST_SIZE } from '../lighting/EnvProbePlacement.ts';
 import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Host from '../../../common/Host.ts';
@@ -109,6 +110,40 @@ interface FacesOnPlane {
   readonly faces: Face[];
 }
 
+/**
+ * Where the faces a brush entity has on one plane of its model are in the map, the entity where it was when this was
+ * found: what the plane is measured on screen by, the leafs its mirrored view sees from and the probes it reflects.
+ */
+interface EntityPlaneReach {
+  /** The box of the faces, turned and moved as the vertex stage moves them, world space. */
+  readonly mins: Vector;
+  readonly maxs: Vector;
+
+  /** The leafs of the map the box reaches into, a unit beyond it, so that the leafs on both sides of the faces count. */
+  readonly leafs: number[];
+
+  /** The probes those leafs weigh, as `EnvProbes.probesOfLeafs` merges them. */
+  readonly probes: Int16Array;
+
+  /** The probe they fall back to, -1 for none. */
+  readonly fallback: number;
+}
+
+/** The reach of every plane of a brush entity's model, and what it was found for. */
+interface EntityReach {
+  readonly model: BrushModel;
+
+  /** `EnvProbes.generation` when it was found: the map and its probes. */
+  readonly generation: number;
+
+  /** The entity's origin and rotation (`ClientEdict.lerp`) then. */
+  readonly origin: number[];
+  readonly rotation: number[];
+
+  /** One per plane of the model, in the order of its `chainPlanes`. */
+  readonly planes: EntityPlaneReach[];
+}
+
 /** Internal data held per fog volume light probe. */
 interface FogLightProbeData {
   texture: GLVolumeTexture;
@@ -167,6 +202,9 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /** A unit on every axis, by which a surface's box reaches into the leafs on both sides of it. */
   static readonly #unitBox = new Vector(1.0, 1.0, 1.0);
+
+  /** Where the planes of each brush entity are in the map, found again only when it moves (see `#reachOf`). */
+  static readonly #entityReach = new WeakMap<ClientEdict, EntityReach>();
 
   // ─── Private instance fields ──────────────────────────────────────
 
@@ -1248,13 +1286,14 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * The surfaces of a brush entity in view that may reflect a picture of their plane, see
-   * {@link BrushModelRenderer.collectPlanarSurfaces}: one per chain that has a plane, the plane where the entity puts it,
-   * with the part of the screen and the leafs of the faces on that plane. Not the entity's: a box of glass has a plane per
-   * side, and the pane in front has to outweigh the others; and the client links no static brush entity into the tree,
-   * so its own leafs are empty.
+   * {@link BrushModelRenderer.collectPlanarSurfaces}: one per chain that has a plane in view, the plane where the entity
+   * puts it, with the part of the screen and the leafs of the faces on that plane. Not the entity's: a box of glass has
+   * a plane per side, and the pane in front has to outweigh the others; and the client links no static brush entity into
+   * the tree, so its own leafs are empty.
    */
   #collectEntityPlanarSurfaces(worldmodel: BrushModel, clmodel: BrushModel, entity: ClientEdict, liquids: boolean, out: PlanarSurface[]): void {
     const drawsLiquids = liquids && rendererCvars.drawturbulents.value !== 0;
+    const reach = BrushModelRenderer.#reachOf(worldmodel, clmodel, entity);
 
     for (const chain of clmodel.chains) {
       const material = clmodel.textures[chain[0]] as BaseMaterial;
@@ -1269,38 +1308,88 @@ export class BrushModelRenderer extends ModelRenderer {
         continue;
       }
 
+      const placed = reach.planes[chain[3]];
+
+      // An entity in view can have planes out of it (hw_doom's func_wall *31 holds two panes 700 units apart), and a
+      // box with a corner behind the eye counts as the whole screen: such a plane took the picture from the pane in view.
+      if (Camera.CullBox(placed.mins, placed.maxs)) {
+        continue;
+      }
+
       const plane = new Plane(new Vector(), 0.0);
       const rect: ScreenRect = { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
-      const leafs: number[] = [];
 
       BrushModelRenderer.EntityPlane(clmodel.chainPlanes[chain[3]], entity.lerp.origin, entity.lerp.rotationMatrix, plane);
-      BrushModelRenderer.#placeEntityBox(worldmodel, clmodel.chainPlaneBounds[chain[3]], entity, rect, leafs);
+      Camera.ScreenBounds(placed.mins, placed.maxs, rect);
       out.push({
         plane,
         reflectance: liquid ? this.#liquidReflectionOf(material) : BrushModelRenderer.#mirrorReflectance(material),
-        leafs,
+        leafs: placed.leafs,
         rect,
       });
     }
   }
 
   /**
-   * What of the map a box of a brush entity's model covers where the entity is (its corners turned and moved as the
-   * vertex stage moves the model's vertices): the rectangle of the screen, and the leafs it reaches into, a unit beyond
-   * it so that the leafs on both sides of a surface on its face count.
+   * Where the planes of a brush entity are in the map ({@link EntityPlaneReach}), found again only when the entity has
+   * moved or turned, its model or the map's probes changed: a static `func_wall`'s once a map. The draws read it for
+   * every chain on a plane, the choice of planes once a frame.
+   * @param worldmodel The map.
+   * @param clmodel The entity's model.
+   * @param entity The brush entity.
+   * @returns The reach of every plane of the model.
+   */
+  static #reachOf(worldmodel: BrushModel, clmodel: BrushModel, entity: ClientEdict): EntityReach {
+    const origin = entity.lerp.origin;
+    const rotation = entity.lerp.rotationMatrix;
+    const known = BrushModelRenderer.#entityReach.get(entity);
+
+    if (known !== undefined && known.model === clmodel && known.generation === EnvProbes.generation
+      && BrushModelRenderer.#sameNumbers(known.origin, origin) && BrushModelRenderer.#sameNumbers(known.rotation, rotation)) {
+      return known;
+    }
+
+    const reach: EntityReach = {
+      model: clmodel,
+      generation: EnvProbes.generation,
+      origin: [...origin],
+      rotation: [...rotation],
+      planes: clmodel.chainPlaneBounds.map((bounds) => BrushModelRenderer.#placeEntityBox(worldmodel, bounds, origin, rotation)),
+    };
+
+    BrushModelRenderer.#entityReach.set(entity, reach);
+
+    return reach;
+  }
+
+  /**
+   * @returns Whether two lists of numbers are the same, entry by entry.
+   */
+  static #sameNumbers(known: readonly number[], current: ArrayLike<number>): boolean {
+    for (let index = 0; index < known.length; index++) {
+      if (known[index] !== current[index]) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * What of the map a box of a brush entity's model covers where the entity is: its corners turned and moved as the
+   * vertex stage moves the model's vertices, the leafs the box reaches into a unit beyond it, so that the leafs on both
+   * sides of a surface on its face count, and the probes of those leafs.
    * @param worldmodel The map.
    * @param bounds The box, in the model's space.
-   * @param rect Receives the rectangle.
-   * @param leafs Receives the leafs.
+   * @param origin The entity's origin.
+   * @param rotation Its rotation (`ClientEdict.lerp.rotationMatrix`).
+   * @returns Where the box is.
    */
-  static #placeEntityBox(worldmodel: BrushModel, bounds: ChainPlaneBounds, entity: ClientEdict, rect: ScreenRect, leafs: number[]): void {
-    const rotation = entity.lerp.rotationMatrix;
-    const origin = entity.lerp.origin;
-    const mins = BrushModelRenderer.#entityMins;
-    const maxs = BrushModelRenderer.#entityMaxs;
-
-    mins.setTo(Infinity, Infinity, Infinity);
-    maxs.setTo(-Infinity, -Infinity, -Infinity);
+  static #placeEntityBox(worldmodel: BrushModel, bounds: ChainPlaneBounds, origin: ArrayLike<number>, rotation: ArrayLike<number>): EntityPlaneReach {
+    const mins = new Vector(Infinity, Infinity, Infinity);
+    const maxs = new Vector(-Infinity, -Infinity, -Infinity);
+    const leafs: number[] = [];
+    const probes = new Int16Array(PROBE_LIST_SIZE);
 
     for (let corner = 0; corner < 8; corner++) {
       const x = (corner & 1) !== 0 ? bounds.maxs[0] : bounds.mins[0];
@@ -1315,10 +1404,9 @@ export class BrushModelRenderer extends ModelRenderer {
       }
     }
 
-    Camera.ScreenBounds(mins, maxs, rect);
-    mins.subtract(BrushModelRenderer.#unitBox);
-    maxs.add(BrushModelRenderer.#unitBox);
-    worldmodel.collectLeafsOfBox(mins, maxs, leafs);
+    worldmodel.collectLeafsOfBox(mins.copy().subtract(BrushModelRenderer.#unitBox), maxs.copy().add(BrushModelRenderer.#unitBox), leafs);
+
+    return { mins, maxs, leafs, probes, fallback: EnvProbes.probesOfLeafs(leafs, probes) };
   }
 
   /**
@@ -1826,7 +1914,6 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
-    EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       return;
@@ -1859,8 +1946,10 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Gives the draw of a brush entity's chain the picture of the chain's plane, moved with the entity, or none, when
-   * that differs from what is bound.
+   * Gives the draw of a brush entity's chain what it reflects, when that differs from what is bound: for a chain on a
+   * plane, the picture of the plane moved with the entity and the probes of the leafs the plane's faces lie in (so a
+   * pane whose plane has no picture this frame falls back to them, wherever the entity's middle is); for the rest, no
+   * picture and the probes of the entity's middle (`EnvProbes.leafOfBrushEntity`).
    * @param chain The chain, `null` for none (to start a run of draws).
    * @param bound The plane bound for the run so far (in the model's space), `undefined` before the first.
    * @returns The plane bound now, in the model's space, `null` for none.
@@ -1872,15 +1961,20 @@ export class BrushModelRenderer extends ModelRenderer {
       return plane;
     }
 
-    if (plane === null) {
+    const worldmodel = clientRuntimeState.worldmodel;
+
+    if (plane === null || worldmodel === null) {
       PlanarReflections.bind(program, null);
+      EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, entity));
       return null;
     }
 
     const moved = BrushModelRenderer.#movedPlane;
+    const placed = BrushModelRenderer.#reachOf(worldmodel, clmodel, entity).planes[chain![3]];
 
     BrushModelRenderer.EntityPlane(plane, entity.lerp.origin, entity.lerp.rotationMatrix, moved);
     PlanarReflections.bind(program, moved);
+    EnvProbes.bind(program, placed.probes, placed.fallback);
 
     return plane;
   }
@@ -1924,7 +2018,6 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
-    EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, e));
 
     if (refractive) {
       this.#bindRefractionInputs(program);
@@ -1996,7 +2089,6 @@ export class BrushModelRenderer extends ModelRenderer {
     LightStyles.lightstyle_texture_a.bind(program.tLightStyleA!);
     LightStyles.lightstyle_texture_b.bind(program.tLightStyleB!);
     this._bindTurbulentSceneInputs(program);
-    EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, e));
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       this._unbindSceneInputs(program);
@@ -2005,8 +2097,7 @@ export class BrushModelRenderer extends ModelRenderer {
       return;
     }
 
-    // _bindTurbulentSceneInputs bound no picture
-    let boundPlane: Plane | null = null;
+    let boundPlane = BrushModelRenderer.#bindEntityChainPlane(program, clmodel, null, e, undefined);
 
     for (let i = 0; i < clmodel.chains.length; i++) {
       const chain = clmodel.chains[i];

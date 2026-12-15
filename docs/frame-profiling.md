@@ -43,8 +43,8 @@ most cpu: prediction 1.63 ms, most gpu: world 4.17 ms
   the drawing and is measured on the CPU only, per drawn frame: two host frames between two drawn frames count twice.
 - **planar reflections** (under `scene`, before `setup`) is the mirrored views of the frame's planes, of liquids and of
   surfaces with the `reflect` key (`docs/reflections.md`, "Planar reflections"): `mirrored view`, with the sections of
-  what it draws nested in it (`brush models`, `alias models`, ...), and `compose`, which joins a picture with its glow;
-  their calls are the planes drawn.
+  what it draws nested in it (`brush models`, `alias models`, ...), and `compose`, which joins a picture with its glow
+  and fills its mip levels for the blur; their calls are the planes drawn.
   `gpu-bench.mjs` times it apart from the scene (`+ … mirrored`): the scene's timer starts at `PostProcess.begin`, after
   it.
 

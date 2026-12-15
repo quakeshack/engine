@@ -4,6 +4,7 @@
 // probes. Where the ray misses, the caller keeps the probe. One ray per fragment and frame, with no temporal pass
 // behind it: a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe.
 #include "ssr-trace.glsl"
+#include "reflection-cone.glsl"
 
 // The picture: in RGB the light times how far it can be trusted, in A that trust (premultiplied, so the levels above
 // average only what a ray can hit).
@@ -15,8 +16,6 @@ uniform float uSSR;
 
 // A reflection weaker than this is not worth the march.
 const float SSR_MIN_WEIGHT = 0.02;
-// Radius of the cone a rough reflection averages over, per unit of travel at roughness 1.
-const float SSR_CONE_SPREAD = 0.5;
 
 /**
  * How much of a screen-space hit a reflection takes, by the weight it is shown with: 0 up to the threshold (not worth
@@ -84,7 +83,7 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, fl
   // the farther the ray went and the rougher the surface, the wider the cone and the blurrier the level it reads;
   // never narrower than what the pixel's rays cover, or the read aliases. A texel of the picture is two pixels.
   float texelUnits = max(hitDepth, 1.0) * pixelUnitsPerDepth * 2.0;
-  float coneRadius = travel * max(roughness * SSR_CONE_SPREAD, pixelSpread);
+  float coneRadius = travel * max(roughness * REFLECTION_CONE_SPREAD, pixelSpread);
   float lod = clamp(log2(max(coneRadius / texelUnits, 1.0)), 0.0, uScreenReflectionMaxLod);
   vec4 picture = textureLod(tScreenReflection, hitUV, lod);
   vec3 light = picture.rgb / max(picture.a, 1e-4);

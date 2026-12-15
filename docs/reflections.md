@@ -98,9 +98,13 @@ The lists are made when the map loads (`EnvProbePlacement.InfluenceLists`):
   (`EnvProbePlacement.AssignLeafs`; distance only ranks what the PVS and the traces did not rule out). Where the fallbacks
   of two leafs that list one face differ and the list leaves weight there, that part of the face can still switch.
 - A translucent or liquid batch takes the probes of all the leafs that list it and the fallback of the lowest; a model
-  the list and fallback of the leaf its light is sampled in (`EnvProbes.bindEntity`); a brush entity those of the leaf
-  at the middle of its bounds (`EnvProbes.leafOfBrushEntity`), not at its origin, which is 0 0 0 for a door or a wall
-  that has not moved, often inside rock. Rock and sky leafs have none.
+  the list and fallback of the leaf its light is sampled in (`EnvProbes.bindEntity`). A brush entity's surfaces on a
+  plane of their own (its liquids, and those whose material has the `reflect` key: "Planar reflections" below) take the
+  probes of the leafs their faces on that plane lie in, at most eight, the smallest boxes first, and the fallback of the
+  lowest of those leafs that has one (`EnvProbes.probesOfLeafs`, found again when the entity moves or turns). Its other
+  surfaces take those of the leaf at the middle of its bounds (`EnvProbes.leafOfBrushEntity`), not at its origin, which
+  is 0 0 0 for a door or a wall that has not moved, often inside rock. Rock and sky leafs have none, and the middle of a
+  brush entity can be in rock: a `func_wall` holding two windows has it in the wall between them.
 
 `scripts/measure-probe-influence.mts` runs the same steps on a BSP in Node and prints the list sizes, the cut leafs, the
 shared faces whose leafs weigh a probe differently (0 where no list is cut), and the face area the fallback weighs on. On
@@ -292,7 +296,8 @@ instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled
    march for liquids and glass, the screen pass for an opaque mirror (below).
 
 Without a probe, a surface reflects only where its picture has something (the Fresnel weight is scaled by the
-picture's coverage there). `r_envprobe 0` turns planar reflections off with the rest. On a brush surface
+picture's coverage there). A plane the budget leaves out reflects as a surface without the key: its probe, the screen
+on top. `r_envprobe 0` turns planar reflections off with the rest. On a brush surface
 `r_envprobe_strength` scales the whole reflection, the picture with it (as it does the screen's, above); on a liquid
 only the probe.
 
@@ -309,8 +314,9 @@ only the probe.
   `func_wall`'s pane shares its picture with the world's surfaces on the same plane, and a door's window keeps its
   picture as the door moves. (An example: all of hellwave's hw_doom glass is in `func_wall`s and a `func_door`.)
 - **Which planes.** Each frame, the reflecting surfaces the view shows are grouped by plane: the world's batches in
-  the visible leafs and the frustum, and the chains of the brush entities the view draws
-  (`BrushModelRenderer.collectPlanarSurfaces`). The eye has to be more than a unit in front of the plane. From under
+  the visible leafs and the frustum, and the chains of the brush entities the view draws whose faces on the plane are
+  in the frustum (`BrushModelRenderer.collectPlanarSurfaces`; the entity's box being in view is not enough: one
+  `func_wall` can hold panes far apart, and a box with a corner behind the eye counts as the whole screen). The eye has to be more than a unit in front of the plane. From under
   a liquid, liquids keep their probe (the underside's plane faces the eye there, and the mirrored view would show the
   water's inside without its fog); glass and mirrors are still chosen. The planes whose surfaces cover the most screen
   times their reflectance (F0) get the pictures, as many as `r_planar_reflections` allows
@@ -328,6 +334,14 @@ only the probe.
   picture is read where the tilted ray is 64 units from the surface (`PLANAR_REFLECTION_LOOKUP_DISTANCE`): the picture
   has no distances. A brush surface's normal map does the same, that distance scaled by the material's `reflect` value
   (0: its own pixel whatever the normal map). A lookup beyond the picture's edge reads the edge.
+- **The blur.** The picture is mipmapped after its compose, and a surface reads the level of its roughness: the cone
+  the forward march blurs what it hits with (`REFLECTION_CONE_SPREAD`, `include/reflection-cone.glsl`), so there is no
+  seam where the march fades. The picture has no distances: what it shows is taken to be as far behind the mirror as
+  the eye is in front, and then the level does not depend on the distance, `log2(roughness × 0.5 × P[1][1] × picture
+  height / 4)` (`planarReflectionLevel`). At 1080p and a field of view of 90 (a picture 540 high): level 0 below a
+  roughness of 0.01, about 3.6 for glass at 0.1, 4.6 for liquids at their fixed 0.2 (`LIQUID_ROUGHNESS`).
+  The picture is premultiplied by what was drawn, so a level averages only that, and where it reaches past the edge of
+  what was drawn the probe shows through in proportion.
 - **Who draws it.** Liquids (`turbulent`) and glass within `r_refraction_distance` (`brush-refract`) march the screen
   on top of the picture. Opaque mirrors (`brush`) write it into the reflection output, where the screen pass replaces it
   with the screen's where that is confident. Translucent surfaces that do not refract, and glass beyond the distance,
@@ -453,7 +467,8 @@ depth pyramid of this frame.
   `lit + confidence × (screen × weight − reflection)` (`brush-refract.frag`), liquids `mix(probe, screen, confidence)`
   before their Fresnel (`turbulent.frag`).
 - **Blur:** a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe: a cone by
-  roughness and travelled distance (`SSR_CONE_SPREAD`) picks the level, a texel of the picture being two pixels. The
+  roughness and travelled distance (`REFLECTION_CONE_SPREAD`, which the planar picture's blur shares) picks the level,
+  a texel of the picture being two pixels. The
   cone is never narrower than the pixel's own footprint (`ssrPixelSpread`, how far the reflected directions of
   neighboring pixels point apart, from derivatives): on a wavy liquid one pixel's rays cover a wide area, and a sharp
   read there picks a different spot with every move of the camera. `marchScreenReflection` takes it before it branches,
@@ -638,7 +653,10 @@ for the placement and assignment before them (the browser has not been measured 
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - Planar reflections: the mirrored view draws only what the view's own entity list holds: a monster that only the
   reflection would show is not in it. Where the waves push the lookup past the waterline, the picture has nothing and
-  the probe shows in small spots. A mirror seen in a mirror shows its probe.
+  the probe shows in small spots. A mirror seen in a mirror shows its probe. Planes compete for the budget by their
+  area on screen, a plane hidden behind a wall too; one that loses reflects its probe, and nothing where the leafs of
+  its faces have none. The blur takes what the picture shows to be as far behind the mirror as the eye is in front:
+  what touches the mirror blurs as much as what is far behind it.
 - A surface weighs only the probes its leaf can see: a reflection of an object that stands in another room's probe is not
   there.
 
@@ -668,9 +686,10 @@ for the placement and assignment before them (the browser has not been measured 
   `LiquidReflectance` resolve its strength.
 - `source/engine/client/renderer/scene/PlanarReflections.ts`: the planes of a frame, the mirrored views and their
   pictures; `Camera.BeginMirror`/`EndMirror` (the mirrored camera and the oblique near plane), `Visibility.MarkRevealed`,
-  `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup);
+  `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup and its level),
+  `include/reflection-cone.glsl` (the cone it shares with the forward march), `RenderTarget.generateMipmaps`;
   `BrushModelRenderer.collectPlanarSurfaces` and `EntityPlane` (the surfaces that may have a picture, the planes of brush
-  entities); the `reflect` key: `BaseMaterial.reflect`, `QSMatLoader`, `uReflectDistort` (`MaterialBinder`).
+  entities, the leafs and probes of their faces on each plane); the `reflect` key: `BaseMaterial.reflect`, `QSMatLoader`, `uReflectDistort` (`MaterialBinder`).
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and
   its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table of the scratch cube.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX

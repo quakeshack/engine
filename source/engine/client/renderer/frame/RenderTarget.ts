@@ -34,6 +34,12 @@ export interface TextureAttachmentDescriptor {
 
   /** A color attachment that is there only while asked for, see {@link RenderTarget.attachOptional}. */
   readonly optional?: boolean;
+
+  /**
+   * A color texture sampled at mip levels too (between them by `filter`), which {@link RenderTarget.generateMipmaps}
+   * fills from level 0 after every draw into it. Not for depth.
+   */
+  readonly mipmapped?: boolean;
 }
 
 /** An attachment the target creates and owns, backed by a renderbuffer: not sampled, and multisampled on request. */
@@ -97,6 +103,7 @@ interface AttachmentSlot {
   readonly owned: boolean;
   readonly format: ColorFormat;
   readonly optional: boolean;
+  readonly mipmapped: boolean;
 }
 
 /**
@@ -229,6 +236,7 @@ export default class RenderTarget {
 
     if (descriptor.depth !== null) {
       this.#depth = RenderTarget.#createSlot(descriptor.depth, 'nearest');
+      console.assert(!this.#depth.mipmapped, `render target ${descriptor.name}: depth is not mipmapped`);
       RenderTarget.#attach(this.#depth, gl.DEPTH_ATTACHMENT);
       this.#register(this.#depth, `${descriptor.name}.depth`);
     } else {
@@ -268,16 +276,17 @@ export default class RenderTarget {
   static #createSlot(descriptor: AttachmentDescriptor, defaultFilter: TextureFilter): AttachmentSlot {
     switch (descriptor.storage) {
       case 'texture': {
-        const filter = (descriptor.filter ?? defaultFilter) === 'linear' ? gl.LINEAR : gl.NEAREST;
+        const linear = (descriptor.filter ?? defaultFilter) === 'linear';
+        const mipmapped = descriptor.mipmapped ?? false;
         const texture = new GLRenderTexture();
 
         texture.bind(0);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, RenderTarget.#minFilter(linear, mipmapped));
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, linear ? gl.LINEAR : gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-        return { texture, renderbuffer: null, owned: true, format: descriptor.format ?? 'rgba8', optional: descriptor.optional ?? false };
+        return { texture, renderbuffer: null, owned: true, format: descriptor.format ?? 'rgba8', optional: descriptor.optional ?? false, mipmapped };
       }
 
       case 'renderbuffer': {
@@ -288,13 +297,27 @@ export default class RenderTarget {
         gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
         gl.bindRenderbuffer(gl.RENDERBUFFER, null);
 
-        return { texture: null, renderbuffer, owned: true, format: descriptor.format ?? 'rgba8', optional: descriptor.optional ?? false };
+        return { texture: null, renderbuffer, owned: true, format: descriptor.format ?? 'rgba8', optional: descriptor.optional ?? false, mipmapped: false };
       }
 
       case 'external':
       default:
-        return { texture: descriptor.texture, renderbuffer: null, owned: false, format: 'rgba8', optional: false };
+        return { texture: descriptor.texture, renderbuffer: null, owned: false, format: 'rgba8', optional: false, mipmapped: false };
     }
+  }
+
+  /**
+   * The minifying filter of a texture attachment.
+   * @param linear Whether it is filtered linearly, within a level and between them.
+   * @param mipmapped Whether it is sampled at mip levels too.
+   * @returns The filter.
+   */
+  static #minFilter(linear: boolean, mipmapped: boolean): GLenum {
+    if (mipmapped) {
+      return linear ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST_MIPMAP_NEAREST;
+    }
+
+    return linear ? gl.LINEAR : gl.NEAREST;
   }
 
   /**
@@ -510,6 +533,29 @@ export default class RenderTarget {
     console.assert(texture !== null, `render target ${this.name} has no color texture at ${index}`);
 
     return texture!;
+  }
+
+  /**
+   * The highest mip level of a mipmapped color texture at the size of the target, 0 before the first
+   * {@link RenderTarget.resize}.
+   * @returns `floor(log2(max(width, height)))`.
+   */
+  get maxMipLevel(): number {
+    return Math.floor(Math.log2(Math.max(this.width, this.height, 1)));
+  }
+
+  /**
+   * Fills the mip levels of a mipmapped color texture from its level 0, after a pass drew into it: until then the
+   * levels above 0 hold an earlier draw, or nothing after a resize. Leaves the texture bound to unit 0.
+   * @param index The attachment, the first when left out.
+   */
+  generateMipmaps(index = 0): void {
+    const slot = this.#colors[index];
+
+    console.assert(slot?.mipmapped && this.#isPresent(slot), `render target ${this.name} has a mipmapped color texture at ${index}`);
+
+    slot.texture!.bind(0);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   /**

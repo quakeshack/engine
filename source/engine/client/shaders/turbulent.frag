@@ -122,8 +122,8 @@ void main(void) {
     vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
 
     // the scene mirrored about the surface's plane replaces the probe where it drew something; without a probe the
-    // surface reflects only there
-    planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE);
+    // surface reflects only there. Blurred at the liquid's roughness, as the march over it blurs what it hits
+    planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE, LIQUID_ROUGHNESS);
     reflection = mix(reflection, planar.rgb, planar.a);
     fresnel *= mix(planar.a, 1.0, float(probe));
 

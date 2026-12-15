@@ -52,12 +52,19 @@ planar off costs what R7 did. The GPU runs found that **the client links no stat
 leafs are empty), so a plane's leafs now come from its own faces (R8 deviation 6). `"reflect": 1.0` was added to
 `DEV_GLASS` in the developer's `test.qsmat.json` (that key only, with their go; not committed).
 **The developer's review of R8 (2026-12-15), decisions "R8's review":** open question 11 settled (the picture gets the
-blur at SSR's cone), and a bug they saw: in rooms with several mirrors, the ones without a picture this frame reflect
-nothing, where they should fall back to the probe with SSR on top (likely cause, from reading the code: a brush
-entity's probes come from the one leaf at the middle of its bounds, often in rock for a `func_wall` with several panes).
-**Next: Phase R8b (planes without a picture fall back, and the blur), in a new session**, the fallback first, then
-the blur. Then **Phase R9 (tuning)**: the cost of R6's picture and of a plane, then the R7 and R8 items listed under
-Phasing. Still for the developer: a look at the panes in motion, and R8 "Left open" 3 (entities without leafs are
+blur at SSR's cone), and a bug they saw: panes without a picture this frame reflected nothing.
+**Phase R8b (planes without a picture fall back, and the blur): done (2026-12-15), verified on the GPU, committed on
+`reflections`** with the developer's go. The bug had two causes, both confirmed on the GPU before any change: a brush entity's
+probes came from the one leaf at the middle of its bounds (rock for hw_doom's `*32`, `*33`, `*39`: no probe, so its
+windows reflected nothing without the picture), and the picture went to planes behind the camera (`Camera.ScreenBounds`
+counts a box with a corner behind the eye as the whole screen; decisions "R8b's forks" 1). Now a brush entity's
+planes take the probes of the leafs their faces lie in, a plane is a candidate only where its faces are in the
+frustum, and the picture is mipmapped (`RenderTarget`'s mip chain, SSR's picture moved onto it too) and read at the
+cone of the material's roughness, liquids at theirs ("R8b's forks" 2). **Cost:** the mips 0.13 to 0.20 ms a plane.
+**A running `vite build --watch` has to be restarted** to find the new chunk `include/reflection-cone.glsl`.
+**Next: Phase R9 (tuning), in a new session**: the cost of R6's picture and of a plane, then the R7, R8 and R8b items
+listed under Phasing and in their "Left open". Still for the developer: a look at the panes and the water in motion
+(the blur at `DEV_GLASS`'s roughness 0.1 and the liquids' 0.2), and R8 "Left open" 3 (entities without leafs are
 never PVS-culled).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
@@ -219,6 +226,16 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
      `func_wall`s), that point can be in rock or in another room, so the draw has no probe (`hasEnvProbe()` false).
      Without a probe, `brush-shading.glsl` reflects black and `brush-refract.frag` does not march (`marchWeight` 0
      unless the plane has its picture), so a pane that loses the budget reflects nothing. Phase R8b.
+- **R8b's forks (2026-12-15, the developer, both as recommended):**
+  1. **The picture went to panes outside the view, fixed in R8b.** Found reproducing the fallback on the GPU (R8b's
+     log): R8 tested a brush entity's planes only by the entity's bounds, and `Camera.ScreenBounds` counts a box with a
+     corner behind the eye as the whole screen, so a plane entirely behind the camera scored an area of 1. hw_doom's
+     `func_wall *31` holds two panes 700 units apart: with one in view, the other's planes behind the camera took the
+     budget. A brush entity's plane is now a candidate only where the box of its faces is in the frustum, as the
+     world's batches are. Panes in the frustum but behind a wall still compete: R9's occlusion test (R8 Left open 2).
+  2. **Liquids blur at their cone too:** they read the picture at the level of their fixed roughness
+     (`LIQUID_ROUGHNESS` 0.2), as their screen march already does, so there is no seam where it fades; hw_e1m2's
+     water's mirror image gets soft (level about 4.6 at 1080p).
 
 ## Goals
 
@@ -489,7 +506,8 @@ checked to reflect with and without the picture.
 ### Phase R9: tuning (was R7 until 2026-12-15)
 H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left open" 1), and whether the forward march
 still pays for itself on surfaces with a planar base (open question 12). R7's "Left open" 1 to 3 (the CPU of a plane,
-hidden water that still costs a mirrored view, the waterline spots) and R8's (hidden panes that win the budget, the
+hidden water that still costs a mirrored view, the waterline spots) and R8's (hidden panes that win the budget: since
+R8b only those in the frustum behind a wall, the
 lookup distance of the `reflect` key, `r_envprobe_strength` on brush surfaces' pictures) and, if the developer wants
 it there, open question 8's sky fix. Ends with the PR offered.
 
@@ -514,6 +532,8 @@ it there, open question 8's sky fix. Ends with the PR offered.
 - **R8b:** `docs/reflections.md` (which probes a brush entity's planes take, the fallback of a plane over the budget,
   the "without a probe" lines if they change, the blur in "Planar reflections"), `docs/shader-chunks.md` if
   `planar-reflection.glsl`'s lookup changes, `docs/frame-profiling.md` if the picture's mips get a section of their own.
+  Done: all three (the mips run inside `compose`, no section of their own); `README.md` unchanged (it names planar
+  reflections, not their blur).
 - **R9 (was R7):** `docs/qsmat-format.md` ("Tuning reflections"), `README.md`'s reflections line.
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
@@ -545,6 +565,9 @@ it there, open question 8's sky fix. Ends with the PR offered.
   middle is in rock still binds the probes of the leafs its plane lies in (`env-probes.test.ts` or
   `brush-model-renderer.test.ts`). The blur's level (a flat mirror reads level 0, rougher reads higher, and the level
   does not depend on the distance) if it is computed in TypeScript; the glslang compile of the changed programs.
+  Done: the per-plane probes (`brush-model-renderer.test.ts`, `env-probes.test.ts`, `env-probe-placement.test.ts`),
+  the frustum test of an entity's plane, `RenderTarget`'s mip chain (`render-target.test.ts`); the level is computed
+  in GLSL, so glslang's compile and link of every program covers it, and the GPU runs its look.
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
@@ -590,7 +613,7 @@ it there, open question 8's sky fix. Ends with the PR offered.
     costs more. R7 measured no difference on hw_e1m2's water (the mirrored view 0.87 to 0.97 ms of GPU either way, the
     shadow maps are drawn for the view anyway; R7 "Verification"), so they stay on.
 11. **Settled (2026-12-15):** the planar picture gets the blur at SSR's cone (option b). See the decisions ("R8's
-    review"); Phase R8b builds it.
+    review"); built in Phase R8b.
 12. **R9:** with a planar base under liquids and glass, whether the forward march on them still pays for its picture
     (about 2 ms, R6). The developer decided SSR stays on top; R9 measures what it adds there.
 
@@ -2101,3 +2124,132 @@ developer's go (2026-12-15), the plan with it. The GPU found two bugs of the fir
      the new `BrushModel.collectLeafsOfBox`; moving them onto it is a tidy-up for later.
   6. `PLANAR_REFLECTION_LOOKUP_DISTANCE` × `reflect` is untuned (R9), as the waterline spots of R7.
   7. Open questions 5, 6, 7, 9 (eased, deviation 1) and 12 untouched.
+
+### What actually shipped in Phase R8b (2026-12-15)
+
+- **Shipped** (committed on `reflections` with the developer's go):
+  1. **A brush entity's planes take the probes of their own leafs** (the fallback). `BrushModelRenderer` keeps, per
+     brush entity, for each plane of its model the box of its faces moved with the entity, the leafs that box touches
+     (`BrushModel.collectLeafsOfBox`, R8's walk) and their probes (`#entityReach`, a `WeakMap` of `EntityReach`, found
+     again when the model, the lerped origin or rotation, or `EnvProbes.generation` change; R8 walked the tree for
+     every plane in every frame). `#bindEntityChainPlane` binds a chain's plane with the probes of that plane
+     (`EnvProbes.bind`), for opaque, translucent and liquid chains alike; a chain on no plane keeps
+     `EnvProbes.leafOfBrushEntity`. New: `EnvProbes.probesOfLeafs(leafs, out)` (the union of the leafs' lists, at
+     most eight, smallest boxes first, and the fallback of the lowest leaf that has one), `EnvProbes.generation`,
+     `EnvProbePlacement.MergeLists` (what `BatchLists` now builds its lists with, allocation-free) and
+     `EnvProbePlacement.RankBySize` (was private).
+  2. **A brush entity's plane is a candidate only where its faces are in the frustum** (decision "R8b's forks" 1):
+     `#collectEntityPlanarSurfaces` culls the box of a plane's faces (`Camera.CullBox`) before its screen rectangle.
+  3. **The blur** (open question 11 (b), "R8b's forks" 2). `RenderTarget` owns mip chains:
+     `TextureAttachmentDescriptor.mipmapped` (minified `LINEAR_MIPMAP_LINEAR`, or `NEAREST_MIPMAP_NEAREST` for a
+     nearest texture), `generateMipmaps(index)`, `maxMipLevel`. SSR's picture (`ssr-source`) moved onto it (its
+     hand-set filter and `#sourceMaxLod` are gone); the planar pictures are mipmapped and `#compose` fills their
+     levels. `planar-compose.frag` premultiplies the color by what was drawn; `include/planar-reflection.glsl` has
+     `planarReflectionLevel(roughness)`, `log2(max(roughness × REFLECTION_CONE_SPREAD × P[1][1] × picture height / 4,
+     1))`, and `samplePlanarReflection(…, roughness)` reads that level and divides the color by alpha. `brush` passes
+     the material's `uRoughness`, `turbulent` its `LIQUID_ROUGHNESS` (0.2). SSR's `SSR_CONE_SPREAD` is now
+     `REFLECTION_CONE_SPREAD` in a new chunk, `include/reflection-cone.glsl`, which `ssr.glsl` and
+     `planar-reflection.glsl` include. **A running `vite build --watch` has to be restarted to find the new chunk.**
+- **The cause, confirmed** before any change (offline: `scripts/entity-probes.mts` over hw_doom's BSP; on the GPU: R8's
+  build at four views, `repro-r8/`, `candidates-r8/`). Of hw_doom's 11 brush entities with `DEV_GLASS`, three (`*32`,
+  `*33`, `*39`) have the middle of their bounds in the solid leaf 0, which has no list and no fallback; every one of
+  the 74 glass planes has probes in the leafs of its own faces. `*39` is two panes, one above the other (z 16 to 56
+  and 96 to 136, x 480 to 672, y −860 to −852), its middle in the wall between them: the client bound leaf 0, an empty
+  list and fallback −1, and both windows reflected nothing unless they had the picture. **A second cause, found in the
+  same runs:** the planes that took the budget were mostly ones behind the camera. `Camera.ScreenBounds` counts a box
+  with a corner behind the eye as the whole screen, and R8 tested a brush entity's planes only by the entity's box:
+  `*31` holds pane A (x 244 to 252) and pane B 700 units away (y about −1600), so with pane A in view, pane B's planes
+  scored an area of 1, and so did `*35`'s and `*39`'s from wherever the entity's box reached into the view. At
+  `corner-panes`, `window-39`, `two-panes` and `pane-graze-near` the first six candidates were all outside the frustum.
+  R8's "Left open" 2 (the picture went to a pane behind a wall at `two-panes`) was this: the pane was behind the
+  camera.
+- **Deviations:**
+  1. The second cause (above) is fixed in R8b with the developer's go ("R8b's forks" 1); Phase R8b did not plan it.
+  2. Liquids blur too, at their fixed roughness ("R8b's forks" 2): the plan had them at level 0 unless that said
+     otherwise.
+  3. **Premultiplied:** R8's measured variant mipmapped a picture whose color was 0 where nothing was drawn and then
+     mixed by alpha, which darkens every blurred edge twice. The compose now multiplies the color by the coverage
+     (it was 0 there only because the scene target is cleared to 0) and the lookup divides by it, as `ssr.glsl` does
+     with its picture.
+  4. The plan said the mip chain belongs to the picture's `RenderTarget` "as the SSR picture's does": SSR set its
+     filter and levels by hand. Both go through `RenderTarget` now.
+  5. **No blur without a mip chain was tried.** The level runs from 0 to about 4.6 (24 texels of radius at 1080p) by
+     the material's roughness per fragment; a chain costs one `generateMipmap` a plane (measured below) and one
+     trilinear read, where a blur of the picture itself needs a radius per roughness and several passes at the larger
+     ones.
+  6. The leafs a brush entity's plane lies in come from the cache for the candidates as well (R8 found them every
+     frame), and `EnvProbePlacement.BatchLists` shares the merge with them, so the world's batches and the entities'
+     planes order and cut their lists alike.
+- **Tests:** `brush-model-renderer.test.ts` (a plane whose faces are out of the view is left out though its entity is
+  in it; a plane's leafs are found again once the entity has moved, not before; a chain on a plane binds the probes of
+  the leafs its faces lie in, the others those of the middle, in one entity's opaque draw), `env-probes.test.ts`
+  (`probesOfLeafs`: several leafs' probes and the fallback of the lowest that has one; nothing after `Clear`),
+  `env-probe-placement.test.ts` (`MergeLists`: the eight smallest boxes of several leafs in order, a shared probe
+  once, leafs beyond the lists skipped), `render-target.test.ts` (a mipmapped texture's filters, the mips made from
+  the attachment asked for, `maxMipLevel` with and without a size). Last runs: `npm test` 3798 pass, 0 fail (glslang
+  compiles and links every program); `npm run typecheck` clean; ESLint clean on every changed file.
+- **Verification** (Radeon 890M, ANGLE on Vulkan, headless Chromium, hellwave; scripts, builds and results in
+  `/home/cr/.cache/claude-scratch/r8b/`: `scripts/r8b-smoke.mjs` (R8's smoke, a view may name its own map, with a
+  report of the brush entities' planes), `scripts/paused.json`, `scripts/bench.json`, `scripts/r8b-measure.sh`,
+  `scripts/pairs.py` and `scripts/sheet.py` (the comparisons, `sheets/`); R8 is `HEAD` built from `tree-r8/`, a copy
+  of the tree, into `dist-r8/`; R8b the working tree built into `dist-r8b/`). Every run: `glError` 0 (40 of 40
+  screenshots per build), no console errors (ANGLE's performance warnings only), no browser left (each PID seen
+  checked by number). No build, test or source edit next to a GPU run.
+  - **Paused pairs** (`SMOKE_PAUSE=1`, 1280 × 720, R8 and R8b; planar off, on, `r_planar_reflections_debug 1`,
+    `r_envprobe_debug 1` with planar on and off), hw_doom's `pane-graze-near`, `glass-pane`, `two-panes`,
+    `through-glass`, `corner-panes` (620 −1140 72 yaw 130: `*31`'s pane A and `*39`'s windows), `window-39` (576 −980
+    72 yaw 90), and hw_e1m2's `water-graze-east` and `water-graze-north`:
+    - **`*39`'s windows without the picture** (planar off, and at `corner-panes` and `window-39` in R8 with planar
+      on): R8 nothing but the room behind them; R8b the probe, a blue tint over the lower window, which the probe
+      debug view shows there and R8's does not.
+    - **The picture goes to a pane in view:** with planar on, R8 gave none of the panes in view a picture at
+      `two-panes`, `corner-panes`, `window-39`, `through-glass` and `pane-graze-near` (the debug view equals planar
+      on). R8b gives it to the pane in view: `*39`'s windows at `corner-panes` and `window-39`, the pane at
+      `two-panes`, `*31`'s pane A at `pane-graze-near` and, from inside (`through-glass`), its back side, where the
+      room's light panels show as soft streaks. `glass-pane` had the picture in both.
+    - **The blur:** at `glass-pane` the pane mirrors sharply in R8 (the player's body, the mountains) and is glossy in
+      R8b (level about 3 at 720p for `DEV_GLASS`'s 0.1); the screen's reflection on top keeps the sharp bits where it
+      hits. hw_e1m2's water: the debug view's mirrored room is soft in R8b (level about 4) and R7's black spots along
+      the waterline are filled (the blurred levels' partial coverage); with planar on the difference is subtle, the
+      water's own texture dominates.
+    - **Planar off:** R8 and R8b differ only on the panes (their probes changed), the view model, the rotating item,
+      the water's animation and the HUD's clock; walls and floors are the same, so the SSR picture's move onto
+      `RenderTarget` changed nothing visible.
+    - **Each pane with and without the picture:** `*39`'s windows with it at `corner-panes` and `window-39`, without
+      it with planar off; `*31`'s pane A with it at `glass-pane`, `pane-graze-near` and `through-glass`, without it at
+      `corner-panes`, where `*39` has the budget: the probe and the screen on top, as with planar off. `*31`'s pane B
+      and `*35` were in none of the views.
+  - **Cost** (`gpu-bench`, 1920 × 1080, MSAA 4, two rounds, scene GPU ms + the mirrored views; R8 / R8b, one after
+    the other in one session):
+    | View | R8 on | R8 off | R8b on | R8b off |
+    |---|---:|---:|---:|---:|
+    | `pane-graze-near` | 28.71–29.21 + 1.18–1.19 | 28.38–28.41 | 27.98–28.04 + 1.31–1.34 | 27.92–28.21 |
+    | `glass-pane` | 30.46–30.60 + 1.39–1.41 | 30.07–30.13 | 30.06–30.32 + 1.58–1.61 | 29.52–30.05 |
+    | `two-panes` | 25.11–25.36 + 0.64 | 25.19–25.35 | 24.89–25.01 + 1.20–1.21 | 24.93–25.00 |
+
+    **The mips cost 0.13 to 0.20 ms a plane**, as R8's variant measured (0.16 to 0.20). At `two-panes` the mirrored
+    view costs 1.2 ms instead of 0.64: R8's went to a plane behind the camera, R8b's to the pane in view, whose
+    mirrored room draws more. The scene itself is within the noise (R8b on lower than R8 on at both pane views).
+  - **Not seen:** motion and the developer's look; a brush entity that moves or turns while its plane has a picture
+    (the cache is found again then: unit test only); two pictures at once (`r_planar_reflections` 2).
+- **Docs:** `docs/reflections.md` (the probes of a brush entity's planes in "Influence"; in "Planar reflections" a
+  plane over the budget, the frustum test of a brush entity's planes, the blur; the forward march's cone; the known
+  limits; the code list), `docs/shader-chunks.md` (`reflection-cone.glsl`, `planar-reflection.glsl`'s level and
+  lookup, `ssr.glsl`'s include), `docs/frame-profiling.md` (`compose` fills the mips). JSDoc on the new and changed
+  APIs (`EnvProbes.probesOfLeafs`, `generation`, `leafOfBrushEntity`; `EnvProbePlacement.MergeLists`, `RankBySize`;
+  `RenderTarget`'s mip chain; `PlanarReflections`).
+- **Left open:**
+  1. **For the developer:** the look of the blur in motion. Glass at `DEV_GLASS`'s roughness 0.1 is glossy now
+     (level about 3.6 at 1080p), the water's mirror image soft (4.6); the roughness is theirs to tune in
+     `data/hellwave` (not touched).
+  2. **Hidden panes still win the budget** when they are in the frustum behind a wall (R8 "Left open" 2, now only
+     those): R9's occlusion test.
+  3. A brush entity's surfaces on no plane (opaque ones without the `reflect` key) still take the leaf at the middle
+     of its bounds: a `func_wall`'s reflecting walls with that middle in rock reflect nothing. Not checked on hw_doom
+     (`scripts/entity-probes.mts` lists the glass planes only); the same per-plane leafs would need a box per chain.
+  4. A world batch takes the fallback of its lowest leaf even where that leaf has none, a brush entity's plane that of
+     its lowest leaf that has one (`EnvProbes.probesOfLeafs`): the leafs around a plane's faces include rock. The
+     batches could take the same rule; not changed, it would change the world's pixels.
+  5. The level takes what the picture shows to be as far behind the mirror as the eye is in front: something touching
+     the mirror blurs as much as the far wall (documented under the known limits).
+  6. R8's "Left open" 3 to 7 untouched.
