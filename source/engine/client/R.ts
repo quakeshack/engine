@@ -60,6 +60,13 @@ eventBus.subscribe('gl.shutdown', () => {
 });
 
 /**
+ * The alpha a probe bake marks a texel with that only the sky or nothing covers: no opaque program writes a negative
+ * alpha, and `envprobe-compose.frag` gives such a texel the infinite distance. An HDR bake keeps it; an LDR one clamps
+ * it to 0, and keeps no distances anyway.
+ */
+const PROBE_FAR_MARK = new Float32Array([0.0, 0.0, 0.0, -1.0]);
+
+/**
  * The renderer of the page: creates and tears down the renderer's subsystems and runs the frame's passes in
  * order. What a pass draws, and the state it needs, lives in the classes under `renderer/`.
  */
@@ -556,16 +563,21 @@ class R {
   /**
    * Draws what a reflection probe sees from the camera it is given: the sky, the opaque world and the opaque entities
    * that are part of the map (see `EnvProbeBaker`). No liquids, translucent surfaces, sprites, particles, coronas or
-   * view model. The caller has set the camera, the visibility, the target and the frame uniforms.
+   * view model. The caller has set the camera, the visibility, the target (its first color attachment holds the color)
+   * and the frame uniforms. The texels that show only the sky or nothing keep {@link PROBE_FAR_MARK} in the alpha of the
+   * color: the bake gives them the infinite distance (`envprobe-compose.frag`).
    * @param entities The entities to draw.
    */
   static RenderProbeScene(entities: Iterable<ClientEdict>): void {
     gl.enable(gl.CULL_FACE);
 
-    // the sky writes no depth, so its texels keep the cleared depth the bake reads as infinitely far
-    gl.depthMask(false);
+    // As the frame draws it: the sky's surfaces write their depth, which the dome needs to show and which hides the
+    // world behind them. Then every texel is marked as far in alpha alone (a clear obeys the color mask), so what the
+    // world and the entities do not draw over keeps the mark: the sky, at any depth, and the void.
     SkyBox.Draw();
-    gl.depthMask(true);
+    gl.colorMask(false, false, false, true);
+    gl.clearBufferfv(gl.COLOR, 0, PROBE_FAR_MARK);
+    gl.colorMask(true, true, true, true);
 
     R.#drawOpaqueWorldAndEntities(entities);
   }

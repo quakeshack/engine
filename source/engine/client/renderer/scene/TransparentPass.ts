@@ -467,8 +467,8 @@ class TransparentPass {
   /**
    * Whether an item may reflect what is on screen through the forward march (`ssr.glsl`), so the picture it reads has
    * to be made (`ScreenSpaceReflections.PrepareForwardMarch`): a liquid of the world that reflects, glass of the world
-   * that refracts, or a brush entity with either, unless the plane it lies on has a planar reflection this frame
-   * (`PlanarReflections.hasPicture`: the picture is its reflection then). A liquid that does not reflect (the map did
+   * that refracts, or a brush entity with either, unless the plane it lies on has a planar reflection that is all of
+   * its reflection this frame (`PlanarReflections.pictureCovers`). A liquid that does not reflect (the map did
    * not opt in, its material has no `reflectivity`) and glass that does not refract (drawn by `brush`, or beyond
    * `r_refraction_distance`) do not march; sprites, particles, decals, fog volumes and models do not either.
    * @param item An item of the pass.
@@ -485,10 +485,10 @@ class TransparentPass {
       case TransparentKind.Turbulent: {
         const batch = item.data as WorldSurfaceBatch;
 
-        return worldmodel !== null && brushRenderer.reflectionOfWorldTurbulentChain(worldmodel, batch) > 0.0 && !TransparentPass.#hasPicture(batch);
+        return worldmodel !== null && brushRenderer.reflectionOfWorldTurbulentChain(worldmodel, batch) > 0.0 && !TransparentPass.#pictureCovers(batch);
       }
       case TransparentKind.RefractiveWorldSurface:
-        return !TransparentPass.#hasPicture(item.data as WorldSurfaceBatch);
+        return !TransparentPass.#pictureCovers(item.data as WorldSurfaceBatch);
       case TransparentKind.Entity: {
         const entity = item.data as ClientEdict;
 
@@ -506,11 +506,11 @@ class TransparentPass {
   }
 
   /**
-   * @returns Whether a batch of the world lies on a plane that has a planar reflection this frame, which it reflects
-   * instead of marching the screen.
+   * @returns Whether a batch of the world lies on a plane whose planar reflection is all of its reflection this frame,
+   * which it reflects instead of marching the screen.
    */
-  static #hasPicture(batch: WorldSurfaceBatch): boolean {
-    return batch.plane !== null && PlanarReflections.hasPicture(batch.plane);
+  static #pictureCovers(batch: WorldSurfaceBatch): boolean {
+    return batch.plane !== null && PlanarReflections.pictureCovers(batch.plane);
   }
 
   /**

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import PlanarReflections, { MAX_PLANAR_REFLECTIONS, type PlanarCandidate, type PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
+import PlanarReflections, { MAX_PLANAR_REFLECTIONS, PLANAR_FADE_SECONDS, PLANAR_HOLD_ADVANTAGE, type PlanarCandidate, type PlanarFade, type PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
 import type { ScreenRect } from '../../source/engine/client/renderer/scene/Camera.ts';
 import { Plane } from '../../source/engine/common/model/BaseModel.ts';
 import Vector from '../../source/shared/Vector.ts';
@@ -26,10 +26,20 @@ function createSurface(plane: Plane, rect: ScreenRect, reflectance: number = 0.0
  * @param area Its share of the screen.
  * @param reflectance Its F0.
  * @param plane The plane it lies on.
+ * @param farthest How far from the eye its farthest surface reaches.
  * @returns The candidate.
  */
-function createCandidate(area: number, reflectance: number, plane: Plane = new Plane(new Vector(0.0, 0.0, 1.0), 0.0)): PlanarCandidate {
-  return { plane, area, reflectance, leafs: [], boxes: [] };
+function createCandidate(area: number, reflectance: number, plane: Plane = new Plane(new Vector(0.0, 0.0, 1.0), 0.0), farthest: number = 0.0): PlanarCandidate {
+  return { plane, farthest, area, reflectance, leafs: [], boxes: [] };
+}
+
+/**
+ * The fades as plane, weight and whether the budget chose it, for comparing.
+ * @param fades The fades.
+ * @returns One row each, in order.
+ */
+function fadeRows(fades: readonly PlanarFade[]): [Plane, number, boolean][] {
+  return fades.map((fade) => [fade.candidate.plane, Math.round(fade.weight * 1000) / 1000, fade.chosen]);
 }
 
 void describe('PlanarReflections.GatherCandidates', () => {
@@ -88,6 +98,25 @@ void describe('PlanarReflections.GatherCandidates', () => {
     assert.deepEqual(candidates.map((candidate) => [candidate.plane, candidate.leafs]), [[wall, [2, 5]], [inFront, [6]]]);
     assert.equal(PlanarReflections.SamePlane(wall, otherSide), false);
   });
+
+  void test('leaves out the surfaces beyond the distance and a plane all of whose surfaces are, but not how far the plane reaches', () => {
+    // a pool next to the eye and one 1100 units away on its plane: the far one reflects its probe and must neither
+    // widen the plane's area nor add leafs to its mirrored view; a lower plane far away gets no picture at all
+    const lower = new Plane(new Vector(0.0, 0.0, 1.0), -64.0);
+    const pool = { mins: new Vector(-32.0, -32.0, 0.0), maxs: new Vector(32.0, 32.0, 0.0) };
+    const farMins = new Vector(1100.0, 0.0, 0.0);
+    const farMaxs = new Vector(1200.0, 0.0, 0.0);
+    const candidates = PlanarReflections.GatherCandidates([
+      createSurface(water, quarter, 0.02, [3], pool.mins, pool.maxs),
+      createSurface(water, { x0: 0.5, y0: 0.5, x1: 1.0, y1: 1.0 }, 0.5, [9], farMins, farMaxs),
+      createSurface(lower, quarter, 0.02, [4], farMins, farMaxs),
+    ], above, 1024.0);
+
+    assert.deepEqual(candidates.map((candidate) => [candidate.plane, candidate.leafs, candidate.boxes, candidate.reflectance]), [[water, [3], [pool], 0.02]]);
+    assertNear(candidates[0].area, 0.25);
+    // the far pool's corner at x 1200 is 32 units below the eye
+    assertNear(candidates[0].farthest, Math.hypot(1200.0, 32.0));
+  });
 });
 
 void describe('PlanarReflections.SelectPlanes', () => {
@@ -110,6 +139,105 @@ void describe('PlanarReflections.SelectPlanes', () => {
 
     assert.deepEqual(PlanarReflections.SelectPlanes([hiddenWater, pane], 1), [hiddenWater]);
     assert.deepEqual(PlanarReflections.SelectPlanes([hiddenWater, pane], 1, isHidden), [pane]);
+  });
+
+  void test('keeps the picture on the plane that has it until another clearly outscores it', () => {
+    // two panes about as strong swapped the only picture back and forth as the eye moved
+    const held = createCandidate(0.3, 0.04, new Plane(new Vector(1.0, 0.0, 0.0), 128.0));
+    const isHeld = (plane: Plane): boolean => plane === held.plane;
+    const nearlyAsStrong = createCandidate(0.3 * PLANAR_HOLD_ADVANTAGE * 0.9, 0.04, new Plane(new Vector(0.0, 1.0, 0.0), 64.0));
+    const clearlyStronger = createCandidate(0.3 * PLANAR_HOLD_ADVANTAGE * 1.1, 0.04, new Plane(new Vector(0.0, 1.0, 0.0), 64.0));
+
+    assert.deepEqual(PlanarReflections.SelectPlanes([nearlyAsStrong, held], 1), [nearlyAsStrong]);
+    assert.deepEqual(PlanarReflections.SelectPlanes([nearlyAsStrong, held], 1, () => false, isHeld), [held]);
+    assert.deepEqual(PlanarReflections.SelectPlanes([clearlyStronger, held], 1, () => false, isHeld), [clearlyStronger]);
+  });
+});
+
+void describe('PlanarReflections.AdvanceFades', () => {
+  const water = new Plane(new Vector(0.0, 0.0, 1.0), 0.0);
+  const pane = new Plane(new Vector(1.0, 0.0, 0.0), 128.0);
+  const half = PLANAR_FADE_SECONDS / 2.0;
+
+  void test('fades a plane\'s picture in while the budget chooses it, following the plane a brush entity moves', () => {
+    const fades: PlanarFade[] = [];
+    const first = createCandidate(0.5, 0.02, water);
+    // the next frame's plane of a brush entity is a new object, a little off
+    const moved = createCandidate(0.5, 0.02, new Plane(new Vector(0.0, 0.0, 1.0), 0.01));
+
+    PlanarReflections.AdvanceFades(fades, [first], [first], half, 2);
+    assert.deepEqual(fadeRows(fades), [[water, 0.5, true]]);
+
+    PlanarReflections.AdvanceFades(fades, [moved], [moved], half, 2);
+    PlanarReflections.AdvanceFades(fades, [moved], [moved], half, 2);
+    assert.deepEqual(fadeRows(fades), [[moved.plane, 1.0, true]]);
+    assert.equal(fades[0].candidate, moved);
+  });
+
+  void test('lets a plane that lost the picture in view keep it while it fades out, after the chosen one', () => {
+    const fades: PlanarFade[] = [{ candidate: createCandidate(0.5, 0.02, water), weight: 1.0, chosen: true }];
+    const stillInView = createCandidate(0.4, 0.02, water);
+    const challenger = createCandidate(0.5, 0.6, pane);
+
+    PlanarReflections.AdvanceFades(fades, [challenger], [stillInView, challenger], half, 2);
+    assert.deepEqual(fadeRows(fades), [[pane, 0.5, true], [water, 0.5, false]]);
+    assert.equal(fades[1].candidate, stillInView);
+
+    PlanarReflections.AdvanceFades(fades, [challenger], [stillInView, challenger], half, 2);
+    assert.deepEqual(fadeRows(fades), [[pane, 1.0, true]]);
+  });
+
+  void test('drops the picture of a plane that left the view at once, there is nothing to fade', () => {
+    // turned away, hidden by its occlusion query or beyond the distance: no mirrored view for nothing on screen
+    const fades: PlanarFade[] = [{ candidate: createCandidate(0.5, 0.02, water), weight: 1.0, chosen: true }];
+
+    PlanarReflections.AdvanceFades(fades, [], [], 0.0, 2);
+
+    assert.deepEqual(fades, []);
+  });
+
+  void test('keeps at most the limit, the faintest fading planes going first', () => {
+    const third = new Plane(new Vector(0.0, 1.0, 0.0), 32.0);
+    const candidates = [createCandidate(0.5, 0.02, water), createCandidate(0.5, 0.02, pane), createCandidate(0.5, 0.02, third)];
+    const fades: PlanarFade[] = [
+      { candidate: candidates[1], weight: 0.3, chosen: false },
+      { candidate: candidates[2], weight: 0.8, chosen: false },
+      { candidate: candidates[0], weight: 0.2, chosen: true },
+    ];
+
+    PlanarReflections.AdvanceFades(fades, [candidates[0]], candidates, 0.0, 2);
+
+    assert.deepEqual(fadeRows(fades), [[water, 0.2, true], [third, 0.8, false]]);
+  });
+});
+
+void describe('PlanarReflections.FadeRange', () => {
+  void test('fades to the probe before r_planar_reflections_distance, and for 0 or nonsense beyond any map', () => {
+    const range = PlanarReflections.FadeRange(1024.0);
+
+    assert.equal(range.end, 1024.0);
+    assert.ok(range.start > 0.0 && range.start < range.end);
+
+    // the shader's smoothstep is undefined for start >= end; the farthest corners of the largest maps are 2^17 apart
+    for (const value of [0.0, -5.0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const never = PlanarReflections.FadeRange(value);
+
+      assert.ok(never.start > 131072.0 && never.start < never.end, `${value}`);
+    }
+  });
+});
+
+void describe('PlanarReflections.Covers', () => {
+  void test('the picture is all of the reflection only once faded in and while no surface reaches into the distance fade', () => {
+    // the screen march is left out where it covers: over a fading picture or a far part the probe's share needs it
+    const range = PlanarReflections.FadeRange(1024.0);
+    const water = new Plane(new Vector(0.0, 0.0, 1.0), 0.0);
+    const near = createCandidate(0.5, 0.02, water, range.start - 1.0);
+    const reaching = createCandidate(0.5, 0.02, water, range.start + 1.0);
+
+    assert.ok(PlanarReflections.Covers({ candidate: near, weight: 1.0, chosen: true }, range));
+    assert.equal(PlanarReflections.Covers({ candidate: near, weight: 0.99, chosen: true }, range), false);
+    assert.equal(PlanarReflections.Covers({ candidate: reaching, weight: 1.0, chosen: true }, range), false);
   });
 });
 

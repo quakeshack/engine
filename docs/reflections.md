@@ -58,11 +58,15 @@ saw something, and read the picture in the direction of that point as seen from 
    read at the mip level the color is read at, so a rough surface sees smooth distances (at the sharpest level they step
    with the texels of the probe and a bumpy floor's reflection zigzags); the filter writes the lobe's mean distance into
    every level.
-3. **The sky is infinitely far.** During a bake the sky writes no depth, so its texels get the largest distance, which the
-   shader takes as "no correction": the sky does not shift with the camera.
+3. **The sky is infinitely far.** A bake draws the sky as the frame does (its surfaces write their depth, so the dome shows
+   there and the world behind them stays hidden), then marks every texel in the alpha of its color, which the world and
+   the entities draw over (`R.RenderProbeScene`). The texels still marked, the sky's and the void's, get the largest
+   distance (`envprobe-compose.frag`), which the shader takes as "no correction": the sky does not shift with the camera.
+   Until R9b2 of `plans/reflections-rework.md` the sky wrote no depth in a bake, so its dome was never drawn and the
+   probes showed black where the sky is.
 
 What it cannot do: a surface that the probe cannot see (behind a pillar) reflects what the probe sees in that direction.
-World geometry behind a sky face draws over the sky in the probe. LDR probes (no `EXT_color_buffer_float`) have no
+LDR probes (no `EXT_color_buffer_float`) have no
 distances and keep the box only. `r_envprobe_parallax 0` turns the distances off (box only); `r_envprobe_debug 3` turns off
 both; mode 5 shows the distances as bands.
 
@@ -291,12 +295,16 @@ instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled
 `dp_reflect`). Per pixel, in lit units before the Fresnel weight:
 
 1. **The probe**, as above: the base everywhere.
-2. **The planar picture** replaces it where the mirrored view drew something (`include/planar-reflection.glsl`).
-3. **Screen-space reflections** refine only the probe: on a surface whose plane has no picture this frame they replace
-   the probe where their ray meets what is on screen and is confident (the forward march for liquids and glass, the
-   screen pass for an opaque mirror, below). Over a picture they do not run: the picture is the mirror image the screen
-   can only approximate, and at a grazing pane the march put stretched streaks over it (`plans/reflections-rework.md`,
-   R9a). The transparent pass makes the forward march's picture only for surfaces without a planar one.
+2. **The planar picture** replaces it where the mirrored view drew something (`include/planar-reflection.glsl`),
+   weighed by how far it has faded in and by the distance (below).
+3. **Screen-space reflections** refine only the probe's share: where the plane has no picture this frame, where its
+   picture has nothing, and where it fades or the distance fades it, they replace the probe where their ray meets what
+   is on screen and is confident (the forward march for liquids and glass, the screen pass for an opaque mirror,
+   below). Under a picture they do not run: the picture is the mirror image the screen can only approximate, and at a
+   grazing pane the march put stretched streaks over it (`plans/reflections-rework.md`, R9a). The transparent pass
+   makes the forward march's picture only for surfaces whose plane's picture is not all of their reflection
+   (`PlanarReflections.pictureCovers`: it has faded in, and none of the plane's surfaces reaches to where the distance
+   fade starts).
 
 Without a probe, a surface reflects only where its picture has something (the Fresnel weight is scaled by the
 picture's coverage there). A plane the budget leaves out reflects as a surface without the key: its probe, the screen
@@ -323,7 +331,20 @@ only the probe.
   a liquid, liquids keep their probe (the underside's plane faces the eye there, and the mirrored view would show the
   water's inside without its fog); glass and mirrors are still chosen. The planes whose surfaces cover the most screen
   times their reflectance (F0) get the pictures, as many as `r_planar_reflections` allows
-  (`PlanarReflections.GatherCandidates`, `SelectPlanes`), but none the opaque scene hides.
+  (`PlanarReflections.GatherCandidates`, `SelectPlanes`), but none the opaque scene hides. A plane that has a picture
+  keeps it until another outscores it 1.5 times (`PLANAR_HOLD_ADVANTAGE`), so two planes about as strong do not swap it
+  back and forth as the eye moves.
+- **The distance** (`r_planar_reflections_distance`, 1024 units; 0 for no limit). A surface reflects its probe beyond
+  it: the picture fades to the probe over the last quarter before it, per pixel by the distance from the eye
+  (`uPlanarReflectionFade`, from 768 to 1024 units at the default). A surface whose box lies entirely beyond it adds
+  nothing to its plane (no area, no leafs for the mirrored view, no box for the occlusion query), and a plane all of
+  whose surfaces do is no candidate: it leaves the budget to the planes nearby (`plans/reflections-rework.md`, R9b2).
+- **Fades** (`PlanarReflections.AdvanceFades`). A picture fades in over 0.3 s when its plane gets it
+  (`PLANAR_FADE_SECONDS`), the probe showing through meanwhile. A plane that loses its picture to another while it is
+  still in view keeps it and fades it out over as long, so for that time one mirrored view more than the budget is
+  drawn. A plane that leaves the view (the frustum, an occlusion answer, the distance) has nothing on screen to fade
+  and loses its picture at once; so does every plane when `r_planar_reflections` goes to 0. The fade is
+  `uPlanarReflection`, the weight of the picture against the probe.
 - **Hidden planes** (`PlanarOcclusion`). The frustum and the PVS keep water behind a wall and a pane in the next room,
   which took the picture from what is in view. After the opaque pass, the boxes of each candidate plane's surfaces (a
   world batch's bounds, or the box of a brush entity's faces on the plane where the entity puts it), 2 units larger,
@@ -361,15 +382,16 @@ only the probe.
   The picture is premultiplied by what was drawn, so a level averages only that, and where it reaches past the edge of
   what was drawn the probe shows through in proportion.
 - **Who draws it.** Liquids (`turbulent`), glass within `r_refraction_distance` (`brush-refract`) and opaque mirrors
-  (`brush`) read it; none of them takes a screen-space reflection over it (`shadeBrushSurface` leaves the screen nothing
-  to swap, the liquid passes the march no weight). Translucent surfaces that do not refract, and glass beyond the
-  distance, are drawn by `brush` with the picture and without a march.
+  (`brush`) read it; none of them takes a screen-space reflection over it (`shadeBrushSurface` leaves the screen only
+  the probe's share to swap, the liquid weighs its march by that share). Translucent surfaces that do not refract, and
+  glass beyond the refraction distance, are drawn by `brush` with the picture and without a march.
 - **Cost:** a plane is a second view of the scene: on the developer's notebook (Radeon 890M, 1080p) about 1 ms of GPU
   for its picture at half the scene's size (0.9 to 1.0 ms for hellwave's hw_e1m2 water, 1.1 to 1.4 ms for a hw_doom
   pane), and about 2 ms of CPU for the water and 4 to 4.6 ms for a hw_doom pane, whose mirrored view draws more
   (`plans/reflections-rework.md`, R9b: the draw calls and the uniforms of every program written for the mirrored view;
-  its visibility is about 0.5 ms). A hidden plane costs no mirrored view, only its occlusion query (about 0.1 ms of GPU
-  and 0.05 ms of CPU). `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture.
+  its visibility is about 0.5 ms). A plane that fades out after losing its picture costs its mirrored view until it has
+  faded, 0.3 s. A hidden plane costs no mirrored view, only its occlusion query (about 0.1 ms of GPU and 0.05 ms of
+  CPU). `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture.
   `r_speeds 2` shows the render as its own section, and `gpu-bench` times it apart (`docs/frame-profiling.md`).
 
 ## Screen-space reflections
@@ -468,7 +490,8 @@ depth pyramid of this frame.
 - **The picture** (`ssr-source.frag`, `ScreenSpaceReflections.PrepareForwardMarch()`): what their rays read where they
   hit. The transparent pass makes it before it draws anything, only when one of its items may march
   (`TransparentPass.MayMarchScreen`: a liquid that reflects, glass that refracts at its distance, a brush entity with
-  either, unless the plane it lies on has a planar reflection this frame), at most once a frame and only in a frame the
+  either, unless the planar reflection of the plane it lies on is all of its reflection this frame), at most once a
+  frame and only in a frame the
   screen pass ran. It is the opaque scene after the screen pass's composite (without MSAA the scene's color holds it
   already; under MSAA the composite's own texture is read too), halved into an RGBA16F texture with every mip level,
   in the units of the probes (gamma and fog taken out, the glow added again at `r_envprobe_emissive`, so a lamp reflects
@@ -505,8 +528,7 @@ depth pyramid of this frame.
   units 17 and 18 (`tScreenReflection`, `tHiZ`; `ScreenSpaceReflections.bindForwardMarch`); `uSSR` 0 (no picture this
   frame, `r_ssr 0`) leaves them the probe.
 - **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects but a liquid or a pane where
-  its plane has a picture (see "Planar reflections"): the screen is only ever the refinement of the probe or the
-  picture.
+  its plane has a picture (see "Planar reflections"): the screen is only ever the refinement of the probe.
 - **What the picture holds:** this frame's opaque scene with the screen pass's reflections in it, moving things where
   they are. Nothing blended is in it: a liquid does not reflect glass, another liquid, sprites or particles (the last
   frame's picture, before Phase R6, held them). The coronas are drawn into the scene's color before the transparent
@@ -634,8 +656,9 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
 | `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `reflect` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
-| `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing. |
+| `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing (and dimmed by its fades: in time, and with the distance). |
 | `r_planar_reflections_blur` | `0` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels); `0`: always the sharp picture. |
+| `r_planar_reflections_distance` | `1024` | Units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. `0` = no limit. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |

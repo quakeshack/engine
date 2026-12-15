@@ -32,8 +32,8 @@ void main(void) {
   // the reflection for bloom. A bumped normal can mirror the view below the face: the ray is lifted just above it, or
   // it would start behind the face. Out of any branch: the march takes derivatives. Without a probe the weight still
   // holds the Fresnel (of a black reflection), but the screen only ever refines the probe: no march then, and none
-  // where the plane has a picture (shadeBrushSurface leaves nothing to swap, the transparent pass may not even have
-  // made the screen's picture).
+  // under the plane's picture (shadeBrushSurface leaves only the probe's share to swap, nothing where the picture is
+  // all of it; the transparent pass did not make the screen's picture for a plane it covers).
   vec3 faceNormal = normalize(vNormal);
   vec3 reflected = reflect(-normalize(vViewVec), reflectionNormal);
   vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));

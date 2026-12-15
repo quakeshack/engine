@@ -825,9 +825,10 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * Whether a brush entity marches what is on screen in this pass (`ssr.glsl`): it has glass that refracts, which
-   * `brush-refract` draws, or a liquid that reflects, on a plane that has no planar reflection this frame (one that has
-   * reflects its picture instead, `PlanarReflections.hasPicture`). Like {@link BrushModelRenderer.refractionOfEntity}
-   * it reads the distance set last, see {@link BrushModelRenderer.setRefractionDistance}.
+   * `brush-refract` draws, or a liquid that reflects, on a plane whose planar reflection is not all of its reflection
+   * this frame (where it is, the surface reflects its picture alone, `PlanarReflections.pictureCovers`). Like
+   * {@link BrushModelRenderer.refractionOfEntity} it reads the distance set last, see
+   * {@link BrushModelRenderer.setRefractionDistance}.
    * @returns True when one of its surfaces may march.
    */
   entityMarchesScreen(model: BrushModel, entity: ClientEdict): boolean {
@@ -840,7 +841,7 @@ export class BrushModelRenderer extends ModelRenderer {
         || (liquids && (material.flags & MaterialFlags.MF_TURBULENT) !== 0 && (material.flags & MaterialFlags.MF_SKIP) === 0
           && this.#liquidReflectionOf(material) > 0.0);
 
-      if (marches && !BrushModelRenderer.#chainHasPicture(model, chain, entity)) {
+      if (marches && !BrushModelRenderer.#chainPictureCovers(model, chain, entity)) {
         return true;
       }
     }
@@ -849,11 +850,11 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Whether a chain of a brush entity lies on a plane that has a planar reflection this frame, where the entity puts
-   * the plane.
-   * @returns True when the chain's draw reflects a picture.
+   * Whether a chain of a brush entity lies on a plane whose planar reflection is all of its reflection this frame,
+   * where the entity puts the plane.
+   * @returns True when the chain's draw reflects its picture alone.
    */
-  static #chainHasPicture(clmodel: BrushModel, chain: number[], entity: ClientEdict): boolean {
+  static #chainPictureCovers(clmodel: BrushModel, chain: number[], entity: ClientEdict): boolean {
     if (chain.length <= 3) {
       return false;
     }
@@ -862,7 +863,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
     BrushModelRenderer.EntityPlane(clmodel.chainPlanes[chain[3]], entity.lerp.origin, entity.lerp.rotationMatrix, moved);
 
-    return PlanarReflections.hasPicture(moved);
+    return PlanarReflections.pictureCovers(moved);
   }
 
   /**

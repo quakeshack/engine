@@ -320,12 +320,12 @@ void describe('TransparentPass.MayMarchScreen', () => {
   });
 
   // R9a: over a planar reflection the march replaced the mirror image with streaks, and its picture cost 1 to 2 ms
-  void test('does not ask for it for a liquid or glass of the world whose plane has a planar reflection this frame', () => {
+  void test('does not ask for it for a liquid or glass of the world whose plane\'s planar reflection is all of its reflection', () => {
     const pictured = new Plane(new Vector(0, 0, 1), 32);
     const other = new Plane(new Vector(0, 0, 1), 64);
     const world = useWorld('1', null);
 
-    restores.push(patchMembers(PlanarReflections, { hasPicture: (plane: Plane) => plane === pictured }));
+    restores.push(patchMembers(PlanarReflections, { pictureCovers: (plane: Plane) => plane === pictured }));
 
     assert.equal(mayMarch(item(TransparentKind.Turbulent, { texture: 0, plane: pictured } as WorldSurfaceBatch), world), false);
     assert.equal(mayMarch(item(TransparentKind.RefractiveWorldSurface, { texture: 0, plane: pictured } as WorldSurfaceBatch)), false);

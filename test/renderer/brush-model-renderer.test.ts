@@ -787,13 +787,13 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     const origin = new Vector(100, 0, 0);
     const pane = { model: glass, alpha: 1.0, origin, worldOrigin: origin, lerp: { origin, rotationMatrix: new Vector().toRotationMatrix() } } as unknown as ClientEdict;
 
-    // the glass chain lies on x = 8 in the model, x = 108 where the entity is; only that has a picture
+    // the glass chain lies on x = 8 in the model, x = 108 where the entity is; only that has a picture that covers it
     glass.chains[1].push(0);
     glass.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
     restores.push(
       patchMembers(clientRuntimeState, { worldmodel: world }),
       patchMembers(rendererCvars, { envProbe: { value: 1 } }),
-      patchMembers(PlanarReflections, { hasPicture: (plane: Plane) => plane.normal[0] === 1 && plane.dist === 108 }),
+      patchMembers(PlanarReflections, { pictureCovers: (plane: Plane) => plane.normal[0] === 1 && plane.dist === 108 }),
     );
     renderer.prepareRefraction(world);
 

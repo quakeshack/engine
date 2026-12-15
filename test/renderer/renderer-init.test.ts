@@ -126,6 +126,7 @@ void describe('R.Init', () => {
       'r_refractreflect_scale',
       'r_planar_reflections_debug',
       'r_planar_reflections_blur',
+      'r_planar_reflections_distance',
       'r_envprobe',
       'r_envprobe_max',
       'r_envprobe_spacing',

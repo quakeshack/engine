@@ -83,9 +83,18 @@ more late) and get no mirrored view. The waterline spots are filled from the sur
 **The developer's items (2026-12-15, during R9b), decisions "The developer's items":** a pane without a picture that
 reflects nothing, a switch to the probe beyond a distance, a fade between probe and picture, and models lit blue at two
 hw_doom spots. All four are older than R9b (the same in HEAD on the GPU).
-**Next: Phase R9b2 (the developer's planar items), in a new session**, then R9c, then the PR. Still for the developer:
-the panes and the water in motion, R9b's query latency in a real browser (R9b "Left open" 2), and R8 "Left open" 3
-(entities without leafs are never PVS-culled).
+**Phase R9b2 (the developer's planar items): done (2026-12-16), verified on the GPU and smoke-tested by the developer
+("I like it a lot so far"), committed on `reflections`** with the developer's go. Decisions "R9b2's forks". Item 1: the left window did
+take its probe, but no probe had the sky (open question 8, moved here): a bake now draws the sky with its depth and
+gives it the infinite distance, and the window gains 25 levels from its probe where it gained 2. Item 2:
+`r_planar_reflections_distance` (1024), the picture fading to the probe over its last quarter, a plane wholly beyond
+it no candidate. Item 3: a picture fades in and out over 0.3 s, a plane that loses it in view keeps it while it fades
+(one mirrored view over the budget), and a plane that has it keeps it until another scores 1.5 times as much; the
+screen march refines the probe's share under a fading or far picture. Item 4: no code, the light grid is right; the
+blue is the ambient cube of probes from other places, for R9c (open question 13).
+**Next: Phase R9c (look and correctness), in a new session**, then the PR. Still for the developer: the panes and the
+water in motion, the fades and the distance in motion (R9b2 "Left open" 4), R9b's query latency in a real browser
+(R9b "Left open" 2), and R8 "Left open" 3 (entities without leafs are never PVS-culled).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -317,6 +326,22 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   4. "the light color probes are wrong, e.g. [639.5 -1082.9000244140625 24] for some reason both the power up and the
      player's view model are lit up blue", and "also [-138.39999389648438 -1266.4000244140625 88.4000015258789], wrong
      color, feels like sampling the color from the lightgrid is buggy".
+- **R9b2's forks (2026-12-16, the developer, after the causes were found on the GPU; R9b2's log):**
+  1. **Item 1: open question 8's sky fix moves from R9c into R9b2.** The left window does fall back to its probe; the
+     probe adds about 2 levels there, shows an indoor room 850 units south (#7) and no sky, and specular occlusion takes
+     two thirds of it. The sky is what an open courtyard's fallback lacks most, and items 2 and 3 fade into the probe.
+     Measured again after the fix. Specular occlusion on surfaces with the `reflect` key is not changed (offered, not
+     chosen).
+  2. **Item 4: no change in R9b2; R9c's probe choice fixes it** (open questions 5 and 7). The light grid is right
+     (neutral white at both spots); the blue is the probes' ambient cube (`r_envprobe_ambient`, a color ratio) of
+     probes from other places: #7 at the window, the blind fallback #46 in the corridor. Offered and not chosen: the
+     cube shaping brightness only, and no cube from a fallback the leaf cannot see.
+  3. **Item 2: per plane and per fragment.** A plane whose surfaces all lie beyond the distance gets no picture (it
+     no longer competes for the budget), and per fragment the picture fades to the probe over the last stretch before
+     it. One cvar, default 1024.
+  4. **Item 3: a crossfade.** Where a plane loses its picture to another while in view, both keep a picture for the
+     fade (one mirrored view over the budget during it), and the plane that has the picture keeps it until a challenger
+     clearly outscores it, so swaps are rare.
 
 ## Goals
 
@@ -601,8 +626,9 @@ R8's (hidden panes that win the budget: since R8b only those in the frustum behi
 (`PlanarOcclusion`), the waterline fill (`planar-reflection.glsl`); the lookup distance unchanged (decisions "R9b,
 settled along the way").
 
-#### Phase R9b2: the developer's planar items (decided 2026-12-15, during R9b)
-The four items of the decisions' "The developer's items", in this order:
+#### Phase R9b2: the developer's planar items (decided 2026-12-15, during R9b; done 2026-12-16)
+The four items of the decisions' "The developer's items", in this order (as built: decisions "R9b2's forks", and R9b2's
+log):
 1. **A surface whose plane has no picture, or whose picture has nothing where it reads it, reflects its probe.** At
    hw_doom's 639.5 −1082.9 24 (the player; the eye 22 higher), yaw 134.9, the left window reflects nothing, the
    windows on the right (which have the picture) do. R9b's run 5 saw the same in HEAD and in R9b's build, in the normal
@@ -620,8 +646,10 @@ The four items of the decisions' "The developer's items", in this order:
    a model takes there (the light grid, `RecursiveLightPoint`, the ambient cube of a probe), then fix.
 
 #### Phase R9c: look and correctness
-Open question 8's sky fix (decided for R9), `r_envprobe_strength` on brush surfaces' pictures (R8 deviation 5), R6
-"Left open" 6 (opaque brush surfaces get a screen reflection without a probe), open questions 5, 7 and 9, and the
+`r_envprobe_strength` on brush surfaces' pictures (R8 deviation 5), R6 "Left open" 6 (opaque brush surfaces get a
+screen reflection without a probe), open questions 5, 7 and 9 (5 and 7, the probe a leaf takes, now also fix R9b2's
+item 4: models lit blue by the ambient cube of a probe from another place, open question 13; open question 8's sky fix
+moved to R9b2, "R9b2's forks" 1), and the
 planar blur's flicker (confirmed by the developer, decisions "R9's scope" 4): a Karis-weighted first level for the
 planar picture, as `ssr-source.frag` builds SSR's, checked in motion with `r_planar_reflections_blur 1`; the blur's
 default goes back to 1 only if the flicker stays gone, else it stays off. Ends with the PR offered.
@@ -654,7 +682,10 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
   `view-projection.glsl`'s users). Done: all three; `README.md` unchanged (nothing a player or modder sees is new).
 - **R9b2:** `docs/reflections.md` (the probe where a plane has no picture, the distance and the fades, their cvars if
   any), `docs/shader-chunks.md` if `planar-reflection.glsl` changes; for item 4 whatever doc describes the light a model
-  takes.
+  takes. Done: `docs/reflections.md` (the sky in a bake, its known limit gone; the layering, the distance, the fades,
+  the holder's advantage, the cost of a fade, the cvar table) and `docs/shader-chunks.md` (`uPlanarReflection` a
+  weight, `uPlanarReflectionFade`, `shadeBrushSurface`'s probe share); item 4 changed no code, so no doc;
+  `README.md` unchanged.
 - **R9 (was R7):** `docs/qsmat-format.md` ("Tuning reflections"), `README.md`'s reflections line.
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
@@ -697,7 +728,10 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
   context answers occlusion queries; glslang compile and link of the new and changed programs.
 - **R9b2:** a regression test for item 1's cause once confirmed; the distance and the fade's weights where they are
   computed in TypeScript; the glslang compile of changed programs; frozen views (and a short path for the fade) on the
-  GPU.
+  GPU. Done: `env-probe-baker.test.ts` (the bake draws the sky with its depth, then marks the far texels in alpha
+  alone; the test that pinned the old order is replaced), `planar-reflections.test.ts` (surfaces beyond the distance,
+  the holder's advantage, the fades in and out, a plane that leaves the view, the limit, the fade range, when a
+  picture covers its plane), `renderer-init.test.ts` (the new cvar); the GPU check: R9b2's log.
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
@@ -715,7 +749,7 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
    developer at the browser. If it does: shrink the boxes GrowBoxes widens, or make the influence of a grid probe a
    box around it rather than its room.
 
-8. **Reported by the developer 2026-12-15, not investigated, phase not decided:** the env probes do not show the sky on
+8. **Fixed in R9b2 (moved from R9c, "R9b2's forks" 1). Reported by the developer 2026-12-15:** the env probes do not show the sky on
    hw_doom at `origin 1409 -1392.1 64` (the developer's printout; if it is the player's origin as in the turn-flicker
    report, the eye is 22 units higher). What the code says so far: the bake does draw it: `R.RenderProbeScene` calls
    `SkyBox.Draw()` first with depth writes off (so `envprobe-compose.frag` gives its texels `PROBE_DISTANCE_INFINITE`),
@@ -746,8 +780,8 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
     review"); built in Phase R8b.
 12. **Settled (2026-12-15, R9a), confirmed in R9b with the picture showing:** no screen-space reflection over a planar
     picture (decisions, "R9a's forks" 2).
-13. **For R9b2 (the developer, 2026-12-15):** models lit blue or in a wrong color at two hw_doom spots (decisions "The
-    developer's items" 4); cause not known.
+13. **Found in R9b2 (2026-12-16), fixed in R9c:** models lit blue or in a wrong color at two hw_doom spots (decisions
+    "The developer's items" 4): the ambient cube of a probe from another place, not the light grid ("R9b2's forks" 2).
 
 ## Phase log
 
@@ -2616,3 +2650,102 @@ picture), and, at the developer's request during the phase, the planar blur swit
      0.16 ms).
   5. R9a "Left open" 2 (the refraction copies under MSAA) untouched.
   6. Scratch builds, trees, scripts and shots in `/home/cr/.cache/claude-scratch/r9b/` (`sheets/` for the pairs).
+
+### What actually shipped in Phase R9b2 (2026-12-16)
+
+- **Shipped, committed on `reflections`** with the developer's go:
+  - **Item 1, the sky in the probes** (open question 8, moved from R9c: "R9b2's forks" 1). `R.RenderProbeScene`
+    (used by `EnvProbeBaker`) drew the sky with `depthMask(false)`: the sky renderers draw the sky's surfaces into the
+    depth only and then the dome where they wrote one (`Sky.ts`, `depthFunc(GREATER)`), so in a bake the dome never
+    drew and every probe was black where the sky is. Now the bake draws the sky as the frame does (its surfaces write
+    their depth, which also hides the world behind them), then clears the alpha alone to −1 (`PROBE_FAR_MARK`; a
+    clear obeys the color mask), then draws the world and the entities over it. `envprobe-compose.frag` gives a texel
+    whose alpha is still negative (the sky at any depth, the void) the infinite distance, where the depth of a sky
+    surface would have given its wall's. An LDR bake clamps the mark to 0 and keeps no distances anyway.
+  - **Item 2, the distance** (`r_planar_reflections_distance`, archived, 1024; 0 = no limit; "R9b2's forks" 3).
+    Per fragment: `samplePlanarReflection` multiplies the picture's alpha by `1 − smoothstep(start, end, distance from
+    the eye)`, `uPlanarReflectionFade` = (0.75 × distance, distance) (`PlanarReflections.FadeRange`; 1e6/2e6 for 0).
+    Per plane: `GatherCandidates(surfaces, eye, maxDistance)` leaves out a surface whose box's nearest point is beyond
+    the fade's end (no area, leafs, box or reflectance from it) and a plane all of whose surfaces are, and gives each
+    candidate `farthest`, the farthest box corner of any of its surfaces, far ones included.
+  - **Item 3, the fades and the crossfade** ("R9b2's forks" 4). `PlanarFade` (candidate, weight, chosen) replaces the
+    list of planes with a picture; `PlanarReflections.AdvanceFades(fades, chosen, inView, seconds, limit)` moves them
+    on each frame: a chosen plane fades in over `PLANAR_FADE_SECONDS` (0.3), one no longer chosen fades out over as
+    long while it is still in view (not hidden, in the frustum, nearer than the distance) and keeps its picture
+    meanwhile, one that left the view goes at once; at most `budget + 1` (the chosen first, then the brightest fading).
+    The step is `Host.realtime`'s, at most 0.1 s, none the first frame. `SelectPlanes` takes `isHeld`: a plane chosen
+    last frame scores `PLANAR_HOLD_ADVANTAGE` (1.5) times its area × reflectance. `Render` draws a picture per fade;
+    `bind` sets `uPlanarReflection` to the fade's weight (was 1 or 0) and `uPlanarReflectionFade`.
+  - **The screen march under a fading or far picture.** `PlanarReflections.hasPicture` became `pictureCovers` (true
+    only once the picture has faded in and the candidate's `farthest` is within the fade's start; the rule in the pure
+    `PlanarReflections.Covers`), used by `TransparentPass.MayMarchScreen` and `BrushModelRenderer.entityMarchesScreen`
+    (`#chainPictureCovers`). In the shaders the screen refines the probe's share: `shadeBrushSurface`'s `reflection`
+    output is `vec4(probe, 1) × weight × (1 − planar.a)` (was the whole probe reflection, zeroed under any picture),
+    the color keeps `mix(probe, picture, planar.a)`; `turbulent.frag` marches with `fresnel × (1 − planar.a)` (was 0
+    under any picture) and puts the picture over the probe and the screen; `brush-refract.frag` unchanged (it swaps
+    what `shadeBrushSurface` hands it). The special case "without a probe, the weight × planar.a" in
+    `shadeBrushSurface` is gone: without a probe its share is black, as on a surface without a picture.
+  - **Item 4: no code** ("R9b2's forks" 2; open question 13, for R9c).
+- **The causes (GPU run 1, HEAD, paused, 1280 × 720, MSAA 4; `scripts/investigate.mjs` in the scratch folder):**
+  - **Item 1.** The left window is `*31`'s pane A (plane x 252 facing +x, its faces in leaf 1845, probes [51 7 57 61 8]
+    fallback 9). It did take its probe: in its region (x 280 to 460, y 200 to 410) `r_planar_reflections 0` and
+    `r_ssr 0` change nothing (no picture; its rays go east, behind the camera), `r_envprobe 0` 67.3 → 65.3 (the probe
+    added about 2 levels), `r_envprobe_occlusion 0` 67.3 → 72.1 (occlusion took two thirds of it), and its mirror
+    image (`r_envprobe_debug 1`) is a dark room, mean 48.8. Probe #7 (560 −1936 120, a covered room 850 units south,
+    whose grown box is the smallest holding the courtyard) takes all the weight there, and no probe had the sky.
+  - **Item 4.** The light grid is right: all eight corners at both spots are style 0 at 255 255 255 (offline,
+    `scripts/grid-points.mts`, reading the BSPX lump with `Lightgrid.parse`). `r_envprobe_ambient 0` takes the blue off
+    the axe and most of it off the quad. The blue is the probes' ambient cube as a color ratio: #7's at the window
+    (−z 0.00 0.00 0.54, −x 0.21 0.17 0.39), and at −138.4 −1266.4 (leaf 1972, an empty list) the blind fallback #46
+    (−360 −876 37), blue on every face (−z 0.20 0.20 0.56); its mirror image is a blue-lit room.
+- **Deviations:**
+  1. Item 1's fix is the sky, not the fallback (the fallback worked); the developer moved open question 8 here.
+     Specular occlusion on surfaces with the `reflect` key is unchanged (offered, not chosen).
+  2. The per-plane distance uses the surfaces' boxes and the eye's distance, not the BSP: a level of detail the
+     developer asked for, on the boxes the occlusion queries already draw, not a spatial query of the map.
+  3. The limit is the budget plus one (the decision's "one mirrored view over the budget"), not one fade per chosen
+     plane: when two planes fade out at once, the fainter goes at once.
+  4. `r_planar_reflections 0`, `r_envprobe 0`, no world: every fade goes at once.
+- **Tests:** see Testing's R9b2 entry. `npm test` 3824/3824, `npm run typecheck` clean, ESLint clean on every changed
+  file; glslang compiles and links every program (`shader-library.test.ts`, `shader-programs.test.ts`).
+- **Verification (GPU):** three runs, one at a time, every browser checked gone by exact PID, no build or test next to
+  one (a fourth start stopped at its setup: the key binds went through `applySetting`, no shot taken). Paused,
+  1280 × 720, MSAA 4.
+  - **Item 1** (run 2, HEAD with the sky fix against run 1's HEAD; left window region): 67.3 → 90.8; `r_envprobe 0`
+    stays 65.3, so the probe now adds 25 levels where it added 2; `r_envprobe_occlusion 0` 72.1 → 107.9; its mirror
+    image (`r_envprobe_debug 1`) 48.8 → 142.4, the sky white over the walls. The right windows (with the picture)
+    137.7 → 134.4. The courtyard probes' ambient cubes have the sky now (#8 +z 0.00 → 1.52 1.51 1.67, #51, #57, #61
+    alike); #7's is unchanged (a covered room).
+  - **Item 2** (run 3, the R9b2 build; `r_planar_reflections_distance` 0, 1024, 512, 256): at the window spot the
+    right windows in the normal view differ from no limit by 127 pixels (more than 8) at 1024, 10,555 at 512 and
+    94,338 at 256 (mean 125.1 → 115.3, the probe instead); the debug view shows the picture going black from the far
+    end of the upper window in, the near lower window keeping it at 256. hw_e1m2's water (`water-north`,
+    `water-east`, from R9b's views): the debug view darkens the far water at 512 and shows a black band along the far
+    waterline at 256; the water's own texture dominates the normal view (it animates, so no pixel counts). R9b2 at
+    its defaults against run 2 over the right windows: 30 pixels by more than 24, the left window identical.
+  - **Item 3** (run 3, debug view, a key bound to `r_planar_reflections 2` and one to `1`, the shots 0.55 to 0.65 s
+    apart): raising the budget gives the left window a picture; the first shot, 654 ms after the key, has it partly
+    faded in (region mean 68.9: the debug view shows the picture times its weight), the next at full (96.3; 90.8
+    before, the glass without a picture). Lowering it back, the shot 663 ms after the key still has the left window's
+    picture, dimmer (91.0), and the next the glass without one: the plane that lost its picture in view kept it while
+    it faded. The right windows kept theirs throughout (144 to 149). The headless frames are slow while shots are
+    taken, and a frame moves a fade by at most 0.1 s, so a fade spans several shots' time there.
+  - **Not seen:** anything in motion (a swap between two planes while turning, the holder's advantage at work, the
+    switch at the distance as the eye walks), and a real browser's frame rate, where a fade takes its 0.3 s; the
+    developer's look decides whether 0.3 s and 1.5 are right.
+  - **The developer's smoke test** (2026-12-16, in their browser, after the GPU runs): "I like it a lot so far".
+- **Docs:** `docs/reflections.md` (a bake draws the sky with its depth, its known limit removed; the layering of the
+  picture, the probe's share and the screen; "The distance", "Fades", the holder's advantage, the cost of a fade, the
+  cvar table, the "Without a probe" line of the screen-space section), `docs/shader-chunks.md`. `README.md` unchanged.
+- **Left open:**
+  1. **Item 4 is R9c's**: models take the ambient cube of a probe from another place (open question 13; R9c's probe
+     choice, open questions 5 and 7).
+  2. **The probe at the left window is still #7**, a covered room 850 units south (open question 7): with the sky in
+     it the window brightens, but it reflects that room, not the courtyard. R9c's probe choice.
+  3. An LDR bake (`RGBA8`) clamps the far mark to 0 and keeps no distances: unchanged, as before.
+  4. The fade constants (0.3 s, 1.5, the last quarter of the distance) are first guesses, not tuned in motion.
+  5. R9b "Left open" 2 (the occlusion answers' latency): a plane that comes into view now fades its picture in, which
+     softens the switch; not seen in a real browser.
+  6. Scratch builds (`dist-head`, `dist-sky`, `dist-r9b2`), scripts (`scripts/investigate.mjs`, `fade.mjs`,
+     `grid-points.mts`, `leaf-probes.mts`) and shots (`investigate-head/`, `investigate-sky/`, `fade/`, the
+     `compare-*.png` sheets) in `/home/cr/.cache/claude-scratch/r9b2/`.

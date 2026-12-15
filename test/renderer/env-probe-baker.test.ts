@@ -578,11 +578,18 @@ void describe('R.RenderProbeScene', () => {
     GL.gl = previousContext;
   });
 
-  void test('draws the sky without writing depth, so its texels stay infinitely far, and writes depth again for the rest', () => {
+  void test('draws the sky with its depth (the dome shows only where its surfaces wrote one), then marks every texel far in alpha alone, then the world', () => {
     R.RenderProbeScene([]);
 
-    const order = recording.log.filter((line) => line.startsWith('depthMask') || line === 'sky()' || line === 'entities()');
+    const order = recording.log.filter((line) => line.startsWith('depthMask') || line.startsWith('colorMask') || line.startsWith('clearBuffer')
+      || line === 'sky()' || line === 'entities()');
 
-    assert.deepEqual(order, ['depthMask(false)', 'sky()', 'depthMask(true)', 'entities()']);
+    assert.deepEqual(order, [
+      'sky()',
+      'colorMask(false, false, false, true)',
+      'clearBufferfv(COLOR, 0, 0,0,0,-1)',
+      'colorMask(true, true, true, true)',
+      'entities()',
+    ]);
   });
 });

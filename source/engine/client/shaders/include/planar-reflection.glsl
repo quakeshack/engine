@@ -7,8 +7,12 @@
 #include "reflection-cone.glsl"
 
 uniform sampler2D tPlanarReflection;
-// 1 while the plane of the draw has a picture this frame, 0 for the probe alone.
+// How much of the reflection the picture of the draw's plane is this frame: 1, less while it fades in or out after
+// the plane gained or lost its picture, 0 for the probe alone.
 uniform float uPlanarReflection;
+// Where the picture fades to the probe, units from the eye: whole nearer than x, gone beyond y
+// (r_planar_reflections_distance; far beyond any map while it is 0).
+uniform vec2 uPlanarReflectionFade;
 // r_planar_reflections_debug: 1 shows the picture alone.
 uniform int uPlanarReflectionDebug;
 // r_planar_reflections_blur: 1 reads the level of the surface's roughness, 0 always level 0 (the picture has no mips).
@@ -42,8 +46,9 @@ float planarReflectionLevel(float roughness) {
  * liquid's waves; 0 reads it at the fragment's own pixel, a flat mirror whatever the normal.
  * @param roughness Perceptual roughness of the surface, for the level of the picture (planarReflectionLevel).
  * @returns The reflection in lit units, and in alpha how much of the base it is: 0 where the plane has no picture or
- * the picture has nothing there, between 0 and 1 where a blurred level reaches past the edge of what was drawn. Where
- * a tilted lookup finds less than all of it, the fragment's own pixel fills in the rest.
+ * the picture has nothing there, between 0 and 1 where a blurred level reaches past the edge of what was drawn, while
+ * the picture fades in or out (uPlanarReflection) and over the distance it fades to the probe in. Where a tilted
+ * lookup finds less than all of it, the fragment's own pixel fills in the rest.
  */
 vec4 samplePlanarReflection(vec3 origin, vec3 direction, vec3 planeNormal, float lookupDistance, float roughness) {
   // the ray's mirror image goes on behind the surface; for a flat one it is the line of sight through the fragment
@@ -67,6 +72,7 @@ vec4 samplePlanarReflection(vec3 origin, vec3 direction, vec3 planeNormal, float
   // where a level averages drawn and undrawn texels, the color is the drawn ones' and alpha their share: the caller
   // mixes by alpha, so a color still scaled by it would darken that edge twice
   vec3 light = picture.rgb / max(picture.a, 1e-4);
+  float near = 1.0 - smoothstep(uPlanarReflectionFade.x, uPlanarReflectionFade.y, distance(origin, uViewOrigin));
 
-  return vec4(light, picture.a * uPlanarReflection);
+  return vec4(light, picture.a * uPlanarReflection * near);
 }

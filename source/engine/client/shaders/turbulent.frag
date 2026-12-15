@@ -121,17 +121,18 @@ void main(void) {
     float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
     vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
 
-    // the scene mirrored about the surface's plane replaces the probe where it drew something; without a probe the
-    // surface reflects only there. Blurred at the liquid's roughness, as the march over it blurs what it hits
+    // the scene mirrored about the surface's plane, blurred at the liquid's roughness as the march blurs what it hits
     planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE, LIQUID_ROUGHNESS);
+
+    // what is on screen replaces the probe where the ray meets it, all in lit units (the branch around this is on
+    // uniforms, so the march's derivatives see the whole quad); not under the picture, which shows the mirror image
+    // the screen would only approximate: the march weighs the probe's share, none without a probe
+    vec4 screen = marchScreenReflection(vWorldPos, reflectedDirection, LIQUID_ROUGHNESS, faceNormal, fresnel * (1.0 - planar.a) * float(probe));
+    reflection = mix(reflection, screen.rgb, screen.a);
+
+    // the picture replaces that where it drew something; without a probe the surface reflects only there
     reflection = mix(reflection, planar.rgb, planar.a);
     fresnel *= mix(planar.a, 1.0, float(probe));
-
-    // what is on screen replaces that where the ray meets it, all in lit units (the branch around this is on
-    // uniforms, so the march's derivatives see the whole quad); not over a picture, which shows the mirror image the
-    // screen would only approximate (uPlanarReflection is one value per draw)
-    vec4 screen = marchScreenReflection(vWorldPos, reflectedDirection, LIQUID_ROUGHNESS, faceNormal, uPlanarReflection > 0.0 ? 0.0 : fresnel);
-    reflection = mix(reflection, screen.rgb, screen.a);
 
     // baked at gamma 1, shown at the display's
     reflection = pow(reflection, vec3(uGamma));

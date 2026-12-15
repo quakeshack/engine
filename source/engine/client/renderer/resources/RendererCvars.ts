@@ -106,6 +106,8 @@ export class RendererCvars {
   planarReflectionsDebug: Cvar = null!;
   /** `r_planar_reflections_blur`: whether a surface reads the mirrored view's picture at the blur of its roughness. */
   planarReflectionsBlur: Cvar = null!;
+  /** `r_planar_reflections_distance`: how far from the eye a surface's planar picture has faded to its probe, 0 for never. */
+  planarReflectionsDistance: Cvar = null!;
 
   /** `r_envprobe`: reflection probes; 0 places none. */
   envProbe: Cvar = null!;
@@ -199,6 +201,7 @@ export class RendererCvars {
     this.refractReflectScale = new Cvar('r_refractreflect_scale', '0.5', Cvar.FLAG.ARCHIVE, 'Size of the picture of a planar reflection as a share of the scene\'s, 0.125 to 1.');
     this.planarReflectionsDebug = new Cvar('r_planar_reflections_debug', '0', Cvar.FLAG.CHEAT, 'Planar reflection debugging: 1 = liquids show the mirrored scene alone, without Fresnel or their own color, black where the picture has nothing.');
     this.planarReflectionsBlur = new Cvar('r_planar_reflections_blur', '0', Cvar.FLAG.ARCHIVE, 'Planar reflections: 1 = a surface reads the mirrored picture blurred by its roughness, as screen-space reflections blur; 0 = always sharp.');
+    this.planarReflectionsDistance = new Cvar('r_planar_reflections_distance', '1024', Cvar.FLAG.ARCHIVE, 'Planar reflections: units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. 0 = no limit.');
     this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
     this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
     this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');

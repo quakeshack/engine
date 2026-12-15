@@ -38,9 +38,10 @@ vec3 brushDisplayColor(vec3 lit) {
  * them on), alpha is the texel's alpha times uAlpha. The color holds the reflection: the probe's, or where the draw
  * has a picture of its plane (a material with the `reflect` key, PlanarReflections) the mirrored scene's, and emissive
  * holds it times uBloomSpecularScale. reflection is the part of it the screen may swap (RGB, weighted) and its weight
- * (A): the probe's reflection, none where nothing reflects, a debug view replaced the color, or the draw has a picture
- * (it shows the mirror image the screen would only approximate, plans/reflections-rework.md, R9a); reflectionNormal
- * is the normal it was taken along. The opaque pass writes them for the screen pass that follows it
+ * (A): the probe's share, none where nothing reflects or a debug view replaced the color, and none where the picture
+ * is all of it (it shows the mirror image the screen would only approximate, plans/reflections-rework.md, R9a; the
+ * probe keeps the rest where the picture has nothing, fades or is too far away); reflectionNormal is the normal it was
+ * taken along. The opaque pass writes them for the screen pass that follows it
  * (reflection-outputs.glsl, ScreenSpaceReflections), which swaps that part for the screen's by that weight; glass,
  * drawn after the screen pass, swaps it itself (brush-refract.frag).
  */
@@ -201,6 +202,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   reflection = vec4(0.0);
   vec3 reflected = reflect(-reflectionView, reflectionNormal);
   vec4 planar = vec4(0.0);
+  vec4 probeReflection = vec4(0.0);
 
   // F0 0 is a material that reflects nothing: the roughness-limited Fresnel alone would still rise at grazing angles.
   if (reflectionMask > 0.0 && uReflectivity > 0.0) {
@@ -212,14 +214,14 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     vec3 base = sampleEnvProbe(probeBlend, vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(probeBlend, surfaceLight);
 
     // The scene mirrored about the surface's plane replaces the probe where it drew something: the real room, no
-    // occlusion to guess. Without a probe the surface reflects only there. uPlanarReflection is one value per draw.
+    // occlusion to guess. uPlanarReflection is one value per draw.
     if (uPlanarReflection > 0.0) {
       planar = samplePlanarReflection(vWorldPos, reflected, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE * uReflectDistort, uRoughness);
-      base = mix(base, planar.rgb, planar.a);
-      reflectionWeight *= hasEnvProbe() ? 1.0 : planar.a;
     }
 
-    reflection = vec4(base * reflectionWeight, reflectionWeight);
+    // the probe's share is the one the screen may swap; without a probe it is black, and the screen fills it alone
+    probeReflection = vec4(base, 1.0) * reflectionWeight * (1.0 - planar.a);
+    reflection = vec4(mix(base, planar.rgb, planar.a) * reflectionWeight, reflectionWeight);
   }
 
   // The light of the surroundings, on top of the lightmap (which has it already, so this is opt-in per material); the
@@ -275,5 +277,5 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
 
   // a debug view is all the color holds (the emissive above keeps the reflection, as it always did), and a picture of
   // the plane is the reflection the screen leaves alone
-  reflection *= float((uEnvProbeDebug == 0 || !hasEnvProbe()) && uPlanarReflection <= 0.0);
+  reflection = probeReflection * float(uEnvProbeDebug == 0 || !hasEnvProbe());
 }
