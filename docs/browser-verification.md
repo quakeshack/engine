@@ -332,7 +332,8 @@ CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
 
 For a performance change: `scripts/renderer-capture/gpu-bench.mjs` runs a production build on the real GPU and
 reports the GPU time of the scene (a timer query from `PostProcess.begin` to `end`), the copies and the screen-space
-reflection passes per frame, at fixed views and under named settings. It needs what section 8 needs: `playwright` importable (section 1) and a dedicated
+reflection passes per frame, at fixed views and under named settings. The mirrored views of planar reflections are
+drawn before `PostProcess.begin`; a second timer reports them (`+ … mirrored`). It needs what section 8 needs: `playwright` importable (section 1) and a dedicated
 server running the same game.
 
 ```bash

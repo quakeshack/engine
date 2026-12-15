@@ -142,10 +142,18 @@ export class EntityLighting {
    * Blends freshly sampled lighting terms into the entity's persisted
    * smoothed state, easing across lightmap boundaries instead of snapping.
    * Snaps immediately on first sample or when the light origin jumps far
-   * enough to indicate a teleport or a recycled edict slot.
+   * enough to indicate a teleport or a recycled edict slot. Advances once per
+   * frame: an entity drawn again in the same frame (a mirrored view) gets what
+   * the first draw left.
    * @returns The entity's smoothed ambient/shade/dynamic lighting terms.
    */
   static SmoothLightValues(e: ClientEdict, ambientlight: Vector, shadelight: Vector, lightOrigin: Vector, dynamicShadeLight: Vector, dynamicLightOrigin: Vector): EntityLightValues {
+    if (e.smoothedAmbientLight !== null && e.smoothedLightFrame === Host.framecount) {
+      return [ e.smoothedAmbientLight, e.smoothedShadeLight!, e.smoothedLightOrigin!, e.smoothedDynamicShadeLight!, e.smoothedDynamicLightOrigin! ];
+    }
+
+    e.smoothedLightFrame = Host.framecount;
+
     const teleported = e.smoothedLightOrigin !== null && lightOrigin.distanceTo(e.smoothedLightOrigin) > EntityLighting.#lightTeleportDistance;
 
     if (e.smoothedAmbientLight === null || teleported) {

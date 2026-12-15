@@ -86,6 +86,7 @@ void describe('EntityLighting', () => {
       const e = new ClientEdict(1);
 
       EntityLighting.SmoothLightValues(e, new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(), new Vector());
+      restores.push(useHostOf({ framecount: 1 }));
 
       const [resultAmbient] = EntityLighting.SmoothLightValues(e, new Vector(1, 1, 1), new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(), new Vector());
 
@@ -93,10 +94,32 @@ void describe('EntityLighting', () => {
       assert(resultAmbient[0] < 1.0, 'did not jump straight to the new target');
     });
 
+    // A mirrored view (PlanarReflections) draws an entity a second time in a frame; smoothing it again would ease its
+    // light twice as fast as the frame rate says.
+    void test('advances once per frame, however often the entity is drawn in it', () => {
+      const e = new ClientEdict(1);
+
+      EntityLighting.SmoothLightValues(e, new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(), new Vector());
+      restores.push(useHostOf({ framecount: 1 }));
+
+      const [first] = EntityLighting.SmoothLightValues(e, new Vector(1, 1, 1), new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(), new Vector());
+      const firstValue = first[0];
+      const [second] = EntityLighting.SmoothLightValues(e, new Vector(1, 1, 1), new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(), new Vector());
+
+      assert.equal(second[0], firstValue);
+
+      restores.push(useHostOf({ framecount: 2 }));
+
+      const [next] = EntityLighting.SmoothLightValues(e, new Vector(1, 1, 1), new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(), new Vector());
+
+      assert(next[0] > firstValue, 'the next frame eases on');
+    });
+
     void test('snaps immediately when the light origin jumps far enough to indicate a teleport', () => {
       const e = new ClientEdict(1);
 
       EntityLighting.SmoothLightValues(e, new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(0, 0, 0), new Vector(), new Vector());
+      restores.push(useHostOf({ framecount: 1 }));
 
       const farOrigin = new Vector(1000, 0, 0);
       const newAmbient = new Vector(1, 1, 1);

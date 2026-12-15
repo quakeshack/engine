@@ -13,6 +13,8 @@
  *   path, and `CAPTURE_MSAA` sets `gl_msaa` before the first view. `CAPTURE_VIEWS` names a file of `views/` whose
  *   views (`origin`, `angles`) are captured after the fixed ones, as `10-<name>.png`, and for every value of the
  *   comma-separated `CAPTURE_DEBUG` once more with `r_envprobe_debug` at it (`10-<name>-debug<value>.png`).
+ *   `CAPTURE_COMMANDS` holds console commands for the whole capture, separated by `;` (a feature switched off to
+ *   compare a build with the one before it, `r_planar_reflections 0`); `sv_cheats 1` comes first.
  * - `CAPTURE_GPU=1` renders on the real GPU (`--use-angle=vulkan`) instead of software GL: much faster, and the
  *   pictures differ a little between the two, so compare only captures of one kind (`views.json` names the
  *   renderer). The GPU runs flat out: one run at a time.
@@ -55,6 +57,7 @@ const USE_GPU = process.env.CAPTURE_GPU === '1';
 // `r_envprobe_debug` values to capture each of them with as well
 const EXTRA_VIEWS = process.env.CAPTURE_VIEWS === undefined ? [] : JSON.parse(fs.readFileSync(process.env.CAPTURE_VIEWS, 'utf8')).views;
 const DEBUG_VALUES = (process.env.CAPTURE_DEBUG ?? '').split(',').filter((value) => value !== '');
+const COMMANDS = (process.env.CAPTURE_COMMANDS ?? '').split(';').map((command) => command.trim()).filter((command) => command !== '');
 
 // a fixed point in time: where lightstyles and entity animation are read from while the game is paused
 const PINNED_CLIENT_TIME = 5000.25;
@@ -288,9 +291,13 @@ if (MSAA !== null) {
   await page.waitForTimeout(1000);
 }
 
-// r_envprobe_debug is a cheat
-if (DEBUG_VALUES.length > 0) {
+// r_envprobe_debug is a cheat, and so may be what CAPTURE_COMMANDS sets
+if (DEBUG_VALUES.length > 0 || COMMANDS.length > 0) {
   await enter('sv_cheats 1');
+}
+
+for (const command of COMMANDS) {
+  await enter(command);
 }
 
 await setCvar('r_speeds', 2);

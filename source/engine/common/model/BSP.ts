@@ -86,6 +86,15 @@ export interface WorldSurfaceBatch {
 
   /** Tight world-space bounds maximum. */
   readonly maxs: Vector;
+
+  /**
+   * The plane every surface of the batch lies on, facing the way they face, for a liquid; one object per side of a BSP
+   * plane, so the batches on one plane share it. `null` for batches whose surfaces need not share a plane (glass).
+   */
+  readonly plane: Plane | null;
+
+  /** The leafs that list the batch's surfaces, in leaf order. */
+  readonly leafs: readonly number[];
 }
 
 export type BSPXLumps = Record<string, { readonly fileofs: number; readonly filelen: number }>;

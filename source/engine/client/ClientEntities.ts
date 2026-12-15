@@ -331,6 +331,12 @@ export class ClientEdict { // TODO: extends Protocol.EntityState
   smoothedDynamicShadeLight: Vector | null;
   smoothedDynamicLightOrigin: Vector | null;
 
+  /**
+   * The `Host.framecount` the smoothed lighting was last advanced in: an entity drawn in more than one view of a frame
+   * (a mirrored view, `PlanarReflections`) is smoothed once, -1 before the first.
+   */
+  smoothedLightFrame = -1;
+
   /** @param num entity number */
   constructor(num: number) {
     this.classname = null;

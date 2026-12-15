@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Measures the GPU time of the scene on the real GPU, at fixed views and under named settings, and counts the
- * full-screen copies each frame makes and the screen-space reflection passes it runs. Run it on a build before and
- * after a change. See
+ * full-screen copies each frame makes and the screen-space reflection passes it runs. The mirrored views of planar
+ * reflections are drawn before the scene's timer starts and are timed apart. Run it on a build before and after a
+ * change. See
  * docs/browser-verification.md, section 9.
  *
  * Usage:   node scripts/renderer-capture/gpu-bench.mjs <distDir> <benchFile> <outDir> [port]
@@ -45,7 +46,9 @@ const bench = JSON.parse(fs.readFileSync(benchFile, 'utf8'));
 
 /**
  * Hooks the frame inside the page: a timer query from `PostProcess.begin` to `end`, the copies and screen-space
- * reflection passes in between, and the camera. Runs in the page, so it cannot use anything of this file.
+ * reflection passes in between, a second one from the first mirrored view of planar reflections to `PostProcess.begin`
+ * (they are drawn before it, and two timer queries cannot overlap), and the camera. Runs in the page, so it cannot use
+ * anything of this file.
  */
 function installBench() {
   const { Camera, Frame, PostProcess } = window.engine;
@@ -85,6 +88,8 @@ function installBench() {
   const copySceneDepth = PostProcess.copySceneDepth;
   const pending = [];
   let active = null;
+  let planarActive = null;
+  let planarOfFrame = null;
 
   PostProcess.copySceneColor = function (...args) {
     state.current.colorCopies++;
@@ -106,12 +111,23 @@ function installBench() {
       state.current.screenReflections++;
     }
 
+    if (name === 'planar-reflection' && planarActive === null && active === null) {
+      planarActive = gl.createQuery();
+      gl.beginQuery(timer.TIME_ELAPSED_EXT, planarActive);
+    }
+
     return beginPass.call(Frame, name, ...args);
   };
 
   PostProcess.begin = function () {
     state.current = { colorCopies: 0, depthCopies: 0, screenReflections: 0 };
     state.frameStart = performance.now();
+    planarOfFrame = planarActive;
+
+    if (planarActive !== null) {
+      gl.endQuery(timer.TIME_ELAPSED_EXT);
+      planarActive = null;
+    }
 
     if (active === null) {
       active = gl.createQuery();
@@ -126,20 +142,28 @@ function installBench() {
 
     if (active !== null) {
       gl.endQuery(timer.TIME_ELAPSED_EXT);
-      pending.push({ query: active, frame: { ...state.current, cpu: performance.now() - state.frameStart } });
+      pending.push({ query: active, planar: planarOfFrame, frame: { ...state.current, cpu: performance.now() - state.frameStart } });
       active = null;
+      planarOfFrame = null;
     }
 
-    // results arrive some frames later; a query that overlapped a disjoint event is not worth anything
+    // results arrive some frames later, the mirrored views' before the scene's; a query that overlapped a disjoint
+    // event is not worth anything
     while (pending.length > 0 && gl.getQueryParameter(pending[0].query, gl.QUERY_RESULT_AVAILABLE)) {
-      const { query, frame } = pending.shift();
+      const { query, planar, frame } = pending.shift();
       const disjoint = gl.getParameter(timer.GPU_DISJOINT_EXT);
 
       if (!disjoint) {
-        state.frames.push({ ...frame, gpu: gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6 });
+        const planarGpu = planar !== null ? gl.getQueryParameter(planar, gl.QUERY_RESULT) / 1e6 : 0;
+
+        state.frames.push({ ...frame, gpu: gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6, planar: planarGpu });
       }
 
       gl.deleteQuery(query);
+
+      if (planar !== null) {
+        gl.deleteQuery(planar);
+      }
     }
 
     return result;
@@ -163,7 +187,7 @@ function placePlayer(view) {
 /**
  * Measures the frames that follow. Runs in the page.
  * @param {{ settle: number, frames: number }} counts How many frames to leave out and how many to take.
- * @returns {Promise<{ gpu: number, cpu: number, colorCopies: number, depthCopies: number, screenReflections: number }>}
+ * @returns {Promise<{ gpu: number, planar: number, cpu: number, colorCopies: number, depthCopies: number, screenReflections: number }>}
  * The median of each.
  */
 async function sample({ settle, frames }) {
@@ -190,6 +214,7 @@ async function sample({ settle, frames }) {
 
   return {
     gpu: median(taken.map((frame) => frame.gpu)),
+    planar: median(taken.map((frame) => frame.planar)),
     cpu: median(taken.map((frame) => frame.cpu)),
     colorCopies: median(taken.map((frame) => frame.colorCopies)),
     depthCopies: median(taken.map((frame) => frame.depthCopies)),
@@ -263,7 +288,7 @@ for (const msaa of MSAA_VALUES) {
     const row = { msaa, view: view.name, settings: {} };
 
     for (const setting of bench.settings) {
-      row.settings[setting.name] = { gpu: [], cpu: [], colorCopies: 0, depthCopies: 0, screenReflections: 0 };
+      row.settings[setting.name] = { gpu: [], planar: [], cpu: [], colorCopies: 0, depthCopies: 0, screenReflections: 0 };
     }
 
     for (let round = 0; round < ROUNDS; round++) {
@@ -274,6 +299,7 @@ for (const msaa of MSAA_VALUES) {
         const entry = row.settings[setting.name];
 
         entry.gpu.push(measured.gpu);
+        entry.planar.push(measured.planar);
         entry.cpu.push(measured.cpu);
         entry.colorCopies = measured.colorCopies;
         entry.depthCopies = measured.depthCopies;
@@ -306,13 +332,16 @@ for (const row of results) {
   const cells = names.map((name) => {
     const entry = row.settings[name];
 
-    return `${formatRange(entry.gpu)} (${entry.colorCopies}c ${entry.depthCopies}d ${entry.screenReflections}s)`;
+    const planar = entry.planar.some((value) => value > 0) ? ` + ${formatRange(entry.planar)} mirrored` : '';
+
+    return `${formatRange(entry.gpu)}${planar} (${entry.colorCopies}c ${entry.depthCopies}d ${entry.screenReflections}s)`;
   });
 
   console.log(`| ${row.msaa} | ${row.view} | ${cells.join(' | ')} |`);
 }
 
-console.log('\nScene GPU ms, range over the rounds; (color copies, depth copies, screen-space reflection passes) per frame.');
+console.log('\nScene GPU ms, range over the rounds; + the mirrored views of planar reflections, drawn before the scene, where a');
+console.log('frame had any; (color copies, depth copies, screen-space reflection passes) per frame.');
 
 if (pageErrors.length > 0) {
   console.warn(`page errors: ${pageErrors.slice(0, 5).join('; ')}`);

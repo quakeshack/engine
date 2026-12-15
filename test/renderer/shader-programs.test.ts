@@ -142,6 +142,30 @@ void describe('ShaderPrograms.Init', () => {
     assert.deepEqual(offenders, []);
   });
 
+  // WebGL 2 guarantees 16 samplers to a fragment shader (MAX_TEXTURE_IMAGE_UNITS); a program past that links on one GPU
+  // and not on another. Brush is at 15, the liquid program at 11 with the planar reflection.
+  void test('no program declares more samplers in a stage than WebGL 2 guarantees', () => {
+    const counts: string[] = [];
+
+    for (const { identifier } of entries) {
+      const { vertex, fragment } = library.build(identifier);
+
+      for (const [stage, source] of [['vertex', vertex.source], ['fragment', fragment.source]]) {
+        let count = 0;
+
+        for (const match of source.matchAll(/^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?[iu]?sampler\w*\s+\w+(?:\[(\d+)\])?\s*;/gm)) {
+          count += match[1] !== undefined ? Number(match[1]) : 1;
+        }
+
+        if (count > 16) {
+          counts.push(`${identifier} ${stage}: ${count}`);
+        }
+      }
+    }
+
+    assert.deepEqual(counts, []);
+  });
+
   // The probe atlas (a sampler2DArray) and its data (an RGBA32F sampler2D) sit on the same units in every program that
   // reflects, so EnvProbeAtlas.bind can bind them by the program's own locations and never meets another sampler type
   // there; the draw names its probes by index in uProbeList and uProbeFallback.

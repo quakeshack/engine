@@ -339,7 +339,7 @@ void describe('Camera', () => {
 
     afterEach(() => {
       Camera.perspective[0] = saved[0];
-      Camera.perspective[5] = saved[5];
+      Camera.perspective[5] = saved[1];
     });
 
     void test('scales the two diagonal entries by the vertical field of view and the aspect', () => {
@@ -365,6 +365,122 @@ void describe('Camera', () => {
       Camera.UpdateProjection(70, 1.6);
 
       assert.deepEqual([Camera.perspective[10], Camera.perspective[11], Camera.perspective[14]], depth);
+    });
+  });
+
+  void describe('Camera.BeginMirror', () => {
+    // a water surface at z = 0 seen from 64 units above it, looking down and to the side
+    const WATER = { normal: new Vector(0.0, 0.0, 1.0), dist: 0.0 };
+    const previousAngles = Camera.refdef.viewangles.copy();
+
+    /**
+     * Projects a point as the vertex shaders do, `uPerspective * vec4(v.x, v.z, -v.y, 1.0)` with `v = uViewAngles * (point - uViewOrigin)`.
+     * @param point A point in world space.
+     * @returns Its normalized device coordinates.
+     */
+    function project(point: Vector): [number, number, number] {
+      const r = Camera.rotation;
+      const p = Camera.perspective;
+      const [dx, dy, dz] = [point[0] - Camera.refdef.vieworg[0], point[1] - Camera.refdef.vieworg[1], point[2] - Camera.refdef.vieworg[2]];
+      const [right, forward, up] = [
+        r[0] * dx + r[3] * dy + r[6] * dz,
+        r[1] * dx + r[4] * dy + r[7] * dz,
+        r[2] * dx + r[5] * dy + r[8] * dz,
+      ];
+      const eye = [right, up, -forward];
+      const clip = [0, 1, 2, 3].map((row) => p[row] * eye[0] + p[row + 4] * eye[1] + p[row + 8] * eye[2] + p[row + 12]);
+
+      return [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]];
+    }
+
+    beforeEach(() => {
+      Camera.refdef.vieworg.setTo(0.0, 0.0, 64.0);
+      Camera.refdef.viewangles.setTo(10.0, 30.0, 0.0);
+      Camera.UpdateProjection(FOV, 1.0);
+      Camera.UpdateViewVectors();
+      Camera.SetFrustum();
+      Camera.UpdateMatrices();
+    });
+
+    afterEach(() => {
+      if (Camera.mirrored) {
+        Camera.EndMirror();
+      }
+
+      Camera.refdef.viewangles.set(previousAngles);
+    });
+
+    void test('shows a point of the mirror on the pixel the view shows it on, on the near plane', () => {
+      // the picture of the mirror is looked up where the liquid is on the screen
+      const onWater = new Vector(300.0, 120.0, 0.0);
+      const [x, y] = project(onWater);
+
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+
+      const [mirroredX, mirroredY, mirroredZ] = project(onWater);
+
+      // the reflected axes pass through a float32 Vector
+      assertNear(mirroredX, x, 1e-6);
+      assertNear(mirroredY, y, 1e-6);
+      assertNear(mirroredZ, -1.0, 1e-6);
+    });
+
+    void test('clips what is behind the mirror and keeps what is in front of it, as far as the far sky', () => {
+      // a mirrored eye is under the water: without the oblique near plane the pool's floor would cover the reflection
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+
+      const [, , below] = project(new Vector(300.0, 120.0, -8.0));
+      const [, , above] = project(new Vector(300.0, 120.0, 8.0));
+      // the oblique projection tilts the far plane as well; the sky dome is drawn this far out
+      const [, , sky] = project(new Vector(32768.0, 16384.0, 4096.0));
+
+      assert.ok(below < -1.0, `below the water at ${below}`);
+      assert.ok(above > -1.0 && above < 1.0, `above the water at ${above}`);
+      assert.ok(sky > -1.0 && sky < 1.0, `the far sky at ${sky}`);
+    });
+
+    void test('puts the eye under the mirror and turns the rotation into one that winds triangles the other way', () => {
+      // the renderer flips gl.frontFace for the mirrored view because of the sign of this determinant
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+
+      const r = Camera.rotation;
+      const determinant = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[3] * (r[1] * r[8] - r[2] * r[7]) + r[6] * (r[1] * r[5] - r[2] * r[4]);
+
+      assert.deepEqual([...Camera.refdef.vieworg], [0.0, 0.0, -64.0]);
+      assertNear(determinant, -1.0, 1e-6);
+      assert.ok(Camera.vpn[2] > 0.0, 'the mirrored eye looks up');
+    });
+
+    void test('culls a box behind the mirror that the mirrored frustum holds', () => {
+      // straight ahead of the mirrored eye, below the water: drawn, it would cover the reflection with the pool's floor
+      const forward = Camera.vpn.copy();
+      const ahead = new Vector(forward[0] * 200.0, forward[1] * 200.0, -40.0);
+      const mins = new Vector(ahead[0] - 8.0, ahead[1] - 8.0, -40.0);
+      const maxs = new Vector(ahead[0] + 8.0, ahead[1] + 8.0, -24.0);
+
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+
+      assert.ok(Camera.CullBox(mins, maxs));
+      assert.ok(!Camera.CullBox(mins.copy().add(new Vector(0.0, 0.0, 48.0)), maxs.copy().add(new Vector(0.0, 0.0, 48.0))));
+    });
+
+    void test('EndMirror gives the view back its eye, rotation, projection and frustum', () => {
+      const before = {
+        vieworg: [...Camera.refdef.vieworg],
+        rotation: [...Camera.rotation],
+        perspective: [...Camera.perspective],
+        frustum: Camera.frustum.map((plane) => [...plane.normal, plane.dist]),
+      };
+
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+      Camera.EndMirror();
+
+      assert.equal(Camera.clipPlane, null);
+      assert.equal(Camera.mirrored, false);
+      assert.deepEqual([...Camera.refdef.vieworg], before.vieworg);
+      assert.deepEqual(Camera.perspective, before.perspective);
+      Camera.rotation.forEach((value, index) => { assertNear(value, before.rotation[index], 1e-12); });
+      Camera.frustum.forEach((plane, index) => { [...plane.normal, plane.dist].forEach((value, component) => { assertNear(value, before.frustum[index][component], 1e-9); }); });
     });
   });
 });

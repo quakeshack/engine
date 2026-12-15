@@ -6,7 +6,7 @@ import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
-import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
+import type { BrushModel, Visibility as VisibilityData } from '../../source/engine/common/model/BSP.ts';
 import { WorldRenderState } from '../../source/engine/common/model/WorldRenderState.ts';
 import { content } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
@@ -218,6 +218,33 @@ void describe('Visibility.MarkLeafs', () => {
     Visibility.MarkLeafs();
 
     assert.equal(Visibility.skyVisible, false);
+  });
+
+  void describe('Visibility.MarkRevealed', () => {
+    /**
+     * @param leafs The leafs to reveal.
+     * @returns A PVS that reveals them; `MarkRevealed` asks it only `isRevealed`.
+     */
+    function revealing(...leafs: number[]): VisibilityData {
+      return { isRevealed: (leaf: number): boolean => leafs.includes(leaf) } as unknown as VisibilityData;
+    }
+
+    void test('marks what a mirror sees instead of the view leaf\'s PVS, and the view marks its own again after it', () => {
+      // the eye has not moved between the two markings of the view: without being told, MarkLeafs would keep the
+      // mirror's leafs and the frame would draw what only the mirror sees
+      world.revealedLeafs.add(1);
+      Visibility.MarkLeafs();
+
+      Visibility.MarkRevealed(revealing(2));
+
+      assert.deepEqual(world.state.visibleLeafs, [2]);
+      assert.notEqual(world.state.visframes[1], Visibility.visframecount);
+
+      Visibility.MarkLeafs();
+
+      assert.deepEqual(world.state.visibleLeafs, [1]);
+      assert.notEqual(world.state.visframes[2], Visibility.visframecount);
+    });
   });
 });
 

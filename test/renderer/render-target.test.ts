@@ -367,7 +367,21 @@ void describe('RenderTarget', () => {
       target.attachColorCubeFace(cube, 5, 2);
 
       // NEGATIVE_Z is 34074
-      assert.deepEqual(recording.log, ['framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, 34074, cube, 2)', 'drawBuffers([COLOR_ATTACHMENT0])']);
+      assert.deepEqual(recording.log, ['framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, 34074, cube, 2)', 'drawBuffers([COLOR_ATTACHMENT0])', 'readBuffer(COLOR_ATTACHMENT0)']);
+    });
+
+    void test('a target made without colors reads the layer or texture attached to it, so a blit copies from it', () => {
+      // the probe atlas copies bakes between two such targets; reading NONE, WebGL 2 failed every copy with
+      // "Attempt to read from a missing color attachment" and nothing was copied
+      const target = new RenderTarget({ name: 'copy-source', color: [], depth: null });
+      const texture = { label: 'bake' } as unknown as WebGLTexture;
+
+      target.attachColorLayer(texture, 3, 1);
+      assert.equal(recording.calls('readBuffer').at(-1), 'readBuffer(COLOR_ATTACHMENT0)');
+
+      recording.log.length = 0;
+      target.attachColorTexture(texture, 2);
+      assert.deepEqual(recording.calls('readBuffer'), ['readBuffer(COLOR_ATTACHMENT0)']);
     });
 
     void test('attaches the face of a cube texture as the depth attachment', () => {

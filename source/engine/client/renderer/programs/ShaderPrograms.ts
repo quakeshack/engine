@@ -86,6 +86,8 @@ class ShaderPrograms {
 
       // the two passes that turn a baked reflection probe face into the prefiltered cube map, see EnvProbeBaker
       Promise.resolve(GL.CreateProgram('envprobe-compose', ['uEmissiveScale', 'uPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
+      // joins a mirrored view of the scene into the picture a liquid reflects, see PlanarReflections
+      Promise.resolve(GL.CreateProgram('planar-compose', ['uEmissiveScale'], [], ['tColor', 'tEmissive', 'tDepth'])),
       // measures how much a texture glows, see EmissionMeter
       Promise.resolve(GL.CreateProgram('emission-measure', ['uLuminanceBias'], [], ['tDiffuse', 'tLuminance'])),
       // screen-space reflections, the passes of ScreenSpaceReflections in their order
@@ -145,7 +147,7 @@ class ShaderPrograms {
 
       // rendering water brushes
       Promise.resolve(GL.CreateProgram('turbulent',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uTime', 'uInterpolation', 'uLightstyleInterpolation', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uAlpha', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uScreenSize', 'uWaterFogDensity', 'uCameraInside', 'uRefraction', 'uBloomSpecularScale', 'uReflection', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHiZLevels', 'uScreenReflectionMaxLod', 'uSSR'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uTime', 'uInterpolation', 'uLightstyleInterpolation', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uAlpha', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uScreenSize', 'uWaterFogDensity', 'uCameraInside', 'uRefraction', 'uBloomSpecularScale', 'uReflection', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHiZLevels', 'uScreenReflectionMaxLod', 'uSSR', 'uPlanarReflection', 'uPlanarReflectionDebug'],
           [
             ['aPosition', gl.FLOAT, 3],
             ['aTexCoord', gl.FLOAT, 4],
@@ -154,7 +156,7 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tDeluxemap', 'tDepth', 'tSceneColor', null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ'])),
+          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tDeluxemap', 'tDepth', 'tSceneColor', null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ', 'tPlanarReflection'])),
 
       // depth-only pre-pass for turbulent surface boundary (underwater fog)
       Promise.resolve(GL.CreateProgram('turbulent-depth',

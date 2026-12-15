@@ -32,6 +32,7 @@ import FrameProfiler, { SpeedsMode } from './FrameProfiler.ts';
 import RenderStats from './renderer/scene/RenderStats.ts';
 import SkyBox from './renderer/scene/SkyBox.ts';
 import TransparentPass from './renderer/scene/TransparentPass.ts';
+import PlanarReflections from './renderer/scene/PlanarReflections.ts';
 import LightStyles from './renderer/lighting/LightStyles.ts';
 import Lightmaps from './renderer/lighting/Lightmaps.ts';
 import DynamicLights from './renderer/lighting/DynamicLights.ts';
@@ -291,8 +292,8 @@ class R {
   static SetupGL() {
     const vrect = Camera.refdef.vrect;
     const pixelRatio = VID.pixelRatio;
-    const w = (vrect.width * pixelRatio) >> 0;
-    const h = (vrect.height * pixelRatio) >> 0;
+    const w = R.#sceneWidth();
+    const h = R.#sceneHeight();
 
     if (PostProcess.needsSceneCapture()) {
       // Render the scene to the shared post-process capture FBO whenever a
@@ -307,6 +308,20 @@ class R {
     Camera.UpdateMatrices();
     FrameUniforms.Upload();
     gl.enable(gl.DEPTH_TEST);
+  }
+
+  /**
+   * @returns The width of the 3D view in pixels, what the scene is drawn at.
+   */
+  static #sceneWidth(): number {
+    return (Camera.refdef.vrect.width * VID.pixelRatio) >> 0;
+  }
+
+  /**
+   * @returns The height of the 3D view in pixels.
+   */
+  static #sceneHeight(): number {
+    return (Camera.refdef.vrect.height * VID.pixelRatio) >> 0;
   }
 
   /**
@@ -461,8 +476,8 @@ class R {
 
   /**
    * Renders the 3D scene of the frame into the current target, in pass order: visibility, shadow maps, the dynamic
-   * lightmap, the frame's GL and uniform setup, the turbulent boundary depth, sky, then the opaque pass (view model,
-   * world, entities), what is blended, and last what hangs on the view model and is blended.
+   * lightmap, the planar reflections, the frame's GL and uniform setup, the turbulent boundary depth, sky, then the
+   * opaque pass (view model, world, entities), what is blended, and last what hangs on the view model and is blended.
    */
   static RenderScene() {
     Camera.SetFrustum();
@@ -483,6 +498,14 @@ class R {
     FrameProfiler.begin('dynamic lightmap');
     DynamicLights.Push();
     FrameProfiler.end();
+
+    // the mirrored views draw with the shadow maps and the dynamic lightmap of the frame, and before SetupGL writes the
+    // frame's uniforms and binds its target; liquids need the scene captured to find their place in the picture
+    if (PostProcess.needsSceneCapture()) {
+      FrameProfiler.begin('planar reflections');
+      PlanarReflections.Render(R.#sceneWidth(), R.#sceneHeight());
+      FrameProfiler.end();
+    }
 
     // The point-light state that FrameUniforms uploads is only final once selectPointLights has run, so the
     // uniforms are written here and not in PreRenderScene.
@@ -538,6 +561,26 @@ class R {
     SkyBox.Draw();
     gl.depthMask(true);
 
+    R.#drawOpaqueWorldAndEntities(entities);
+  }
+
+  /**
+   * Draws what a mirror shows of the scene (see `PlanarReflections`): what a probe sees, the sky, the opaque world and
+   * the opaque entities, with the sky drawn as the frame draws it. The caller has mirrored the camera, marked the leafs,
+   * bound the target and written the frame uniforms.
+   * @param entities The entities to draw.
+   */
+  static RenderMirroredScene(entities: Iterable<ClientEdict>): void {
+    gl.enable(gl.CULL_FACE);
+    SkyBox.Draw();
+    R.#drawOpaqueWorldAndEntities(entities);
+  }
+
+  /**
+   * Draws the opaque world and then the opaque pass of a set of entities, with what is set up.
+   * @param entities The entities to draw.
+   */
+  static #drawOpaqueWorldAndEntities(entities: Iterable<ClientEdict>): void {
     const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
 
     if (worldEntity && worldEntity.model) {
@@ -621,6 +664,7 @@ class R {
 
     Fog.NewMap();
     ScreenSpaceReflections.invalidate();
+    PlanarReflections.invalidate();
     SkyBox.Make();
     EnvProbes.NewMap(clientRuntimeState.worldmodel!); // after PrepareModels: batches are assigned from the display lists
   }
@@ -641,6 +685,7 @@ class R {
     EnvProbeBaker.Clear();
     EnvProbes.Clear();
     ScreenSpaceReflections.invalidate();
+    PlanarReflections.invalidate();
   }
 
   /**

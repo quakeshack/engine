@@ -98,6 +98,13 @@ export class RendererCvars {
   /** `r_ssr_debug`: shows a stage of the screen pass over opaque surfaces instead of the picture, see `docs/reflections.md`. */
   ssrDebug: Cvar = null!;
 
+  /** `r_planar_reflections`: most planes a frame renders a mirrored view of for its liquids, 0 for none. */
+  planarReflections: Cvar = null!;
+  /** `r_refractreflect_scale`: size of a mirrored view's picture as a share of the scene's (FTE's name). */
+  refractReflectScale: Cvar = null!;
+  /** `r_planar_reflections_debug`: shows the mirrored view's picture on the liquids instead of their reflection. */
+  planarReflectionsDebug: Cvar = null!;
+
   /** `r_envprobe`: reflection probes; 0 places none. */
   envProbe: Cvar = null!;
 
@@ -186,6 +193,9 @@ export class RendererCvars {
 
     this.ssr = new Cvar('r_ssr', '1', Cvar.FLAG.ARCHIVE, 'Screen-space reflections: what reflects shows what is on screen where its reflected ray meets it, the reflection probe elsewhere. 0 = probe only.');
     this.ssrDebug = new Cvar('r_ssr_debug', '0', Cvar.FLAG.CHEAT, 'Screen-space reflection debugging on opaque surfaces: 1 = how much the screen replaces the probe (white: all of it), 2 = the screen\'s reflection alone, 3 = where the rays hit, as screen coordinates in red and green.');
+    this.planarReflections = new Cvar('r_planar_reflections', '1', Cvar.FLAG.ARCHIVE, 'Planar reflections: most planes of reflecting liquids a frame renders the mirrored scene for, the ones that cover the most of the screen first; the others reflect their probe. 0 = none.');
+    this.refractReflectScale = new Cvar('r_refractreflect_scale', '0.5', Cvar.FLAG.ARCHIVE, 'Size of the picture of a planar reflection as a share of the scene\'s, 0.125 to 1.');
+    this.planarReflectionsDebug = new Cvar('r_planar_reflections_debug', '0', Cvar.FLAG.CHEAT, 'Planar reflection debugging: 1 = liquids show the mirrored scene alone, without Fresnel or their own color, black where the picture has nothing.');
     this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
     this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
     this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');

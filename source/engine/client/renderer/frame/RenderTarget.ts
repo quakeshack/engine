@@ -580,7 +580,7 @@ export default class RenderTarget {
    */
   attachColorCubeFace(texture: WebGLTexture, face: number, level: number): void {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, texture, level);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    RenderTarget.#useOnlyColor();
   }
 
   /**
@@ -592,7 +592,7 @@ export default class RenderTarget {
    */
   attachColorLayer(texture: WebGLTexture, layer: number, level: number): void {
     gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, level, layer);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    RenderTarget.#useOnlyColor();
   }
 
   /**
@@ -603,7 +603,17 @@ export default class RenderTarget {
    */
   attachColorTexture(texture: WebGLTexture, level: number): void {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, level);
+    RenderTarget.#useOnlyColor();
+  }
+
+  /**
+   * Draws into and reads from the image the methods above attach. A target made without colors reads none
+   * (`readBuffer(NONE)`, see the constructor), and WebGL 2 fails a blit from it with `INVALID_OPERATION` then, as it
+   * did every copy of a probe's bake (`EnvProbeAtlas.copy`). The framebuffer has to be bound.
+   */
+  static #useOnlyColor(): void {
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
   }
 
   /** Deletes the framebuffer and the attachments the target owns. */

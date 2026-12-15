@@ -121,6 +121,27 @@ class Visibility {
   }
 
   /**
+   * Marks what a view of its own sees, when that is not what the view leaf's PVS says: a mirrored view
+   * (`PlanarReflections`) sees what the mirror's surface sees. The leafs are listed front to back from the eye as it
+   * is now (`Camera.refdef.vieworg`, the mirrored one); area portals are checked against the view leaf, the real eye's.
+   * The marking of the view leaf is gone afterwards: the next {@link Visibility.MarkLeafs} marks it again.
+   * @param vis What the view reveals; with `r_novis` every leaf.
+   */
+  static MarkRevealed(vis: VisibilityData): void {
+    const worldmodel = clientRuntimeState.worldmodel!;
+    console.assert(worldmodel !== null, 'worldmodel required');
+
+    const state = WorldRenderState.of(worldmodel);
+
+    Visibility.visframecount++;
+    Visibility.oldviewleaf = null;
+    Visibility.#markRevealed(worldmodel, state, rendererCvars.novis.value !== 0 ? revealedVisibility : vis, Visibility.viewleaf);
+    Visibility.skyVisible = false;
+    state.visibleLeafs.length = 0;
+    Visibility.#walkMarkedNodes(worldmodel, state, 0);
+  }
+
+  /**
    * Marks every revealed leaf and the nodes on its path to the root.
    * @param worldmodel The map.
    * @param state The marks of the map.

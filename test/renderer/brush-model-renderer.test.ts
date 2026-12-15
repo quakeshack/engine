@@ -18,7 +18,7 @@ import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { createRecordingContext } from '../support/recordingContext.ts';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
-import type { Face } from '../../source/engine/common/model/BaseModel.ts';
+import { Plane, type Face } from '../../source/engine/common/model/BaseModel.ts';
 import type R from '../../source/engine/client/R.ts';
 import type { GLTexture } from '../../source/engine/client/GL.ts';
 import MaterialBinder from '../../source/engine/client/renderer/models/MaterialBinder.ts';
@@ -54,7 +54,7 @@ void describe('brush bloom terms in the emissive output', () => {
     GL.gl = recording.gl;
     publishGlReady(recording.gl);
     restores = [
-      patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 } }),
+      patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 } }),
       patchMembers(PostProcess, { active: false }),
       patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
       patchMembers(DefaultTextures, { fullbright_texture: texture, null_texture: texture }),
@@ -413,6 +413,8 @@ void describe('BrushModelRenderer.getWorldTurbulentChains', () => {
         vertexCount: 6,
         mins: new Vector(96, -8, -8),
         maxs: new Vector(128, 8, 8),
+        plane: null,
+        leafs: [0],
       };
       const model = createRenderedWorld([{ visframe: 7, waterchain: 0, cmds: [[0, 12, 6]], bounds: [-1024, -1024, -1024, 1024, 1024, 1024] }]);
       WorldRenderState.of(model).turbulentChains[0] = [chain];
@@ -722,7 +724,7 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     world.textures.push(water);
     world.worldspawnInfo._wateralpha = wateralpha;
 
-    return { world, chain: { texture: 0, firstVertex: 0, vertexCount: 6, mins: new Vector(), maxs: new Vector() } };
+    return { world, chain: { texture: 0, firstVertex: 0, vertexCount: 6, mins: new Vector(), maxs: new Vector(), plane: null, leafs: [] } };
   }
 
   void test('world water the map makes translucent refracts', () => {
@@ -800,18 +802,64 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
   });
 
   /**
-   * Builds a liquid triangle at a height.
-   * @param z Its height.
+   * Builds a liquid triangle on a horizontal BSP plane.
+   * @param plane The BSP plane it lies on, normal up; faces at one height share one, as the BSP's plane list does.
+   * @param planeBack Whether it faces down, the back side of the plane (the underside of a liquid).
    * @returns The face.
    */
-  function createWaterFace(z: number): Face {
+  function createWaterFace(plane: Plane, planeBack: boolean = false): Face {
+    const z = plane.dist;
+
     return {
       texture: 0,
       styles: [],
       lightofs: -1,
-      normal: new Vector(0, 0, 1),
+      plane,
+      planeBack,
+      normal: new Vector(0, 0, planeBack ? -1 : 1),
       verts: [[0, 0, z, 0, 0, 0, 0], [64, 0, z, 1, 0, 0, 0], [64, 64, z, 1, 1, 0, 0]],
     } as unknown as Face;
+  }
+
+  /**
+   * Builds a horizontal BSP plane, normal up.
+   * @param z Its height.
+   * @returns The plane.
+   */
+  function createHorizontalPlane(z: number): Plane {
+    return new Plane(new Vector(0, 0, 1), z);
+  }
+
+  /**
+   * Builds a world of liquid faces and builds its display lists.
+   * @param faces The faces, all of one liquid texture.
+   * @param leafFaces The faces each leaf lists, by index.
+   * @returns The world, after its display lists were built.
+   */
+  function buildWorldOf(faces: Face[], leafFaces: number[][]): BrushModel {
+    const water = new BaseMaterial('*water1', 64, 64);
+    water.flags = MaterialFlags.MF_TURBULENT;
+
+    let firstMarkSurface = 0;
+    const leafs = leafFaces.map((listed) => {
+      const leaf = { firstMarkSurface, numMarkSurfaces: listed.length };
+
+      firstMarkSurface += listed.length;
+      return leaf;
+    });
+    const model = createRenderedWorld(leafs, {
+      textures: [water],
+      faces,
+      marksurfaces: leafFaces.flat(),
+      firstface: 0,
+      numfaces: faces.length,
+    });
+    const renderer = new BrushModelRenderer();
+
+    renderer['_getTurbulentFallbackLight'] = () => [0.5, 0.5, 0.5];
+    renderer['_buildWorldModelDisplayLists'](model);
+
+    return model;
   }
 
   /**
@@ -820,26 +868,7 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
    * @returns The world, after its display lists were built.
    */
   function buildWorld(): BrushModel {
-    const water = new BaseMaterial('*water1', 64, 64);
-    water.flags = MaterialFlags.MF_TURBULENT;
-
-    const model = createRenderedWorld([
-      { firstMarkSurface: 0, numMarkSurfaces: 1 },
-      { firstMarkSurface: 1, numMarkSurfaces: 1 },
-      { firstMarkSurface: 2, numMarkSurfaces: 1 },
-    ], {
-      textures: [water],
-      faces: [createWaterFace(0), createWaterFace(-64)],
-      marksurfaces: [0, 0, 1],
-      firstface: 0,
-      numfaces: 2,
-    });
-    const renderer = new BrushModelRenderer();
-
-    renderer['_getTurbulentFallbackLight'] = () => [0.5, 0.5, 0.5];
-    renderer['_buildWorldModelDisplayLists'](model);
-
-    return model;
+    return buildWorldOf([createWaterFace(createHorizontalPlane(0)), createWaterFace(createHorizontalPlane(-64))], [[0], [0], [1]]);
   }
 
   void test('every liquid vertex carries the face normal in the bitangent slot, after the dlight coordinates', () => {
@@ -885,6 +914,38 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
     } finally {
       restore();
     }
+  });
+
+  void test('liquids at two heights are two planes, one height in two rooms is one plane', () => {
+    // a planar reflection is rendered per plane: two pools at one height share one render, as the BSP gives their
+    // faces one plane, and a pool below them needs its own
+    const level = createHorizontalPlane(0);
+    const state = WorldRenderState.of(buildWorldOf([
+      createWaterFace(level),
+      createWaterFace(level),
+      createWaterFace(createHorizontalPlane(-32)),
+    ], [[0], [1], [2]]));
+    const [first, second, lower] = [state.turbulentChains[0][0], state.turbulentChains[1][0], state.turbulentChains[2][0]];
+
+    assert.notEqual(first, second);
+    assert.equal(first.plane, second.plane);
+    assert.notEqual(lower.plane, first.plane);
+    assert.deepEqual([[...first.plane!.normal], first.plane!.dist], [[0, 0, 1], 0]);
+    assert.deepEqual([[...lower.plane!.normal], lower.plane!.dist], [[0, 0, 1], -32]);
+  });
+
+  void test('the top and the underside of a liquid are two batches on planes facing apart', () => {
+    // both faces lie on one BSP plane and are listed by the same leafs; a reflection of the air is wrong under water
+    const level = createHorizontalPlane(16);
+    const state = WorldRenderState.of(buildWorldOf([createWaterFace(level), createWaterFace(level, true)], [[0, 1], [0, 1]]));
+    const [top, underside] = state.turbulentChains[0];
+
+    assert.equal(state.turbulentChains[0].length, 2);
+    assert.deepEqual([[...top.plane!.normal], top.plane!.dist, top.vertexCount], [[0, 0, 1], 16, 3]);
+    // + 0 folds the -0 of a negated 0 into 0
+    assert.deepEqual([[...underside.plane!.normal].map((value) => value + 0), underside.plane!.dist, underside.vertexCount], [[0, 0, -1], -16, 3]);
+    // the BSP's own plane is shared with collision and must not be turned around
+    assert.deepEqual([[...level.normal], level.dist], [[0, 0, 1], 16]);
   });
 
   void test('a face on a leaf boundary is drawn when only the other leaf is visible', () => {
@@ -1162,7 +1223,7 @@ void describe('BrushModelRenderer.getEntityScreenBounds', () => {
   });
 });
 
-const CHAIN: WorldSurfaceBatch = { texture: 0, firstVertex: 0, vertexCount: 6, mins: new Vector(), maxs: new Vector() };
+const CHAIN: WorldSurfaceBatch = { texture: 0, firstVertex: 0, vertexCount: 6, mins: new Vector(), maxs: new Vector(), plane: null, leafs: [] };
 
 /**
  * Builds a world with one chain of a material.
@@ -1407,7 +1468,7 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
   void test('glass beyond r_refraction_distance is blended, so no copy of the scene is made for it', () => {
     const renderer = beginPass(undefined);
     const world = new BrushModel('maps/test.bsp');
-    const batch: WorldSurfaceBatch = { texture: 0, firstVertex: 0, vertexCount: 6, mins: new Vector(), maxs: new Vector() };
+    const batch: WorldSurfaceBatch = { texture: 0, firstVertex: 0, vertexCount: 6, mins: new Vector(), maxs: new Vector(), plane: null, leafs: [] };
 
     world.textures.push(createMaterial(MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT, null, null));
 

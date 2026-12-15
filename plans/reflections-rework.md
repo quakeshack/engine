@@ -32,7 +32,20 @@ no glass or door of hw_doom reflected anything before R6; fixed. **Cost:** the p
 MSAA (1.7 draw, 0.3 mips) in frames with glass or a reflecting liquid in view, the glass march 0.7 ms at a grazing
 pane (R6 "Left open" 1). **For the developer:** a look at the glass (hw_doom, `pane-graze-near` 300 −870 72 yaw 250)
 and the water (hw_e1m2), in motion; open question 9 (glass beyond `r_refraction_distance` does not march).
-**Next: Phase R7 (tuning), in a new session**, starting with the picture's cost.
+**Planar reflections added to the plan (2026-12-15, the developer's decision):** a render of the scene mirrored about
+a plane becomes the base under SSR for liquids, and for glass and mirrors that opt in (Design I). Tuning moves from R7
+to R9; the logs before this date call it R7.
+**Phase R7 (planar reflections of liquids): done (2026-12-15), verified on the GPU, committed on `reflections`** with
+the developer's go. The world's liquids reflect a picture of the scene mirrored about their plane (`PlanarReflections`,
+`Camera.BeginMirror`, `R.RenderMirroredScene`), the base under SSR; `r_planar_reflections` (1),
+`r_refractreflect_scale` (0.5), `r_planar_reflections_debug`. **Cost:** about 1 ms of GPU and 3 ms of CPU a plane at
+1080p (R7 "Left open" 1); shadows and point lights in the mirrored view cost nothing measurable (open question 10:
+kept on). **A bug from R2 fixed on the way:** no probe bake was ever copied into or out of the atlas
+(`RenderTarget`'s read buffer, R7 deviation 7). **For the developer:** a look at hw_e1m2's water in motion (the
+waterline spots, R7 "Left open" 3), and open question 8's likely cause, found by reading the code (the probe bake never
+draws the sky).
+**Next: Phase R8 (planar reflections of glass and mirrors), in a new session.** Then R9 (tuning, starting with the cost
+of R6's picture and of a plane).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -144,6 +157,19 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   writes and the resolve. `reflection` became `RGBA8` (the color it comes out of is 8 bits and clamps at 1 too) and the
   outputs are no longer cleared (the sky writes a weight of 0; the void keeps an earlier frame's values, which R5 skips
   by depth): about +5 ms left at MSAA 4, for the developer to weigh (R4 "Left open").
+- **Planar reflections (2026-12-15, after R6; the developer asked for them as the base under SSR, the forks answered
+  as recommended):**
+  1. **Which surfaces:** liquids that reflect (`_qs_waterreflection` or a material `reflectivity`), and glass and
+     mirrors whose material opts in, with a qsmat key modeled on DarkPlaces' `dp_reflect`. Opaque floors keep probe
+     and SSR.
+  2. **Budget:** one plane a frame by default, the one that covers most of the screen times its reflectance; a cvar
+     raises it. The others keep the probe. FTE has no cap.
+  3. **What the mirrored view draws:** what the probe bake draws (`R.RenderProbeScene`: sky, opaque world, opaque
+     entities). No liquids, glass, sprites, particles or view model.
+  4. **Where:** in this plan before tuning, same branch and PR: R7 liquids, R8 glass and mirrors, R9 tuning (was R7).
+     Tuning SSR and the picture's cost before the base under them changes would be done twice.
+  5. **Layering:** probe, then planar on its plane, then SSR on top where it is confident (the developer's words: "as
+     a fallback/base and SSR is on top of that").
 
 ## Goals
 
@@ -152,14 +178,17 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
 - Probes blend smoothly across space; no seams at leaf borders, no face that switches probes.
 - SSR is the main reflection where the screen has the answer, at every roughness a material uses, stable under motion;
   the probe fills what the screen cannot show.
+- Liquids, and glass and mirrors that opt in, show what the screen cannot (behind the camera, off its edges) as it is
+  now, monsters included, from a render mirrored about their plane under SSR (R7, R8).
 - Every visual claim is backed by a measurement on a camera path or a frozen view, taken with the developer's go.
 
 ## Non-goals (this pass)
 
-- Ray tracing, planar reflections, real-time probe re-rendering of moving things (monsters stay out of probes).
+- Ray tracing, real-time probe re-rendering of moving things (monsters stay out of probes). Planar reflections were
+  a non-goal until 2026-12-15; R7 and R8 add them for liquids, glass and mirrors, not for opaque floors.
 - A full G-buffer or a deferred renderer: the new targets carry only what the SSR pass needs.
 - Changing the bake, the prefilter or the material format beyond what the phases name.
-- Tuning materials before Phase R7.
+- Tuning materials before Phase R9.
 
 ## Design
 
@@ -294,10 +323,53 @@ Liquids and glass are drawn after the opaque pass and keep a forward march, now 
 and Hi-Z (both exist by then) instead of `ReflectionHistory`; with `ssrWeightFade` and no roughness cap. `ReflectionHistory`,
 `r_ssr_temporal`, the opaque callers of `traceScreenSpaceReflection` and their thresholds go.
 
-### H. Tuning (R7)
+### H. Tuning (R9, was R7)
 
 As `plans/reflections.md` section U: the developer at the browser, frozen views and the paths, material values set on
 purpose, defaults with reasons, `gpu-bench` costs. Then the PR.
+
+### I. Planar reflections under SSR (R7, R8; decided 2026-12-15)
+
+Liquids, and glass and mirrors whose material opts in, reflect a render of the scene mirrored about their plane
+instead of the probe; the forward march stays on top and swaps the base's part for the screen's where it is confident,
+as it swaps the probe's now. The probe stays the base everywhere else and on planes over the budget. Modeled on FTE
+(its source in `/home/cr/Work/private/fteqw`: `GLR_DrawPortal`, `R_MirrorMatrix`, `R_ObliqueNearClip` in
+`engine/gl/gl_rmain.c`, the batch split in `gl_model.c`, the lookup in `engine/shaders/glsl/altwater.glsl`), which
+reads DarkPlaces' `dp_reflect`/`dp_water` keywords.
+
+1. **Planes.** The world's liquid batches are split by plane at load: the grouping key gets `Face.plane` and
+   `Face.planeBack` (BSP planes are shared, so faces on one plane have the same object; FTE splits its batches by the
+   plane equation). Every batch then lies on one plane. A frame's candidates are the planes of the liquid batches the
+   transparent pass draws that reflect (`reflectionOfWorldTurbulentChain` above 0) with the eye in front of them: from
+   under the water the surface keeps the probe (FTE skips a plane the eye is behind). Brush entities (R8): the faces of
+   their chains, moved by the entity's matrix.
+2. **Budget.** A cvar (`r_planar_reflections`, 0 off, default 1; the name follows `docs/console.md` in R7) caps the
+   planes a frame renders; the candidates with the largest screen area times reflectance (F0) get them. Screen area
+   from the screen rectangle of the plane's visible batches, as the transparent pass's refraction copies take theirs.
+3. **The mirrored view.** The camera reflected about the plane, origin and axes (`R_MirrorMatrix`), culling flipped
+   (`gl.frontFace`), and the plane as the near plane of an oblique projection (Lengyel's method, `R_ObliqueNearClip`):
+   WebGL 2 has no user clip planes. The plane is also a fifth frustum plane for culling. Visibility: the fat PVS
+   (`BrushModel.getFatPvsByPoint`) of a point on the plane's visible surfaces, a little toward the eye, not of the
+   mirrored eye, which is often in rock (FTE takes the PVS at the surface too). Put back for the main view afterwards,
+   as the bake does (`Visibility.viewleaf`, `oldviewleaf = null`).
+4. **What it draws:** `R.RenderProbeScene` (sky, opaque world, opaque entities), the player's own body included (FTE's
+   `externalview`), never the view model; gamma 1 and no fog, the probes' units, so the picture replaces a probe sample
+   one for one. Its surfaces reflect their probes (the opaque programs do not march). An oblique projection bends the
+   depth: what it draws must not linearize depth (to check in R7; the opaque programs did not read it when R6 ended).
+5. **Target.** `r_refractreflect_scale` (FTE's cvar, default 0.5) of the scene's size, RGBA16F, with a depth
+   renderbuffer; one per budgeted plane, kept across frames, freed when the budget drops. Rendered after the main
+   view's visibility and before its opaque pass, so the scene's own targets are not left mid-frame.
+6. **The lookup.** `turbulent.frag` (R7) and `brush-refract.frag` (R8) take `tPlanarReflection` (one sampler more:
+   10 to 11 and 14 to 15 of WebGL 2's 16) and a per-draw `uPlanarReflection`, 1 on the rendered plane. At the
+   fragment's screen position offset by the wave or normal-map normal, as `altwater.glsl` does
+   (`stc - n.st × STRENGTH_REFL`); where the offset lands outside the picture or on nothing drawn, the probe. In lit
+   units, as the probe sample it replaces: `base = mix(probe, planar, uPlanarReflection × valid)`, then the SSR swap
+   as now.
+7. **Opt-in for glass and mirrors (R8):** a qsmat key modeled on `dp_reflect` (distortion and tint), its name and shape
+   settled in R8 with `docs/qsmat-format.md`. Liquids need none: they reflect by `_qs_waterreflection` or
+   `reflectivity` already.
+8. **Cost**, measured in each phase on the GPU (`gpu-bench`): one plane at 0.5 is the opaque scene at a quarter of its
+   pixels, plus its visibility on the CPU.
 
 ## Phasing
 
@@ -329,8 +401,23 @@ F. Opaque surfaces reflect the screen. Measured on all paths against R0's baseli
 ### Phase R6: liquids, glass and removal of the old march (done 2026-12-15)
 G. Measured on a pool and the glass views; the old history and its cvar gone.
 
-### Phase R7: tuning
-H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left open" 1). Ends with the PR offered.
+### Phase R7: planar reflections of liquids (decided 2026-12-15; done 2026-12-15)
+I.1 to I.6 for the world's liquids: batches split by plane, the budget, the mirrored render, `turbulent`'s base.
+Measured on hw_e1m2's water (the grazing views of R6, frozen views against R6, the planar picture in a debug view),
+`gpu-bench` for the cost of one plane.
+
+### Phase R8: planar reflections of glass and mirrors
+I.7 and brush entities: the qsmat key, the planes of brush entities, `brush-refract`'s base. Measured on hw_doom's
+panes (`pane-graze-near`; `glass-pane` head-on, which then shows the room behind the camera, monsters included).
+Builds on R7's `PlanarReflections` (its candidates take only the world's liquid batches) and `BrushModelRenderer`'s
+planes (only the world's liquids get one); brush entities' liquids join here too. Open question 11 (mips) is
+measured with the panes.
+
+### Phase R9: tuning (was R7 until 2026-12-15)
+H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left open" 1), and whether the forward march
+still pays for itself on surfaces with a planar base (open question 12). R7's "Left open" 1 to 3 (the CPU of a plane,
+hidden water that still costs a mirrored view, the waterline spots) and, if the developer wants it there, open
+question 8's sky fix. Ends with the PR offered.
 
 ## Documentation
 
@@ -345,7 +432,11 @@ H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left o
   `docs/frame-profiling.md` (the new `r_speeds 2` sections), `docs/console.md` conventions for `r_ssr_debug`.
 - **R6:** `docs/reflections.md` (liquids and glass), `docs/refraction.md` if it names the history. Done: both, and
   `docs/shader-chunks.md` and `README.md`'s reflections line (it said "from the last frame").
-- **R7:** `docs/qsmat-format.md` ("Tuning reflections"), `README.md`'s reflections line.
+- **R7:** `docs/reflections.md` (a section on planar reflections: the layering probe, planar, SSR; the planes, the
+  budget, the cvars in its table), `docs/frame-profiling.md` (the `r_speeds 2` section of the planar render),
+  `docs/shader-chunks.md` if the lookup becomes a chunk, `README.md`'s reflections line.
+- **R8:** `docs/qsmat-format.md` (the opt-in key), `docs/reflections.md` (glass and mirrors).
+- **R9 (was R7):** `docs/qsmat-format.md` ("Tuning reflections"), `README.md`'s reflections line.
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
 ## Testing
@@ -363,18 +454,25 @@ H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left o
 - **R5, R6:** the pass order and the targets it reads and writes (`frame.test.ts` style, `Frame.beginPass`
   assertions); the temporal resolve's state (forgotten on resize and map change), as `reflection-history.test.ts`
   did (removed in R6 with the history).
+- **R7:** the liquid batches split by plane (two water heights are two batches, one height in two rooms one plane);
+  the candidates (the eye behind a plane, the budget, the order by area times reflectance); the mirrored camera (a
+  point and the axes reflected, culling flipped); the oblique projection (a point on the plane lands on the near plane,
+  one behind it is clipped); the visibility point on the eye's side (as built: the union of the batches' PVS, tested
+  through `Visibility.MarkRevealed`); the samplers (`shader-programs.test.ts`). Done in R7.
+- **R8:** the opt-in key (`material-binder.test.ts` or the qsmat parser's tests); the planes of a moved or rotated
+  brush entity.
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
 
 1. **R0:** whether the blade and lamp-streak screenshots need paths of their own beside `ssr-walk` (confirm on screen). Still open: only `ssr-walk` exists.
 4. **R5, settled without the developer (2026-12-15):** one ray per 2 × 2 block at half resolution (Design F, as built 2);
-   R7 revisits it with the developer at the browser.
-5. **R7:** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
+   R9 (the tuning phase, called R7 when this was written) revisits it with the developer at the browser.
+5. **R9 (was R7):** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
    64, 11% at 128; R3's influence script: the fallback weighs on 24.4% of hw_doom's face area at 64, 15.5% at 128).
 6. **R2 left:** why the parallax-corrected debug views (`r_envprobe_debug` 1 and 5) differ from R1's on walls and
    ceilings (R2 "Left open" 1).
-7. **R3 left, R7:** in a hall the first probe whose box holds a leaf takes all its weight, so a hall's grid probes,
+7. **R3 left, R9 (was R7):** in a hall the first probe whose box holds a leaf takes all its weight, so a hall's grid probes,
    which share one box, collapse to one probe (debug 2 on `flat5-floor` is one color in R3, several in R2). Parallax
    correction fits that one probe to the hall; whether that looks worse than the nearest probe did is for the
    developer at the browser. If it does: shrink the boxes GrowBoxes widens, or make the influence of a grid probe a
@@ -388,6 +486,13 @@ H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left o
    when a visible leaf has sky surfaces. So the call is there; whether the sky renderer draws into the bake's two-output
    target, with the bake's camera and uniforms, is where to look. Start with `r_envprobe_debug` on a probe that faces an
    open sky, then the sky renderer's `render()` under `EnvProbeBaker.#renderFace`.
+   **Found while building R7 (2026-12-15), by reading the code, not yet confirmed on screen:** the sky renderers draw the
+   sky polygons as a depth-only mask (`colorMask` off) and then the dome with `depthFunc(GREATER)`, so the dome shows
+   only where the mask wrote depth. With depth writes off, as `RenderProbeScene` sets them, the mask writes nothing and
+   the dome fails everywhere against the cleared 1.0: a probe never gets the sky. The fix has to keep the sky's texels
+   infinitely far for the parallax (draw the mask with depth, then the dome, then clear the depth of the sky's texels;
+   or let `envprobe-compose` take the mask as infinite). R7's mirrored view draws the sky with depth writes
+   (`R.RenderMirroredScene`) and does show it. Phase for the fix not decided: R9, or a fix of its own.
 
 9. **R6 left, for the developer:** glass beyond `r_refraction_distance` (1024) and translucent surfaces that do not
    refract are drawn by `brush`, which does not march, so they keep the probe alone and a pane's reflection changes from
@@ -396,6 +501,16 @@ H. Starts with the cost of R6's picture (R6 "Left open" 1) and R5's (its "Left o
    march, but lose the shadows `brush` gives them, and need the scene copy bound); (c) a program of its own for
    translucent non-refracting surfaces (`brush` plus the march, within the 16 samplers: `brush` has 15, the march
    needs 2, so one of its inputs has to go). Recommendation: (a) until the developer sees the pop, then (b).
+10. **R7, measured (2026-12-15), kept on unless the developer says otherwise:** whether the planar render keeps
+    shadows and dynamic lights (the bake turns both off): without them a reflection misses a muzzle flash; with them it
+    costs more. R7 measured no difference on hw_e1m2's water (the mirrored view 0.87 to 0.97 ms of GPU either way, the
+    shadow maps are drawn for the view anyway; R7 "Verification"), so they stay on.
+11. **R8 (moved from R7):** whether the planar picture gets mips for rough liquids and glass (FTE has none; our liquids
+    have a fixed roughness, glass a material one). About 0.3 ms at half resolution (R6's picture). R7's liquids read
+    the picture at their own pixel without a cone, so mips matter first for glass with a material roughness: R8
+    measures them with its panes.
+12. **R9:** with a planar base under liquids and glass, whether the forward march on them still pays for its picture
+    (about 2 ms, R6). The developer decided SSR stays on top; R9 measures what it adds there.
 
 ## Phase log
 
@@ -1378,7 +1493,7 @@ Design G: liquids and glass march this frame instead of the last one, and the la
 classifier had refused the first run) and **committed on `reflections`** under the standing go. The GPU turned up a bug
 older than R6 (brush entities took the probes of the map's origin, deviation 6) and two costs (the march of glass seen
 head-on, deviation 7; the picture made for things that do not march, deviation 8), all fixed in the phase. What stays
-is the picture's own cost, about 2 ms at 1080p without MSAA on the Radeon 890M: Left open 1, R7's first job.
+is the picture's own cost, about 2 ms at 1080p without MSAA on the Radeon 890M: Left open 1, for tuning (R9).
 
 - **Shipped (uncommitted):**
   - **`include/ssr-trace.glsl`** (new): the screen-space ray of both marches, moved out of `ssr-march.frag`: it owns
@@ -1536,10 +1651,10 @@ is the picture's own cost, about 2 ms at 1080p without MSAA on the Radeon 890M: 
 - **Left open:**
   1. **The picture's cost** (Verification, "Cost"): about 2 ms at 1080p without MSAA (1.7 draw, 0.3 mips), in every
      frame with glass that refracts or a liquid that reflects in view; R6 in all is 2 to 3 ms over R5 there. Ways in,
-     for R7 with the developer: read fewer textures (without MSAA the scene's color already holds the composite after
-     the write-back, so `tComposite` is read for nothing there); a quarter-resolution picture for the blurrier levels;
-     one bilinear tap per 2 × 2 instead of four fetches (loses the Karis weights and the per-pixel trust); make the
-     emissive part of the composite. Profile first (`r_speeds 2` and a variant per idea, as above).
+     for tuning (R9) with the developer: read fewer textures (without MSAA the scene's color already holds the
+     composite after the write-back, so `tComposite` is read for nothing there); a quarter-resolution picture for the
+     blurrier levels; one bilinear tap per 2 × 2 instead of four fetches (loses the Karis weights and the per-pixel
+     trust); make the emissive part of the composite. Profile first (`r_speeds 2` and a variant per idea, as above).
   2. **Glass beyond `r_refraction_distance`, and translucent surfaces that do not refract, do not march**: `brush`
      draws them, and it no longer marches (since R5, which gave `brush` `marchHistory` false and did not log that
      non-refracting translucent surfaces lost their screen reflection). A refracting pane's reflection changes from
@@ -1552,10 +1667,192 @@ is the picture's own cost, about 2 ms at 1080p without MSAA on the Radeon 890M: 
      go is for the developer's look in motion (frozen views cannot show it).
   5. The glass march is at full resolution, one ray per fragment (0.7 ms for a pane at a grazing angle); the screen
      pass marches one ray per 2 × 2. Cheaper glass would trace at half resolution and upsample, which a blended draw
-     cannot do in its own fragments. For R7 if a scene with much glass shows it.
+     cannot do in its own fragments. For tuning (R9) if a scene with much glass shows it.
   6. **Found while writing this log, R5's and not changed here:** `brush.frag` writes its reflection weight to the
      outputs with or without a probe (black probe × Fresnel), so the screen pass gives an opaque brush surface a screen
      reflection where no probe is bound (a leaf with none and no fallback, a probe not baked yet). Models and liquids
      gate on `hasEnvProbe()`, and R6's glass does now. Whether opaque brush surfaces should too (the docs say the
-     screen only refines the probe) is a pixel change for R7 or the developer.
+     screen only refines the probe) is a pixel change for tuning (R9) or the developer.
   7. R5's Left open 1 (the cost, and its fork), open questions 6 and 8, untouched.
+
+### What actually shipped in Phase R7 (2026-12-15)
+
+Design I for the world's liquids: a liquid reflects a picture of the scene mirrored about its plane, rendered this frame,
+as the base under the forward march (probe, then planar, then SSR). **Verified on the GPU** (Radeon 890M) under the
+standing GPU approval; **committed on `reflections`** with the developer's go. The GPU turned up a bug from R2 (every copy of a
+probe's bake into or out of the atlas failed, deviation 7), fixed in the phase.
+
+- **Shipped (committed on `reflections`):**
+  - **Planes** (`BrushModelRenderer._buildWorldModelDisplayLists`, `#groupFacesByLeafs`, `#facingPlane`): the world's
+    liquid batches are grouped by BSP plane and side as well as by leafs; `WorldSurfaceBatch` has `plane` (the plane
+    facing the way the batch's faces do, one object per side of a BSP plane, shared by the batches on it; `null` for
+    glass) and `leafs` (the leafs that list it). The BSP's own `Plane` objects are not changed: the facing planes are
+    new objects.
+  - **`Camera`**: `BeginMirror(normal, dist)` / `EndMirror()` / `mirrored` / `clipPlane`: the eye, the view vectors and
+    the rows of the rotation reflected (determinant −1), the frustum rebuilt from them, the projection's third row
+    replaced by Lengyel's oblique near plane (`#clipNearTo`, as FTE's `R_ObliqueNearClip`), and the plane as a fifth
+    culling plane in `CullBox`; `EndMirror` puts back the eye, the vectors, the matrices and the depth row
+    (`DEPTH_SCALE`, `DEPTH_OFFSET`). `SetFrustum` takes its sign bits from `#signbitsOf` (the old check of a fourth
+    component of the normal was dead). `UpdateMatrices` takes a rotation through `#takeRotation`.
+  - **`PlanarReflections`** (new, `renderer/scene/`): `Budget(value)`, `GatherCandidates(batches, eye, reflectanceOf,
+    boundsOf)` (by plane; the eye more than a unit in front; reflectance above 0; area of the union of the batches'
+    screen rectangles; reflectance the strongest), `SelectPlanes(candidates, budget)` (area × reflectance, nothing that
+    covers no screen), `Render(sceneWidth, sceneHeight)`, `bind(program, plane)`, `unbind`, `invalidate`, `Forget`,
+    `Shutdown`, `rendering`. Per chosen plane: `Camera.BeginMirror`, `Visibility.MarkRevealed` with the union of the PVS
+    of the batches' leafs, the scene target (two colors, nearest, RGBA16F with HDR probes, depth texture) cleared,
+    `gl.frontFace(gl.CW)`, `FrameUniforms.Upload(PLANAR_REFLECTION_UNIFORMS)` (gamma 1, no fog, shadows, point lights and
+    static highlights on), `R.RenderMirroredScene`, then `planar-compose` into the plane's picture (linear, one color).
+    Afterwards the view's leafs are marked again (`oldviewleaf = null`, `MarkLeafs`), the probe binds reset, the target
+    and viewport put back. Pictures are kept across frames and freed when the budget drops (the scene target at 0).
+    No planes while `r_drawturbulents` or `r_envprobe` is 0, or while the view leaf is a liquid (`#viewUnderLiquid`:
+    from under the water the surface keeps its probe, Design I.1; the underside's own plane faces the eye there, and
+    the mirrored view would show the water's inside without its fog).
+  - **`R`**: `RenderScene` runs `PlanarReflections.Render` after the shadow maps and the dynamic lightmap and before
+    `SetupGL`, when the scene is captured (`r_speeds` section `planar reflections`, with `mirrored view` and `compose`).
+    `RenderMirroredScene(entities)`: the sky (with depth writes, as the frame draws it) and
+    `#drawOpaqueWorldAndEntities`, which `RenderProbeScene` now shares. `#sceneWidth()`/`#sceneHeight()`.
+    `NewMap`/`ClearAll` call `PlanarReflections.invalidate()`.
+  - **`Visibility.MarkRevealed(vis)`**: marks what a view of its own sees (the leafs listed front to back from the
+    mirrored eye, area portals checked from the real view leaf) and forgets the view leaf's marking.
+  - **The liquid shader**: `include/planar-reflection.glsl` (new; `tPlanarReflection` on unit 19, `uPlanarReflection`,
+    `uPlanarReflectionDebug`, `samplePlanarReflection(origin, direction, planeNormal)`, `PLANAR_REFLECTION_LOOKUP_DISTANCE`
+    64); `turbulent.frag` reflects when it has a probe or a picture: `mix(probe, planar, planar.a)`, the Fresnel weight
+    scaled by the coverage where no probe is bound, then the march with the same reflected direction;
+    `r_planar_reflections_debug 1` shows the picture alone. `planar-compose.{vert,frag}` (new): color + emissive ×
+    `r_envprobe_emissive` (HDR only), alpha 1 where depth is below 1.
+  - **`BrushModelRenderer`**: `brushBloomTermsWritten()` is false while a mirrored view is drawn (its picture adds the
+    glow back like a probe); `renderWorldTurbulentChain` binds its plane's picture, `_bindTurbulentSceneInputs` none
+    (entities), `_unbindSceneInputs` takes it off.
+  - **Cvars** (`RendererCvars`): `r_planar_reflections` 1 (archived), `r_refractreflect_scale` 0.5 (archived, FTE's
+    name), `r_planar_reflections_debug` 0 (cheat).
+  - **Entity light smoothing** (`EntityLighting.SmoothLightValues`, `ClientEdict.smoothedLightFrame`): advances once per
+    host frame (`Host.framecount`) instead of once per draw; an entity drawn in a mirrored view as well eased twice as
+    fast before.
+  - **`RenderTarget.attachColorCubeFace`/`attachColorLayer`/`attachColorTexture`** read from what they attach
+    (`#useOnlyColor`: draw and read buffer `COLOR_ATTACHMENT0`): deviation 7.
+  - **`scripts/renderer-capture/capture.mjs`**: `CAPTURE_COMMANDS`, console commands for the whole capture (a feature
+    switched off to compare a build with the one before it). **`gpu-bench.mjs`**: a second timer query for the
+    mirrored views (from `Frame.beginPass('planar-reflection')` to `PostProcess.begin`, where the scene's starts), shown
+    as `+ … mirrored` in its table and kept as `planar` in `results.json`.
+- **Deviations from Design I:**
+  1. **Visibility** (I.3): the union of the PVS of every leaf that lists one of the plane's visible batches (the leafs on
+     both sides of the surface), not the fat PVS of a point a little toward the eye: no point to choose, and a large
+     pool's far end is in leafs a single point does not see.
+  2. **The lookup** (I.6) clamps at the picture's edges instead of taking the probe outside it: a probe/picture seam
+     where waves push a lookup off screen would move with every wave. Nothing drawn still takes the probe (alpha 0).
+  3. **The picture is not scaled by `r_envprobe_strength`**, like the screen's reflection: it is not a probe.
+  4. **Without a probe** a liquid reflects where its picture has something, its Fresnel weight scaled by the coverage
+     (Design I.6 assumed a probe under it; the docs said nothing reflects without one).
+  5. **`R.RenderMirroredScene`** instead of `R.RenderProbeScene` (I.4): the bake draws the sky with depth writes off,
+     which a mirrored view cannot use (finding for open question 8 below). **Depth texture** instead of a renderbuffer
+     (I.5): the compose reads it for the picture's coverage.
+  6. **Shadows, point lights and static highlights are on** in the mirrored view (open question 10, measured below); the
+     bloom terms are off.
+  7. **A bug from R2, fixed:** `EnvProbeAtlas.copy` blits between two targets made without colors, which
+     `RenderTarget`'s constructor sets to `readBuffer(NONE)`, and `attachColorLayer`/`attachColorTexture` set the draw
+     buffer only. WebGL 2 fails a color blit from a read buffer of `NONE` (`INVALID_OPERATION`, "Attempt to read from a
+     missing color attachment of a complete framebuffer"), so since R2 no bake of a light state was saved out of its
+     layer or put back into it (`EnvProbeBaker.#keepShownBake`, `#moveIntoLayer`, `r_envprobe_variants`): a probe whose
+     light went back to a state it had kept a bake of swapped its ambient cube and went on showing the other state's
+     bake. Found by R7's first smoke run (glError 1282 and that warning, repeated, at `water-graze-east` once the run
+     had been there a while); why it showed there and not in R6's runs was not looked into. Gone after the fix.
+  8. **Entity light smoothing once per frame** (above): not in the design; found by reading what a second draw of an
+     entity per frame does.
+- **Tests:** `brush-model-renderer.test.ts` (the liquid fixture's faces get BSP planes; 2 new: two heights are two
+  planes and one height in two rooms one; top and underside two batches on planes facing apart, the BSP plane
+  untouched; the bloom tests stub `r_planar_reflections_debug`). `camera.test.ts` (5 new, `Camera.BeginMirror`: a point
+  of the mirror on the same pixel and on the near plane; what is behind the mirror clipped, what is in front kept, as far
+  as the far sky; the eye under the mirror and the determinant −1; `CullBox` culls a box behind the mirror the mirrored
+  frustum holds; `EndMirror` gives everything back; and a fix: `UpdateProjection`'s `afterEach` restored entry 5 from
+  index 5 of a two-element array). `planar-reflections.test.ts` (new, 5: the eye behind or on the plane; batches on one
+  plane joined; glass and non-reflecting batches left out; the budget's order; `Budget`). `visibility.test.ts` (1 new,
+  `MarkRevealed`: what the mirror sees, and the view's own marking afterwards). `shader-programs.test.ts` (1 new: no
+  program declares more samplers in a stage than WebGL 2 guarantees; brush is at 15, turbulent at 11).
+  `render-target.test.ts` (1 new, deviation 7; the cube face test expects the read buffer). `entity-lighting.test.ts`
+  (1 new: once per frame; two tests advance the frame between their calls). `renderer-init.test.ts` (the three cvars).
+  Last runs (2026-12-15, after every change): `npm test` 3772 pass, 0 fail (glslang links every program);
+  `npm run typecheck` clean; ESLint clean on every changed file, `scripts/renderer-capture/*.mjs` included.
+- **Verification** (Radeon 890M, ANGLE on Vulkan, headless Chromium, hellwave on hw_e1m2; scripts, builds and results in
+  `/home/cr/.cache/claude-scratch/c3df9dae/`: `scripts/r7-smoke.mjs`, `scripts/r7-sections.mjs`,
+  `scripts/r7-verify*.sh`, `scripts/hw_e1m2-water.json` (the bench file: `water-graze-east` 420 0 220 pitch 10,
+  `water-graze-north` 1200 −700 220 pitch 8 yaw 90), `frozen/`, `bench*`; R6 is `HEAD` built from `tree-r6/`, a copy of
+  the tree). Every run after the fix of deviation 7: `glError` 0, no console errors (ANGLE's performance warnings only),
+  no browser left afterwards. No build or test ran next to a GPU run.
+  - **Smoke** (1280 × 720; planar off, on, on without SSR, `r_planar_reflections_debug 1`, `r_speeds 2`): the debug view
+    shows the mirrored room under the water at `water-graze-north` (the walls going on downward, the ceiling's dark
+    beams, the torch), black where the picture has nothing: in spots along the waterline, where the waves push the
+    lookup above it (Left open). With planar on, the far water darkens with the room's dark walls and ceiling where
+    the probe gave a flat brightness; the difference is subtle at these grazing views, the water's own texture
+    dominates. The `r_speeds 2` table shows `planar reflections` > `mirrored view` (with its model sections) and
+    `compose`.
+  - **Frozen views** (`capture.mjs`, 960 × 600, `CAPTURE_MAP=hw_e1m2`, the two water views added; R6 twice, R7 with
+    `CAPTURE_COMMANDS="r_planar_reflections 0"`, R7): hw_e1m2 does not freeze as hw_doom does: its sky scrolls with
+    `Host.realtime`, which the capture does not pin, so the sky and what reflects it differ between any two captures
+    (R6's own two differ by 253,000 pixels at `water-above`). **R7 with planar off is R6** outside the `r_speeds`
+    overlay (a row more), the sky, the particles and the HUD clock: the spawn view's world differs by a mean of 0.004
+    levels. **R7 with planar on**: the views whose camera the capture sets (the sky, the water, the two grazing views)
+    put every wall on the same pixel as R6 (a sub-pixel search finds no shift, mean difference 0.005), so the mirrored
+    view gives the camera back exactly. The views from the game's own eye (spawn, effects, fog, spawn again) had the world
+    about 0.2 units lower (a parallax shift of 1.5 to 2 pixels on the near floor, 0.25 on the far wall), the view
+    model the same. That eye is the game's at the moment the capture pauses (`capture.mjs` takes `refdef.vieworg`
+    then), so it depends on the frames run before it. A second pair with `CAPTURE_COMMANDS="cl_bob 0"` shows that R6
+    renders the same with and without bob (its player stood still at the pause), but R7 does not (the floor moves
+    1.1 pixels): R7's player was still moving. Without bob, R7 against R6 is left with a 0.25-pixel shift on the floor
+    and the floor's reflections (SSR's per-pixel hits on the bumped floor follow the eye), no shift on the walls. So
+    it is not a camera the mirrored view leaves behind: the views with a set camera match exactly.
+    At the spawn the mirrored view ran although no water is on screen (809 draw calls against 494; the water is in
+    the frustum behind walls): Left open 2. **The underwater rule:** `08-water-below` (the eye under the water) draws
+    83 calls, as R6 does; 116 before the rule.
+  - **Cost** (`gpu-bench`, 1920 × 1080, MSAA 4, two rounds; `gpu-bench.mjs` now times the mirrored views apart, since
+    they are drawn before its scene timer starts): on the two grazing views, **the mirrored view and its compose take
+    0.90 to 0.97 ms of GPU per frame** (one plane, its picture at half of 1920 × 1080, `bench2-dist-r7`); the scene
+    itself with planar on was 0.15 to 0.5 ms above planar off in the same rounds (east 23.60–23.88 against
+    23.34–23.37, north 24.10–24.38 against 23.75–23.96), which the first bench did not show (east on 23.52–23.56,
+    off 23.28–24.54): the liquid's extra lookup is within the noise. About 1 to 1.4 ms of GPU a plane in all.
+    `r_profile` (`r7-sections.mjs`) was too noisy for the GPU (the paused page ran at 18 fps, `world` read 0.7 to
+    6.7 ms between rounds of one setting), but its CPU column held: **the mirrored view 2.3 to 2.8 ms of CPU, the
+    section's own 0.6 to 0.9 ms** (its visibility: the union of the PVS, `MarkRevealed`, `MarkLeafs` again) per plane,
+    against 0.02 off.
+  - **Open question 10** (shadows and point lights in the mirrored view): a build of R7 with both off in
+    `PLANAR_REFLECTION_UNIFORMS` (`tree-r7-dark/`, `bench2-dist-r7-dark`) gives 0.87 to 0.88 ms at the east view and
+    0.95 to 0.97 at the north view, against 0.90 to 0.91 and 0.95 to 0.97 with them: **no measurable cost** (the shadow
+    maps are drawn for the view anyway, the mirrored view only samples them), and the `r_profile` CPU column was the same
+    within its noise. Kept on, as designed; the developer's call (Left open 4).
+  - **Not seen:** the developer's look in motion (the waterline spots, whether the reflection swims with the waves);
+    the player's own body in a reflection (no view had it near the water); a reflection from under the water (now
+    off); two planes competing for a budget of 1.
+- **Docs:** `docs/reflections.md` (new "Planar reflections": the layers, the planes, the choice, the mirrored view, the
+  lookup, the cost; the intro, which still pointed at `plans/reflections.md`; "without a probe" in the liquids section
+  and the forward march; the cvar table; known limits; the code list), `docs/frame-profiling.md` (the `planar
+  reflections` section, and that `gpu-bench` times it apart), `docs/browser-verification.md` (section 9, the same),
+  `docs/shader-chunks.md` (`planar-reflection.glsl`, an includer of `ssr-trace.glsl`), `README.md` (the rendering
+  line). JSDoc on the new APIs.
+- **Left open:**
+  1. **The cost of a plane** (Verification, "Cost"): about 3 to 3.5 ms of CPU (the mirrored view's draw calls and its
+     visibility) and 1 to 1.4 ms of GPU at 1080p (the mirrored view and its compose 0.9 to 0.97 ms). The CPU is the
+     larger share on this notebook. Ways in, for tuning (R9): the mirrored view's visibility cached while the eye
+     stays in its leaf, fewer entities in it, a smaller picture (`r_refractreflect_scale`) for the GPU.
+  2. **Hidden water costs a mirrored view**: the planes are chosen by what the view's PVS and frustum hold, not by what is
+     on screen (hw_e1m2's spawn: the water behind the walls cost 315 draw calls for a picture nobody sees). An
+     occlusion query on the liquid's batches (a frame late), or the screen rectangle cut by the depth pyramid, would
+     tell. For R9.
+  3. **The waterline spots**: where the waves push the lookup above the waterline, the picture has nothing and the probe
+     shows through in small spots (visible in the debug view, faint in the normal one). `PLANAR_REFLECTION_LOOKUP_DISTANCE`
+     (64) and `WAVE_NORMAL_TILT` decide how far; untuned, for R9.
+  4. **Open question 10** (shadows and point lights in the mirrored view): measured, no cost on the GPU or CPU worth
+     naming on hw_e1m2's water; on, as designed. The developer may still want them off for another reason.
+  5. **Open question 11** (mips for the picture): not done. Liquids read the picture at their own pixel with a fixed
+     roughness of 0.2 and no cone; mips matter for glass with a material roughness, so R8 measures them with its panes
+     (R6's picture: about 0.3 ms for its mips at half resolution).
+  6. **Open question 8, a finding:** `R.RenderProbeScene` turns depth writes off before `SkyBox.Draw()` (so the bake's
+     sky texels keep the cleared depth, its "infinitely far"), but the sky renderers draw the sky polygons as a
+     depth-only mask (`colorMask` off) and then the dome with `depthFunc(GREATER)`: with depth writes off the mask
+     writes nothing, the dome fails against the cleared 1.0 everywhere, and **a probe never gets the sky**. Very likely
+     the cause of the developer's report. Not changed in R7 (the bake is not its subject, and the fix has to keep the
+     sky's texels infinitely far for the parallax: e.g. draw the mask with depth, the dome, then clear the depth of the
+     sky's texels, or let `envprobe-compose` take the sky's mask as infinite). For the developer: R9 or a fix of its own.
+  7. Brush entities' liquids and glass keep the probe and SSR (R8). The mirrored view shows only what the view's entity
+     list holds; an entity only the reflection would show is missing.
+  8. The underwater rule has no unit test (the only observable difference would be a mocked collaborator not being
+     called); the capture's `water-below` view checks it (Verification).
+  9. Open questions 5, 6, 7, 9 and 12 untouched.

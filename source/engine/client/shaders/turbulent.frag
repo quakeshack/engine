@@ -18,6 +18,7 @@ uniform sampler2DArray tLightmap;
 uniform sampler2D tDlight;
 #include "refraction.glsl"
 #include "ssr.glsl"
+#include "planar-reflection.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
 uniform float uWaterFogDensity;
@@ -100,11 +101,13 @@ void main(void) {
   vec3 surfaceColor = litColor + emissiveColor;
   float surfaceAlpha = effectiveAlpha;
   vec3 reflectionEmissive = vec3(0.0);
+  vec4 planar = vec4(0.0);
 
   // The surroundings the surface mirrors, weighted by Fresnel so it shows at grazing angles and little looking down.
-  // uReflection is one value per draw, like uRefraction. Without a probe there is nothing to reflect and the
-  // surface must not darken toward black, hence the check.
-  if (uReflection > 0.0 && hasEnvProbe()) {
+  // uReflection is one value per draw, like uRefraction. Without a probe or a mirrored picture of its plane there is
+  // nothing to reflect and the surface must not darken toward black, hence the check.
+  bool probe = hasEnvProbe();
+  if (uReflection > 0.0 && (probe || uPlanarReflection > 0.0)) {
     vec3 faceNormal = normalize(vFaceNormal);
     vec3 viewDirection = normalize(vViewVec);
     // the face's plane spanned by two vectors that are not aligned to its texture, only the waves need a direction
@@ -114,12 +117,19 @@ void main(void) {
     vec2 slope = cos(warpPhase) * WAVE_NORMAL_TILT;
     vec3 waveNormal = normalize(faceNormal + waveTangent * slope.x + waveBitangent * slope.y);
 
+    vec3 reflectedDirection = reflect(-viewDirection, waveNormal);
     float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
     vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
 
-    // what is on screen replaces the probe's picture where the ray meets it, both in lit units (the branch around
-    // this is on uniforms, so the march's derivatives see the whole quad)
-    vec4 screen = marchScreenReflection(vWorldPos, reflect(-viewDirection, waveNormal), LIQUID_ROUGHNESS, faceNormal, fresnel);
+    // the scene mirrored about the surface's plane replaces the probe where it drew something; without a probe the
+    // surface reflects only there
+    planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal);
+    reflection = mix(reflection, planar.rgb, planar.a);
+    fresnel *= mix(planar.a, 1.0, float(probe));
+
+    // what is on screen replaces that where the ray meets it, all in lit units (the branch around this is on
+    // uniforms, so the march's derivatives see the whole quad)
+    vec4 screen = marchScreenReflection(vWorldPos, reflectedDirection, LIQUID_ROUGHNESS, faceNormal, fresnel);
     reflection = mix(reflection, screen.rgb, screen.a);
 
     // baked at gamma 1, shown at the display's
@@ -145,5 +155,11 @@ void main(void) {
   // emissive stays blended, unshifted.
   if (refracts) {
     fragColor = composeRefraction(tSceneColor, behindUV, fragColor.rgb, surfaceAlpha);
+  }
+
+  // r_planar_reflections_debug 1: the mirrored scene alone, black where the plane has no picture or it has nothing
+  if (uPlanarReflectionDebug == 1) {
+    fragColor = vec4(pow(planar.rgb * planar.a, vec3(uGamma)), 1.0);
+    fragEmissive = vec4(0.0, 0.0, 0.0, 1.0);
   }
 }

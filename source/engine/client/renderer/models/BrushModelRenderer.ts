@@ -6,7 +6,7 @@ import { getEntityBloomEmissiveScale } from '../postprocess/BloomEffect.ts';
 import { MaterialFlags, PBRMaterial, type BaseMaterial } from './Materials.ts';
 import { BrushModel, type FogVolumeInfo, type WorldSurfaceBatch } from '../../../common/model/BSP.ts';
 import { WorldRenderState } from '../../../common/model/WorldRenderState.ts';
-import type { Face, BaseModel } from '../../../common/model/BaseModel.ts';
+import { Plane, type Face, type BaseModel } from '../../../common/model/BaseModel.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import Mesh from './Mesh.ts';
 import PostProcess from '../postprocess/PostProcess.ts';
@@ -26,6 +26,7 @@ import rendererCvars from '../resources/RendererCvars.ts';
 import Host from '../../../common/Host.ts';
 import Camera, { type ScreenRect } from '../scene/Camera.ts';
 import Visibility from '../scene/Visibility.ts';
+import PlanarReflections from '../scene/PlanarReflections.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import MaterialBinder from './MaterialBinder.ts';
 import RenderStats from '../scene/RenderStats.ts';
@@ -75,13 +76,13 @@ export function resolveBrushBloomContributionStrength(strength: number): number 
 
 /**
  * Whether a brush draw adds its dynamic light, highlight and reflection to the emissive output: only while bloom, the
- * one reader that wants them, is on, and never in a probe bake. The bake and screen-space reflections (`ssr-march`,
- * `ssr-source`) add the emissive output back at `r_envprobe_emissive` as glow, so these terms would come back about
- * twice as bright there.
+ * one reader that wants them, is on, and never in a probe bake or a mirrored view. The bake, the mirrored view's
+ * picture (`planar-compose`) and screen-space reflections (`ssr-march`, `ssr-source`) add the emissive output back at
+ * `r_envprobe_emissive` as glow, so these terms would come back about twice as bright there.
  * @returns Whether the bloom terms go to the emissive output.
  */
 function brushBloomTermsWritten(): boolean {
-  return rendererCvars.bloom.value !== 0 && !EnvProbeBaker.baking;
+  return rendererCvars.bloom.value !== 0 && !EnvProbeBaker.baking && !PlanarReflections.rendering;
 }
 
 /**
@@ -898,6 +899,8 @@ export class BrushModelRenderer extends ModelRenderer {
   _bindTurbulentSceneInputs(program: GLProgramInfo): void {
     gl.uniform1f(program.uCameraInside!, Visibility.viewContents <= content.CONTENT_WATER ? 1.0 : 0.0);
     ScreenSpaceReflections.bindForwardMarch(program);
+    // a liquid of the world gets its plane's picture per draw (renderWorldTurbulentChain), one of an entity none
+    PlanarReflections.bind(program, null);
 
     if (!PostProcess.active) {
       DefaultTextures.null_texture.bind(program.tDepth!);
@@ -918,6 +921,10 @@ export class BrushModelRenderer extends ModelRenderer {
    * of the surfaces that follow. A program without scene inputs (`brush`) leaves the units alone.
    */
   _unbindSceneInputs(program: GLProgramInfo): void {
+    if (program.tPlanarReflection !== undefined) {
+      PlanarReflections.unbind(program);
+    }
+
     if (!PostProcess.active || program.tSceneColor === undefined) {
       return;
     }
@@ -1251,6 +1258,7 @@ export class BrushModelRenderer extends ModelRenderer {
    */
   renderWorldTurbulentChain(clmodel: BrushModel, chain: WorldSurfaceBatch): void {
     EnvProbes.bindBatch(this._worldTurbulentProgram!, chain);
+    PlanarReflections.bind(this._worldTurbulentProgram!, chain.plane);
     this._renderWorldTurbulentBatch(clmodel, chain.texture, chain.firstVertex, chain.vertexCount);
   }
 
@@ -2318,7 +2326,7 @@ export class BrushModelRenderer extends ModelRenderer {
       if ((texture.flags & MaterialFlags.MF_TRANSPARENT) === 0 || (texture.flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT)) !== 0) {
         continue;
       }
-      for (const group of BrushModelRenderer.#groupFacesByLeafs(m, i, translucentFaceLeafs)) {
+      for (const group of BrushModelRenderer.#groupFacesByLeafs(m, i, translucentFaceLeafs, null)) {
         const firstVertex = verts;
         const batchMins = new Vector(Infinity, Infinity, Infinity);
         const batchMaxs = new Vector(-Infinity, -Infinity, -Infinity);
@@ -2332,7 +2340,7 @@ export class BrushModelRenderer extends ModelRenderer {
           verts += BrushModelRenderer.#pushOpaqueVertices(cmds, surf, styles, precomputedVertices);
         }
         if (verts !== firstVertex) {
-          const batch: WorldSurfaceBatch = { texture: i, firstVertex, vertexCount: verts - firstVertex, mins: batchMins, maxs: batchMaxs };
+          const batch: WorldSurfaceBatch = { texture: i, firstVertex, vertexCount: verts - firstVertex, mins: batchMins, maxs: batchMaxs, plane: null, leafs: group.leafs };
           for (const leaf of group.leafs) {
             state.transparentBatches[leaf].push(batch);
           }
@@ -2379,14 +2387,16 @@ export class BrushModelRenderer extends ModelRenderer {
     // drawn once per listing leaf is blended over itself. So a face is packed once, in a batch with the faces of its
     // texture that the same leafs list, and each of those leafs refers to that batch: getWorldTurbulentChains draws it
     // once however many of them are visible. It cannot belong to one leaf only, the leaf on the other side may be the
-    // only one the view sees (a map compiled without transparent water).
+    // only one the view sees (a map compiled without transparent water). A batch also holds the faces of one side of
+    // one plane only, so a liquid can be mirrored about it (PlanarReflections): its top and its underside are two batches.
     const liquidFaceLeafs = BrushModelRenderer.#collectFaceLeafs(m, MaterialFlags.MF_TURBULENT, MaterialFlags.MF_NONE);
+    const liquidPlanes = new Map<Plane, Plane[]>();
     for (let i = 0; i < m.textures.length; i++) {
       const texture = m.textures[i] as BaseMaterial;
       if (!(texture.flags & MaterialFlags.MF_TURBULENT)) {
         continue;
       }
-      for (const batch of BrushModelRenderer.#groupFacesByLeafs(m, i, liquidFaceLeafs)) {
+      for (const batch of BrushModelRenderer.#groupFacesByLeafs(m, i, liquidFaceLeafs, liquidPlanes)) {
         const chain = [i, verts, 0];
         const chainMins = new Vector(Infinity, Infinity, Infinity);
         const chainMaxs = new Vector(-Infinity, -Infinity, -Infinity);
@@ -2424,6 +2434,8 @@ export class BrushModelRenderer extends ModelRenderer {
             vertexCount: chain[2],
             mins: chainMins,
             maxs: chainMaxs,
+            plane: batch.plane,
+            leafs: batch.leafs,
           };
           for (const leaf of batch.leafs) {
             state.cmds[leaf].push(chain);
@@ -2509,29 +2521,65 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Groups the faces of one texture by the leafs that list them: the faces of a group are visible together,
-   * so they are drawn as one batch.
-   * @returns The groups, in the order their first face is listed.
+   * Groups the faces of one texture by the leafs that list them, and by plane when asked: the faces of a group are
+   * visible together, so they are drawn as one batch.
+   * @param planes `null` to leave planes out; else the faces of a group share a plane and its side, and the map holds
+   * the plane facing each side of every BSP plane met so far (front first), so groups on one plane share the object.
+   * @returns The groups, in the order their first face is listed, with their plane (`null` without planes, or for a face
+   * that has none).
    */
-  static #groupFacesByLeafs(model: BrushModel, textureIndex: number, faceLeafs: Map<number, number[]>): { leafs: number[]; faces: number[] }[] {
-    const groups = new Map<string, { leafs: number[]; faces: number[] }>();
+  static #groupFacesByLeafs(model: BrushModel, textureIndex: number, faceLeafs: Map<number, number[]>, planes: Map<Plane, Plane[]> | null): { leafs: number[]; faces: number[]; plane: Plane | null }[] {
+    const groups = new Map<string, { leafs: number[]; faces: number[]; plane: Plane | null }>();
+    const planeIds = new Map<Plane, number>();
 
     for (const [faceIndex, leafs] of faceLeafs) {
-      if (model.faces[faceIndex].texture !== textureIndex) {
+      const face = model.faces[faceIndex];
+
+      if (face.texture !== textureIndex) {
         continue;
       }
 
-      const key = leafs.join(',');
+      const plane = planes !== null ? BrushModelRenderer.#facingPlane(face, planes) : null;
+      let planeId = -1;
+
+      if (plane !== null) {
+        planeId = planeIds.get(plane) ?? planeIds.size;
+        planeIds.set(plane, planeId);
+      }
+
+      const key = `${planeId}:${leafs.join(',')}`;
       const group = groups.get(key);
 
       if (group === undefined) {
-        groups.set(key, { leafs, faces: [faceIndex] });
+        groups.set(key, { leafs, faces: [faceIndex], plane });
       } else {
         group.faces.push(faceIndex);
       }
     }
 
     return [...groups.values()];
+  }
+
+  /**
+   * The plane a face lies on, facing the way the face does: the BSP plane or its back.
+   * @param planes The planes made so far, by BSP plane, see {@link BrushModelRenderer.#groupFacesByLeafs}.
+   * @returns The plane, the same object for every face on that side of that BSP plane; `null` for a face without one.
+   */
+  static #facingPlane(face: Face, planes: Map<Plane, Plane[]>): Plane | null {
+    if (face.plane === null) {
+      return null;
+    }
+
+    let sides = planes.get(face.plane);
+
+    if (sides === undefined) {
+      const { normal, dist } = face.plane;
+
+      sides = [new Plane(normal.copy(), dist), new Plane(new Vector(-normal[0], -normal[1], -normal[2]), -dist)];
+      planes.set(face.plane, sides);
+    }
+
+    return sides[face.planeBack ? 1 : 0];
   }
 
   /** @private */
