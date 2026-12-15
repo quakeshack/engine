@@ -142,6 +142,19 @@ void describe('MaterialBinder', () => {
       assert.deepEqual(uniformCalls, [['uRoughness', 0.2], ['uReflectivity', 0], ['uRoughness', 0.2], ['uReflectivity', 0.6]]);
     });
 
+    void test('writes the distortion of a material with the reflect key, and 0 for the next one without it', () => {
+      // the uniform is per program: a mirror's distortion left behind would shift the picture of the next surface
+      const program = createProgram({ uReflectDistort: 'uReflectDistort' });
+      const mirror = new PBRMaterial('mirror', 64, 64);
+
+      mirror.reflect = 1.5;
+      MaterialBinder.Bind(mirror, program);
+      MaterialBinder.Bind(new PBRMaterial('brick', 64, 64), program);
+      MaterialBinder.Bind(new QuakeMaterial('wall1', 64, 64), program);
+
+      assert.deepEqual(uniformCalls.filter(([location]) => location === 'uReflectDistort'), [['uReflectDistort', 1.5], ['uReflectDistort', 0], ['uReflectDistort', 0]]);
+    });
+
     void test('takes environmentLight from the material, also 0 against a cvar above it', () => {
       const restore = patchMembers(rendererCvars, { envProbeEnvironment: createCvarStub(0.5) });
 

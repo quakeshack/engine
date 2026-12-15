@@ -12,7 +12,8 @@ layout(location = 1) out vec4 fragEmissive;
 
 // A translucent brush surface that refracts what is behind it (glass, a material with MF_REFRACT). It is shaded like
 // `brush`, except that it receives no shadows: it lets the light through. The point lights still light it. It is drawn
-// after the screen pass (ScreenSpaceReflections), so it reflects what is on screen by marching itself (ssr.glsl).
+// after the screen pass (ScreenSpaceReflections), so it reflects what is on screen by marching itself (ssr.glsl), over
+// its probe or, with the `reflect` key, the picture of its plane (shadeBrushSurface).
 void main(void) {
   vec3 pointDlight = pointLightAttenuation(uPointLightPos0, uPointLightRadius0, uPointLightColor0)
                     + pointLightAttenuation(uPointLightPos1, uPointLightRadius1, uPointLightColor1)
@@ -30,11 +31,12 @@ void main(void) {
   // the lit color as the screen pass swaps it in the opaque one (ssr-composite.frag), and in the emissive, which holds
   // the reflection for bloom. A bumped normal can mirror the view below the face: the ray is lifted just above it, or
   // it would start behind the face. Out of any branch: the march takes derivatives. Without a probe the weight still
-  // holds the Fresnel (of a black reflection), but the screen only ever refines the probe: no march.
+  // holds the Fresnel (of a black reflection), but the screen only ever refines a base: no march unless the plane's
+  // picture is that base (shadeBrushSurface then scales the weight by what the picture covers).
   vec3 faceNormal = normalize(vNormal);
   vec3 reflected = reflect(-normalize(vViewVec), reflectionNormal);
   vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-  float marchWeight = hasEnvProbe() ? reflection.a : 0.0;
+  float marchWeight = hasEnvProbe() || uPlanarReflection > 0.0 ? reflection.a : 0.0;
   vec4 screen = marchScreenReflection(vWorldPos, marchDirection, uRoughness, faceNormal, marchWeight);
   vec3 swap = screen.a * (screen.rgb * reflection.a - reflection.rgb);
 

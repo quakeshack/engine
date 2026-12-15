@@ -69,3 +69,17 @@ void describe('QSMatLoader.applySurfaceParameters roughness and reflectivity', (
     assert.equal(material.reflectivity, null);
   });
 });
+
+void describe('QSMatLoader.applySurfaceParameters reflect', () => {
+  void test('opts in only with the key, keeps 0 (a flat mirror) and any distortion above it', () => {
+    // 0 is a mirror whose normal map does not shift the picture, not a material without one
+    assert.equal(apply({}).reflect, null);
+    assert.equal(apply({ reflect: 0 }).reflect, 0);
+    assert.equal(apply({ reflect: 2.5 }).reflect, 2.5);
+  });
+
+  void test('clamps a negative distortion to 0 and skips values that are not finite numbers', () => {
+    assert.equal(apply({ reflect: -1 }).reflect, 0);
+    assert.equal(apply({ reflect: Number.NaN }).reflect, null);
+  });
+});

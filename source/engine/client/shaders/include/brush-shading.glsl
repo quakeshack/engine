@@ -4,6 +4,7 @@
 #include "specular.glsl"
 #include "envprobe.glsl"
 #include "hash.glsl"
+#include "planar-reflection.glsl"
 
 /** A color that tells probes apart in the debug view; black for none (index 0). */
 vec3 probeDebugColor(float probeNumber) {
@@ -34,10 +35,11 @@ vec3 brushDisplayColor(vec3 lit) {
 /**
  * Shades the surface. shadow is the top-down shadow factor (1 = lit), pointDlight the light of the point lights that
  * are not in the baked dlight texture. color and emissive come out lit, before gamma and fog (brushDisplayColor puts
- * them on), alpha is the texel's alpha times uAlpha. reflection is what color holds of the probe's reflection (RGB)
- * and its weight (A, 0 where nothing reflects or a debug view replaced the color), reflectionNormal the normal it was
- * taken along; emissive holds the reflection times uBloomSpecularScale. The opaque pass writes them for the screen
- * pass that follows it (reflection-outputs.glsl, ScreenSpaceReflections), which swaps the probe's picture for the
+ * them on), alpha is the texel's alpha times uAlpha. reflection is what color holds of the reflection (RGB): the
+ * probe's, or where the draw has a picture of its plane (a material with the `reflect` key, PlanarReflections) the
+ * mirrored scene's; and its weight (A, 0 where nothing reflects or a debug view replaced the color), reflectionNormal
+ * the normal it was taken along; emissive holds the reflection times uBloomSpecularScale. The opaque pass writes them
+ * for the screen pass that follows it (reflection-outputs.glsl, ScreenSpaceReflections), which swaps that base for the
  * screen's by that weight; glass, drawn after the screen pass, swaps it itself (brush-refract.frag).
  */
 void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
@@ -196,6 +198,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
   reflection = vec4(0.0);
   vec3 reflected = reflect(-reflectionView, reflectionNormal);
+  vec4 planar = vec4(0.0);
 
   // F0 0 is a material that reflects nothing: the roughness-limited Fresnel alone would still rise at grazing angles.
   if (reflectionMask > 0.0 && uReflectivity > 0.0) {
@@ -204,9 +207,17 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     vec3 faceNormal = normalize(vNormal);
     float horizon = horizonOcclusion(reflected, faceNormal);
     float reflectionWeight = reflectionFresnel * reflectionMask * uEnvProbeStrength * horizon;
-    vec3 probeReflection = sampleEnvProbe(probeBlend, vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(probeBlend, surfaceLight);
+    vec3 base = sampleEnvProbe(probeBlend, vWorldPos, reflectionNormal, reflectionView, uRoughness) * envProbeOcclusion(probeBlend, surfaceLight);
 
-    reflection = vec4(probeReflection * reflectionWeight, reflectionWeight);
+    // The scene mirrored about the surface's plane replaces the probe where it drew something: the real room, no
+    // occlusion to guess. Without a probe the surface reflects only there. uPlanarReflection is one value per draw.
+    if (uPlanarReflection > 0.0) {
+      planar = samplePlanarReflection(vWorldPos, reflected, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE * uReflectDistort);
+      base = mix(base, planar.rgb, planar.a);
+      reflectionWeight *= hasEnvProbe() ? 1.0 : planar.a;
+    }
+
+    reflection = vec4(base * reflectionWeight, reflectionWeight);
   }
 
   // The light of the surroundings, on top of the lightmap (which has it already, so this is opt-in per material); the
@@ -248,6 +259,11 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     }
   }
 
+  // r_planar_reflections_debug 1: the mirrored scene alone where the draw has a picture, black where it has nothing
+  if (uPlanarReflectionDebug == 1 && uPlanarReflection > 0.0) {
+    finalColor = planar.rgb * planar.a;
+  }
+
   color = finalColor;
   alpha = texel.a * uAlpha;
 
@@ -256,5 +272,5 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   emissive = emissiveColor;
 
   // a debug view is all the color holds (the emissive above keeps the reflection, as it always did)
-  reflection *= float(uEnvProbeDebug == 0 || !hasEnvProbe());
+  reflection *= float((uEnvProbeDebug == 0 || !hasEnvProbe()) && (uPlanarReflectionDebug != 1 || uPlanarReflection <= 0.0));
 }

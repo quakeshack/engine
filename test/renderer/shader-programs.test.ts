@@ -143,7 +143,8 @@ void describe('ShaderPrograms.Init', () => {
   });
 
   // WebGL 2 guarantees 16 samplers to a fragment shader (MAX_TEXTURE_IMAGE_UNITS); a program past that links on one GPU
-  // and not on another. Brush is at 15, the liquid program at 11 with the planar reflection.
+  // and not on another. Brush is at 16 since it reads the planar picture (the `reflect` key), so a new sampler there has to
+  // free one; brush-refract is at 15, the liquid program at 11.
   void test('no program declares more samplers in a stage than WebGL 2 guarantees', () => {
     const counts: string[] = [];
 

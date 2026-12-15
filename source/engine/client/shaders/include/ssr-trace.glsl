@@ -2,13 +2,11 @@
 // the screen pass (ssr-march.frag) and the forward march of what is drawn after it, liquids and glass (ssr.glsl). The
 // pyramid holds window depth with the view model as far, so a ray never hits the view model.
 #include "depth.glsl"
-#include "view-projection.glsl"
+#include "screen-projection.glsl"
 
 uniform sampler2D tHiZ;
 // The levels of the depth pyramid.
 uniform int uHiZLevels;
-uniform vec3 uViewOrigin;
-uniform mat3 uViewAngles;
 
 // Steps through the pyramid: one is a texel of a level, up or down a level, or past a thin object the ray went behind.
 const int SSR_MAX_ITERATIONS = 64;
@@ -23,19 +21,6 @@ const float SSR_EDGE_FADE = 0.1;
 // of it: a floor seen at a grazing angle reads up to about a pixel's size (in height, at any angle) closer than it is,
 // and a ray rising just above it would count as behind it.
 const float SSR_PLANE_TEXELS = 2.0;
-
-/**
- * A view-space point on the screen.
- * @param viewPosition From worldToView, in front of the near plane.
- * @param size The size of the scene.
- * @returns x and y in pixels, z the window depth the depth buffer holds.
- */
-vec3 viewToScreen(vec3 viewPosition, vec2 size) {
-  vec4 clip = viewToClip(viewPosition, uPerspective);
-  vec3 device = clip.xyz / clip.w;
-
-  return vec3((device.xy * 0.5 + 0.5) * size, device.z * 0.5 + 0.5);
-}
 
 /**
  * A reflected ray as a line on the screen: from its origin to where it leaves the screen, passes the near plane, comes

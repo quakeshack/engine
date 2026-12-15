@@ -28,6 +28,9 @@ import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbe
 import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
+import type { PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
+import { assertNear } from '../support/assertions.ts';
+import { content } from '../../source/shared/Defs.ts';
 
 void describe('resolveBrushBloomContributionStrength', () => {
   void test('clamps invalid contribution strengths to zero', () => {
@@ -1532,5 +1535,305 @@ void describe('BrushModelRenderer._setTurbulentSurfaceState', () => {
     new BrushModelRenderer()._setTurbulentSurfaceState(0.5);
 
     assert.equal(invalidated, 0);
+  });
+});
+
+void describe('BrushModelRenderer planes of mirrors and glass with the reflect key', () => {
+  const previousContext = GL.gl;
+  let recording = createRecordingContext();
+
+  beforeEach(() => {
+    recording = createRecordingContext();
+    GL.gl = recording.gl;
+    publishGlReady(recording.gl);
+  });
+
+  afterEach(() => {
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+  });
+
+  /**
+   * Builds a material.
+   * @param name Its name.
+   * @param flags Its flags.
+   * @param reflect Its `reflect` key, `null` for none.
+   * @returns The material.
+   */
+  function createMaterial(name: string, flags: MaterialFlags, reflect: number | null): BaseMaterial {
+    const material = new BaseMaterial(name, 64, 64);
+
+    material.flags = flags;
+    material.reflect = reflect;
+    material.reflectivity = 0.5;
+
+    return material;
+  }
+
+  /**
+   * Builds a triangle on a horizontal BSP plane.
+   * @param texture Its texture index.
+   * @param plane The BSP plane, normal up.
+   * @param planeBack Whether it faces down, the back side of the plane.
+   * @returns The face.
+   */
+  function createFace(texture: number, plane: Plane, planeBack: boolean = false): Face {
+    const z = plane.dist;
+
+    return {
+      texture,
+      styles: [],
+      lightofs: -1,
+      plane,
+      planeBack,
+      normal: new Vector(0, 0, planeBack ? -1 : 1),
+      verts: [[0, 0, z, 0, 0, 0, 0], [64, 0, z, 1, 0, 0, 0], [64, 64, z, 1, 1, 0, 0]],
+    } as unknown as Face;
+  }
+
+  /**
+   * The equation of a plane, for comparing.
+   * @returns The normal and the distance, -0 folded into 0.
+   */
+  function equationOf(plane: Plane): number[] {
+    return [...plane.normal, plane.dist].map((value) => value + 0);
+  }
+
+  void test('a mirror of the world gets a chain per plane naming its plane, other opaque surfaces one chain without', () => {
+    // one chain for both planes would show one plane's picture on the other
+    const floor = new Plane(new Vector(0, 0, 1), 0);
+    const shelf = new Plane(new Vector(0, 0, 1), 32);
+    const textures = [createMaterial('mirror', MaterialFlags.MF_NONE, 0), createMaterial('wall', MaterialFlags.MF_NONE, null)];
+    const faces = [createFace(0, floor), createFace(1, floor), createFace(0, shelf), createFace(1, shelf)];
+    const model = createRenderedWorld([{ firstMarkSurface: 0, numMarkSurfaces: 4 }], { textures, faces, marksurfaces: [0, 1, 2, 3], firstface: 0, numfaces: 4 });
+
+    new BrushModelRenderer()['_buildWorldModelDisplayLists'](model);
+
+    const state = WorldRenderState.of(model);
+    const mirrors = state.cmds[0].filter((chain) => chain[0] === 0);
+    const walls = state.cmds[0].filter((chain) => chain[0] === 1);
+
+    assert.deepEqual(walls.map((chain) => chain.length), [3]);
+    assert.deepEqual(mirrors.map((chain) => [chain[2], equationOf(model.chainPlanes[chain[3]])]), [[3, [0, 0, 1, 0]], [3, [0, 0, 1, 32]]]);
+    // the batches the planes in view are found by: the same planes and vertices, and the leaf
+    assert.deepEqual(state.mirrorBatches[0].map((batch) => [batch.plane, batch.firstVertex, batch.leafs]), mirrors.map((chain) => [model.chainPlanes[chain[3]], chain[1], [0]]));
+    assert.equal(state.skychains[0], 3);
+  });
+
+  void test('glass of the world with the key is batched per plane and side, glass without it keeps no plane', () => {
+    const pane = new Plane(new Vector(0, 0, 1), 16);
+    const textures = [createMaterial('glass', MaterialFlags.MF_TRANSPARENT, 1), createMaterial('fence', MaterialFlags.MF_TRANSPARENT, null)];
+    const faces = [createFace(0, pane), createFace(0, pane, true), createFace(1, pane), createFace(1, pane, true)];
+    const model = createRenderedWorld([{ firstMarkSurface: 0, numMarkSurfaces: 4 }], { textures, faces, marksurfaces: [0, 1, 2, 3], firstface: 0, numfaces: 4 });
+
+    new BrushModelRenderer()['_buildWorldModelDisplayLists'](model);
+
+    const batches = WorldRenderState.of(model).transparentBatches[0];
+
+    assert.deepEqual(batches.filter((batch) => batch.texture === 0).map((batch) => equationOf(batch.plane!)), [[0, 0, 1, 16], [0, 0, -1, -16]]);
+    assert.deepEqual(batches.filter((batch) => batch.texture === 1).map((batch) => [batch.plane, batch.vertexCount]), [[null, 6]]);
+  });
+
+  void test('a brush entity splits its glass with the key and its liquids by plane, and the rest not', () => {
+    const pane = new Plane(new Vector(0, 0, 1), 16);
+    const textures = [
+      createMaterial('glass', MaterialFlags.MF_TRANSPARENT, 0.5),
+      createMaterial('frame', MaterialFlags.MF_NONE, null),
+      createMaterial('*water', MaterialFlags.MF_TURBULENT, null),
+    ];
+    const faces = [createFace(0, pane), createFace(0, pane, true), createFace(1, pane), createFace(1, pane, true), createFace(2, pane), createFace(2, pane, true)];
+    const model = new BrushModel('*1');
+    const renderer = new BrushModelRenderer();
+
+    Object.assign(model, { submodel: true, textures, faces, firstface: 0, numfaces: faces.length });
+    renderer['_getTurbulentFallbackLight'] = () => [0.5, 0.5, 0.5];
+    renderer['_buildBrushModelDisplayLists'](model);
+
+    const planesOf = (texture: number): (number[] | null)[] => model.chains
+      .filter((chain) => chain[0] === texture)
+      .map((chain) => (chain.length > 3 ? equationOf(model.chainPlanes[chain[3]]) : null));
+
+    assert.deepEqual(planesOf(0), [[0, 0, 1, 16], [0, 0, -1, -16]]);
+    assert.deepEqual(planesOf(1), [null]);
+    assert.deepEqual(planesOf(2), [[0, 0, 1, 16], [0, 0, -1, -16]]);
+    // the glass and the liquid on one side of one plane name one object
+    assert.equal(model.chainPlanes.length, 2);
+  });
+});
+
+void describe('BrushModelRenderer.EntityPlane', () => {
+  /**
+   * Moves a point of a brush entity's model as the brush vertex stage does: `uAngles * position + uOrigin`, the matrix
+   * read column by column as WebGL reads a 3 × 3 uniform.
+   * @returns The point in world space.
+   */
+  function moveAsTheVertexStage(point: Vector, rotation: number[], origin: Vector): Vector {
+    return new Vector(
+      rotation[0] * point[0] + rotation[3] * point[1] + rotation[6] * point[2] + origin[0],
+      rotation[1] * point[0] + rotation[4] * point[1] + rotation[7] * point[2] + origin[1],
+      rotation[2] * point[0] + rotation[5] * point[1] + rotation[8] * point[2] + origin[2],
+    );
+  }
+
+  void test('turns a plane with the entity\'s yaw and moves it with its origin', () => {
+    // a door's pane facing +x in the model faces +y once the door has turned to yaw 90
+    const out = new Plane(new Vector(), 0);
+
+    BrushModelRenderer.EntityPlane(new Plane(new Vector(1, 0, 0), 16), new Vector(100, 50, 0), new Vector(0, 90, 0).toRotationMatrix(), out);
+
+    assertNear(out.normal[0], 0);
+    assertNear(out.normal[1], 1);
+    assertNear(out.normal[2], 0);
+    assertNear(out.dist, 66);
+  });
+
+  void test('puts the plane where the vertex stage puts the surface, at any angles', () => {
+    const plane = new Plane(new Vector(0.6, 0, 0.8), 40);
+    const onPlane = [new Vector(40 / 0.6, 0, 0), new Vector(0, 7, 50), new Vector(-20, -30, 65)];
+    const rotation = new Vector(30, -120, 15).toRotationMatrix();
+    const origin = new Vector(-200, 64, 12);
+    const out = new Plane(new Vector(), 0);
+
+    BrushModelRenderer.EntityPlane(plane, origin, rotation, out);
+
+    // Vector holds float32: a unit or two of 1e-6 at these distances is its rounding, a wrong plane misses by units
+    for (const point of onPlane) {
+      assertNear(out.normal.dot(moveAsTheVertexStage(point, rotation, origin)) - out.dist, 0, 1e-4);
+    }
+
+    // and faces the way the moved face does: a point in front of the model's plane stays in front
+    assert.ok(out.normal.dot(moveAsTheVertexStage(new Vector(0, 0, 60), rotation, origin)) - out.dist > 0);
+  });
+});
+
+void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () => {
+  const previousContext = GL.gl;
+  const worldspawn = { model: null, alpha: 1.0 } as unknown as ClientEdict;
+  /** The world-space boxes put on screen, in order. */
+  let boxes: number[][][] = [];
+  let restores: Array<() => void> = [];
+
+  beforeEach(() => {
+    const recording = createRecordingContext();
+
+    GL.gl = recording.gl;
+    publishGlReady(recording.gl);
+    boxes = [];
+    restores = [
+      patchMembers(rendererCvars, { drawturbulents: { value: 1 }, envProbe: { value: 1 } }),
+      patchMembers(Camera, {
+        CullBox: () => false,
+        ScreenBounds: (mins: Vector, maxs: Vector, rect: object) => {
+          boxes.push([[...mins], [...maxs]].map((corner) => corner.map((value) => Math.round(value) + 0)));
+          Object.assign(rect, { x0: 0.25, y0: 0.25, x1: 0.75, y1: 0.75 });
+        },
+      }),
+    ];
+  });
+
+  afterEach(() => {
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+  });
+
+  /**
+   * Builds an inline model as a map's would be: a pane of reflecting glass on the plane x = 8 (64 × 64, facing +x) and
+   * a pool of water on z = 0 beside it (x 16 to 80), each a chain on its own plane.
+   * @returns The model.
+   */
+  function createModel(): BrushModel {
+    const model = new BrushModel('*2');
+    const renderer = new BrushModelRenderer();
+    const glass = new BaseMaterial('glass', 64, 64);
+    const water = new BaseMaterial('*water', 64, 64);
+    const paneVerts = [[8, 0, 0, 0, 0, 0, 0], [8, 64, 0, 1, 0, 0, 0], [8, 64, 64, 1, 1, 0, 0], [8, 0, 64, 0, 1, 0, 0]];
+    const poolVerts = [[16, 0, 0, 0, 0, 0, 0], [80, 0, 0, 1, 0, 0, 0], [80, 64, 0, 1, 1, 0, 0]];
+    const faces = [
+      { texture: 0, styles: [], lightofs: -1, plane: new Plane(new Vector(1, 0, 0), 8), planeBack: false, normal: new Vector(1, 0, 0), verts: paneVerts },
+      { texture: 1, styles: [], lightofs: -1, plane: new Plane(new Vector(0, 0, 1), 0), planeBack: false, normal: new Vector(0, 0, 1), verts: poolVerts },
+    ] as unknown as Face[];
+
+    glass.flags = MaterialFlags.MF_TRANSPARENT;
+    glass.reflect = 1;
+    glass.reflectivity = 0.6;
+    water.flags = MaterialFlags.MF_TURBULENT;
+    water.reflectivity = 0.02;
+    Object.assign(model, { submodel: true, textures: [glass, water], faces, firstface: 0, numfaces: faces.length, mins: new Vector(0, 0, 0), maxs: new Vector(80, 64, 64) });
+    renderer['_getTurbulentFallbackLight'] = () => [0.5, 0.5, 0.5];
+    renderer['_buildBrushModelDisplayLists'](model);
+
+    return model;
+  }
+
+  /**
+   * Collects the surfaces of one entity of the model, moved up by 32 units, in a map split at x = 12: leaf 1 in front
+   * of that plane, leaf 2 behind it.
+   * @param liquids Whether liquids count.
+   * @param angles The entity's angles.
+   * @returns What was collected.
+   */
+  function collect(liquids: boolean, angles: Vector = new Vector()): PlanarSurface[] {
+    const model = createModel();
+    const origin = new Vector(0, 0, 32);
+    // the client links no static brush entity into the tree: its own leafs are empty
+    const entity = { model, alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
+    const world = createRenderedWorld(
+      [{ firstMarkSurface: 0, numMarkSurfaces: 0 }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }],
+      { planes: [new Plane(new Vector(1, 0, 0), 12)] },
+      [{ planeNum: 0, children: [~1, ~2] }],
+    );
+    const out: PlanarSurface[] = [];
+    const restore = patchMembers(clientRuntimeState, { worldmodel: world, clientEntities: { getEntity: () => worldspawn } });
+
+    try {
+      new BrushModelRenderer().collectPlanarSurfaces(world, [worldspawn, entity], liquids, out);
+    } finally {
+      restore();
+    }
+
+    return out;
+  }
+
+  void test('hands out each chain\'s plane where the entity is, with the material\'s reflectance', () => {
+    // a plane left where the model is at rest would find no picture, or another plane's
+    const surfaces = collect(true);
+
+    assert.deepEqual(surfaces.map((surface) => [[...surface.plane.normal], surface.plane.dist, surface.reflectance]), [
+      [[1, 0, 0], 8, 0.6],
+      [[0, 0, 1], 32, 0.02],
+    ]);
+  });
+
+  // Found on the GPU (hw_doom): the client links no static brush entity into the tree, so planes that took the entity's
+  // leafs saw the union of no PVS, and the mirrored view drew the entities without the world.
+  void test('takes the leafs a plane\'s own faces reach into from the map', () => {
+    // the pane (x = 8) is behind the split at x = 12; the pool (x 16 to 80) in front of it
+    assert.deepEqual(collect(true).map((surface) => surface.leafs), [[2], [1]]);
+  });
+
+  // Found on the GPU (hw_doom, pane-graze-near): every plane took the entity's whole rectangle, so of a glass box's
+  // planes the first one won the picture, not the pane in front of the eye.
+  void test('measures each plane by the screen its own faces cover, where the entity is', () => {
+    collect(true);
+
+    assert.deepEqual(boxes, [
+      [[8, 0, 32], [8, 64, 96]],
+      [[16, 0, 32], [80, 64, 32]],
+    ]);
+  });
+
+  void test('turns a plane\'s box with the entity', () => {
+    // at yaw 90 the model's +x is the world's +y, and its +y the world's -x
+    collect(true, new Vector(0, 90, 0));
+
+    assert.deepEqual(boxes[0], [[-64, 8, 32], [0, 8, 96]]);
+  });
+
+  void test('leaves the liquids out when the view is under one, the glass not', () => {
+    assert.deepEqual(collect(false).map((surface) => surface.reflectance), [0.6]);
   });
 });

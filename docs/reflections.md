@@ -2,7 +2,7 @@
 
 Surfaces that reflect their surroundings. This page describes what exists so far: **the probe set** (where the
 reflections are baked from), **baking**, **reflections on world surfaces and brush entities**, **reflections on models**,
-re-baking when a light is switched, **liquid reflections**, **planar reflections** of the world's liquids and
+re-baking when a light is switched, **liquid reflections**, **planar reflections** of liquids, glass and mirrors and
 **screen-space reflections**. It grows with the phases of `plans/reflections-rework.md`. The roughness and reflectivity
 of a material, which the reflections are scaled by, are in [qsmat-format.md](qsmat-format.md).
 
@@ -281,40 +281,61 @@ everywhere else.
 
 ## Planar reflections
 
-The liquids of the world reflect a picture of the scene mirrored about their plane, rendered each frame, instead of
-their probe (`plans/reflections-rework.md`, Phase R7; modeled on FTE's portals). Per pixel, in lit units before the
-Fresnel weight, three layers:
+Liquids, and brush surfaces whose material has the `reflect` key (glass, mirrors, polished floors:
+[qsmat-format.md](qsmat-format.md)), reflect a picture of the scene mirrored about their plane, rendered each frame,
+instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled on FTE's portals and DarkPlaces'
+`dp_reflect`). Per pixel, in lit units before the Fresnel weight, three layers:
 
 1. **The probe**, as above: the base everywhere.
 2. **The planar picture** replaces it where the mirrored view drew something (`include/planar-reflection.glsl`).
-3. **Screen-space reflections** replace that where their ray meets what is on screen and is confident (the forward
-   march, below).
+3. **Screen-space reflections** replace that where their ray meets what is on screen and is confident: the forward
+   march for liquids and glass, the screen pass for an opaque mirror (below).
 
-Without a probe, a liquid reflects only where its picture has something (the Fresnel weight is scaled by the picture's
-coverage there). `r_envprobe 0` turns planar reflections off with the rest.
+Without a probe, a surface reflects only where its picture has something (the Fresnel weight is scaled by the
+picture's coverage there). `r_envprobe 0` turns planar reflections off with the rest. On a brush surface
+`r_envprobe_strength` scales the whole reflection, the picture with it (as it does the screen's, above); on a liquid
+only the probe.
 
-- **Planes.** The world's liquid batches are split by plane when the map's display lists are built: by the BSP plane and
-  its side (`Face.plane`, `Face.planeBack`), so the top and the underside of a water surface are two batches, and two
-  pools at one height share one plane and one picture (`WorldSurfaceBatch.plane`). Brush entities' liquids have no plane
-  and keep the probe.
-- **Which planes.** Each frame, the reflecting liquid batches the view shows are grouped by plane. The eye has to be more
-  than a unit in front of the plane, and not under a liquid: from under the water the surface keeps its probe. The planes
-  whose batches cover the most screen times their reflectance (F0) get the pictures, as many as `r_planar_reflections`
-  allows (`PlanarReflections.GatherCandidates`, `SelectPlanes`).
+- **Planes.** The surfaces that can have a picture are split by plane when the display lists are built: by the BSP
+  plane and its side (`Face.plane`, `Face.planeBack`), so the top and the underside of a water surface, or the two
+  sides of a pane, are two, and the surfaces on one plane share one picture. The world's liquids and its glass with the
+  key are batched per plane (`WorldSurfaceBatch.plane`), its opaque mirrors get a chain per plane and leaf and a batch
+  beside it to be found by (`WorldRenderState.mirrorBatches`); a brush entity's liquids and its surfaces with the key
+  get a chain per plane (`BrushModel.chainPlanes`, which the chain's fourth entry indexes). Other surfaces are not
+  split.
+- **Brush entities.** A brush entity's planes are in its model's space; each frame, and for each draw, they are moved
+  to where the entity is: turned with its angles, moved with its origin (`BrushModelRenderer.EntityPlane`). Planes are
+  matched by their equation (`PlanarReflections.SamePlane`: normals within 1e-4, distances within a quarter unit), so a
+  `func_wall`'s pane shares its picture with the world's surfaces on the same plane, and a door's window keeps its
+  picture as the door moves. (An example: all of hellwave's hw_doom glass is in `func_wall`s and a `func_door`.)
+- **Which planes.** Each frame, the reflecting surfaces the view shows are grouped by plane: the world's batches in
+  the visible leafs and the frustum, and the chains of the brush entities the view draws
+  (`BrushModelRenderer.collectPlanarSurfaces`). The eye has to be more than a unit in front of the plane. From under
+  a liquid, liquids keep their probe (the underside's plane faces the eye there, and the mirrored view would show the
+  water's inside without its fog); glass and mirrors are still chosen. The planes whose surfaces cover the most screen
+  times their reflectance (F0) get the pictures, as many as `r_planar_reflections` allows
+  (`PlanarReflections.GatherCandidates`, `SelectPlanes`).
 - **The mirrored view** (`PlanarReflections.Render`, before the opaque pass): the camera reflected about the plane, with
-  the plane as the near plane of the projection (Lengyel's oblique near plane; WebGL 2 has no clip planes) and as a fifth
-  culling plane, so nothing under the surface is drawn (`Camera.BeginMirror`). It sees what the leafs the plane's visible
-  batches lie in see (the union of their PVS), and draws the sky, the opaque world, the entities the view draws and the
-  player's own body (left out of a first-person view), with this frame's shadows and dynamic lights, in the probes'
-  units: gamma 1, no fog, the glow added again at `r_envprobe_emissive` (`planar-compose.frag`). No liquids, glass,
-  sprites, particles or view model. The picture is `r_refractreflect_scale` of the scene's size.
-- **The lookup.** A flat surface reads the picture at its own pixel. Waves tilt the reflected ray, and the picture is read
-  where the tilted ray is 64 units from the surface (`PLANAR_REFLECTION_LOOKUP_DISTANCE`): the picture has no distances.
-  A lookup beyond the picture's edge reads the edge.
+  the plane as the near plane of the projection (Lengyel's oblique near plane; WebGL 2 has no clip planes) and as a
+  fifth culling plane, so nothing behind the mirror is drawn (`Camera.BeginMirror`). It sees what the leafs the plane's
+  visible surfaces lie in see (the union of their PVS; for a brush entity the leafs around its faces on the plane, found
+  down the map's tree, since the client links no static brush entity into it), and draws the sky, the opaque world, the
+  entities the view draws and the player's own body (left out of a first-person view), with this frame's shadows and
+  dynamic lights, in the probes' units: gamma 1, no fog, the glow added again at `r_envprobe_emissive`
+  (`planar-compose.frag`). No liquids, glass, sprites, particles or view model, and no picture in it: a mirror seen in a
+  mirror shows its probe. The picture is `r_refractreflect_scale` of the scene's size.
+- **The lookup.** A flat surface reads the picture at its own pixel. A liquid's waves tilt the reflected ray, and the
+  picture is read where the tilted ray is 64 units from the surface (`PLANAR_REFLECTION_LOOKUP_DISTANCE`): the picture
+  has no distances. A brush surface's normal map does the same, that distance scaled by the material's `reflect` value
+  (0: its own pixel whatever the normal map). A lookup beyond the picture's edge reads the edge.
+- **Who draws it.** Liquids (`turbulent`) and glass within `r_refraction_distance` (`brush-refract`) march the screen
+  on top of the picture. Opaque mirrors (`brush`) write it into the reflection output, where the screen pass replaces it
+  with the screen's where that is confident. Translucent surfaces that do not refract, and glass beyond the distance,
+  are drawn by `brush` with the picture and without a march.
 - **Cost:** a plane is a second view of the scene: on the developer's notebook (Radeon 890M, 1080p) about 1 ms of GPU
-  for its picture at half the scene's size, and about 3 ms of CPU (its visibility and draw calls).
-  `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture. `r_speeds 2` shows the
-  render as its own section, and `gpu-bench` times it apart (`docs/frame-profiling.md`).
+  for its picture at half the scene's size (0.9 to 1.0 ms for hellwave's hw_e1m2 water, 1.1 to 1.4 ms for a hw_doom
+  pane), and about 3 ms of CPU (its visibility and draw calls). `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture. `r_speeds 2`
+  shows the render as its own section, and `gpu-bench` times it apart (`docs/frame-profiling.md`).
 
 ## Screen-space reflections
 
@@ -446,8 +467,9 @@ depth pyramid of this frame.
   rarely agree. Roughness does not stop the march, it only blurs it. The programs take the pyramid and the picture on
   units 17 and 18 (`tScreenReflection`, `tHiZ`; `ScreenSpaceReflections.bindForwardMarch`); `uSSR` 0 (no picture this
   frame, `r_ssr 0`) leaves them the probe.
-- **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects but a liquid where its plane
-  has a picture (see "Planar reflections"): the screen is only ever the refinement of the probe or the picture.
+- **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects but a liquid or a pane where
+  its plane has a picture (see "Planar reflections"): the screen is only ever the refinement of the probe or the
+  picture.
 - **What the picture holds:** this frame's opaque scene with the screen pass's reflections in it, moving things where
   they are. Nothing blended is in it: a liquid does not reflect glass, another liquid, sprites or particles (the last
   frame's picture, before Phase R6, held them). The coronas are drawn into the scene's color before the transparent
@@ -572,9 +594,9 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_strength` | `1` | Scales every probe reflection. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
-| `r_planar_reflections` | `1` | How many planes of the world's liquids get a mirrored picture each frame, 0 to 4: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
+| `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `reflect` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
-| `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids show their mirrored picture alone, without Fresnel or their own color, black where it has nothing. |
+| `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
@@ -610,12 +632,13 @@ for the placement and assignment before them (the browser has not been measured 
   emissive output they add back as glow holds those too (see "Glow and bloom"). No SSR in a context without float render
   targets.
 - Liquids and glass reflect only the opaque scene: no other liquid or glass, no sprites or particles. Translucent
-  surfaces that do not refract, and refracting glass beyond `r_refraction_distance`, are drawn without a march and keep
-  the probe alone: a glass pane's reflection changes from the screen's to the probe's where it crosses that distance.
+  surfaces that do not refract, and refracting glass beyond `r_refraction_distance`, are drawn without a march: a glass
+  pane's reflection changes from the screen's to its planar picture's (with the `reflect` key and a picture this frame)
+  or the probe's where it crosses that distance.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
-- Planar reflections: only the world's liquids, not those of brush entities, and no glass yet. The mirrored view draws
-  only what the view's own entity list holds: a monster that only the reflection would show is not in it. Where the
-  waves push the lookup past the waterline, the picture has nothing and the probe shows in small spots.
+- Planar reflections: the mirrored view draws only what the view's own entity list holds: a monster that only the
+  reflection would show is not in it. Where the waves push the lookup past the waterline, the picture has nothing and
+  the probe shows in small spots. A mirror seen in a mirror shows its probe.
 - A surface weighs only the probes its leaf can see: a reflection of an object that stands in another room's probe is not
   there.
 
@@ -645,7 +668,9 @@ for the placement and assignment before them (the browser has not been measured 
   `LiquidReflectance` resolve its strength.
 - `source/engine/client/renderer/scene/PlanarReflections.ts`: the planes of a frame, the mirrored views and their
   pictures; `Camera.BeginMirror`/`EndMirror` (the mirrored camera and the oblique near plane), `Visibility.MarkRevealed`,
-  `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup).
+  `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup);
+  `BrushModelRenderer.collectPlanarSurfaces` and `EntityPlane` (the surfaces that may have a picture, the planes of brush
+  entities); the `reflect` key: `BaseMaterial.reflect`, `QSMatLoader`, `uReflectDistort` (`MaterialBinder`).
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and
   its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table of the scratch cube.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX

@@ -35,6 +35,12 @@ export interface MaterialDefinition {
    */
   readonly reflectivity?: number;
 
+  /**
+   * The surface reflects a picture of the scene mirrored about its plane (DarkPlaces' `dp_reflect`, its distortion
+   * only): how far the normal map shifts the picture, 0 or more, 1 as a liquid's waves. See {@link BaseMaterial.reflect}.
+   */
+  readonly reflect?: number;
+
   /** Light from the probe's surroundings added to a world surface, 0 to 1. Without it the `r_envprobe_environment` cvar. */
   readonly environmentLight?: number;
 
@@ -85,9 +91,9 @@ export class QSMatLoader {
   }
 
   /**
-   * Applies the `alpha`, `refraction`, `roughness`, `reflectivity`, `environmentLight` and `lightSpecular` of a material
-   * entry. A number that is missing or not finite is skipped, the rest is clamped: alpha to 0..1, refraction to 0 or
-   * more, roughness to 0.05..1, the others to 0..1. Other keys are ignored, so a file that still has a key the engine
+   * Applies the `alpha`, `refraction`, `roughness`, `reflectivity`, `reflect`, `environmentLight` and `lightSpecular` of
+   * a material entry. A number that is missing or not finite is skipped, the rest is clamped: alpha to 0..1, refraction
+   * and reflect to 0 or more, roughness to 0.05..1, the others to 0..1. Other keys are ignored, so a file that still has a key the engine
    * dropped (`reflectionFloor`) loads.
    * @param material The material built from the entry.
    * @param definition The entry.
@@ -112,6 +118,10 @@ export class QSMatLoader {
 
     if (Number.isFinite(definition.reflectivity)) {
       material.reflectivity = Math.max(0.0, Math.min(definition.reflectivity!, 1.0));
+    }
+
+    if (Number.isFinite(definition.reflect)) {
+      material.reflect = Math.max(0.0, definition.reflect!);
     }
 
     if (Number.isFinite(definition.environmentLight)) {

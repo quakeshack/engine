@@ -1,7 +1,7 @@
 import type Vector from '../../../../shared/Vector.ts';
 import { content, effect } from '../../../../shared/Defs.ts';
 import { eventBus } from '../../../common/EventBus.ts';
-import { BrushModel, Visibility as VisibilityData, type WorldSurfaceBatch } from '../../../common/model/BSP.ts';
+import { BrushModel, Visibility as VisibilityData } from '../../../common/model/BSP.ts';
 import type { Plane } from '../../../common/model/BaseModel.ts';
 import Chase from '../../Chase.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
@@ -42,10 +42,17 @@ const MAX_SCALE = 1.0;
 
 /**
  * How far the eye has to be in front of a plane, in units, for its mirror to be drawn. Closer, the near plane of the
- * mirrored view passes through its eye and has no depth left to resolve; the liquid takes its probe there, as it does
- * from below.
+ * mirrored view passes through its eye and has no depth left to resolve; the surface takes its probe there, as a
+ * liquid does from below.
  */
 const MIN_EYE_DISTANCE = 1.0;
+
+/**
+ * How close two planes have to be to share a picture: their normals within about 0.8° and their distances within a
+ * quarter unit. A brush entity's planes are moved with it every frame and come out a little off the world's.
+ */
+const SAME_PLANE_NORMAL_EPSILON = 1e-4;
+const SAME_PLANE_DIST_EPSILON = 0.25;
 
 /**
  * What a mirrored view draws with: linear light and no fog, the units a probe sample has, so its picture replaces
@@ -54,35 +61,55 @@ const MIN_EYE_DISTANCE = 1.0;
  */
 export const PLANAR_REFLECTION_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: true, pointLights: true, staticHighlight: true };
 
+/**
+ * A surface in view that may reflect a picture of its plane: a liquid, or a mirror or glass whose material has the
+ * `reflect` key, of the world or of a brush entity (`BrushModelRenderer.collectPlanarSurfaces`).
+ */
+export interface PlanarSurface {
+  /** The plane it lies on, in world space, facing the way it faces. */
+  readonly plane: Plane;
+
+  /** Its reflectance (F0), 0 when it does not reflect. */
+  readonly reflectance: number;
+
+  /** The leafs it lies in: the mirrored view of its plane sees what they see. */
+  readonly leafs: readonly number[];
+
+  /** The rectangle of the view it covers, 0 to 1. */
+  readonly rect: ScreenRect;
+}
+
 /** A plane the frame could render the mirrored view of, with what ranks it. */
 export interface PlanarCandidate {
   /** The plane, facing the eye. */
   readonly plane: Plane;
 
-  /** Share of the view the screen rectangle around its visible batches covers, 0 to 1. */
+  /** Share of the view the screen rectangle around its visible surfaces covers, 0 to 1. */
   area: number;
 
-  /** The strongest reflectance (F0) of its visible batches. */
+  /** The strongest reflectance (F0) of its visible surfaces. */
   reflectance: number;
 
-  /** Its batches the view shows that reflect. */
-  readonly batches: WorldSurfaceBatch[];
+  /** The leafs its visible surfaces lie in, each once. */
+  readonly leafs: number[];
 }
 
 /**
- * Planar reflections (`plans/reflections-rework.md`, Design I): a liquid of the world reflects a picture of the scene
- * mirrored about its plane instead of its probe, and the forward march of screen-space reflections refines that
- * where it meets what is on screen (`turbulent.frag`, `include/planar-reflection.glsl`). The probe stays where the
- * picture has nothing, and on every plane the budget leaves out.
+ * Planar reflections (`plans/reflections-rework.md`, Design I): a liquid, and a mirror or glass whose material has the
+ * `reflect` key, reflects a picture of the scene mirrored about its plane instead of its probe, and screen-space
+ * reflections refine that where they meet what is on screen (the forward march of `turbulent.frag` and
+ * `brush-refract.frag`, the screen pass over opaque mirrors; `include/planar-reflection.glsl`). The probe stays where
+ * the picture has nothing, and on every plane the budget leaves out.
  *
  * Once a frame, after the view's visibility and before its opaque pass ({@link PlanarReflections.Render}): the
- * reflecting liquids the view shows are grouped by plane (the world's liquid batches lie on one plane each), the
- * eye has to be in front of it, and the planes that cover most of the screen times their reflectance get the
- * `r_planar_reflections` pictures. For each, the camera is mirrored about the plane (`Camera.BeginMirror`: the plane
- * is the near plane, so nothing below the water shows), the leafs the batches' own leafs see are marked, and what a
- * probe bake draws is drawn (`R.RenderMirroredScene`: the sky, the opaque world and entities, the player's own body)
- * at `r_refractreflect_scale` of the scene's size, then joined with its glow into one picture
- * (`planar-compose.frag`).
+ * surfaces in view that may reflect are grouped by plane (their batches and chains lie on one plane each, a brush
+ * entity's moved with it), the eye has to be in front of it, and the planes that cover most of the screen times their
+ * reflectance get the `r_planar_reflections` pictures. For each, the camera is mirrored about the plane
+ * (`Camera.BeginMirror`: the plane is the near plane, so nothing behind the mirror shows), the leafs the surfaces' own
+ * leafs see are marked, and what a probe bake draws is drawn (`R.RenderMirroredScene`: the sky, the opaque world and
+ * entities, the player's own body) at `r_refractreflect_scale` of the scene's size, then joined with its glow into one
+ * picture (`planar-compose.frag`). A draw finds the picture of its plane by the plane's equation
+ * ({@link PlanarReflections.bind}).
  */
 export default class PlanarReflections {
   /** Whether a mirrored view is being drawn right now. */
@@ -94,14 +121,14 @@ export default class PlanarReflections {
   /** The pictures, one per plane the budget allows, kept across frames. */
   static readonly #pictureTargets: RenderTarget[] = [];
 
-  /** The planes that have a picture this frame, with it. */
-  static readonly #pictures = new Map<Plane, RenderTarget>();
+  /** The planes that have a picture this frame: the one in `#pictureTargets` at the same index. */
+  static readonly #picturePlanes: Plane[] = [];
+
+  /** The surfaces the candidates of the frame are gathered from. */
+  static readonly #surfaces: PlanarSurface[] = [];
 
   /** What the mirrored views of the frame draw besides the world. */
   static readonly #entities: ClientEdict[] = [];
-
-  /** The screen bounds of a batch while the candidates are gathered. */
-  static readonly #bounds: ScreenRect = { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
 
   /**
    * Whether a mirrored view is being drawn right now. Read where a pass draws for its own picture and not the
@@ -123,54 +150,53 @@ export default class PlanarReflections {
   }
 
   /**
-   * Groups the reflecting batches the view shows by the plane they lie on, the ones whose plane the eye is in front of.
-   * @param batches The liquid batches of the world in the view.
-   * @param eye Where the eye is.
-   * @param reflectanceOf F0 of a batch, 0 when it does not reflect.
-   * @param boundsOf Fills in the screen rectangle of a batch.
-   * @returns One candidate per plane, in the order their first batch came.
+   * Whether two planes are one mirror, so they share a picture: the same object, or the same equation within what a
+   * brush entity's planes, moved with it every frame, are off by.
+   * @returns True for one plane facing one way.
    */
-  static GatherCandidates(
-    batches: Iterable<WorldSurfaceBatch>,
-    eye: Vector,
-    reflectanceOf: (batch: WorldSurfaceBatch) => number,
-    boundsOf: (batch: WorldSurfaceBatch, out: ScreenRect) => void,
-  ): PlanarCandidate[] {
-    const candidates = new Map<Plane, PlanarCandidate & { rect: ScreenRect }>();
-    const bounds = PlanarReflections.#bounds;
+  static SamePlane(a: Plane, b: Plane): boolean {
+    return a === b || (a.normal.dot(b.normal) >= 1.0 - SAME_PLANE_NORMAL_EPSILON && Math.abs(a.dist - b.dist) <= SAME_PLANE_DIST_EPSILON);
+  }
 
-    for (const batch of batches) {
-      const { plane } = batch;
+  /**
+   * Groups the reflecting surfaces the view shows by the plane they lie on, the ones whose plane the eye is in front
+   * of.
+   * @param surfaces The surfaces in view that may reflect a picture of their plane.
+   * @param eye Where the eye is.
+   * @returns One candidate per plane, in the order their first surface came.
+   */
+  static GatherCandidates(surfaces: Iterable<PlanarSurface>, eye: Vector): PlanarCandidate[] {
+    const candidates: (PlanarCandidate & { readonly rect: ScreenRect })[] = [];
 
-      if (plane === null || plane.normal.dot(eye) - plane.dist <= MIN_EYE_DISTANCE) {
+    for (const surface of surfaces) {
+      const { plane, reflectance, rect } = surface;
+
+      if (reflectance <= 0.0 || plane.normal.dot(eye) - plane.dist <= MIN_EYE_DISTANCE) {
         continue;
       }
 
-      const reflectance = reflectanceOf(batch);
-
-      if (reflectance <= 0.0) {
-        continue;
-      }
-
-      boundsOf(batch, bounds);
-
-      let candidate = candidates.get(plane);
+      let candidate = candidates.find((existing) => PlanarReflections.SamePlane(existing.plane, plane));
 
       if (candidate === undefined) {
-        candidate = { plane, area: 0.0, reflectance: 0.0, batches: [], rect: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity } };
-        candidates.set(plane, candidate);
+        candidate = { plane, area: 0.0, reflectance: 0.0, leafs: [], rect: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity } };
+        candidates.push(candidate);
       }
 
-      candidate.batches.push(batch);
+      for (const leaf of surface.leafs) {
+        if (!candidate.leafs.includes(leaf)) {
+          candidate.leafs.push(leaf);
+        }
+      }
+
       candidate.reflectance = Math.max(candidate.reflectance, reflectance);
-      candidate.rect.x0 = Math.min(candidate.rect.x0, bounds.x0);
-      candidate.rect.y0 = Math.min(candidate.rect.y0, bounds.y0);
-      candidate.rect.x1 = Math.max(candidate.rect.x1, bounds.x1);
-      candidate.rect.y1 = Math.max(candidate.rect.y1, bounds.y1);
+      candidate.rect.x0 = Math.min(candidate.rect.x0, rect.x0);
+      candidate.rect.y0 = Math.min(candidate.rect.y0, rect.y0);
+      candidate.rect.x1 = Math.max(candidate.rect.x1, rect.x1);
+      candidate.rect.y1 = Math.max(candidate.rect.y1, rect.y1);
       candidate.area = Math.max(0.0, candidate.rect.x1 - candidate.rect.x0) * Math.max(0.0, candidate.rect.y1 - candidate.rect.y0);
     }
 
-    return [...candidates.values()].map(({ plane, area, reflectance, batches: onPlane }) => ({ plane, area, reflectance, batches: onPlane }));
+    return candidates.map(({ plane, area, reflectance, leafs }) => ({ plane, area, reflectance, leafs }));
   }
 
   /**
@@ -196,7 +222,7 @@ export default class PlanarReflections {
    * @param sceneHeight Height of the scene in pixels.
    */
   static Render(sceneWidth: number, sceneHeight: number): void {
-    PlanarReflections.#pictures.clear();
+    PlanarReflections.#picturePlanes.length = 0;
 
     const budget = PlanarReflections.Budget(rendererCvars.planarReflections.value);
 
@@ -228,7 +254,7 @@ export default class PlanarReflections {
       PlanarReflections.#compose(picture, width, height);
       FrameProfiler.end();
 
-      PlanarReflections.#pictures.set(chosen[i].plane, picture);
+      PlanarReflections.#picturePlanes.push(chosen[i].plane);
     }
 
     // the view's own marking, for the passes that follow; the probe lists were bound for the mirrored views
@@ -242,12 +268,14 @@ export default class PlanarReflections {
   }
 
   /**
-   * Gives the `turbulent` program the picture of a plane for its next draw, or none.
+   * Gives a program that reads the picture (`turbulent`, `brush`, `brush-refract`) the picture of a plane for its next
+   * draw, or none: for a plane without one this frame, and in a view that is not the frame's own (a mirrored view, a
+   * probe bake), which the pictures were not drawn for.
    * @param program The program in use.
-   * @param plane The plane the draw's surfaces lie on, `null` for one that has none (a brush entity's liquid).
+   * @param plane The plane the draw's surfaces lie on, in world space, `null` for one that has none.
    */
   static bind(program: GLProgramInfo, plane: Plane | null): void {
-    const picture = plane !== null ? PlanarReflections.#pictures.get(plane) ?? null : null;
+    const picture = plane !== null && !PlanarReflections.#rendering && !EnvProbeBaker.baking ? PlanarReflections.#pictureOf(plane) : null;
 
     gl.uniform1i(program.uPlanarReflectionDebug!, rendererCvars.planarReflectionsDebug.value === 1 ? 1 : 0);
 
@@ -273,8 +301,26 @@ export default class PlanarReflections {
    * Forgets the pictures of the frame: after a map change, which also leaves the planes they were made for behind.
    */
   static invalidate(): void {
-    PlanarReflections.#pictures.clear();
+    PlanarReflections.#picturePlanes.length = 0;
+    PlanarReflections.#surfaces.length = 0;
     PlanarReflections.#entities.length = 0;
+  }
+
+  /**
+   * The picture of the frame made for a plane.
+   * @param plane The plane, world space.
+   * @returns The picture, `null` when the plane has none.
+   */
+  static #pictureOf(plane: Plane): RenderTarget | null {
+    const planes = PlanarReflections.#picturePlanes;
+
+    for (let i = 0; i < planes.length; i++) {
+      if (PlanarReflections.SamePlane(planes[i], plane)) {
+        return PlanarReflections.#pictureTargets[i];
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -300,8 +346,8 @@ export default class PlanarReflections {
   }
 
   /**
-   * The planes this frame renders: none while a pass that has to be on is off (`r_drawturbulents`, `r_envprobe`, which
-   * liquid reflections need), the budget is 0 or the view is under a liquid.
+   * The planes this frame renders: none while `r_envprobe` (which every reflection needs) is off or the budget is 0;
+   * no liquid while the view is under one.
    * @param budget What {@link PlanarReflections.Budget} allows.
    * @returns The candidates to render, strongest first.
    */
@@ -309,27 +355,27 @@ export default class PlanarReflections {
     const worldmodel = clientRuntimeState.worldmodel;
     const brushRenderer = modelRendererRegistry.getRendererForModelClass(BrushModel) as BrushModelRenderer | null;
 
-    if (budget === 0 || worldmodel === null || brushRenderer === null
-      || rendererCvars.drawturbulents.value === 0 || rendererCvars.envProbe.value === 0
-      || PlanarReflections.#viewUnderLiquid(worldmodel)) {
+    if (budget === 0 || worldmodel === null || brushRenderer === null || rendererCvars.envProbe.value === 0) {
       return [];
     }
 
-    const visible = brushRenderer.getWorldTurbulentChains(worldmodel, Camera.refdef.vieworg);
-    const candidates = PlanarReflections.GatherCandidates(
-      visible.map((item) => item.batch),
-      Camera.refdef.vieworg,
-      (batch) => brushRenderer.reflectionOfWorldTurbulentChain(worldmodel, batch),
-      (batch, out) => { Camera.ScreenBounds(batch.mins, batch.maxs, out); },
-    );
+    const surfaces = PlanarReflections.#surfaces;
 
-    return PlanarReflections.SelectPlanes(candidates, budget);
+    surfaces.length = 0;
+    brushRenderer.collectPlanarSurfaces(worldmodel, clientRuntimeState.clientEntities.getVisibleEntities(), !PlanarReflections.#viewUnderLiquid(worldmodel), surfaces);
+
+    const chosen = PlanarReflections.SelectPlanes(PlanarReflections.GatherCandidates(surfaces, Camera.refdef.vieworg), budget);
+
+    // do not keep the batches and entities of a map alive after it is gone
+    surfaces.length = 0;
+
+    return chosen;
   }
 
   /**
    * Whether the view leaf is in a liquid, as `Visibility.MarkLeafs` tells it. From under the water the surface keeps its
    * probe (Design I.1 of `plans/reflections-rework.md`): its underside has a plane of its own that faces the eye there,
-   * and the mirrored view would show the water's inside without the fog that hides it.
+   * and the mirrored view would show the water's inside without the fog that hides it. Mirrors and glass keep theirs.
    * @param worldmodel The map.
    * @returns True under water, slime or lava.
    */
@@ -353,7 +399,7 @@ export default class PlanarReflections {
     PlanarReflections.#rendering = true;
 
     try {
-      Visibility.MarkRevealed(PlanarReflections.#visibilityOf(clientRuntimeState.worldmodel!, candidate.batches));
+      Visibility.MarkRevealed(PlanarReflections.#visibilityOf(clientRuntimeState.worldmodel!, candidate.leafs));
 
       Frame.beginPass('planar-reflection', target);
       target.bind();
@@ -422,26 +468,18 @@ export default class PlanarReflections {
   }
 
   /**
-   * What a mirror sees: the PVS of every leaf that lists one of its visible batches, the leafs on both sides of the
-   * surface (what is behind it is clipped). Not the PVS of the mirrored eye, which is mostly in rock, nor of the view
-   * leaf, which misses what only the surface sees.
+   * What a mirror sees: the PVS of every leaf one of its visible surfaces lies in (a liquid's or a pane's are on both
+   * sides of it; what is behind it is clipped). Not the PVS of the mirrored eye, which is mostly in rock, nor of the
+   * view leaf, which misses what only the surface sees.
    * @param worldmodel The map.
-   * @param batches The visible batches on the plane.
-   * @returns The union of their leafs' PVS.
+   * @param leafs The leafs of the visible surfaces on the plane, each once.
+   * @returns The union of their PVS.
    */
-  static #visibilityOf(worldmodel: BrushModel, batches: readonly WorldSurfaceBatch[]): VisibilityData {
+  static #visibilityOf(worldmodel: BrushModel, leafs: readonly number[]): VisibilityData {
     const vis = new VisibilityData(worldmodel);
-    const seen = new Set<number>();
 
-    for (const batch of batches) {
-      for (const leaf of batch.leafs) {
-        if (seen.has(leaf)) {
-          continue;
-        }
-
-        seen.add(leaf);
-        vis.mergeFrom(worldmodel.getPvsByLeaf(leaf));
-      }
+    for (const leaf of leafs) {
+      vis.mergeFrom(worldmodel.getPvsByLeaf(leaf));
     }
 
     return vis;

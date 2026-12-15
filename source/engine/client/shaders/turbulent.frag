@@ -123,7 +123,7 @@ void main(void) {
 
     // the scene mirrored about the surface's plane replaces the probe where it drew something; without a probe the
     // surface reflects only there
-    planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal);
+    planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE);
     reflection = mix(reflection, planar.rgb, planar.a);
     fresnel *= mix(planar.a, 1.0, float(probe));
 

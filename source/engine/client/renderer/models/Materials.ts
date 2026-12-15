@@ -59,6 +59,14 @@ export class BaseMaterial {
   reflectivity: number | null = null;
 
   /**
+   * Whether the surface reflects a picture of the scene mirrored about its plane, rendered this frame, instead of its
+   * probe (planar reflections; DarkPlaces' `dp_reflect`), and how far its normal map shifts that picture: 0 for a flat
+   * mirror, 1 as far as a liquid's waves shift theirs. `null` for no picture. How much it reflects stays
+   * {@link BaseMaterial.reflectivity}, which has to be above 0.
+   */
+  reflect: number | null = null;
+
+  /**
    * How much of the light around the surface (the ambient cube of the reflection probe) is added to a world surface,
    * 0 to 1, `null` for the `r_envprobe_environment` cvar. The lightmap already has this light, so it is opt-in.
    */

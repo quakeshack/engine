@@ -33,8 +33,17 @@ export class WorldRenderState {
   /** Number of draw chains of each leaf before its turbulent ones. */
   readonly waterchains: Int32Array;
 
-  /** Draw chains of each leaf, `[texture, first vertex, count]`. */
+  /**
+   * Draw chains of each leaf, `[texture, first vertex, count]`; an opaque chain of a material with the `reflect` key
+   * (a mirror) holds the faces of one plane and has a fourth entry, that plane's index in `BrushModel.chainPlanes`.
+   */
   readonly cmds: number[][][];
+
+  /**
+   * The mirrors of each leaf: one batch per draw chain of `cmds` that has a plane, with its bounds, for the planes in
+   * view to be found (PlanarReflections). They are drawn through `cmds`, which hold the same vertices.
+   */
+  readonly mirrorBatches: WorldSurfaceBatch[][];
 
   /** Tight turbulent draw batches of each leaf for sorted world rendering. */
   readonly turbulentChains: WorldSurfaceBatch[][];
@@ -62,6 +71,7 @@ export class WorldRenderState {
     this.cmds = Array.from({ length: leafCount }, () => []);
     this.turbulentChains = Array.from({ length: leafCount }, () => []);
     this.transparentBatches = Array.from({ length: leafCount }, () => []);
+    this.mirrorBatches = Array.from({ length: leafCount }, () => []);
     this.leafBounds = model.leafTable.bounds.slice();
   }
 
@@ -91,6 +101,7 @@ export class WorldRenderState {
       this.cmds[leaf].length = 0;
       this.turbulentChains[leaf].length = 0;
       this.transparentBatches[leaf].length = 0;
+      this.mirrorBatches[leaf].length = 0;
     }
   }
 }

@@ -4,7 +4,7 @@ import { eventBus } from '../../../common/EventBus.ts';
 import GL, { type GLProgramInfo, type GLRenderTexture, ATTRIB_LOCATIONS, BRUSH_VERTEX_STRIDE, GLVolumeTexture } from '../../GL.ts';
 import { getEntityBloomEmissiveScale } from '../postprocess/BloomEffect.ts';
 import { MaterialFlags, PBRMaterial, type BaseMaterial } from './Materials.ts';
-import { BrushModel, type FogVolumeInfo, type WorldSurfaceBatch } from '../../../common/model/BSP.ts';
+import { BrushModel, type ChainPlaneBounds, type FogVolumeInfo, type WorldSurfaceBatch } from '../../../common/model/BSP.ts';
 import { WorldRenderState } from '../../../common/model/WorldRenderState.ts';
 import { Plane, type Face, type BaseModel } from '../../../common/model/BaseModel.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
@@ -26,7 +26,7 @@ import rendererCvars from '../resources/RendererCvars.ts';
 import Host from '../../../common/Host.ts';
 import Camera, { type ScreenRect } from '../scene/Camera.ts';
 import Visibility from '../scene/Visibility.ts';
-import PlanarReflections from '../scene/PlanarReflections.ts';
+import PlanarReflections, { type PlanarSurface } from '../scene/PlanarReflections.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import MaterialBinder from './MaterialBinder.ts';
 import RenderStats from '../scene/RenderStats.ts';
@@ -103,6 +103,12 @@ export function brushBloomSpecularScale(): number {
   return brushBloomTermsWritten() ? resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength?.value ?? 0.0) : 0.0;
 }
 
+/** Faces drawn as one chain or batch, with the plane they share (`null` where the plane does not matter). */
+interface FacesOnPlane {
+  readonly plane: Plane | null;
+  readonly faces: Face[];
+}
+
 /** Internal data held per fog volume light probe. */
 interface FogLightProbeData {
   texture: GLVolumeTexture;
@@ -155,6 +161,12 @@ export class BrushModelRenderer extends ModelRenderer {
   /** Bounds of the brush entity being looked at, see `#loadEntityBounds()`. Reused, this runs per entity and frame. */
   static readonly #entityMins = new Vector();
   static readonly #entityMaxs = new Vector();
+
+  /** A chain's plane where its entity puts it, for the draw that binds its picture. Reused, this runs per draw. */
+  static readonly #movedPlane = new Plane(new Vector(), 0.0);
+
+  /** A unit on every axis, by which a surface's box reaches into the leafs on both sides of it. */
+  static readonly #unitBox = new Vector(1.0, 1.0, 1.0);
 
   // ─── Private instance fields ──────────────────────────────────────
 
@@ -899,7 +911,7 @@ export class BrushModelRenderer extends ModelRenderer {
   _bindTurbulentSceneInputs(program: GLProgramInfo): void {
     gl.uniform1f(program.uCameraInside!, Visibility.viewContents <= content.CONTENT_WATER ? 1.0 : 0.0);
     ScreenSpaceReflections.bindForwardMarch(program);
-    // a liquid of the world gets its plane's picture per draw (renderWorldTurbulentChain), one of an entity none
+    // a liquid gets its plane's picture per draw (renderWorldTurbulentChain, _renderTurbulentSurfaces)
     PlanarReflections.bind(program, null);
 
     if (!PostProcess.active) {
@@ -1022,6 +1034,10 @@ export class BrushModelRenderer extends ModelRenderer {
 
     const state = WorldRenderState.of(clmodel);
     const visibleLeafs = state.visibleLeafs;
+    // the plane whose picture is bound, see the mirrors below
+    let boundPlane: Plane | null = null;
+
+    PlanarReflections.bind(program, null);
 
     for (let i = 0; i < visibleLeafs.length; i++) {
       const leaf = visibleLeafs[i];
@@ -1053,12 +1069,24 @@ export class BrushModelRenderer extends ModelRenderer {
         RenderStats.c_brush_verts += cmds[2];
         RenderStats.c_brush_tris += cmds[2] / 3;
 
+        // a mirror's chain lies on one plane, and reflects its picture where it has one
+        const plane = cmds.length > 3 ? clmodel.chainPlanes[cmds[3]] : null;
+
+        if (plane !== boundPlane) {
+          PlanarReflections.bind(program, plane);
+          boundPlane = plane;
+        }
+
         MaterialBinder.Emit(material, worldspawn);
         MaterialBinder.Bind(material, program, hasDeluxemap);
 
         gl.drawArrays(gl.TRIANGLES, cmds[1], cmds[2]);
         RenderStats.c_brush_draws++;
       }
+    }
+
+    if (boundPlane !== null) {
+      PlanarReflections.unbind(program);
     }
 
     GL.UnbindVAO();
@@ -1146,6 +1174,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
     MaterialBinder.Emit(material, worldspawn);
     EnvProbes.bindBatch(this._worldTransparentProgram!, batch);
+    PlanarReflections.bind(this._worldTransparentProgram!, batch.plane);
     this.#setGlassDrawUniforms(this._worldTransparentProgram!, material, 1.0);
     MaterialBinder.Bind(material, this._worldTransparentProgram!, this._worldTransparentHasDeluxemap);
     BrushModelRenderer.#bindGlassNormal(material, this._worldTransparentProgram!);
@@ -1173,6 +1202,143 @@ export class BrushModelRenderer extends ModelRenderer {
    */
   getWorldTurbulentChains(clmodel: BrushModel, vieworg: Float32Array | number[]): { batch: WorldSurfaceBatch; dist: number }[] {
     return this.#collectVisibleBatches(WorldRenderState.of(clmodel), WorldRenderState.of(clmodel).turbulentChains, vieworg);
+  }
+
+  /**
+   * The surfaces in view that may reflect a picture of their plane (PlanarReflections): the world's liquids, when asked
+   * and drawn, its mirrors and its glass whose material has the `reflect` key, and the same of the brush entities in
+   * view, their planes moved with them. Each with its reflectance (F0, 0 for one that does not reflect), its leafs and
+   * its rectangle of the screen.
+   * @param worldmodel The map.
+   * @param entities What the view draws; the world entity among them is skipped.
+   * @param liquids Whether liquids count: not from under one.
+   * @param out Receives the surfaces.
+   */
+  collectPlanarSurfaces(worldmodel: BrushModel, entities: Iterable<ClientEdict>, liquids: boolean, out: PlanarSurface[]): void {
+    const state = WorldRenderState.of(worldmodel);
+    const vieworg = Camera.refdef.vieworg;
+
+    if (liquids && rendererCvars.drawturbulents.value !== 0) {
+      for (const { batch } of this.#collectVisibleBatches(state, state.turbulentChains, vieworg)) {
+        if (batch.plane !== null) {
+          out.push({ plane: batch.plane, reflectance: this.reflectionOfWorldTurbulentChain(worldmodel, batch), leafs: batch.leafs, rect: BrushModelRenderer.#batchRect(batch) });
+        }
+      }
+    }
+
+    for (const batchesOfLeafs of [state.transparentBatches, state.mirrorBatches]) {
+      for (const { batch } of this.#collectVisibleBatches(state, batchesOfLeafs, vieworg)) {
+        if (batch.plane !== null) {
+          const material = worldmodel.textures[batch.texture] as BaseMaterial;
+
+          out.push({ plane: batch.plane, reflectance: BrushModelRenderer.#mirrorReflectance(material), leafs: batch.leafs, rect: BrushModelRenderer.#batchRect(batch) });
+        }
+      }
+    }
+
+    const world = clientRuntimeState.clientEntities.getEntity(0);
+
+    for (const entity of entities) {
+      if (entity !== world && entity.model instanceof BrushModel && entity.model.chainPlanes.length !== 0 && entity.alpha > 0.0
+        && this.isEntityInView(entity.model, entity)) {
+        this.#collectEntityPlanarSurfaces(worldmodel, entity.model, entity, liquids, out);
+      }
+    }
+  }
+
+  /**
+   * The surfaces of a brush entity in view that may reflect a picture of their plane, see
+   * {@link BrushModelRenderer.collectPlanarSurfaces}: one per chain that has a plane, the plane where the entity puts it,
+   * with the part of the screen and the leafs of the faces on that plane. Not the entity's: a box of glass has a plane per
+   * side, and the pane in front has to outweigh the others; and the client links no static brush entity into the tree,
+   * so its own leafs are empty.
+   */
+  #collectEntityPlanarSurfaces(worldmodel: BrushModel, clmodel: BrushModel, entity: ClientEdict, liquids: boolean, out: PlanarSurface[]): void {
+    const drawsLiquids = liquids && rendererCvars.drawturbulents.value !== 0;
+
+    for (const chain of clmodel.chains) {
+      const material = clmodel.textures[chain[0]] as BaseMaterial;
+
+      if (chain.length <= 3 || (material.flags & MaterialFlags.MF_SKIP) !== 0) {
+        continue;
+      }
+
+      const liquid = (material.flags & MaterialFlags.MF_TURBULENT) !== 0;
+
+      if (liquid && !drawsLiquids) {
+        continue;
+      }
+
+      const plane = new Plane(new Vector(), 0.0);
+      const rect: ScreenRect = { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
+      const leafs: number[] = [];
+
+      BrushModelRenderer.EntityPlane(clmodel.chainPlanes[chain[3]], entity.lerp.origin, entity.lerp.rotationMatrix, plane);
+      BrushModelRenderer.#placeEntityBox(worldmodel, clmodel.chainPlaneBounds[chain[3]], entity, rect, leafs);
+      out.push({
+        plane,
+        reflectance: liquid ? this.#liquidReflectionOf(material) : BrushModelRenderer.#mirrorReflectance(material),
+        leafs,
+        rect,
+      });
+    }
+  }
+
+  /**
+   * What of the map a box of a brush entity's model covers where the entity is (its corners turned and moved as the
+   * vertex stage moves the model's vertices): the rectangle of the screen, and the leafs it reaches into, a unit beyond
+   * it so that the leafs on both sides of a surface on its face count.
+   * @param worldmodel The map.
+   * @param bounds The box, in the model's space.
+   * @param rect Receives the rectangle.
+   * @param leafs Receives the leafs.
+   */
+  static #placeEntityBox(worldmodel: BrushModel, bounds: ChainPlaneBounds, entity: ClientEdict, rect: ScreenRect, leafs: number[]): void {
+    const rotation = entity.lerp.rotationMatrix;
+    const origin = entity.lerp.origin;
+    const mins = BrushModelRenderer.#entityMins;
+    const maxs = BrushModelRenderer.#entityMaxs;
+
+    mins.setTo(Infinity, Infinity, Infinity);
+    maxs.setTo(-Infinity, -Infinity, -Infinity);
+
+    for (let corner = 0; corner < 8; corner++) {
+      const x = (corner & 1) !== 0 ? bounds.maxs[0] : bounds.mins[0];
+      const y = (corner & 2) !== 0 ? bounds.maxs[1] : bounds.mins[1];
+      const z = (corner & 4) !== 0 ? bounds.maxs[2] : bounds.mins[2];
+
+      for (let axis = 0; axis < 3; axis++) {
+        const value = rotation[axis] * x + rotation[axis + 3] * y + rotation[axis + 6] * z + origin[axis];
+
+        mins[axis] = Math.min(mins[axis], value);
+        maxs[axis] = Math.max(maxs[axis], value);
+      }
+    }
+
+    Camera.ScreenBounds(mins, maxs, rect);
+    mins.subtract(BrushModelRenderer.#unitBox);
+    maxs.add(BrushModelRenderer.#unitBox);
+    worldmodel.collectLeafsOfBox(mins, maxs, leafs);
+  }
+
+  /**
+   * How much a surface whose material has the `reflect` key reflects the picture of its plane.
+   * @returns Its F0, 0 without the key or a reflectivity.
+   */
+  static #mirrorReflectance(material: BaseMaterial): number {
+    return material.reflect !== null && (material.flags & MaterialFlags.MF_SKIP) === 0 ? material.reflectivity ?? 0.0 : 0.0;
+  }
+
+  /**
+   * The rectangle of the screen a batch of the world covers.
+   * @returns A new rectangle.
+   */
+  static #batchRect(batch: WorldSurfaceBatch): ScreenRect {
+    const rect: ScreenRect = { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
+
+    Camera.ScreenBounds(batch.mins, batch.maxs, rect);
+
+    return rect;
   }
 
   /**
@@ -1666,6 +1832,8 @@ export class BrushModelRenderer extends ModelRenderer {
       return;
     }
 
+    let boundPlane = BrushModelRenderer.#bindEntityChainPlane(program, clmodel, null, e, undefined);
+
     for (let i = 0; i < clmodel.chains.length; i++) {
       const chain = clmodel.chains[i];
       const material = clmodel.textures[chain[0]] as BaseMaterial;
@@ -1677,12 +1845,62 @@ export class BrushModelRenderer extends ModelRenderer {
       RenderStats.c_brush_verts += chain[2];
       RenderStats.c_brush_tris += chain[2] / 3;
 
+      boundPlane = BrushModelRenderer.#bindEntityChainPlane(program, clmodel, chain, e, boundPlane);
       MaterialBinder.Emit(material, e);
       MaterialBinder.Bind(material, program, hasDeluxemap);
 
       gl.drawArrays(gl.TRIANGLES, chain[1], chain[2]);
       RenderStats.c_brush_draws++;
     }
+
+    if (boundPlane !== null) {
+      PlanarReflections.unbind(program);
+    }
+  }
+
+  /**
+   * Gives the draw of a brush entity's chain the picture of the chain's plane, moved with the entity, or none, when
+   * that differs from what is bound.
+   * @param chain The chain, `null` for none (to start a run of draws).
+   * @param bound The plane bound for the run so far (in the model's space), `undefined` before the first.
+   * @returns The plane bound now, in the model's space, `null` for none.
+   */
+  static #bindEntityChainPlane(program: GLProgramInfo, clmodel: BrushModel, chain: number[] | null, entity: ClientEdict, bound: Plane | null | undefined): Plane | null {
+    const plane = chain !== null && chain.length > 3 ? clmodel.chainPlanes[chain[3]] : null;
+
+    if (plane === bound) {
+      return plane;
+    }
+
+    if (plane === null) {
+      PlanarReflections.bind(program, null);
+      return null;
+    }
+
+    const moved = BrushModelRenderer.#movedPlane;
+
+    BrushModelRenderer.EntityPlane(plane, entity.lerp.origin, entity.lerp.rotationMatrix, moved);
+    PlanarReflections.bind(program, moved);
+
+    return plane;
+  }
+
+  /**
+   * A plane of a brush entity's model where the entity puts it: turned by its rotation and moved by its origin, as the
+   * brush vertex stage moves the vertices (`uAngles * position + uOrigin`).
+   * @param plane The plane in the model's space.
+   * @param origin The entity's origin.
+   * @param rotation Its rotation, the 3 × 3 matrix the vertex stage takes (`ClientEdict.lerp.rotationMatrix`).
+   * @param out Receives the plane in world space; its type and sign bits are not set.
+   */
+  static EntityPlane(plane: Plane, origin: ArrayLike<number>, rotation: ArrayLike<number>, out: Plane): void {
+    const [x, y, z] = plane.normal;
+    const normal = out.normal;
+
+    normal[0] = rotation[0] * x + rotation[3] * y + rotation[6] * z;
+    normal[1] = rotation[1] * x + rotation[4] * y + rotation[7] * z;
+    normal[2] = rotation[2] * x + rotation[5] * y + rotation[8] * z;
+    out.dist = plane.dist + normal[0] * origin[0] + normal[1] * origin[1] + normal[2] * origin[2];
   }
 
   /**
@@ -1721,6 +1939,8 @@ export class BrushModelRenderer extends ModelRenderer {
       return;
     }
 
+    let boundPlane = BrushModelRenderer.#bindEntityChainPlane(program, clmodel, null, e, undefined);
+
     for (let i = 0; i < clmodel.chains.length; i++) {
       const chain = clmodel.chains[i];
       const material = clmodel.textures[chain[0]] as BaseMaterial;
@@ -1746,6 +1966,7 @@ export class BrushModelRenderer extends ModelRenderer {
       RenderStats.c_brush_verts += chain[2];
       RenderStats.c_brush_tris += chain[2] / 3;
 
+      boundPlane = BrushModelRenderer.#bindEntityChainPlane(program, clmodel, chain, e, boundPlane);
       MaterialBinder.Emit(material, e);
       this.#setGlassDrawUniforms(program, material, e.alpha);
       MaterialBinder.Bind(material, program, hasDeluxemap);
@@ -1784,6 +2005,9 @@ export class BrushModelRenderer extends ModelRenderer {
       return;
     }
 
+    // _bindTurbulentSceneInputs bound no picture
+    let boundPlane: Plane | null = null;
+
     for (let i = 0; i < clmodel.chains.length; i++) {
       const chain = clmodel.chains[i];
       const material = clmodel.textures[chain[0]] as BaseMaterial;
@@ -1798,6 +2022,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
       MaterialBinder.Emit(material, e);
       const alpha = this._getTurbulentMaterialAlpha(material, e);
+      boundPlane = BrushModelRenderer.#bindEntityChainPlane(program, clmodel, chain, e, boundPlane);
       this._setTurbulentSurfaceState(alpha);
       this._setTurbulentDrawUniforms(program, material, alpha);
       MaterialBinder.Bind(material, program);
@@ -2113,50 +2338,28 @@ export class BrushModelRenderer extends ModelRenderer {
     const turbulentFallbackCache = new Map<string, number[]>();
     const turbulentFallbackAvgMap = this._buildTurbulentFallbackLightMap(m, turbulentFallbackCache);
     const precomputedVertices = new Set<number>();
+    const facingPlanes = new Map<Plane, Plane[]>();
+    const planeIndices = new Map<Plane, number>();
     let verts = 0;
     let cutoff = 0;
     m.chains.length = 0;
+    m.chainPlanes.length = 0;
+    m.chainPlaneBounds.length = 0;
 
-    // Build opaque surfaces (non-sky, non-turbulent)
+    // Build opaque surfaces (non-sky, non-turbulent). A material with the reflect key gets a chain per plane, so a draw
+    // binds the picture of its plane (PlanarReflections).
     for (let i = 0; i < m.textures.length; i++) {
       const texture = m.textures[i] as BaseMaterial;
       if ((texture.flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT | MaterialFlags.MF_SKIP)) !== 0) {
         continue;
       }
-      const chain = [i, verts, 0];
-      for (const surf of m.facesIter()) {
-        if (surf.texture !== i) {
-          continue;
+      const faces = BrushModelRenderer.#facesOfTexture(m, i);
+      for (const group of BrushModelRenderer.#groupFacesByPlane(faces, texture.reflect !== null ? facingPlanes : null)) {
+        const chain = [i, verts, 0];
+        for (const surf of group.faces) {
+          chain[2] += BrushModelRenderer.#pushOpaqueVertices(cmds, surf, styles, precomputedVertices);
         }
-        if (!surf.verts || surf.verts.length === 0) {
-          continue;
-        }
-        styles[0] = styles[1] = styles[2] = styles[3] = 0.0;
-        for (let l = 0; l < surf.styles.length; l++) {
-          styles[l] = surf.styles[l] * 0.015625 + 0.0078125;
-        }
-        chain[2] += surf.verts.length;
-        for (let k = 0; k < surf.verts.length; k++) {
-          const vert = surf.verts[k];
-          const vertexIndex = cmds.length / Mesh.VERTEX_STRIDE;
-          cmds.push(vert[0], vert[1], vert[2]);
-          cmds.push(vert[3], vert[4], vert[5], vert[6]);
-          cmds.push(styles[0], styles[1], styles[2], styles[3]);
-          if (vert.length > 9) {
-            cmds.push(vert[7], vert[8], vert[9]);
-          } else {
-            cmds.push(surf.normal[0], surf.normal[1], surf.normal[2]);
-          }
-          if (vert.length > 15) {
-            cmds.push(vert[10], vert[11], vert[12], vert[13], vert[14], vert[15]);
-            precomputedVertices.add(vertexIndex);
-          } else {
-            cmds.push(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-          }
-        }
-      }
-      if (chain[2] !== 0) {
-        m.chains.push(chain);
+        this.#addChain(m, chain, group, planeIndices);
         verts += chain[2];
       }
     }
@@ -2164,42 +2367,18 @@ export class BrushModelRenderer extends ModelRenderer {
     m.waterchain = verts * 80;
     verts = 0;
 
-    // Build turbulent surfaces (water, lava, slime)
+    // Build turbulent surfaces (water, lava, slime), a chain per plane: a liquid may reflect a picture of its plane
     for (let i = 0; i < m.textures.length; i++) {
       const texture = m.textures[i] as BaseMaterial;
       if (!(texture.flags & MaterialFlags.MF_TURBULENT)) {
         continue;
       }
-      const chain = [i, verts, 0];
-      for (const surf of m.facesIter()) {
-        if (surf.texture !== i) {
-          continue;
+      for (const group of BrushModelRenderer.#groupFacesByPlane(BrushModelRenderer.#facesOfTexture(m, i), facingPlanes)) {
+        const chain = [i, verts, 0];
+        for (const surf of group.faces) {
+          chain[2] += this.#pushTurbulentVertices(cmds, m, surf, styles, turbulentFallbackAvgMap);
         }
-        if (!surf.verts || surf.verts.length === 0) {
-          continue;
-        }
-        styles[0] = styles[1] = styles[2] = styles[3] = 0.0;
-        for (let l = 0; l < surf.styles.length; l++) {
-          styles[l] = surf.styles[l] * 0.015625 + 0.0078125;
-        }
-        const hasLightmap = this._surfaceHasTurbulentLightmap(m, surf);
-        chain[2] += surf.verts.length;
-        for (let k = 0; k < surf.verts.length; k++) {
-          const vert = surf.verts[k];
-          const posKey = `${Math.round(vert[0] * TURBULENT_FALLBACK_POS_QUANT)}|${Math.round(vert[1] * TURBULENT_FALLBACK_POS_QUANT)}|${Math.round(vert[2] * TURBULENT_FALLBACK_POS_QUANT)}`;
-          const fallbackLight = hasLightmap ? [0.0, 0.0, 0.0] : (turbulentFallbackAvgMap.get(posKey) ?? [0.0, 0.0, 0.0]);
-          const dlightTexCoordS = vert[5];
-          const dlightTexCoordT = vert[6];
-          cmds.push(vert[0], vert[1], vert[2]);
-          cmds.push(vert[3], vert[4], dlightTexCoordS, dlightTexCoordT);
-          cmds.push(styles[0], styles[1], styles[2], styles[3]);
-          cmds.push(fallbackLight[0], fallbackLight[1], fallbackLight[2]);
-          // tangent slot: dlight coordinates and the lightmap flag; bitangent slot: the face normal, for liquid reflections
-          cmds.push(dlightTexCoordS, dlightTexCoordT, hasLightmap ? 1.0 : 0.0, surf.normal[0], surf.normal[1], surf.normal[2]);
-        }
-      }
-      if (chain[2] !== 0) {
-        m.chains.push(chain);
+        this.#addChain(m, chain, group, planeIndices);
         verts += chain[2];
       }
     }
@@ -2292,24 +2471,47 @@ export class BrushModelRenderer extends ModelRenderer {
     let verts = 0;
     let cutoff = 0;
 
-    // Build opaque surfaces (non-sky, non-turbulent, non-translucent) organized by leaf
+    // The planes of mirrors, glass with the reflect key and liquids: one object per side of a BSP plane, shared by all
+    // of them, so the batches and chains on one plane name the same object
+    const facingPlanes = new Map<Plane, Plane[]>();
+    const planeIndices = new Map<Plane, number>();
+    m.chainPlanes.length = 0;
+    m.chainPlaneBounds.length = 0;
+
+    // Build opaque surfaces (non-sky, non-turbulent, non-translucent) organized by leaf. A material with the reflect key
+    // (a mirror) gets a chain per plane, so a draw binds the picture of its plane (PlanarReflections), and a batch with
+    // its bounds in mirrorBatches, for the planes in view to be found.
     for (let i = 0; i < m.textures.length; i++) {
       const texture = m.textures[i] as BaseMaterial;
       if (texture.flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT | MaterialFlags.MF_TRANSPARENT)) {
         continue;
       }
+      const planes = texture.reflect !== null ? facingPlanes : null;
       for (let j = 0; j < leafs.count; j++) {
-        const chain = [i, verts, 0];
+        const faces: Face[] = [];
         for (let k = 0; k < leafs.numMarkSurfaces[j]; k++) {
           const surf = m.faces[m.marksurfaces[leafs.firstMarkSurfaces[j] + k]];
-          if (surf.texture !== i) {
+          if (surf.texture === i) {
+            faces.push(surf);
+          }
+        }
+        for (const group of BrushModelRenderer.#groupFacesByPlane(faces, planes)) {
+          const chain = [i, verts, 0];
+          const chainMins = new Vector(Infinity, Infinity, Infinity);
+          const chainMaxs = new Vector(-Infinity, -Infinity, -Infinity);
+          for (const surf of group.faces) {
+            console.assert(surf.verts !== null && Array.isArray(surf.verts));
+            this._expandLeafBoundsForSurface(state, j, surf.verts!);
+            this._expandBounds(chainMins, chainMaxs, surf.verts!);
+            chain[2] += BrushModelRenderer.#pushOpaqueVertices(cmds, surf, styles, precomputedVertices);
+          }
+          if (chain[2] === 0) {
             continue;
           }
-          console.assert(surf.verts !== null && Array.isArray(surf.verts));
-          this._expandLeafBoundsForSurface(state, j, surf.verts!);
-          chain[2] += BrushModelRenderer.#pushOpaqueVertices(cmds, surf, styles, precomputedVertices);
-        }
-        if (chain[2] !== 0) {
+          if (group.plane !== null) {
+            chain.push(BrushModelRenderer.#chainPlaneIndex(m, group.plane, planeIndices, chainMins, chainMaxs));
+            state.mirrorBatches[j].push({ texture: i, firstVertex: chain[1], vertexCount: chain[2], mins: chainMins, maxs: chainMaxs, plane: group.plane, leafs: [j] });
+          }
           state.cmds[j].push(chain);
           state.skychains[j]++;
           state.waterchains[j]++;
@@ -2326,7 +2528,8 @@ export class BrushModelRenderer extends ModelRenderer {
       if ((texture.flags & MaterialFlags.MF_TRANSPARENT) === 0 || (texture.flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT)) !== 0) {
         continue;
       }
-      for (const group of BrushModelRenderer.#groupFacesByLeafs(m, i, translucentFaceLeafs, null)) {
+      // glass with the reflect key in batches of one plane, for the picture of its plane
+      for (const group of BrushModelRenderer.#groupFacesByLeafs(m, i, translucentFaceLeafs, texture.reflect !== null ? facingPlanes : null)) {
         const firstVertex = verts;
         const batchMins = new Vector(Infinity, Infinity, Infinity);
         const batchMaxs = new Vector(-Infinity, -Infinity, -Infinity);
@@ -2340,7 +2543,7 @@ export class BrushModelRenderer extends ModelRenderer {
           verts += BrushModelRenderer.#pushOpaqueVertices(cmds, surf, styles, precomputedVertices);
         }
         if (verts !== firstVertex) {
-          const batch: WorldSurfaceBatch = { texture: i, firstVertex, vertexCount: verts - firstVertex, mins: batchMins, maxs: batchMaxs, plane: null, leafs: group.leafs };
+          const batch: WorldSurfaceBatch = { texture: i, firstVertex, vertexCount: verts - firstVertex, mins: batchMins, maxs: batchMaxs, plane: group.plane, leafs: group.leafs };
           for (const leaf of group.leafs) {
             state.transparentBatches[leaf].push(batch);
           }
@@ -2390,42 +2593,23 @@ export class BrushModelRenderer extends ModelRenderer {
     // only one the view sees (a map compiled without transparent water). A batch also holds the faces of one side of
     // one plane only, so a liquid can be mirrored about it (PlanarReflections): its top and its underside are two batches.
     const liquidFaceLeafs = BrushModelRenderer.#collectFaceLeafs(m, MaterialFlags.MF_TURBULENT, MaterialFlags.MF_NONE);
-    const liquidPlanes = new Map<Plane, Plane[]>();
     for (let i = 0; i < m.textures.length; i++) {
       const texture = m.textures[i] as BaseMaterial;
       if (!(texture.flags & MaterialFlags.MF_TURBULENT)) {
         continue;
       }
-      for (const batch of BrushModelRenderer.#groupFacesByLeafs(m, i, liquidFaceLeafs, liquidPlanes)) {
+      for (const batch of BrushModelRenderer.#groupFacesByLeafs(m, i, liquidFaceLeafs, facingPlanes)) {
         const chain = [i, verts, 0];
         const chainMins = new Vector(Infinity, Infinity, Infinity);
         const chainMaxs = new Vector(-Infinity, -Infinity, -Infinity);
         for (const faceIndex of batch.faces) {
           const surf = m.faces[faceIndex];
-          styles[0] = styles[1] = styles[2] = styles[3] = 0.0;
-          for (let l = 0; l < surf.styles.length; l++) {
-            styles[l] = surf.styles[l] * 0.015625 + 0.0078125;
-          }
-          const hasLightmap = this._surfaceHasTurbulentLightmap(m, surf);
           console.assert(surf.verts !== null && Array.isArray(surf.verts));
           for (const leaf of batch.leafs) {
             this._expandLeafBoundsForSurface(state, leaf, surf.verts!);
           }
           this._expandBounds(chainMins, chainMaxs, surf.verts!);
-          chain[2] += surf.verts!.length;
-          for (let l = 0; l < surf.verts!.length; l++) {
-            const vert = surf.verts![l];
-            const posKey = `${Math.round(vert[0] * TURBULENT_FALLBACK_POS_QUANT)}|${Math.round(vert[1] * TURBULENT_FALLBACK_POS_QUANT)}|${Math.round(vert[2] * TURBULENT_FALLBACK_POS_QUANT)}`;
-            const fallbackLight = hasLightmap ? [0.0, 0.0, 0.0] : (turbulentFallbackAvgMap.get(posKey) ?? [0.0, 0.0, 0.0]);
-            const dlightTexCoordS = vert[5];
-            const dlightTexCoordT = vert[6];
-            cmds.push(vert[0], vert[1], vert[2]);
-            cmds.push(vert[3], vert[4], dlightTexCoordS, dlightTexCoordT);
-            cmds.push(styles[0], styles[1], styles[2], styles[3]);
-            cmds.push(fallbackLight[0], fallbackLight[1], fallbackLight[2]);
-            // tangent slot: dlight coordinates and the lightmap flag; bitangent slot: the face normal, for liquid reflections
-            cmds.push(dlightTexCoordS, dlightTexCoordT, hasLightmap ? 1.0 : 0.0, surf.normal[0], surf.normal[1], surf.normal[2]);
-          }
+          chain[2] += this.#pushTurbulentVertices(cmds, m, surf, styles, turbulentFallbackAvgMap);
         }
         if (chain[2] !== 0) {
           const info: WorldSurfaceBatch = {
@@ -2518,6 +2702,134 @@ export class BrushModelRenderer extends ModelRenderer {
     }
 
     return surf.verts!.length;
+  }
+
+  /**
+   * Writes the vertices of a liquid surface: position, texture and dlight coordinates, lightstyles, the light of the
+   * surface around it when it has no lightmap of its own, the dlight coordinates and the lightmap flag in the tangent
+   * slot and the face normal, for its reflection, in the bitangent slot.
+   * @param fallbackLight The averaged light by quantized position, from `_buildTurbulentFallbackLightMap`.
+   * @returns The number of vertices written.
+   */
+  #pushTurbulentVertices(cmds: number[], model: BrushModel, surf: Face, styles: number[], fallbackLight: Map<string, number[]>): number {
+    styles[0] = styles[1] = styles[2] = styles[3] = 0.0;
+    for (let l = 0; l < surf.styles.length; l++) {
+      styles[l] = surf.styles[l] * 0.015625 + 0.0078125;
+    }
+    const hasLightmap = this._surfaceHasTurbulentLightmap(model, surf);
+    for (let l = 0; l < surf.verts!.length; l++) {
+      const vert = surf.verts![l];
+      const posKey = `${Math.round(vert[0] * TURBULENT_FALLBACK_POS_QUANT)}|${Math.round(vert[1] * TURBULENT_FALLBACK_POS_QUANT)}|${Math.round(vert[2] * TURBULENT_FALLBACK_POS_QUANT)}`;
+      const light = hasLightmap ? [0.0, 0.0, 0.0] : (fallbackLight.get(posKey) ?? [0.0, 0.0, 0.0]);
+      const dlightTexCoordS = vert[5];
+      const dlightTexCoordT = vert[6];
+      cmds.push(vert[0], vert[1], vert[2]);
+      cmds.push(vert[3], vert[4], dlightTexCoordS, dlightTexCoordT);
+      cmds.push(styles[0], styles[1], styles[2], styles[3]);
+      cmds.push(light[0], light[1], light[2]);
+      // tangent slot: dlight coordinates and the lightmap flag; bitangent slot: the face normal, for liquid reflections
+      cmds.push(dlightTexCoordS, dlightTexCoordT, hasLightmap ? 1.0 : 0.0, surf.normal[0], surf.normal[1], surf.normal[2]);
+    }
+
+    return surf.verts!.length;
+  }
+
+  /**
+   * The faces of a brush entity that have a texture and vertices, in face order.
+   * @returns The faces.
+   */
+  static #facesOfTexture(model: BrushModel, textureIndex: number): Face[] {
+    const faces: Face[] = [];
+
+    for (const surf of model.facesIter()) {
+      if (surf.texture === textureIndex && surf.verts !== null && surf.verts.length !== 0) {
+        faces.push(surf);
+      }
+    }
+
+    return faces;
+  }
+
+  /**
+   * Splits faces by the plane they lie on, facing the way they face, when asked.
+   * @param planes `null` for one group of all faces; else the planes made so far, see
+   * {@link BrushModelRenderer.#facingPlane}.
+   * @returns The groups, in the order their first face comes, each with its plane (`null` without planes, or for faces
+   * that have none).
+   */
+  static #groupFacesByPlane(faces: readonly Face[], planes: Map<Plane, Plane[]> | null): FacesOnPlane[] {
+    if (planes === null) {
+      return [{ plane: null, faces: [...faces] }];
+    }
+
+    const groups = new Map<Plane | null, Face[]>();
+
+    for (const face of faces) {
+      const plane = BrushModelRenderer.#facingPlane(face, planes);
+      const group = groups.get(plane);
+
+      if (group === undefined) {
+        groups.set(plane, [face]);
+      } else {
+        group.push(face);
+      }
+    }
+
+    return [...groups].map(([plane, grouped]) => ({ plane, faces: grouped }));
+  }
+
+  /**
+   * Adds a chain of a brush entity that has vertices, with the index of its plane when it has one.
+   * @param chain `[texture, first vertex, count]`.
+   * @param plane Its plane, `null` for none.
+   * @param group The faces of the chain, with their plane or `null`.
+   * @param planeIndices The index of every plane in the model's `chainPlanes` so far.
+   */
+  #addChain(model: BrushModel, chain: number[], group: FacesOnPlane, planeIndices: Map<Plane, number>): void {
+    if (chain[2] === 0) {
+      return;
+    }
+
+    if (group.plane !== null) {
+      const mins = new Vector(Infinity, Infinity, Infinity);
+      const maxs = new Vector(-Infinity, -Infinity, -Infinity);
+
+      for (const face of group.faces) {
+        this._expandBounds(mins, maxs, face.verts!);
+      }
+
+      chain.push(BrushModelRenderer.#chainPlaneIndex(model, group.plane, planeIndices, mins, maxs));
+    }
+
+    model.chains.push(chain);
+  }
+
+  /**
+   * The index of a plane in the model's `chainPlanes`, added there when it is new, its box in `chainPlaneBounds`
+   * grown by a chain's.
+   * @param planeIndices The index of every plane added so far.
+   * @param mins The chain's box, low corner.
+   * @param maxs The chain's box, high corner.
+   * @returns The index.
+   */
+  static #chainPlaneIndex(model: BrushModel, plane: Plane, planeIndices: Map<Plane, number>, mins: Vector, maxs: Vector): number {
+    let index = planeIndices.get(plane);
+
+    if (index === undefined) {
+      index = model.chainPlanes.length;
+      model.chainPlanes.push(plane);
+      model.chainPlaneBounds.push({ mins: new Vector(Infinity, Infinity, Infinity), maxs: new Vector(-Infinity, -Infinity, -Infinity) });
+      planeIndices.set(plane, index);
+    }
+
+    const bounds = model.chainPlaneBounds[index];
+
+    for (let axis = 0; axis < 3; axis++) {
+      bounds.mins[axis] = Math.min(bounds.mins[axis], mins[axis]);
+      bounds.maxs[axis] = Math.max(bounds.maxs[axis], maxs[axis]);
+    }
+
+    return index;
   }
 
   /**
