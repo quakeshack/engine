@@ -68,11 +68,16 @@ frame), SSR's picture reads the composite only under MSAA (about 1 ms where glas
 screen-space reflection over a planar picture** (open question 12, the developer's call: the march put streaks over
 the mirror image at a grazing pane; 0.3 to 1.6 ms). The MSAA fork was measured (1 to 5 ms) and declined: every opaque
 silhouette against water or glass loses its anti-aliasing. **During R9a the developer had the planar blur switched
-off** (`r_planar_reflections_blur`, default 0), suspecting it of a new flicker: their look decides (R9a "Left open" 1).
-**Next: Phase R9b (planar), in a new session**: R7's "Left open" 1 to 3 (the CPU of a plane, hidden water that costs a
+off** (`r_planar_reflections_blur`, default 0), suspecting it of a new flicker: **confirmed after the commit, the blur
+off cured it** (decisions "R9's scope" 4); R9c tries a Karis-weighted first level before it comes back on. **Bug
+found after the commit (the developer): with the blur off the planar pictures sampled black** until the cvar was
+toggled (their levels were never filled, so the texture was incomplete). Fixed in `RenderTarget` (R9a's "Fix after
+the commit"), **confirmed by the developer on the GPU and committed on `reflections`**; it also means open question
+12's shots showed no mirror image (decisions "R9a's forks" 2), to be looked at again in R9b.
+**Next: Phase R9b (planar), in a new session**: first open question 12's grazing pane again, now with the picture,
+then R7's "Left open" 1 to 3 (the CPU of a plane, hidden water that costs a
 mirrored view, the waterline spots, back with the blur off) and R8's (hidden panes winning the budget, the `reflect`
-lookup distance). Then R9c, then the PR. Still for the developer: the blur's flicker, the panes and the water in
-motion, and R8 "Left open" 3 (entities without leafs are never PVS-culled).
+lookup distance). Then R9c, then the PR. Still for the developer: the panes and the water in motion, and R8 "Left open" 3 (entities without leafs are never PVS-culled).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -262,7 +267,8 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
      (a lamp, a highlight, glow at `r_envprobe_emissive` 3) that comes and goes owns a texel of level 3 or 4 and
      blinks as a large soft blob; SSR's picture guards against exactly that with Karis weights (`ssr-source.frag`).
      If the developer confirms the flicker is the blur's, R9c tries a Karis-weighted first level for the planar
-     picture before the blur comes back on.
+     picture before the blur comes back on. **Confirmed (2026-12-15, the developer, after R9a's commit):** with the
+     blur off "that cured it". The flicker is the blur's; R9c takes the Karis-weighted first level.
 - **R9a's forks (2026-12-15, the developer, both as recommended):**
   1. **The MSAA fork: keep MSAA on the blended passes.** Measured (R9a's log): drawing them into the resolved scene
      while SSR is on saves 1 to 2 ms at MSAA 4 on views without glass and about 5 ms at a grazing pane, but every
@@ -274,6 +280,10 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
      replaced the mirror image with stretched streaks (113,000 pixels), and it costs the march (0.3 to 1.4 ms at the
      pane) and, in frames where only such surfaces would march, the forward march's picture (about 1 to 2 ms). The
      screen still refines the probe on every surface without a picture (over the budget, no key, no plane).
+     **Its evidence is flawed (found 2026-12-15, after the commit):** every R9a build had the blur off, and with it
+     off the planar picture sampled black (R9a's "Fix after the commit"), so the pane in the shots showed no mirror
+     image, with or without the march. The streaks were the march's; that the picture is the better reflection there
+     was not seen on the GPU. To be looked at again with the fix (R9b).
 
 ## Goals
 
@@ -558,8 +568,10 @@ R8's (hidden panes that win the budget: since R8b only those in the frustum behi
 
 #### Phase R9c: look and correctness
 Open question 8's sky fix (decided for R9), `r_envprobe_strength` on brush surfaces' pictures (R8 deviation 5), R6
-"Left open" 6 (opaque brush surfaces get a screen reflection without a probe), open questions 5, 7 and 9, and R9a's
-fork if it is still open. Ends with the PR offered.
+"Left open" 6 (opaque brush surfaces get a screen reflection without a probe), open questions 5, 7 and 9, and the
+planar blur's flicker (confirmed by the developer, decisions "R9's scope" 4): a Karis-weighted first level for the
+planar picture, as `ssr-source.frag` builds SSR's, checked in motion with `r_planar_reflections_blur 1`; the blur's
+default goes back to 1 only if the flicker stays gone, else it stays off. Ends with the PR offered.
 
 ## Documentation
 
@@ -2399,9 +2411,9 @@ picture), and, at the developer's request during the phase, the planar blur swit
   the class; `TransparentPass.MayMarchScreen`; `BrushModelRenderer.entityMarchesScreen`; `shadeBrushSurface`,
   `writeReflectionOutputs`.
 - **Left open:**
-  1. **For the developer:** whether the planar flicker is the blur's (`r_planar_reflections_blur 1` against 0, in
-     motion). If it is: R9c tries a Karis-weighted first level for the planar picture (as `ssr-source` does) before
-     the blur comes back on, or leaves it off.
+  1. **Answered after the commit (2026-12-15):** the planar flicker is the blur's, the developer: with it off "that
+     cured it". R9c tries a Karis-weighted first level for the planar picture (as `ssr-source` does) before the blur
+     comes back on, or leaves it off.
   2. **The refraction copies under MSAA** (found with the fork): two color and two depth copies blit from the
      multisampled target at the pane, about 2 to 3 ms of the fork's 5. Not SSR's cost; for R9b, R9c or later.
   3. The opaque pass's outputs under MSAA (R4's +4 to 5 ms) and the mid-frame resolve (2.5 to 4 ms) are still the bulk
@@ -2410,3 +2422,25 @@ picture), and, at the developer's request during the phase, the planar blur swit
      untouched; R7's, R8's and R8b's go to R9b and R9c as planned.
   5. The scratch builds and variant trees stay in `/home/cr/.cache/claude-scratch/r9a/` until the developer has seen
      this.
+
+#### Fix after the commit (2026-12-15)
+
+- **The bug (the developer):** "the reflection only gets rendered once I toggle the new blur cvar". R9a's `#compose`
+  skips `generateMipmaps()` while the blur is off, but the picture's texture keeps its mipmapped minifying filter
+  (`LINEAR_MIPMAP_LINEAR`) with only level 0 allocated: WebGL 2 counts it incomplete and samples it as black. Turning
+  the blur on once filled the levels, and the picture then showed with it off too, until a resize changed the size
+  of level 0.
+- **Fix, in `RenderTarget` (`source/engine/client/renderer/frame/RenderTarget.ts`), for every mipmapped target:**
+  `#allocate` sets `TEXTURE_MAX_LEVEL` 0 on a mipmapped texture, so it reads level 0 alone until its levels are filled
+  at its size; `generateMipmaps` raises it to `maxMipLevel` before `generateMipmap` (which fills the levels up to it
+  only). SSR's picture, which fills its levels every frame, reads as before. JSDoc of `mipmapped`, `generateMipmaps`.
+- **Tests:** `test/renderer/render-target.test.ts`, "mip levels": a mipmapped texture reads level 0 alone after a
+  resize, the range is raised before the levels are made and set back by the next resize; a texture without levels
+  keeps the default range. `npm test` 3804/3804, `npm run typecheck` clean, ESLint clean.
+- **What it means for R9a's evidence:** every R9a build (b0, b1, the fork, the open question 12 variant, final) had
+  the cvar at 0, so in every R9a shot the planar pictures were black. The costs stand (the mirrored views were drawn
+  and composed all the same). The fork's verdict stands (it is about the anti-aliasing of opaque silhouettes). Open
+  question 12's does not rest on what the shots show: the pane without the march showed no mirror image at all
+  (decisions "R9a's forks" 2).
+- **Verification:** the developer, in their game on the GPU (2026-12-15): "confirmed working", the pictures show with
+  the blur off. **Committed on `reflections`** with the developer's go.

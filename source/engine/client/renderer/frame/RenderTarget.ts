@@ -37,7 +37,8 @@ export interface TextureAttachmentDescriptor {
 
   /**
    * A color texture sampled at mip levels too (between them by `filter`), which {@link RenderTarget.generateMipmaps}
-   * fills from level 0 after every draw into it. Not for depth.
+   * fills from level 0 after a draw into it. Until they are filled at the target's size, only level 0 is read. Not
+   * for depth.
    */
   readonly mipmapped?: boolean;
 }
@@ -396,6 +397,12 @@ export default class RenderTarget {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       }
 
+      // the levels above 0 are missing or of the old size: with a mipmapped filter the texture would be incomplete
+      // and sample black until generateMipmaps() runs, so it reads level 0 alone until then
+      if (slot.mipmapped) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
+      }
+
       return;
     }
 
@@ -546,7 +553,8 @@ export default class RenderTarget {
 
   /**
    * Fills the mip levels of a mipmapped color texture from its level 0, after a pass drew into it: until then the
-   * levels above 0 hold an earlier draw, or nothing after a resize. Leaves the texture bound to unit 0.
+   * levels above 0 hold an earlier draw, and after a resize the texture reads level 0 alone. Leaves the texture bound
+   * to unit 0.
    * @param index The attachment, the first when left out.
    */
   generateMipmaps(index = 0): void {
@@ -555,6 +563,8 @@ export default class RenderTarget {
     console.assert(slot?.mipmapped && this.#isPresent(slot), `render target ${this.name} has a mipmapped color texture at ${index}`);
 
     slot.texture!.bind(0);
+    // generateMipmap fills the levels up to TEXTURE_MAX_LEVEL only, which a resize set to 0
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, this.maxMipLevel);
     gl.generateMipmap(gl.TEXTURE_2D);
   }
 

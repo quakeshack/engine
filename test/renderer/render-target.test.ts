@@ -422,6 +422,32 @@ void describe('RenderTarget', () => {
       assert.equal(recording.calls('generateMipmap').length, 1);
     });
 
+    // R9a stopped filling the planar pictures' levels while their blur is off: with only level 0 allocated and a
+    // mipmapped filter, the texture was incomplete and sampled black until the cvar was toggled
+    void test('are not read before they are filled at the size of the target, so level 0 alone samples', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+      const maxLevels = (): string[] => recording.calls('texParameteri').filter((call) => call.includes('TEXTURE_MAX_LEVEL'));
+
+      target.resize(64, 32);
+      assert.deepEqual(maxLevels(), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 0)']);
+
+      // generateMipmap stops at TEXTURE_MAX_LEVEL, so it has to be raised first: 2^6 = 64
+      target.generateMipmaps();
+      assert.deepEqual(maxLevels().slice(1), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 6)']);
+      assert.ok(recording.log.indexOf('texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 6)') < recording.log.indexOf('generateMipmap(TEXTURE_2D)'));
+
+      // the levels filled at 64 by 32 do not fit 128 by 64
+      target.resize(128, 64);
+      assert.deepEqual(maxLevels().slice(2), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 0)']);
+    });
+
+    void test('a texture without levels keeps the default range', () => {
+      const target = new RenderTarget({ name: 'scene', color: [{ storage: 'texture' }], depth: { storage: 'texture' } });
+
+      target.resize(64, 32);
+      assert.equal(recording.calls('texParameteri').filter((call) => call.includes('TEXTURE_MAX_LEVEL')).length, 0);
+    });
+
     void test('go up to the level of one texel along the longer side, none before the target has a size', () => {
       const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
 
