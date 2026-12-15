@@ -23,28 +23,28 @@ class ShaderPrograms {
     // rendering alias models
     await Promise.all([
       Promise.resolve(GL.CreateProgram('alias',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
         [
           ['aPositionA', gl.FLOAT, 3],
           ['aPositionB', gl.FLOAT, 3],
           ['aNormal', gl.FLOAT, 3],
           ['aTexCoord', gl.FLOAT, 2],
         ],
-        ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', null, null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tReflectionHistory'])),
+        ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', null, null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData'])),
 
       // rendering mesh models (OBJ, IQM, GLTF)
       Promise.resolve(GL.CreateProgram('mesh',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
         [
           ['aPosition', gl.FLOAT, 3],
           ['aTexCoord', gl.FLOAT, 2],
           ['aNormal', gl.FLOAT, 3],
         ],
-        ['tTexture', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', null, null, null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tReflectionHistory'])),
+        ['tTexture', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', null, null, null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData'])),
 
       // rendering skeletal models (IQM): vertices skinned on the CPU, lit like mesh models, with a glow layer and player color masks
       Promise.resolve(GL.CreateProgram('skeletal',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
         [
           ['aPosition', gl.FLOAT, 3],
           ['aTexCoord', gl.FLOAT, 2],
@@ -53,7 +53,7 @@ class ShaderPrograms {
         // The shadow samplers sit on the units `brush` gives its own (10 to 14), not right behind the material layers.
         // A shadow texture has a compare mode a plain sampler2D rejects, and `brush` binds its tSpecular (7) and tNormal (8)
         // only for a world with a deluxemap, so a shadow texture left on one of them fails the world's draw in the next frame.
-        ['tTexture', 'tGlow', 'tShirt', 'tPants', null, null, null, null, null, null, 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData', 'tReflectionHistory'])),
+        ['tTexture', 'tGlow', 'tShirt', 'tPants', null, null, null, null, null, null, 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData'])),
 
       // rendering brush models (water is down below)
       Promise.resolve(GL.CreateProgram('brush',
@@ -90,6 +90,18 @@ class ShaderPrograms {
       Promise.resolve(GL.CreateProgram('emission-measure', ['uLuminanceBias'], [], ['tDiffuse', 'tLuminance'])),
       // the half-resolution picture of the last frame that screen-space reflections march through, see ReflectionHistory
       Promise.resolve(GL.CreateProgram('reflection-history', ['uGamma', 'uPerspective', 'uEmissiveScale', 'uTemporalBlend', 'uViewOrigin', 'uViewAngles', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective'], [], ['tColor', 'tEmissive', 'tDepth', 'tPrevious'])),
+      // screen-space reflections, the passes of ScreenSpaceReflections in their order
+      Promise.resolve(GL.CreateProgram('ssr-hiz', ['uHalve'], [], ['tSource'])),
+      Promise.resolve(GL.CreateProgram('ssr-march',
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uFogColor', 'uEmissiveScale', 'uHiZLevels', 'uFrame'],
+        [],
+        ['tDepth', 'tHiZ', 'tColor', 'tEmissive', 'tReflection', 'tSurface'])),
+      Promise.resolve(GL.CreateProgram('ssr-resolve',
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uHistoryWeight', 'uPreviousViewOrigin', 'uPreviousViewAngles', 'uPreviousPerspective'],
+        [],
+        ['tHit', 'tRay', 'tHistory'])),
+      Promise.resolve(GL.CreateProgram('ssr-composite', ['uPerspective', 'uGamma', 'uFogColor', 'uDebug'], [], ['tColor', 'tDepth', 'tReflection', 'tSurface', 'tResolved', 'tRay'])),
+      Promise.resolve(GL.CreateProgram('ssr-writeback', [], [], ['tComposite'])),
       Promise.resolve(GL.CreateProgram('envprobe-filter', ['uRoughness', 'uSourceSize'], [], ['tSource'])),
       // the light around a probe from six sides, see EnvProbeAmbient
       Promise.resolve(GL.CreateProgram('envprobe-ambient', ['uSourceLod'], [], ['tSource'])),
@@ -102,7 +114,7 @@ class ShaderPrograms {
 
       // rendering the player model (similar to alias model but with custom colors)
       Promise.resolve(GL.CreateProgram('player',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uTop', 'uBottom', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uHistoryViewOrigin', 'uHistoryViewAngles', 'uHistoryPerspective', 'uHistoryMaxLod', 'uSSR', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uTop', 'uBottom', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeAmbient', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uStaticHighlight', 'uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount'],
           [
             ['aPositionA', gl.FLOAT, 3],
             ['aPositionB', gl.FLOAT, 3],
@@ -111,7 +123,7 @@ class ShaderPrograms {
           ],
           // tPlayer comes last, which gives the shadow samplers the units of the alias program. The blocker used to sit on
           // unit 7, brush's tSpecular, and a colored player turned the world black (see the skeletal program below).
-          ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tPlayer', null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tReflectionHistory'])),
+          ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tPlayer', null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData'])),
 
       // for rendering sprites (usually effects)
       Promise.resolve(GL.CreateProgram('sprite',

@@ -158,10 +158,18 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
-  void test('every program that reflects has the history of the last frame on unit 17 and what marches through it', () => {
+  // Since Phase R5 the opaque pass is reflected by the screen pass after it (ScreenSpaceReflections); what is drawn
+  // after it, liquids and glass, still marches the last frame's picture (brush shares glass's chunk and leaves it
+  // unused). A program whose shader declares the history but does not list it reads unit 0 there.
+  void test('every program that marches the last frame has its history on unit 17 and what marches through it', () => {
+    const declaring = entries
+      .filter((entry) => /\buniform\s+sampler2D\s+tReflectionHistory\b/.test(library.build(entry.identifier).fragment.source))
+      .map((entry) => entry.identifier)
+      .sort();
     const withHistory = entries.filter((entry) => entry.textures.includes('tReflectionHistory'));
 
-    assert.deepEqual(withHistory.map((entry) => entry.identifier).sort(), ['alias', 'brush', 'brush-refract', 'mesh', 'player', 'skeletal', 'turbulent']);
+    assert.deepEqual(withHistory.map((entry) => entry.identifier).sort(), declaring);
+    assert.deepEqual(declaring, ['brush', 'brush-refract', 'turbulent']);
 
     for (const entry of withHistory) {
       assert.equal(entry.textures.indexOf('tReflectionHistory'), 17, entry.identifier);

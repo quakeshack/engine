@@ -16,6 +16,7 @@ import { SpriteModel } from '../common/model/SpriteModel.ts';
 import { IQMModel } from '../common/model/IQMModel.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
 import ReflectionHistory from './renderer/postprocess/ReflectionHistory.ts';
+import ScreenSpaceReflections from './renderer/postprocess/ScreenSpaceReflections.ts';
 import BloomEffect from './renderer/postprocess/BloomEffect.ts';
 import ColorGradeEffect from './renderer/postprocess/ColorGradeEffect.ts';
 import BlurEffect from './renderer/postprocess/BlurEffect.ts';
@@ -513,6 +514,11 @@ class R {
 
     PostProcess.endSurfaceOutputs();
 
+    // what reflects shows what is on screen instead of its probe, before anything blended is drawn over it
+    FrameProfiler.begin('screen-space reflections');
+    ScreenSpaceReflections.Run();
+    FrameProfiler.end();
+
     R.RenderBlended();
 
     FrameProfiler.begin('view model blended');
@@ -617,6 +623,7 @@ class R {
 
     Fog.NewMap();
     ReflectionHistory.invalidate();
+    ScreenSpaceReflections.invalidate();
     SkyBox.Make();
     EnvProbes.NewMap(clientRuntimeState.worldmodel!); // after PrepareModels: batches are assigned from the display lists
   }
@@ -637,6 +644,7 @@ class R {
     EnvProbeBaker.Clear();
     EnvProbes.Clear();
     ReflectionHistory.invalidate();
+    ScreenSpaceReflections.invalidate();
   }
 
   /**

@@ -22,7 +22,8 @@ void main(void) {
   // glass is drawn after the opaque pass and keeps its reflection in its color only
   vec4 reflection;
   vec3 reflectionNormal;
-  shadeBrushSurface(1.0, pointDlight, color, emissive, alpha, reflection, reflectionNormal);
+  // glass is drawn after the opaque pass and the screen pass: it marches the last frame's picture (until Phase R6)
+  shadeBrushSurface(1.0, pointDlight, true, color, emissive, alpha, reflection, reflectionNormal);
 
   // The normal map bends what is seen through the surface; a flat one (no map) bends nothing, like flat glass.
   vec2 distortion = texture(tNormal, vTexCoord.xy).xy * 2.0 - 1.0;

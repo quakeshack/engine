@@ -331,8 +331,8 @@ CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
 ## 9. Measuring GPU time (`gpu-bench.mjs`)
 
 For a performance change: `scripts/renderer-capture/gpu-bench.mjs` runs a production build on the real GPU and
-reports the GPU time of the scene (a timer query from `PostProcess.begin` to `end`) and the copies per frame, at fixed
-views and under named settings. It needs what section 8 needs: `playwright` importable (section 1) and a dedicated
+reports the GPU time of the scene (a timer query from `PostProcess.begin` to `end`), the copies and the screen-space
+reflection passes per frame, at fixed views and under named settings. It needs what section 8 needs: `playwright` importable (section 1) and a dedicated
 server running the same game.
 
 ```bash
@@ -363,7 +363,8 @@ CAPTURE_GAME=<mod> BENCH_MSAA=4,0 node scripts/renderer-capture/gpu-bench.mjs \
 - **The player has to stand at the view.** A camera moved on the client alone (`camera_override` in `capture.mjs`)
   shows the map, but the server keeps sending the entities around the player, so brush entities near the view are
   missing without any error, and what they cost is not measured. The script therefore runs the server in the page
-  (`?serverthread`) and moves the player's edict. It warns when no setting made a color copy at a view.
+  (`?serverthread`) and moves the player's edict. It warns when no setting made a color copy or ran the screen-space
+  reflection pass at a view.
 
 ## Reporting results
 

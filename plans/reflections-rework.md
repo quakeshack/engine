@@ -13,12 +13,18 @@ was normalized per vertex and interpolated, so on large faces the fragment's vie
 reflected rays bent behind the column. **Fixed and committed on its own** (fdf42b4a, 2026-12-15, verified: frozen views on the
 GPU, the developer's smoke test). (2) The **flicker while turning** is SSR's per-pixel binary hit/miss decision on
 the bumped floor, never averaged by `r_ssr_temporal`: R5's job, as designed.
-**Phase R4 (scene targets, no composite): done (2026-12-15), committed on `reflections`.** No pixel changes; made
-cheaper after its first measurement (`reflection` in `RGBA8`, the outputs not cleared, the sky writes them): still
-**about +5 ms of GPU time a frame at MSAA 4, 1080p** on the Radeon 890M (+0.25 to 0.44 ms without MSAA), for the
-developer to weigh (R4 "Left open" 1). **Next: Phase R5 (the SSR pass)**; the developer (2026-12-15): commit each
-phase once it is confirmed to work, without waiting, and go on with R5 in the same session. R2's unexplained
-debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
+**Phase R4 (scene targets, no composite): done (2026-12-15), committed on `reflections` (70ebc65e).** No pixel
+changes; made cheaper after its first measurement (`reflection` in `RGBA8`, the outputs not cleared, the sky writes
+them): still **about +5 ms of GPU time a frame at MSAA 4, 1080p** on the Radeon 890M (+0.25 to 0.44 ms without MSAA).
+**Phase R5 (the SSR pass): done (2026-12-15), committed on `reflections`**, decided and verified on the GPU without
+the developer (their standing go: commit each phase once confirmed to work, go on in the same session). Opaque
+surfaces reflect this frame's screen (`ScreenSpaceReflections`); liquids and glass keep the old march. The lamp turn's
+visible jumps are gone (SSR layer ≥ 8 levels 0.037% → 0.002%), a one-level shimmer stays. **For the developer, before
+R6:** (1) look at the lamp column while turning and at `r_ssr_debug 1`; (2) **the cost**: SSR on is 20 to 21 ms of
+scene GPU time at MSAA 4 against 8.5 to 10 off (R4's outputs, a 2.5 to 4 ms mid-frame resolve, 1.6 to 3.4 ms of
+passes), 6 to 7.6 against 2.4 to 3.3 at MSAA 0; the cuts and the one fork (blended passes without MSAA while SSR is
+on) are in R5's "Left open" 1. **Next: Phase R6 (liquids, glass and removal of the old march)**, in a new session.
+R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
 **Committed with this plan (2026-12-14):** `ssrWeightFade` in `include/ssr.glsl` (the hit's confidence fades in from
@@ -252,6 +258,26 @@ composite in R4.*
   confidence fades at the screen edges, for rays toward the camera and on misses; nothing is a hard switch.
 - **Debug:** `r_ssr_debug` 1 confidence, 2 the resolved SSR alone, 3 the march's hit points; the pass reads this
   frame's color before the composite, so no debug view reads itself.
+- **As built in R5 (2026-12-15), decided without the developer** (away; the go to continue covered them), see R5's log:
+  1. **The pyramid holds window depth**, not linear depth: a ray's projection is linear in window depth across the
+     screen, so the traversal compares without converting. R32F, every level, the view model as far.
+  2. **One ray per 2 × 2 block at half resolution**, traced by the block's pixel with the largest weight; the direction
+     from the GGX lobe of visible normals with noise that changes every frame (open question 4: one ray, more only if
+     R7 needs them).
+  3. **Temporal:** reprojected by the mirror image (the surface's point pushed the hit's distance along the line of
+     sight, which is what "the reflected hit's depth" means), the old value clipped to mean ± 1.25 deviations of the
+     3 × 3 neighborhood (variance clipping) instead of a min/max clamp, both weighted by 1 / (1 + luminance). **History
+     weight 0.95**, not 0.9 (measured: at 0.9 the one ray a frame still shimmered on rough floors, with the camera
+     still as well). **No spatial filter:** the one designed above (3 × 3, same surface, by roughness) was built and
+     measured worse on every path (R5's log, Deviations 1), so only the composite's depth-aware bilinear upsample.
+  4. **Composite into a texture of its own, then a write-back** into the scene's color (multisampled or not): WebGL 2
+     cannot sample the texture it draws into, and the composite needs the color it changes. The emissive is left as the
+     opaque pass wrote it.
+  5. **Opaque programs stop marching:** `brush.frag` through `shadeBrushSurface`'s `marchHistory` (false), the model
+     programs entirely (their history uniforms and unit 17 gone). Translucent models, drawn in the blended pass with the
+     same programs, lose the march and keep the probe. Glass (`brush-refract`) and liquids march as before until R6.
+  6. **The outputs are not cleared** (R4's cost): the march and the composite skip pixels whose depth is at the far
+     plane.
 
 ### G. Liquids, glass and the old march (R6)
 
@@ -288,7 +314,7 @@ holds), the blade path, debug 2 on a large floor (a gradient).
 E. No pixel changes: a before/after pair of frozen views, and the targets read back. The cost of two more targets
 measured (`gpu-bench`, MSAA 4).
 
-### Phase R5: the SSR pass
+### Phase R5: the SSR pass (done 2026-12-15)
 F. Opaque surfaces reflect the screen. Measured on all paths against R0's baseline and R3; `gpu-bench`.
 
 ### Phase R6: liquids, glass and removal of the old march
@@ -331,7 +357,8 @@ H. Ends with the PR offered.
 ## Open questions
 
 1. **R0:** whether the blade and lamp-streak screenshots need paths of their own beside `ssr-walk` (confirm on screen). Still open: only `ssr-walk` exists.
-4. **R5:** rays per pixel and resolution of the march for rough surfaces, decided by the cost measured in R4 and R5.
+4. **R5, settled without the developer (2026-12-15):** one ray per 2 × 2 block at half resolution (Design F, as built 2);
+   R7 revisits it with the developer at the browser.
 5. **R7:** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
    64, 11% at 128; R3's influence script: the fallback weighs on 24.4% of hw_doom's face area at 64, 15.5% at 128).
 6. **R2 left:** why the parallax-corrected debug views (`r_envprobe_debug` 1 and 5) differ from R1's on walls and
@@ -1187,3 +1214,140 @@ Cost). No pixel changes, by construction and by measurement.
      more cost). Memory while on: 8.3 MB a target single sampled at 1080p, four times that multisampled, about 83 MB
      together.
   2. Open question 6 (R2's debug views) and 8 (the probes' sky) untouched.
+
+### What actually shipped in Phase R5 (2026-12-15)
+
+Design F as built (its "As built in R5" list), decided without the developer (away; the standing go of 2026-12-15 to
+continue and commit what is confirmed to work). Opaque surfaces reflect this frame's screen; liquids and glass keep
+the old march until R6. The turn flicker's large jumps are gone (measured below); the pass costs 1.6 to 3.4 ms at
+1080p on the Radeon 890M, plus a resolve of 2.5 to 4.1 ms at MSAA 4, for the developer to weigh (Left open 1).
+
+- **Shipped, committed on `reflections`:**
+  - **`ScreenSpaceReflections`** (`renderer/postprocess/ScreenSpaceReflections.ts`, new): `Run()` (from
+    `R.RenderScene` after `PostProcess.endSurfaceOutputs()`, under the `r_speeds` section `screen-space reflections`)
+    flushes the stream, resolves a multisampled scene (`PostProcess.resolveSurfaceOutputs()`) and draws five
+    full-screen passes, each a section of its own: `depth pyramid` (`ssr-hiz`, R32F with every level, the view model
+    as far; a level drawn while `TEXTURE_BASE_LEVEL`/`MAX_LEVEL` show the one below), `march` (`ssr-march`, half
+    resolution, two `rgba16f` targets: light × confidence and confidence, the ray), `temporal` (`ssr-resolve`, two
+    `rgba16f` targets that take turns, history weight 0.95), `composite` (`ssr-composite`, an `rgba8` target of its
+    own) and `write-back` (`ssr-writeback`, into the first draw buffer of the target the frame draws into, rgb only,
+    where the composite changed a pixel). `invalidate()` (from `R.NewMap` and `R.ClearAll`), `Forget()`
+    (`gl.shutdown`), `Shutdown()`, `applicable`.
+  - **`PostProcess`**: `resolveSurfaceOutputs()` resolves color, emissive, the two outputs and depth mid-frame and
+    binds the multisampled target again; `resolveMSAA()` then resolves the two outputs only if that did not happen
+    (`#surfaceOutputsResolved`, reset in `begin()`); both through `#resolveInto(pass, attachments)`.
+    **`RenderTarget.drawIntoFirst(count)`**: draw into the first `count` attachments of the bound target.
+  - **Shaders**: `ssr-{hiz,march,resolve,composite,writeback}.{vert,frag}` and `include/display-color.glsl` (new:
+    `displayToLit`/`litToDisplay`, gamma and fog taken out and put back). `entity-lighting.glsl` no longer marches
+    (the four model programs lose their history uniforms and unit 17); `shadeBrushSurface` takes `marchHistory`
+    (`brush.frag` false, `brush-refract.frag` true until R6); `SSR_MIN_WEIGHT_ENTITY` gone from `ssr.glsl`.
+  - **Cvars**: `r_ssr_debug` (cheat; 1 confidence, 2 the screen's reflection alone, 3 the hit points);
+    `r_ssr` and `r_ssr_temporal` descriptions say what they now cover.
+  - **`gpu-bench.mjs`** counts the screen-space reflection passes per frame (`Frame.beginPass('ssr-march')`, the `s`
+    in its table) and warns only when a view has neither a color copy nor that pass (R5's opaque surfaces copy
+    nothing, so every SSR view warned).
+- **Deviations:**
+  1. **No spatial filter** (Design F: "then a small spatial filter weighted by roughness"). Built as a variant
+     (`ssr-resolve` reads `tSurface`; this frame's result becomes the plain mean of its 3 × 3 neighbors on the same
+     surface, depth within 5%, blended in from roughness 0.15 to 0.4; every hellwave material is 0.33 to 0.67) and
+     measured worse on every path: the turn's SSR layer 0.295 / 0.582 against 0.272 / 0.539, the still view 0.349
+     against 0.317, its jumps of 4 or more in the turn twice as frequent. Why it is worse was not found; the variant
+     is in the scratch directory (`scripts/variant-spatial-ssr-resolve.frag`).
+  2. **History weight 0.95** instead of 0.9 (Design F), from measurement: with the camera still, 0.9 left 13.8% of
+     pixel-frames changing by a level (1.9% without SSR), 0.95 8.8%; no clip at all changed little (13.4%), so the one
+     ray a frame was the noise, not the clip. No smear seen at the turn's speed.
+  3. The pyramid holds window depth, the composite goes into a texture of its own and is written back, the view model
+     keeps its probe, translucent models lose the march (Design F, as built 1, 4, 5).
+  4. **The resolve under MSAA:** R4 expected R5's mid-frame resolve to cost nothing more. It does: the passes read
+     color, emissive and depth as well, which the end of the frame resolves again (the blended passes draw into the
+     multisampled target after the pass). Measured as the `resolve` section, 2.5 to 4.1 ms at MSAA 4.
+  5. Not in the plan: the `r_speeds` sections of the pass, `gpu-bench`'s count.
+- **Tests:** `screen-space-reflections.test.ts` (new, 7: nothing drawn and the last result forgotten without the
+  outputs; every pyramid level drawn from the one below, never sampling the level it draws into; march and temporal
+  at half the scene size rounded up, composite at full size; the history weight 0 in the first frame, 0.95 in the
+  next, 0 after a resize; reprojection with the previous frame's camera; the write-back into the target the frame
+  draws into, keeping emissive and alpha, and drawing goes on there; a multisampled scene resolved before it is read).
+  `post-process-surface-outputs.test.ts`: `resolveSurfaceOutputs` (3: four attachments and depth resolved, the
+  multisampled target bound again; the end of the frame resolves two after it, four in the next frame; nothing
+  without MSAA). `shader-programs.test.ts`: the programs that march the last frame (and declare its history) are
+  `brush`, `brush-refract`, `turbulent`, each listing it on unit 17. `renderer-init.test.ts` (cvar order),
+  `test/support/recordingContext.ts` (three constants). Last runs: `npm test` 3760 pass, 0 fail; `npm run typecheck`
+  0 errors; ESLint clean on every changed file; glslang compiles and links every program.
+- **Verification** (all on the GPU: Radeon 890M, RADV, ANGLE Vulkan, headless Chromium, one run at a time, every
+  browser checked gone; builds in `/home/cr/.cache/claude-scratch/5164e0f6/`: `dist-r5` this pass at weight 0.9,
+  `dist-r5p` with the sections, `dist-r5s` the spatial variant, `dist-v1` without the clip, `dist-v3` the shipped
+  code, `dist-dbg` a scratch debug 4 that writes the old decision encoding):
+  1. **Smoke** (`r5-smoke.mjs`, 4 views × `r_ssr` 0/1 and `r_ssr_debug` 1 to 3, MSAA 4, game running): `glError` 0, no
+     console message but ANGLE's performance notes and the known 404s.
+  2. **Frozen views** (`g-r5-1`/`-2` against `g-r4b-1`/`-2`, `frozen/compare-r4b-r5.txt`): `r_speeds` identical. Beyond
+     the noise where opaque surfaces reflect (chase, bloom, the glass, metal, starg3, startan3, ceiling views) and in
+     the sky view; inspected: the `r_speeds` overlay (its new section line) and softer reflections on floors and walls
+     where the screen replaces the probe, nothing else. The fog, water, spawn, flat5-floor and support3 views within
+     the noise.
+  3. **The lamp turn** (`turn-capture.mjs`, `lamp-turn`, settings `default`/`nossr`; `stabilized.mjs`, which now also
+     counts the second differences of 4, 8 and 16 levels or more, what can be seen; one level of chatter gives at most 2):
+
+     | | run H (old march) | R5 at 0.9 | spatial variant | **R5 at 0.95 (shipped)** |
+     |---|---|---|---|---|
+     | `default` mean / lower half | 0.973 / 1.126 | 1.066 / 1.312 | 1.089 / 1.356 | **1.004 / 1.188** |
+     | SSR layer mean / lower half | 0.304 / 0.594 | 0.272 / 0.539 | 0.295 / 0.582 | **0.165 / 0.328** |
+     | SSR layer ≥ 4 / ≥ 8 / ≥ 16 | 0.289 / 0.037 / 0.0034% | 0.346 / 0.018 / 0.0005% | 0.695 / 0.088 / 0.0057% | **0.042 / 0.002 / 0.0001%** |
+
+     (`nossr` 0.941 / 1.064 in every run.) The old march's decisions in the old encoding against R5's confidence
+     (≥ 0.5 counted as a hit; `boundary.mjs`, `strip.mjs` as in run G): hit/miss changed per frame 1.95% → 1.17%, on a
+     boundary 7.74% → 2.75%; the strip along the column open in 62.5% → 40.2% of row-frames, but its width changes
+     more (0.81 → 1.52 px per frame): a threshold on an averaged value flips with small changes. A montage of frames 70
+     to 86 shows the difference those counts miss: the old march's hit/miss noise under the column, R5's confidence a
+     smooth gradient that stays put (`run-dbg`).
+  4. **Still camera** (`lamp-still.json`, the turn's middle view, 0.1° over 100 frames; `still-hist.mjs`): `default`
+     0.317 at 0.9, 0.302 without the clip, 0.198 at 0.95, 0.349 with the spatial filter (`nossr` 0.057).
+  5. **`ssr-walk`, full, 0.25 unit, paused**, SSR minus no SSR with probes on (mean / lower half / probe mask; the SSR
+     mask is made per build and covers 11 to 16% instead of R4's 17.2%, so it does not compare): R4 0.034 / 0.068 /
+     0.061, R5 at 0.9 0.092 / 0.180 / 0.166, spatial 0.099 / 0.192 / 0.178, **at 0.95 0.046 / 0.089 / 0.083**: the one
+     level of chatter the mean counts. With probes off SSR adds nothing (0.000 to 0.002). Quarter walk at 0.9: paused
+     0.012 (R4 0.007); its running runs are not usable: a burst of particles comes at a different time in each (frames
+     19 to 42, in the SSR-off run too).
+  6. **Cost** (`gpu-bench.mjs`, `bench-r4.json`, 1920 × 1080, scene GPU ms, `ssr on` / `ssr off`, against R4's `ssr on`):
+
+     | View | MSAA 4: R5 | R4 | MSAA 0: R5 | R4 |
+     |---|---|---|---|---|
+     | flat5-floor | 21.10–21.16 / 8.76–8.85 | 13.72–13.97 | 7.09–7.17 / 2.44–2.60 | 3.08–3.17 |
+     | flat5-grazing | 21.26–21.38 / 8.62–8.79 | 13.58–13.67 | 7.36–7.61 / 2.44–2.45 | 3.07–3.15 |
+     | metal-a | 20.85–20.95 / 9.60–9.61 | 15.56–15.62 | 6.19–6.29 / 3.12–3.26 | 4.00–4.04 |
+     | startan3-wall | 19.89–20.23 / 8.53–8.57 | 13.38–13.44 | 6.50–6.57 / 2.78–2.79 | 3.10–3.13 |
+     | support3 | 21.31–21.37 / 10.21–10.24 | 15.87–16.02 | 5.76–5.90 / 2.81–2.86 | 3.49–3.57 |
+
+     R5 over R4: **+5.3 to 7.7 ms at MSAA 4, +2.2 to 4.3 ms at MSAA 0** (weight 0.95 costs the same: metal-a 20.93).
+     Where it goes (`r5-sections.mjs`, `r_speeds 2`, flat5-floor / metal-a / support3, GPU ms, two rounds): at MSAA 4
+     `resolve` 3.50 / 4.14 / 2.48, `depth pyramid` 0.65 / 0.74 / 0.47, `march` 1.13 / 0.78 / 0.38, `temporal` 0.32 /
+     0.30 / 0.20, `composite` 0.60 / 0.50 / 0.30, `write-back` 0.71 / 0.41 / 0.26, and the opaque pass's outputs (R4's
+     cost: `world` 5.79 / 8.39 / 3.65 against 1.96 / 3.34 / 2.05 without); at MSAA 0 the five draws 3.34 / 2.70 /
+     1.80, the march up to 1.51. `reflection history` (the old march's copy for liquids and glass) still 0.2 to 0.5.
+- **Docs:** `docs/reflections.md` (the SSR section split into "The screen pass (opaque surfaces)", with its cost and
+  `r_speeds` sections, and "The march of the last frame (liquids and glass)"; the cvar table: `r_ssr`,
+  `r_ssr_temporal`, `r_ssr_debug`), `docs/shader-chunks.md` (the `ssr-*` includers, `display-color.glsl`,
+  `shadeBrushSurface`'s `marchHistory`, and rows for `specular`, `glints`, `shadow-topdown` and `cube-face`, which had
+  none), `docs/browser-verification.md` (the bench's count). `docs/frame-profiling.md` has no list of sections, so
+  the new ones are in `reflections.md`; `docs/console.md` has nothing to add (`r_ssr_debug` follows `r_envprobe_debug`).
+- **Left open:**
+  1. **The cost, for the developer:** SSR on costs 20 to 21 ms of scene GPU time at MSAA 4 (8.5 to 10.2 off) and 5.8
+     to 7.6 at MSAA 0 (2.4 to 3.3 off) at 1080p on the Radeon 890M. What could go, each a decision for R7 or the
+     developer: compose straight into the multisampled target (no composite texture and write-back there, about
+     0.5 ms); the pyramid from half resolution (the march is at half resolution; part of 0.5 to 0.7 ms); no second
+     depth resolve at the end when nothing blended writes depth; **the blended passes into the resolved scene while SSR
+     is on** (no second resolve at all, 2.5 to 4 ms, but blended edges lose MSAA: the developer's fork); R4's fewer
+     bytes for the outputs.
+  2. **A shimmer of one level** stays on rough floors (still view: 8.8% of pixel-frames change by one level, 1.9%
+     without SSR; the jumps that can be seen are below R4's). If the developer sees it: a clip box from a filtered
+     neighborhood, blue noise instead of interleaved gradient noise, or more than one ray where the lobe is wide (open
+     question 4). Why the spatial filter made it worse is not understood.
+  3. **The developer's look** at the lamp column while turning (the measures say the large jumps are gone), and at
+     reflections of things that move: weight 0.95 lags more where the clip does not catch it; no path has a moving object.
+  4. `ReflectionHistory` still copies the frame every frame while SSR is on, liquid or glass in view or not (0.2 to
+     0.5 ms): R6 removes it.
+  5. Translucent models reflect the probe only (the blended pass drew them with the march before).
+  6. Open questions 6 (R2's debug views) and 8 (the probes' sky) untouched.
+  7. The scratch directory keeps the builds and runs above until the developer has seen this; its `scripts/`
+     (`turn-capture.mjs`, `stabilized.mjs`, `boundary.mjs`, `strip.mjs`, `still-hist.mjs`, `r5-sections.mjs`,
+     `lamp-still.json`, the settings files, the spatial variant's shader) are copied to
+     `/home/cr/.cache/quakeshack-reflections-scripts/` for R6 and R7.

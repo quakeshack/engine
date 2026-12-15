@@ -88,6 +88,9 @@ export default class PostProcess {
   /** Whether the frame wants the reflection and surface outputs, see {@link PostProcess.requestSurfaceOutputs}. */
   static #surfaceOutputsRequested = false;
 
+  /** Whether this frame's multisampled scene was resolved after the opaque pass, see {@link PostProcess.resolveSurfaceOutputs}. */
+  static #surfaceOutputsResolved = false;
+
   // ─── Turbulent boundary depth FBO (underwater fog) ───────────────
 
   /**
@@ -486,6 +489,7 @@ export default class PostProcess {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     PostProcess.active = true;
     PostProcess.#depthCopyCurrent = false;
+    PostProcess.#surfaceOutputsResolved = false;
     Frame.beginPass('scene', target);
   }
 
@@ -625,28 +629,59 @@ export default class PostProcess {
    * texture FBO is bound as the active FRAMEBUFFER.
    */
   static resolveMSAA(): void {
+    const scene = PostProcess.scene!;
+
+    // the reflection and surface outputs only once a frame: nothing draws into them after the opaque pass
+    PostProcess.#resolveInto('msaa-resolve', scene.optionalAttached && !PostProcess.#surfaceOutputsResolved ? 4 : 2);
+
+    // the part of the frame that was multisampled is over: what is drawn from here on goes into the resolved scene
+    Frame.continueIn(scene);
+  }
+
+  /**
+   * Resolves the multisampled scene into the scene's textures after the opaque pass, for the passes that read it before
+   * anything blended is drawn (`ScreenSpaceReflections`): color, emissive, the reflection and surface outputs, depth.
+   * The frame goes on drawing into the multisampled target, which is bound again; {@link PostProcess.end} resolves
+   * color, emissive and depth once more and leaves the two outputs as they are. A frame that is not multisampled
+   * draws into the textures themselves and has nothing to resolve.
+   */
+  static resolveSurfaceOutputs(): void {
+    console.assert(PostProcess.active, 'the scene is being drawn while it is resolved');
+
+    if (PostProcess.msaaSamples === 0 || !PostProcess.scene!.optionalAttached) {
+      return;
+    }
+
+    PostProcess.#resolveInto('msaa-resolve-opaque', 4);
+    PostProcess.msaaTarget!.bind();
+    PostProcess.#surfaceOutputsResolved = true;
+  }
+
+  /**
+   * Blits the first color attachments and the depth of the multisampled target into the scene's textures, as a pass
+   * of its own, and leaves the scene bound.
+   * @param pass What the pass is called in the frame's record.
+   * @param attachments How many color attachments, from the first.
+   */
+  static #resolveInto(pass: string, attachments: number): void {
     const w = PostProcess.width;
     const h = PostProcess.height;
     const scene = PostProcess.scene!;
+    // a scene with the optional outputs has four attachments to empty while one is blitted, whether all are resolved
+    const present = scene.optionalAttached ? 4 : 2;
 
-    Frame.beginPass('msaa-resolve', scene);
+    Frame.beginPass(pass, scene);
     PostProcess.msaaTarget!.bindForRead();
     scene.bindForDraw();
 
-    // the multisampled target has the reflection and surface outputs exactly when the scene has them (resize())
-    const attachments = scene.optionalAttached ? 4 : 2;
-
     for (let i = 0; i < attachments; i++) {
-      PostProcess._resolveMSAAColorAttachment(gl.COLOR_ATTACHMENT0 + i, scene.colorTexture(i), w, h, attachments);
+      PostProcess._resolveMSAAColorAttachment(gl.COLOR_ATTACHMENT0 + i, scene.colorTexture(i), w, h, present);
     }
 
     scene.reattach();
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     scene.bind();
     Frame.endPass();
-
-    // the part of the frame that was multisampled is over: what is drawn from here on goes into the resolved scene
-    Frame.continueIn(scene);
   }
 
   /**

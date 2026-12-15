@@ -470,6 +470,19 @@ export default class RenderTarget {
   }
 
   /**
+   * Draws into the first color attachments only, for a pass that writes some of what the target holds and keeps the
+   * rest (the color but not the emissive). The target has to be bound; {@link RenderTarget.drawToOptional} with false
+   * goes back to the ones that are always there.
+   * @param count How many, from the first; no more than the target has now.
+   */
+  drawIntoFirst(count: number): void {
+    console.assert(RenderTarget.#bound === this, `render target ${this.name} is bound to choose its draw buffers`);
+    console.assert(count >= 1 && count <= (this.#optionalAttached ? this.#colors.length : this.#requiredColors), `render target ${this.name} has ${count} color attachments to draw into`);
+
+    this.#setDrawBuffers(count);
+  }
+
+  /**
    * Puts the color attachments back where they belong and draws into the ones that are always there, after a pass
    * attached other images to the framebuffer (a resolve that blits into one texture at a time). The target has to be
    * bound.

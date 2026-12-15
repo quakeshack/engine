@@ -4,7 +4,6 @@
 #include "entity-varyings-in.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
-#include "ssr.glsl"
 #include "glints.glsl"
 
 uniform vec3 uAmbientLight;
@@ -83,24 +82,10 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   if (hasEnvProbe() && uEnvProbeEntities > 0.0) {
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness);
+    // the probe's picture; what is on screen replaces it after the opaque pass (ScreenSpaceReflections), by the weight
+    // the reflection output carries
     vec3 probeReflection = sampleEnvProbe(probeBlend, vWorldPos, N, V, specularRoughness)
       * envProbeOcclusion(probeBlend, dot(uAmbientLight, LUMINANCE_WEIGHTS));
-
-    // what is on screen replaces the probe's picture where the ray meets it: only on the rim, where the Fresnel has
-    // risen well above F0 (the Fresnel never drops below F0, so a plain weight test would march every fragment)
-    float marchWeight = (fresnel - ENTITY_F0) * uEnvProbeStrength * uEnvProbeEntities;
-    // before the branch, whose side differs per fragment
-    vec3 reflected = reflect(-V, N);
-    float reflectionSpread = ssrPixelSpread(reflected);
-    float ssrFade = ssrWeightFade(marchWeight, specularRoughness, SSR_MIN_WEIGHT_ENTITY);
-
-    if (uSSR > 0.5 && ssrFade > 0.0) {
-      // a model has no plane of its own: an arm may reflect in the chest
-      vec4 hit = traceScreenSpaceReflection(vWorldPos, reflected, specularRoughness, reflectionSpread, vec3(0.0));
-
-      probeReflection = mix(probeReflection, hit.rgb, hit.a * ssrFade);
-    }
-
     float reflectionWeight = fresnel * shadow * uEnvProbeStrength * uEnvProbeEntities;
 
     staticSpecular = probeReflection * reflectionWeight;

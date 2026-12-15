@@ -158,7 +158,8 @@ void main(void) {
   float alpha;
   vec4 reflection;
   vec3 reflectionNormal;
-  shadeBrushSurface(shadow, pointDlight, color, emissive, alpha, reflection, reflectionNormal);
+  // no march: the screen pass after the opaque pass reflects what is on screen (ScreenSpaceReflections)
+  shadeBrushSurface(shadow, pointDlight, false, color, emissive, alpha, reflection, reflectionNormal);
 
   fragColor = vec4(color, alpha);
   fragEmissive = vec4(emissive, alpha);

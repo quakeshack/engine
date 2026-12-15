@@ -163,4 +163,46 @@ void describe('PostProcess surface outputs', () => {
       assert.deepEqual(recording.calls('readBuffer'), ['readBuffer(COLOR_ATTACHMENT0)', 'readBuffer(COLOR_ATTACHMENT1)']);
     });
   });
+
+  // ScreenSpaceReflections reads the opaque scene before anything blended is drawn, which goes on multisampled
+  void describe('resolveSurfaceOutputs', () => {
+    void test('resolves the four outputs and depth after the opaque pass, and the frame goes on drawing multisampled', () => {
+      beginScene(4, true);
+      recording.log.length = 0;
+
+      PostProcess.resolveSurfaceOutputs();
+
+      assert.deepEqual(recording.calls('readBuffer'), ['readBuffer(COLOR_ATTACHMENT0)', 'readBuffer(COLOR_ATTACHMENT1)', 'readBuffer(COLOR_ATTACHMENT2)', 'readBuffer(COLOR_ATTACHMENT3)']);
+      assert.equal(recording.calls('blitFramebuffer').length, 5);
+      assert.equal(RenderTarget.bound, PostProcess.msaaTarget);
+    });
+
+    // nothing draws into the two outputs after the opaque pass: resolving them again would cost a full pass each
+    void test('leaves the end of that frame to resolve color, emissive and depth, and the next frame all again', () => {
+      beginScene(4, true);
+      PostProcess.resolveSurfaceOutputs();
+      recording.log.length = 0;
+
+      PostProcess.end();
+
+      assert.deepEqual(recording.calls('readBuffer'), ['readBuffer(COLOR_ATTACHMENT0)', 'readBuffer(COLOR_ATTACHMENT1)']);
+      assert.equal(recording.calls('blitFramebuffer').length, 3);
+
+      beginScene(4, true);
+      recording.log.length = 0;
+      PostProcess.end();
+
+      assert.equal(recording.calls('readBuffer').length, 4);
+    });
+
+    void test('has nothing to resolve in a frame that draws into the textures themselves', () => {
+      beginScene(0, true);
+      recording.log.length = 0;
+
+      PostProcess.resolveSurfaceOutputs();
+
+      assert.deepEqual(recording.calls('blitFramebuffer'), []);
+      assert.equal(RenderTarget.bound, PostProcess.scene);
+    });
+  });
 });

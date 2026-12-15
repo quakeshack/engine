@@ -27,11 +27,13 @@ vec3 pointLightAttenuation(vec3 lightPos, float lightRadius, vec3 lightColor) {
 /**
  * Shades the surface. shadow is the top-down shadow factor (1 = lit), pointDlight the light of the point lights that
  * are not in the baked dlight texture. color and emissive come out with gamma and fog applied, alpha is the texel's
- * alpha times uAlpha. reflection is what color holds of the reflection (RGB, added before gamma and fog) and its
- * weight (A, 0 where nothing reflects or a debug view replaced the color), reflectionNormal the normal it was taken
- * along: for the outputs of the opaque pass (reflection-outputs.glsl).
+ * alpha times uAlpha. marchHistory marches the last frame's picture for the reflection (ssr.glsl): glass, which is
+ * drawn after the opaque pass; the opaque pass leaves it to the screen pass that follows it (ScreenSpaceReflections),
+ * which swaps the probe's picture by the weight the outputs carry. reflection is what color holds of the reflection
+ * (RGB, added before gamma and fog) and its weight (A, 0 where nothing reflects or a debug view replaced the color),
+ * reflectionNormal the normal it was taken along: for the outputs of the opaque pass (reflection-outputs.glsl).
  */
-void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
+void shadeBrushSurface(float shadow, vec3 pointDlight, bool marchHistory, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
   // Combine texture samples at the start
   vec4 textureA = texture(tTextureA, vTexCoord.xy);
   vec4 textureB = texture(tTextureB, vTexCoord.xy);
@@ -204,7 +206,8 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     // surface's own depth and hit the surface itself.
     float ssrFade = ssrWeightFade(reflectionWeight, uRoughness, SSR_MIN_WEIGHT);
 
-    if (uSSR > 0.5 && hasEnvProbe() && ssrFade > 0.0) {
+    // a constant per program, so the opaque one compiles without the march
+    if (marchHistory && uSSR > 0.5 && hasEnvProbe() && ssrFade > 0.0) {
       vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
       vec4 ssrHit = traceScreenSpaceReflection(vWorldPos, marchDirection, uRoughness, reflectionSpread, faceNormal);
       ssrHit.a *= ssrFade;

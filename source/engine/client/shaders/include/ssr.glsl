@@ -32,9 +32,6 @@ const float SSR_ROUGH_START = 0.4;
 const float SSR_MAX_ROUGHNESS = 0.7;
 // A reflection weaker than this is not worth the march.
 const float SSR_MIN_WEIGHT = 0.02;
-// The same for models, whose weight is the Fresnel above F0: 0.04 marches the rim, where the Fresnel has risen to
-// about twice ENTITY_F0 (N·V under about 0.4 at the model roughnesses).
-const float SSR_MIN_WEIGHT_ENTITY = 0.04;
 // Radius of the cone a rough reflection averages over, per unit of travel at roughness 1.
 const float SSR_CONE_SPREAD = 0.5;
 // A hit on a point less than this many history texels from the reflecting surface's own plane is that surface, not

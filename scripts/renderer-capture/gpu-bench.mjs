@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Measures the GPU time of the scene on the real GPU, at fixed views and under named settings, and counts the
- * full-screen copies each frame makes. Run it on a build before and after a change. See
+ * full-screen copies each frame makes and the screen-space reflection passes it runs. Run it on a build before and
+ * after a change. See
  * docs/browser-verification.md, section 9.
  *
  * Usage:   node scripts/renderer-capture/gpu-bench.mjs <distDir> <benchFile> <outDir> [port]
@@ -43,11 +44,11 @@ const SAMPLE_FRAMES = 120;
 const bench = JSON.parse(fs.readFileSync(benchFile, 'utf8'));
 
 /**
- * Hooks the frame inside the page: a timer query from `PostProcess.begin` to `end`, the copies in between, and the
- * camera. Runs in the page, so it cannot use anything of this file.
+ * Hooks the frame inside the page: a timer query from `PostProcess.begin` to `end`, the copies and screen-space
+ * reflection passes in between, and the camera. Runs in the page, so it cannot use anything of this file.
  */
 function installBench() {
-  const { Camera, PostProcess } = window.engine;
+  const { Camera, Frame, PostProcess } = window.engine;
   const gl = document.getElementById('mainwindow').getContext('webgl2');
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   const debug = gl.getExtension('WEBGL_debug_renderer_info');
@@ -56,7 +57,7 @@ function installBench() {
     timer: timer !== null,
     camera: null,
     frames: [],
-    current: { colorCopies: 0, depthCopies: 0 },
+    current: { colorCopies: 0, depthCopies: 0, screenReflections: 0 },
   };
 
   window.__bench = state;
@@ -97,8 +98,19 @@ function installBench() {
     return copySceneDepth.apply(PostProcess, args);
   };
 
+  // the screen-space reflections of opaque surfaces read the frame without a copy: their march is counted instead
+  const beginPass = Frame.beginPass;
+
+  Frame.beginPass = function (name, ...args) {
+    if (name === 'ssr-march') {
+      state.current.screenReflections++;
+    }
+
+    return beginPass.call(Frame, name, ...args);
+  };
+
   PostProcess.begin = function () {
-    state.current = { colorCopies: 0, depthCopies: 0 };
+    state.current = { colorCopies: 0, depthCopies: 0, screenReflections: 0 };
     state.frameStart = performance.now();
 
     if (active === null) {
@@ -151,7 +163,8 @@ function placePlayer(view) {
 /**
  * Measures the frames that follow. Runs in the page.
  * @param {{ settle: number, frames: number }} counts How many frames to leave out and how many to take.
- * @returns {Promise<{ gpu: number, cpu: number, colorCopies: number, depthCopies: number }>} The median of each.
+ * @returns {Promise<{ gpu: number, cpu: number, colorCopies: number, depthCopies: number, screenReflections: number }>}
+ * The median of each.
  */
 async function sample({ settle, frames }) {
   const state = window.__bench;
@@ -180,6 +193,7 @@ async function sample({ settle, frames }) {
     cpu: median(taken.map((frame) => frame.cpu)),
     colorCopies: median(taken.map((frame) => frame.colorCopies)),
     depthCopies: median(taken.map((frame) => frame.depthCopies)),
+    screenReflections: median(taken.map((frame) => frame.screenReflections)),
   };
 }
 
@@ -249,7 +263,7 @@ for (const msaa of MSAA_VALUES) {
     const row = { msaa, view: view.name, settings: {} };
 
     for (const setting of bench.settings) {
-      row.settings[setting.name] = { gpu: [], cpu: [], colorCopies: 0, depthCopies: 0 };
+      row.settings[setting.name] = { gpu: [], cpu: [], colorCopies: 0, depthCopies: 0, screenReflections: 0 };
     }
 
     for (let round = 0; round < ROUNDS; round++) {
@@ -263,6 +277,7 @@ for (const msaa of MSAA_VALUES) {
         entry.cpu.push(measured.cpu);
         entry.colorCopies = measured.colorCopies;
         entry.depthCopies = measured.depthCopies;
+        entry.screenReflections = measured.screenReflections;
       }
     }
 
@@ -270,8 +285,8 @@ for (const msaa of MSAA_VALUES) {
     await enter('pause');
 
     // a view that looks right can still lack what it is meant to measure, and then every number in its row is wrong
-    if (Object.values(row.settings).every((entry) => entry.colorCopies === 0)) {
-      console.warn(`${view.name}: no setting made a color copy, is what should be measured in the view?`);
+    if (Object.values(row.settings).every((entry) => entry.colorCopies === 0 && entry.screenReflections === 0)) {
+      console.warn(`${view.name}: no setting made a color copy or reflected the screen, is what should be measured in the view?`);
     }
 
     results.push(row);
@@ -291,13 +306,13 @@ for (const row of results) {
   const cells = names.map((name) => {
     const entry = row.settings[name];
 
-    return `${formatRange(entry.gpu)} (${entry.colorCopies}c ${entry.depthCopies}d)`;
+    return `${formatRange(entry.gpu)} (${entry.colorCopies}c ${entry.depthCopies}d ${entry.screenReflections}s)`;
   });
 
   console.log(`| ${row.msaa} | ${row.view} | ${cells.join(' | ')} |`);
 }
 
-console.log('\nScene GPU ms, range over the rounds; (color copies, depth copies) per frame.');
+console.log('\nScene GPU ms, range over the rounds; (color copies, depth copies, screen-space reflection passes) per frame.');
 
 if (pageErrors.length > 0) {
   console.warn(`page errors: ${pageErrors.slice(0, 5).join('; ')}`);
