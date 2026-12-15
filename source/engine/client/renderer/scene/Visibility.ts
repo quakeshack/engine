@@ -8,6 +8,18 @@ import rendererCvars from '../resources/RendererCvars.ts';
 import Camera from './Camera.ts';
 import { WorldRenderState } from '../../../common/model/WorldRenderState.ts';
 
+/** A marking of the view kept aside while a view of its own marks what it sees ({@link Visibility.SaveMarking}). */
+export interface VisibilityMarking {
+  /** The leafs it lists, front to back. */
+  readonly leafs: number[];
+
+  /** Whether one of them has sky surfaces. */
+  skyVisible: boolean;
+
+  /** The view leaf it was made for; `null` when it was not to be kept, so the next `MarkLeafs` marks again. */
+  viewleaf: number | null;
+}
+
 /**
  * What of the map the view can see: the leaf the view origin is in, and which leafs and nodes the PVS reveals
  * from there. The model renderers compare a leaf's `visframe` with `visframecount` to know whether to draw it.
@@ -124,7 +136,8 @@ class Visibility {
    * Marks what a view of its own sees, when that is not what the view leaf's PVS says: a mirrored view
    * (`PlanarReflections`) sees what the mirror's surface sees. The leafs are listed front to back from the eye as it
    * is now (`Camera.refdef.vieworg`, the mirrored one); area portals are checked against the view leaf, the real eye's.
-   * The marking of the view leaf is gone afterwards: the next {@link Visibility.MarkLeafs} marks it again.
+   * The marking of the view leaf is gone afterwards: the next {@link Visibility.MarkLeafs} marks it again, unless
+   * {@link Visibility.RestoreMarking} gives it back.
    * @param vis What the view reveals; with `r_novis` every leaf.
    */
   static MarkRevealed(vis: VisibilityData): void {
@@ -139,6 +152,45 @@ class Visibility {
     Visibility.skyVisible = false;
     state.visibleLeafs.length = 0;
     Visibility.#walkMarkedNodes(worldmodel, state, 0);
+  }
+
+  /**
+   * Keeps the current marking aside, for {@link Visibility.RestoreMarking} to give back after the markings of views of
+   * their own ({@link Visibility.MarkRevealed}).
+   * @param marking Receives the marking; its list is reused.
+   */
+  static SaveMarking(marking: VisibilityMarking): void {
+    const state = WorldRenderState.of(clientRuntimeState.worldmodel!);
+
+    marking.leafs.length = 0;
+
+    for (const leaf of state.visibleLeafs) {
+      marking.leafs.push(leaf);
+    }
+
+    marking.skyVisible = Visibility.skyVisible;
+    marking.viewleaf = Visibility.oldviewleaf;
+  }
+
+  /**
+   * Makes a marking kept aside by {@link Visibility.SaveMarking} the current one again, without marking the map anew:
+   * marking it again after the mirrored views took 0.4 to 0.6 ms on hw_doom (`plans/reflections-rework.md`, R9b).
+   * @param marking The marking.
+   */
+  static RestoreMarking(marking: VisibilityMarking): void {
+    const state = WorldRenderState.of(clientRuntimeState.worldmodel!);
+    const count = ++Visibility.visframecount;
+
+    // the leafs listed are those stamped with the current marking (WorldRenderState.visibleLeafs)
+    state.visibleLeafs.length = 0;
+
+    for (const leaf of marking.leafs) {
+      state.visframes[leaf] = count;
+      state.visibleLeafs.push(leaf);
+    }
+
+    Visibility.skyVisible = marking.skyVisible;
+    Visibility.oldviewleaf = marking.viewleaf;
   }
 
   /**
@@ -187,9 +239,15 @@ class Visibility {
    * and notes whether one of them has sky surfaces. The child on the side of the view origin comes first, so the list
    * runs front to back and the depth test rejects most of what is hidden before its fragments shade (the screen-space
    * march of a reflecting surface is the expensive part). The order is that of the origin at marking time, which is
-   * all the depth rejection needs.
+   * all the depth rejection needs. A node this marking left alone holds no marked leaf and is not entered: the whole
+   * tree took 0.6 to 1.4 ms on hw_e1m2 and hw_doom, once more for every mirrored view (`plans/reflections-rework.md`,
+   * R9b).
    */
   static #walkMarkedNodes(worldmodel: BrushModel, state: WorldRenderState, reference: number): void {
+    if (reference >= 0 && state.markframes[reference] !== Visibility.visframecount) {
+      return;
+    }
+
     if (reference < 0) {
       const leaf = ~reference;
 

@@ -1862,6 +1862,17 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
     assert.deepEqual(boxes[0], [[-64, 8, 32], [0, 8, 96]]);
   });
 
+  void test('hands the occlusion query each plane\'s box where the entity puts it', () => {
+    // a box left where the model is at rest would ask about another part of the map: the pane hidden or shown by chance
+    const surfaces = collect(true, createEntity(new Vector(0, 90, 0)));
+    const rounded = (corner: Vector): number[] => [...corner].map((value) => Math.round(value) + 0);
+
+    assert.deepEqual(surfaces.map((surface) => [rounded(surface.mins), rounded(surface.maxs)]), [
+      [[-64, 8, 32], [0, 8, 96]],
+      [[-64, 16, 32], [0, 80, 32]],
+    ]);
+  });
+
   void test('leaves the liquids out when the view is under one, the glass not', () => {
     assert.deepEqual(collect(false).map((surface) => surface.reflectance), [0.6]);
   });

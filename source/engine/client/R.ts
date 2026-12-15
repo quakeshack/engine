@@ -535,6 +535,12 @@ class R {
 
     PostProcess.endSurfaceOutputs();
 
+    // which planes the opaque scene hides, for the next frames' planar pictures: against its depth, before anything
+    // blended (the liquid or the glass itself) is drawn
+    FrameProfiler.begin('planar occlusion');
+    PlanarReflections.TestOcclusion();
+    FrameProfiler.end();
+
     // what reflects shows what is on screen instead of its probe, before anything blended is drawn over it
     FrameProfiler.begin('screen-space reflections');
     ScreenSpaceReflections.Run();

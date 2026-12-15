@@ -13,20 +13,23 @@ import { assertNear } from '../support/assertions.ts';
  * @param rect The rectangle of the screen it covers.
  * @param reflectance Its F0, 0 when it does not reflect.
  * @param leafs The leafs it lies in.
+ * @param mins The box of its faces, low corner.
+ * @param maxs The box of its faces, high corner.
  * @returns The surface.
  */
-function createSurface(plane: Plane, rect: ScreenRect, reflectance: number = 0.02, leafs: number[] = [1]): PlanarSurface {
-  return { plane, rect, reflectance, leafs };
+function createSurface(plane: Plane, rect: ScreenRect, reflectance: number = 0.02, leafs: number[] = [1], mins: Vector = new Vector(), maxs: Vector = new Vector()): PlanarSurface {
+  return { plane, rect, reflectance, leafs, mins, maxs };
 }
 
 /**
  * Builds a candidate to select from.
  * @param area Its share of the screen.
  * @param reflectance Its F0.
+ * @param plane The plane it lies on.
  * @returns The candidate.
  */
-function createCandidate(area: number, reflectance: number): PlanarCandidate {
-  return { plane: new Plane(new Vector(0.0, 0.0, 1.0), 0.0), area, reflectance, leafs: [] };
+function createCandidate(area: number, reflectance: number, plane: Plane = new Plane(new Vector(0.0, 0.0, 1.0), 0.0)): PlanarCandidate {
+  return { plane, area, reflectance, leafs: [], boxes: [] };
 }
 
 void describe('PlanarReflections.GatherCandidates', () => {
@@ -42,16 +45,20 @@ void describe('PlanarReflections.GatherCandidates', () => {
   });
 
   void test('joins the surfaces of one plane into one mirror covering all of them, as strong as the strongest', () => {
-    // two pools at one height share a plane and one render, which sees what the leafs of both see
+    // two pools at one height share a plane and one render, which sees what the leafs of both see; the occlusion
+    // query of the plane draws the box of each pool, so it is hidden only when both are
+    const first = new Vector(0.0, 0.0, 0.0);
+    const second = new Vector(512.0, 0.0, 0.0);
     const [candidate] = PlanarReflections.GatherCandidates([
-      createSurface(water, { x0: 0.0, y0: 0.0, x1: 0.2, y1: 0.2 }, 0.02, [3, 4]),
-      createSurface(water, { x0: 0.5, y0: 0.4, x1: 0.7, y1: 0.6 }, 0.05, [4, 7]),
+      createSurface(water, { x0: 0.0, y0: 0.0, x1: 0.2, y1: 0.2 }, 0.02, [3, 4], first, first),
+      createSurface(water, { x0: 0.5, y0: 0.4, x1: 0.7, y1: 0.6 }, 0.05, [4, 7], second, second),
     ], above);
 
     assert.equal(candidate.plane, water);
     assert.deepEqual(candidate.leafs, [3, 4, 7]);
     assertNear(candidate.area, 0.7 * 0.6);
     assert.equal(candidate.reflectance, 0.05);
+    assert.deepEqual(candidate.boxes, [{ mins: first, maxs: first }, { mins: second, maxs: second }]);
   });
 
   void test('leaves out what does not reflect, also from the area of its plane', () => {
@@ -93,6 +100,16 @@ void describe('PlanarReflections.SelectPlanes', () => {
     assert.deepEqual(PlanarReflections.SelectPlanes([faint, strong, offscreen], 1), [strong]);
     assert.deepEqual(PlanarReflections.SelectPlanes([faint, strong, offscreen], MAX_PLANAR_REFLECTIONS), [strong, faint]);
     assert.deepEqual(PlanarReflections.SelectPlanes([faint, strong], 0), []);
+  });
+
+  void test('gives the budget to the strongest plane in view, not to a stronger one the opaque scene hides', () => {
+    // water behind a wall is in the frustum and the PVS: it took the only picture from the pane in view
+    const hiddenWater = createCandidate(0.6, 0.02, new Plane(new Vector(0.0, 0.0, 1.0), -64.0));
+    const pane = createCandidate(0.1, 0.04, new Plane(new Vector(1.0, 0.0, 0.0), 128.0));
+    const isHidden = (plane: Plane): boolean => plane === hiddenWater.plane;
+
+    assert.deepEqual(PlanarReflections.SelectPlanes([hiddenWater, pane], 1), [hiddenWater]);
+    assert.deepEqual(PlanarReflections.SelectPlanes([hiddenWater, pane], 1, isHidden), [pane]);
   });
 });
 

@@ -60,6 +60,9 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   TEXTURE_2D_ARRAY: 0x8C1A,
   RGBA32F: 0x8814,
   R32F: 0x822E,
+  ANY_SAMPLES_PASSED_CONSERVATIVE: 0x8D6A,
+  QUERY_RESULT: 0x8866,
+  QUERY_RESULT_AVAILABLE: 0x8867,
 };
 
 /** What `createRecordingContext` returns. */
@@ -84,13 +87,19 @@ export interface RecordingContext {
    * @returns One list of arguments per call.
    */
   invocations(method: string): unknown[][];
+
+  /**
+   * The answers of the occlusion queries, by label (`query 1`): `getQueryParameter` finds a query's result available
+   * once the test puts it here, and `beginQuery` takes it out again, as a query asked anew has no answer yet.
+   */
+  readonly queryResults: Map<string, number>;
 }
 
 /**
  * A stand-in for a WebGL context that records the calls made on it and hands out numbered objects (`texture 1`,
  * `framebuffer 2`, ...) for the `create*` methods. It answers `getParameter` for the three capability limits (8
- * attachments, 8 draw buffers, 4 samples) and for the viewport (0, 0, 640, 480), and throws on a constant that is not in its table, so a test that needs one
- * has to add it.
+ * attachments, 8 draw buffers, 4 samples) and for the viewport (0, 0, 640, 480), `getQueryParameter` from
+ * `queryResults`, and throws on a constant that is not in its table, so a test that needs one has to add it.
  * @returns The context and its record.
  */
 export function createRecordingContext(): RecordingContext {
@@ -98,6 +107,7 @@ export function createRecordingContext(): RecordingContext {
   const invocations: { method: string; args: unknown[] }[] = [];
   const counters = new Map<string, number>();
   const names = new Map<number, string>();
+  const queryResults = new Map<string, number>();
 
   for (const [name, value] of Object.entries(CONSTANTS)) {
     // NONE is 0, ONE is 1 and TRIANGLES is 4, which are sizes or indices nearly everywhere; see `noneMethods`
@@ -146,6 +156,7 @@ export function createRecordingContext(): RecordingContext {
     createTexture: create('texture'),
     createBuffer: create('buffer'),
     createVertexArray: create('vertex array'),
+    createQuery: create('query'),
   };
 
   const gl = new Proxy({}, {
@@ -166,6 +177,14 @@ export function createRecordingContext(): RecordingContext {
         return creators[property];
       }
 
+      if (property === 'getQueryParameter') {
+        return (query: { label: string }, parameter: number) => {
+          log.push(`getQueryParameter(${query.label}, ${describeValue(parameter)})`);
+
+          return parameter === CONSTANTS.QUERY_RESULT_AVAILABLE ? queryResults.has(query.label) : queryResults.get(query.label);
+        };
+      }
+
       if (property === 'getParameter') {
         return (parameter: number) => {
           log.push(`getParameter(${describeValue(parameter)})`);
@@ -175,6 +194,10 @@ export function createRecordingContext(): RecordingContext {
       }
 
       return (...args: unknown[]) => {
+        if (property === 'beginQuery') {
+          queryResults.delete((args[1] as { label: string }).label);
+        }
+
         invocations.push({ method: property, args: args.map((argument) => (ArrayBuffer.isView(argument) && !(argument instanceof DataView) ? (argument as Float32Array).slice() : argument)) });
         log.push(`${property}(${args.map((argument) => describeValue(argument, noneMethods.has(property))).join(', ')})`);
       };
@@ -186,5 +209,6 @@ export function createRecordingContext(): RecordingContext {
     log,
     calls: (method: string) => log.filter((line) => line.startsWith(`${method}(`)),
     invocations: (method: string) => invocations.filter((call) => call.method === method).map((call) => call.args),
+    queryResults,
   };
 }

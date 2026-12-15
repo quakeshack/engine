@@ -1274,7 +1274,7 @@ export class BrushModelRenderer extends ModelRenderer {
     if (liquids && rendererCvars.drawturbulents.value !== 0) {
       for (const { batch } of this.#collectVisibleBatches(state, state.turbulentChains, vieworg)) {
         if (batch.plane !== null) {
-          out.push({ plane: batch.plane, reflectance: this.reflectionOfWorldTurbulentChain(worldmodel, batch), leafs: batch.leafs, rect: BrushModelRenderer.#batchRect(batch) });
+          out.push({ plane: batch.plane, reflectance: this.reflectionOfWorldTurbulentChain(worldmodel, batch), leafs: batch.leafs, mins: batch.mins, maxs: batch.maxs, rect: BrushModelRenderer.#batchRect(batch) });
         }
       }
     }
@@ -1284,7 +1284,7 @@ export class BrushModelRenderer extends ModelRenderer {
         if (batch.plane !== null) {
           const material = worldmodel.textures[batch.texture] as BaseMaterial;
 
-          out.push({ plane: batch.plane, reflectance: BrushModelRenderer.#mirrorReflectance(material), leafs: batch.leafs, rect: BrushModelRenderer.#batchRect(batch) });
+          out.push({ plane: batch.plane, reflectance: BrushModelRenderer.#mirrorReflectance(material), leafs: batch.leafs, mins: batch.mins, maxs: batch.maxs, rect: BrushModelRenderer.#batchRect(batch) });
         }
       }
     }
@@ -1340,6 +1340,8 @@ export class BrushModelRenderer extends ModelRenderer {
         plane,
         reflectance: liquid ? this.#liquidReflectionOf(material) : BrushModelRenderer.#mirrorReflectance(material),
         leafs: placed.leafs,
+        mins: placed.mins,
+        maxs: placed.maxs,
         rect,
       });
     }

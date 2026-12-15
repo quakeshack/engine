@@ -170,6 +170,40 @@ void describe('Visibility.MarkLeafs', () => {
     assert.notEqual(world.state.markframes[world.state.nodeCount + 1], Visibility.visframecount);
   });
 
+  void test('walks only the branches that hold a revealed leaf', () => {
+    // the root splits on x = 0 into a node over leafs 1 and 2 (y = 0) and a node over leafs 3 and 4 (z = 0); with only
+    // leaf 1 revealed, the walk must not side the eye against the second node's plane: walking the whole tree cost
+    // 0.6 to 1.4 ms per marking on the large maps, once more for every mirrored view
+    const tree = createTreeModel(
+      [{ normal: [1, 0, 0], dist: 0, type: 0 }, { normal: [0, 1, 0], dist: 0, type: 1 }, { normal: [0, 0, 1], dist: 0, type: 2 }],
+      [{ planeNum: 0, children: [1, 2] }, { planeNum: 1, children: [~1, ~2] }, { planeNum: 2, children: [~3, ~4] }],
+      [{ contents: content.CONTENT_SOLID }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }],
+    );
+    const planesRead = new Set<number>();
+    const planes = tree.planes;
+
+    tree.planes = new Proxy(planes, {
+      get(target, property, receiver): unknown {
+        if (typeof property === 'string' && /^\d+$/.test(property)) {
+          planesRead.add(Number(property));
+        }
+
+        return Reflect.get(target, property, receiver) as unknown;
+      },
+    });
+    (tree as unknown as Record<string, unknown>).getPvsByLeaf = () => ({ isRevealed: (leaf: number): boolean => leaf === 1 });
+    (tree as unknown as Record<string, unknown>).getLeafIndexForPoint = () => 1;
+
+    restoreClientState();
+    world = { worldmodel: tree, state: WorldRenderState.of(tree), revealedLeafs: new Set(), connected: true };
+    install();
+
+    Visibility.MarkLeafs();
+
+    assert.deepEqual(world.state.visibleLeafs, [1]);
+    assert.deepEqual([...planesRead].sort(), [0, 1]);
+  });
+
   void test('reveals every leaf when r_novis is 1', () => {
     rendererCvars.novis = createCvarStub(1);
 
@@ -244,6 +278,38 @@ void describe('Visibility.MarkLeafs', () => {
 
       assert.deepEqual(world.state.visibleLeafs, [1]);
       assert.notEqual(world.state.visframes[2], Visibility.visframecount);
+    });
+
+    void test('gives the view its marking back after the mirrors\', without marking the map again', () => {
+      const marking = { leafs: [], skyVisible: false, viewleaf: null };
+      let pvsReads = 0;
+
+      (world.worldmodel as unknown as Record<string, unknown>).getPvsByLeaf = () => {
+        pvsReads++;
+
+        return revealing(1);
+      };
+      world.state.skychains[1] = 0;
+      world.state.waterchains[1] = 2;
+      Visibility.MarkLeafs();
+      Visibility.SaveMarking(marking);
+
+      Visibility.MarkRevealed(revealing(2));
+      assert.equal(Visibility.skyVisible, false);
+
+      Visibility.RestoreMarking(marking);
+
+      // what the passes after the mirrors read: the list, the stamps it stands for, the sky; and the next frame in the
+      // same leaf keeps it
+      assert.deepEqual(world.state.visibleLeafs, [1]);
+      assert.equal(world.state.visframes[1], Visibility.visframecount);
+      assert.notEqual(world.state.visframes[2], Visibility.visframecount);
+      assert.equal(Visibility.skyVisible, true);
+
+      Visibility.MarkLeafs();
+
+      assert.deepEqual(world.state.visibleLeafs, [1]);
+      assert.equal(pvsReads, 1);
     });
   });
 });

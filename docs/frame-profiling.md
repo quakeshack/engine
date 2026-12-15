@@ -51,6 +51,8 @@ most cpu: prediction 1.63 ms, most gpu: world 4.17 ms
   and fills its mip levels for the blur; their calls are the planes drawn.
   `gpu-bench.mjs` times it apart from the scene (`+ … mirrored`): the scene's timer starts at `PostProcess.begin`, after
   it.
+- **planar occlusion** (under `scene`, after the opaque pass) is the occlusion queries that tell which of the frame's
+  candidate planes the opaque scene hides, for the next frames' choice: a few boxes drawn without color.
 
 `r_speeds 3` is `r_speeds 2` and also calls `gl.finish()` at every section border while drawing, so the CPU column
 includes waiting for the GPU. It is the fallback without timer queries; it slows the frame down and leaves the GPU idle

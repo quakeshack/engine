@@ -19,7 +19,8 @@ import DefaultTextures from '../resources/DefaultTextures.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera, { type ScreenRect } from './Camera.ts';
 import FrameUniforms, { type FrameUniformOverrides } from './FrameUniforms.ts';
-import Visibility from './Visibility.ts';
+import PlanarOcclusion, { type OcclusionBox, type OcclusionSubject } from './PlanarOcclusion.ts';
+import Visibility, { type VisibilityMarking } from './Visibility.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -77,10 +78,14 @@ export interface PlanarSurface {
 
   /** The rectangle of the view it covers, 0 to 1. */
   readonly rect: ScreenRect;
+
+  /** The box of its faces, world space: drawn to find out whether the opaque scene hides it (`PlanarOcclusion`). */
+  readonly mins: Vector;
+  readonly maxs: Vector;
 }
 
 /** A plane the frame could render the mirrored view of, with what ranks it. */
-export interface PlanarCandidate {
+export interface PlanarCandidate extends OcclusionSubject {
   /** The plane, facing the eye. */
   readonly plane: Plane;
 
@@ -92,6 +97,9 @@ export interface PlanarCandidate {
 
   /** The leafs its visible surfaces lie in, each once. */
   readonly leafs: number[];
+
+  /** The boxes of its visible surfaces. */
+  readonly boxes: OcclusionBox[];
 }
 
 /**
@@ -104,7 +112,9 @@ export interface PlanarCandidate {
  * Once a frame, after the view's visibility and before its opaque pass ({@link PlanarReflections.Render}): the
  * surfaces in view that may reflect are grouped by plane (their batches and chains lie on one plane each, a brush
  * entity's moved with it), the eye has to be in front of it, and the planes that cover most of the screen times their
- * reflectance get the `r_planar_reflections` pictures. For each, the camera is mirrored about the plane
+ * reflectance get the `r_planar_reflections` pictures, but none the opaque scene hides: after the opaque pass the boxes
+ * of every candidate's surfaces are drawn in an occlusion query, read a frame or more later
+ * ({@link PlanarReflections.TestOcclusion}, `PlanarOcclusion`). For each, the camera is mirrored about the plane
  * (`Camera.BeginMirror`: the plane is the near plane, so nothing behind the mirror shows), the leafs the surfaces' own
  * leafs see are marked, and what a probe bake draws is drawn (`R.RenderMirroredScene`: the sky, the opaque world and
  * entities, the player's own body) at `r_refractreflect_scale` of the scene's size, then joined with its glow into one
@@ -127,6 +137,12 @@ export default class PlanarReflections {
 
   /** The surfaces the candidates of the frame are gathered from. */
   static readonly #surfaces: PlanarSurface[] = [];
+
+  /** The candidates of the frame that cover some of the screen, hidden or not, for {@link PlanarReflections.TestOcclusion}. */
+  static readonly #candidates: PlanarCandidate[] = [];
+
+  /** The view's own marking, kept aside while the mirrored views mark what they see. */
+  static readonly #viewMarking: VisibilityMarking = { leafs: [], skyVisible: false, viewleaf: null };
 
   /** What the mirrored views of the frame draw besides the world. */
   static readonly #entities: ClientEdict[] = [];
@@ -179,9 +195,11 @@ export default class PlanarReflections {
       let candidate = candidates.find((existing) => PlanarReflections.SamePlane(existing.plane, plane));
 
       if (candidate === undefined) {
-        candidate = { plane, area: 0.0, reflectance: 0.0, leafs: [], rect: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity } };
+        candidate = { plane, area: 0.0, reflectance: 0.0, leafs: [], boxes: [], rect: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity } };
         candidates.push(candidate);
       }
+
+      candidate.boxes.push({ mins: surface.mins, maxs: surface.maxs });
 
       for (const leaf of surface.leafs) {
         if (!candidate.leafs.includes(leaf)) {
@@ -197,21 +215,32 @@ export default class PlanarReflections {
       candidate.area = Math.max(0.0, candidate.rect.x1 - candidate.rect.x0) * Math.max(0.0, candidate.rect.y1 - candidate.rect.y0);
     }
 
-    return candidates.map(({ plane, area, reflectance, leafs }) => ({ plane, area, reflectance, leafs }));
+    return candidates.map(({ plane, area, reflectance, leafs, boxes }) => ({ plane, area, reflectance, leafs, boxes }));
   }
 
   /**
-   * The candidates the budget renders: the ones whose screen area times reflectance is largest, and none that covers
-   * nothing.
+   * The candidates the budget renders: the ones whose screen area times reflectance is largest, none that covers
+   * nothing and none the opaque scene hides.
    * @param candidates From {@link PlanarReflections.GatherCandidates}.
    * @param budget How many, see {@link PlanarReflections.Budget}.
+   * @param isHidden Whether a plane is hidden, by the last answer of its occlusion query (`PlanarOcclusion.IsHidden`).
    * @returns At most `budget` candidates, the strongest first.
    */
-  static SelectPlanes(candidates: readonly PlanarCandidate[], budget: number): PlanarCandidate[] {
+  static SelectPlanes(candidates: readonly PlanarCandidate[], budget: number, isHidden: (plane: Plane) => boolean = () => false): PlanarCandidate[] {
     return candidates
-      .filter((candidate) => candidate.area > 0.0)
+      .filter((candidate) => candidate.area > 0.0 && !isHidden(candidate.plane))
       .sort((a, b) => b.area * b.reflectance - a.area * a.reflectance)
       .slice(0, budget);
+  }
+
+  /**
+   * Asks which of the frame's candidates the opaque scene hides, for the next frames' choice: draws the boxes of their
+   * surfaces against its depth (`PlanarOcclusion.Test`). Runs in `R.RenderScene` once the opaque pass is drawn, while
+   * its target is bound.
+   */
+  static TestOcclusion(): void {
+    PlanarOcclusion.Test(PlanarReflections.#candidates, Camera.refdef.vieworg);
+    PlanarReflections.#candidates.length = 0;
   }
 
   /**
@@ -243,6 +272,7 @@ export default class PlanarReflections {
 
     PlanarReflections.#ensureSceneTarget(width, height);
     PlanarReflections.#collectEntities();
+    Visibility.SaveMarking(PlanarReflections.#viewMarking);
 
     for (let i = 0; i < chosen.length; i++) {
       const picture = PlanarReflections.#pictureTarget(i, width, height);
@@ -259,8 +289,7 @@ export default class PlanarReflections {
     }
 
     // the view's own marking, for the passes that follow; the probe lists were bound for the mirrored views
-    Visibility.oldviewleaf = null;
-    Visibility.MarkLeafs();
+    Visibility.RestoreMarking(PlanarReflections.#viewMarking);
     EnvProbes.resetBinds();
     PlanarReflections.#entities.length = 0;
 
@@ -305,7 +334,9 @@ export default class PlanarReflections {
   static invalidate(): void {
     PlanarReflections.#picturePlanes.length = 0;
     PlanarReflections.#surfaces.length = 0;
+    PlanarReflections.#candidates.length = 0;
     PlanarReflections.#entities.length = 0;
+    PlanarOcclusion.invalidate();
   }
 
   /**
@@ -365,18 +396,23 @@ export default class PlanarReflections {
       target.free();
     }
 
+    PlanarOcclusion.Shutdown();
     PlanarReflections.Forget();
   }
 
   /**
    * The planes this frame renders: none while `r_envprobe` (which every reflection needs) is off or the budget is 0;
-   * no liquid while the view is under one.
+   * no liquid while the view is under one; none the last answer of its occlusion query found hidden. Every candidate
+   * that covers some of the screen is kept to be asked about after the opaque pass.
    * @param budget What {@link PlanarReflections.Budget} allows.
    * @returns The candidates to render, strongest first.
    */
   static #choosePlanes(budget: number): PlanarCandidate[] {
     const worldmodel = clientRuntimeState.worldmodel;
     const brushRenderer = modelRendererRegistry.getRendererForModelClass(BrushModel) as BrushModelRenderer | null;
+    const candidates = PlanarReflections.#candidates;
+
+    candidates.length = 0;
 
     if (budget === 0 || worldmodel === null || brushRenderer === null || rendererCvars.envProbe.value === 0) {
       return [];
@@ -387,12 +423,18 @@ export default class PlanarReflections {
     surfaces.length = 0;
     brushRenderer.collectPlanarSurfaces(worldmodel, clientRuntimeState.clientEntities.getVisibleEntities(), !PlanarReflections.#viewUnderLiquid(worldmodel), surfaces);
 
-    const chosen = PlanarReflections.SelectPlanes(PlanarReflections.GatherCandidates(surfaces, Camera.refdef.vieworg), budget);
+    for (const candidate of PlanarReflections.GatherCandidates(surfaces, Camera.refdef.vieworg)) {
+      if (candidate.area > 0.0) {
+        candidates.push(candidate);
+      }
+    }
 
     // do not keep the batches and entities of a map alive after it is gone
     surfaces.length = 0;
 
-    return chosen;
+    PlanarOcclusion.Collect();
+
+    return PlanarReflections.SelectPlanes(candidates, budget, (plane: Plane) => PlanarOcclusion.IsHidden(plane));
   }
 
   /**

@@ -74,10 +74,18 @@ found after the commit (the developer): with the blur off the planar pictures sa
 toggled (their levels were never filled, so the texture was incomplete). Fixed in `RenderTarget` (R9a's "Fix after
 the commit"), **confirmed by the developer on the GPU and committed on `reflections`**; it also means open question
 12's shots showed no mirror image (decisions "R9a's forks" 2), to be looked at again in R9b.
-**Next: Phase R9b (planar), in a new session**: first open question 12's grazing pane again, now with the picture,
-then R7's "Left open" 1 to 3 (the CPU of a plane, hidden water that costs a
-mirrored view, the waterline spots, back with the blur off) and R8's (hidden panes winning the budget, the `reflect`
-lookup distance). Then R9c, then the PR. Still for the developer: the panes and the water in motion, and R8 "Left open" 3 (entities without leafs are never PVS-culled).
+**Phase R9b (planar): done (2026-12-15), verified on the GPU, committed on `reflections`** with the developer's go.
+Open question 12 looked at again with the picture showing: the decision stands. A plane's CPU went from 2.8 to 7.8 ms
+to about 2 (water) and 3.9 to 4.6 (hw_doom panes): the visibility walk visited every node of the map, once per
+mirrored view and once more for the view's re-mark (`Visibility`), now it skips unmarked nodes and the view's marking
+is kept aside. Hidden planes are found by occlusion queries (`PlanarOcclusion`, asked every frame, answers a frame or
+more late) and get no mirrored view. The waterline spots are filled from the surface's own pixel of the picture.
+**The developer's items (2026-12-15, during R9b), decisions "The developer's items":** a pane without a picture that
+reflects nothing, a switch to the probe beyond a distance, a fade between probe and picture, and models lit blue at two
+hw_doom spots. All four are older than R9b (the same in HEAD on the GPU).
+**Next: Phase R9b2 (the developer's planar items), in a new session**, then R9c, then the PR. Still for the developer:
+the panes and the water in motion, R9b's query latency in a real browser (R9b "Left open" 2), and R8 "Left open" 3
+(entities without leafs are never PVS-culled).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -284,6 +292,31 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
      off the planar picture sampled black (R9a's "Fix after the commit"), so the pane in the shots showed no mirror
      image, with or without the march. The streaks were the march's; that the picture is the better reflection there
      was not seen on the GPU. To be looked at again with the fix (R9b).
+     **Looked at again in R9b (2026-12-15), the decision stands:** with the picture showing, the march over it changes
+     30,374 pixels at `pane-graze-near` (11,285 by more than 24): the picture's mirror image of the overhang and the
+     trees becomes a lighter, washed-out smear in the upper part of the pane (R9b's log, `sheets/oq12-crop.png`).
+- **R9b, settled along the way (2026-12-15, without the developer, details of the design):**
+  1. **Hidden planes: occlusion queries a frame late** (the second option R7 and R8 named; the depth pyramid exists
+     only while SSR runs). After the opaque pass, the boxes of a plane's surfaces, 2 units larger, in one
+     `ANY_SAMPLES_PASSED_CONSERVATIVE` query per plane and frame; the newest answer read counts; a plane counts as in
+     view until an answer says otherwise, when its box is around the eye (8 units: the near plane cuts it), and when
+     its answers have not come for 240 frames. No cvar. The eye-in-box test is of the box the query draws, not a spatial
+     query of the map.
+  2. **The `reflect` lookup distance stays 64 units per unit of `reflect`** (R8 "Left open" 6): with the waterline
+     fill a larger value no longer shows the probe in spots, so it is what it was meant to be, the material author's
+     knob for how far a normal map shifts the mirror image.
+  3. **The CPU of a plane: what the profile showed, not R7's guesses.** The visibility walk and the view's re-mark were
+     the bulk; the PVS union of a plane (`#visibilityOf`, 0.01 to 0.16 ms) is not cached, the entity list and the
+     picture's size are untouched.
+- **The developer's items (2026-12-15, during R9b), for Phase R9b2:**
+  1. "when there's no planar reflection possible, e.g. at [639.5 -1082.9000244140625 24] v_angle [-1.899999976158142
+     134.89999389648438 0], use the cubemap fallback, right now the left window has no reflections while the right
+     windows (co-planar) do have a reflection".
+  2. "when distance is too far away (e.g. >1024 units), switch to cubemap fallback".
+  3. "fade between the switch from cubemap to planar reflection".
+  4. "the light color probes are wrong, e.g. [639.5 -1082.9000244140625 24] for some reason both the power up and the
+     player's view model are lit up blue", and "also [-138.39999389648438 -1266.4000244140625 88.4000015258789], wrong
+     color, feels like sampling the color from the lightgrid is buggy".
 
 ## Goals
 
@@ -561,10 +594,30 @@ variant before it ships; the cuts that change no pixel ship. Then the MSAA fork 
 resolved scene while SSR is on: time, and frozen-view pairs of water and glass edges) for the developer to decide, and
 whether the forward march still pays for itself on surfaces with a planar base (open question 12).
 
-#### Phase R9b: planar
+#### Phase R9b: planar (done 2026-12-15)
 R7's "Left open" 1 to 3 (the CPU of a plane, hidden water that still costs a mirrored view, the waterline spots) and
 R8's (hidden panes that win the budget: since R8b only those in the frustum behind a wall; the lookup distance of the
-`reflect` key).
+`reflect` key). As built: the visibility walk and the view's marking (`Visibility`), the occlusion queries
+(`PlanarOcclusion`), the waterline fill (`planar-reflection.glsl`); the lookup distance unchanged (decisions "R9b,
+settled along the way").
+
+#### Phase R9b2: the developer's planar items (decided 2026-12-15, during R9b)
+The four items of the decisions' "The developer's items", in this order:
+1. **A surface whose plane has no picture, or whose picture has nothing where it reads it, reflects its probe.** At
+   hw_doom's 639.5 −1082.9 24 (the player; the eye 22 higher), yaw 134.9, the left window reflects nothing, the
+   windows on the right (which have the picture) do. R9b's run 5 saw the same in HEAD and in R9b's build, in the normal
+   and the debug view. Find the cause first, on the GPU: such a surface should already take its probe, and SSR where
+   it has no picture. A missing probe is the first suspect (the smoke prints `*39 ... probe leaf 0 list [] fallback -1`
+   for an entity there; R8b gave brush entities' planes the probes of their faces' leafs).
+2. **Beyond a distance a surface takes its probe instead of the picture** (the developer: for example beyond 1024
+   units). Per fragment, with a fade over a band, or per plane by the nearest of its faces: to decide when building it
+   (a fork if it changes what the budget measures).
+3. **A fade between probe and picture where they switch**: over that distance, and over time where a plane gains or
+   loses its picture (the budget, an occlusion answer, the frustum), so the reflection does not pop.
+4. **Investigation: models lit in the wrong color.** At the first spot the power-up and the view model are lit blue
+   (R9b's run 5: the power-up and the axe tinted blue in a sand-colored courtyard, the same in HEAD); at hw_doom's
+   −138.4 −1266.4 88.4 "wrong color", by the developer's guess from the light grid's sampling. Confirm on the GPU what
+   a model takes there (the light grid, `RecursiveLightPoint`, the ambient cube of a probe), then fix.
 
 #### Phase R9c: look and correctness
 Open question 8's sky fix (decided for R9), `r_envprobe_strength` on brush surfaces' pictures (R8 deviation 5), R6
@@ -596,6 +649,12 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
   `planar-reflection.glsl`'s lookup changes, `docs/frame-profiling.md` if the picture's mips get a section of their own.
   Done: all three (the mips run inside `compose`, no section of their own); `README.md` unchanged (it names planar
   reflections, not their blur).
+- **R9b:** `docs/reflections.md` (hidden planes, the waterline, the cost of a plane, the known limits, the code list),
+  `docs/frame-profiling.md` (`planar occlusion`), `docs/shader-chunks.md` (`planar-reflection.glsl`'s lookup,
+  `view-projection.glsl`'s users). Done: all three; `README.md` unchanged (nothing a player or modder sees is new).
+- **R9b2:** `docs/reflections.md` (the probe where a plane has no picture, the distance and the fades, their cvars if
+  any), `docs/shader-chunks.md` if `planar-reflection.glsl` changes; for item 4 whatever doc describes the light a model
+  takes.
 - **R9 (was R7):** `docs/qsmat-format.md` ("Tuning reflections"), `README.md`'s reflections line.
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
@@ -630,6 +689,15 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
   Done: the per-plane probes (`brush-model-renderer.test.ts`, `env-probes.test.ts`, `env-probe-placement.test.ts`),
   the frustum test of an entity's plane, `RenderTarget`'s mip chain (`render-target.test.ts`); the level is computed
   in GLSL, so glslang's compile and link of every program covers it, and the GPU runs its look.
+- **R9b:** done: `planar-occlusion.test.ts` (new: in view until an answer says hidden, asked every frame, the newest
+  answer counts, matched by equation, the eye in a box, a plane whose answers never come, a map change, the GL state
+  left behind), `planar-reflections.test.ts` (the boxes of a plane's surfaces, the budget skips a hidden plane),
+  `visibility.test.ts` (the walk enters only marked branches, the view's marking kept aside and given back without
+  reading the PVS), `brush-model-renderer.test.ts` (an entity plane's box where the entity puts it); the recording
+  context answers occlusion queries; glslang compile and link of the new and changed programs.
+- **R9b2:** a regression test for item 1's cause once confirmed; the distance and the fade's weights where they are
+  computed in TypeScript; the glslang compile of changed programs; frozen views (and a short path for the fade) on the
+  GPU.
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
@@ -676,7 +744,10 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
     shadow maps are drawn for the view anyway; R7 "Verification"), so they stay on.
 11. **Settled (2026-12-15):** the planar picture gets the blur at SSR's cone (option b). See the decisions ("R8's
     review"); built in Phase R8b.
-12. **Settled (2026-12-15, R9a):** no screen-space reflection over a planar picture (decisions, "R9a's forks" 2).
+12. **Settled (2026-12-15, R9a), confirmed in R9b with the picture showing:** no screen-space reflection over a planar
+    picture (decisions, "R9a's forks" 2).
+13. **For R9b2 (the developer, 2026-12-15):** models lit blue or in a wrong color at two hw_doom spots (decisions "The
+    developer's items" 4); cause not known.
 
 ## Phase log
 
@@ -2444,3 +2515,104 @@ picture), and, at the developer's request during the phase, the planar blur swit
   (decisions "R9a's forks" 2).
 - **Verification:** the developer, in their game on the GPU (2026-12-15): "confirmed working", the pictures show with
   the blur off. **Committed on `reflections`** with the developer's go.
+
+### What actually shipped in Phase R9b (2026-12-15)
+
+- **Shipped, committed on `reflections`** with the developer's go:
+  - **The tree walk of a marking** (`Visibility.#walkMarkedNodes`, `source/engine/client/renderer/scene/Visibility.ts`):
+    it walked every node of the map and looked at the marks only at the leafs; it now enters only the nodes the
+    marking marked (every ancestor of a marked leaf is). It was the largest CPU part of a plane, in each mirrored view's
+    `MarkRevealed` and again in the view's re-mark after them, and it runs in every marking of the view as well
+    (whenever the view leaf changes).
+  - **The view's marking kept aside** (`Visibility.SaveMarking`, `RestoreMarking`, `VisibilityMarking`):
+    `PlanarReflections.Render` saves the view's marking before the mirrored views and gives it back after them, instead
+    of marking the map again (`oldviewleaf = null; MarkLeafs()`). The restore stamps the listed leafs with a new count,
+    so `visibleLeafs` stays the leafs of the current marking, and puts `oldviewleaf` back, so the next frame in the
+    same leaf keeps it.
+  - **Hidden planes** (`PlanarOcclusion`, new in `renderer/scene/`; `shaders/occlusion-box.vert/.frag`, the program
+    `occlusion-box` in `ShaderPrograms.ts`): `PlanarSurface` gains `mins`/`maxs`, the box of its faces
+    (`BrushModelRenderer.collectPlanarSurfaces`: a world batch's bounds, a brush entity's placed box of the plane's
+    faces); `PlanarCandidate` extends `OcclusionSubject` with the boxes of its surfaces; `#choosePlanes` keeps every
+    candidate that covers some of the screen, reads the answers (`PlanarOcclusion.Collect`) and leaves out the hidden
+    ones (`SelectPlanes(candidates, budget, isHidden)`); `PlanarReflections.TestOcclusion()` runs in `R.RenderScene`
+    after the opaque pass (`PostProcess.endSurfaceOutputs()`), in the profiler section `planar occlusion`. The boxes,
+    2 units larger, are drawn without color or depth writes, one `ANY_SAMPLES_PASSED_CONSERVATIVE` query per plane and
+    frame, read in order, the newest answer counting. `invalidate` and `Shutdown` forward to it; it forgets its
+    queries on `gl.shutdown`.
+  - **The waterline fill** (`include/planar-reflection.glsl`, `samplePlanarReflection`): where a tilted lookup
+    (`lookupDistance` > 0) reads less than all of the picture, the picture at the fragment's own pixel fills in the
+    rest, premultiplied under it. An `if` skips that read where the tilted one is covered: it changes side only along
+    the edges of what the mirrored view drew.
+  - **Test kit:** `test/support/recordingContext.ts` hands out queries and answers them from `queryResults`.
+- **Deviations:**
+  1. **The queries were first asked once per answer** (one out per plane). The GPU showed the answers arriving 25 to
+     31 frames late in headless Chromium (the GPU 20 to 35 ms a frame behind the frames asked for), and the guard for
+     a query that never answers (30 frames) gave the plane up as in view just before its answer came: at the lowered
+     spawn the mirrored view kept running. Now a query per plane and frame, the newest answer read counts, and the
+     guard is 240 frames. A plane that comes into view waits for one answer, not for the one out and then its own.
+  2. **R7's hidden water at hw_e1m2's spawn is in view:** at the spawn's own view (1496 1664 318, yaw 270) a strip of
+     the water shows in front of the stairs (y 470 to 515 at 1280 × 720; the planar and the debug shot differ there), so
+     its picture is drawn rightly. The hidden case was made by lowering the eye to 276, 4 units above the floor, whose
+     edge then hides the strip (`spawn-low`); at 284 a little of it shows again.
+  3. **R7's ideas for the CPU were not what the profile showed** (decisions "R9b, settled along the way" 3).
+  4. **Not done:** R9a "Left open" 2 (the refraction copies under MSAA), which was optional.
+- **Measurements** (headless Chromium on the developer's notebook, Radeon 890M, ANGLE Vulkan, 1920 × 1080, MSAA 4, the
+  game paused; a CDP sampling profile at 100 µs over 5 s per setting from a build with readable names, and `r_profile`
+  with `r_speeds 2`; scratch `cpu-profile.mjs`):
+  - **Where a plane's CPU went at HEAD** (ms per frame, one plane): on hw_e1m2's water the mirrored view's
+    `MarkRevealed` 0.67 to 0.76 (`#walkMarkedNodes` 0.62 to 0.71 of it), the view's re-mark 0.43 to 0.54,
+    `FrameUniforms.Upload` 0.32 to 0.37, its draws 0.68 to 1.31, the PVS union 0.04 to 0.16; at hw_doom's panes
+    `MarkRevealed` 1.34 to 1.45 and the re-mark 0.91 to 1.05 (4108 leafs), the draws 1.9 to 3.1.
+  - **A plane's CPU** (`r_profile`: `planar reflections`' own time, `mirrored view` and `compose`):
+
+    | View | HEAD | walk fixed | + marking kept |
+    |---|---|---|---|
+    | hw_e1m2 `water-graze-east` | 3.85 | 2.55 | |
+    | hw_e1m2 `water-graze-north` | 2.94 | 2.41 | |
+    | hw_e1m2 `spawn` | 2.82 | 2.03 | 1.86 |
+    | hw_doom `pane-graze-near` | 7.81 | 5.18 | about 4.6 (a 146 ms hitch spoiled the table's window; from the profile) |
+    | hw_doom `two-panes` | 6.37 | 4.77 | 3.86 |
+
+    After both, `MarkRevealed` is 0.12 to 0.56 ms (the PVS union of a pane marks much of hw_doom) and the re-mark is
+    gone (`MarkLeafs` 0.001).
+  - **Hidden water:** at `spawn-low` HEAD runs the mirrored view (1.8 to 2.0 ms of CPU); R9b runs none, `planar
+    reflections` is 0.19 ms (choosing) and `planar occlusion` 0.04 ms of CPU and 0.11 of GPU. Where water is in view
+    (`spawn`, `spawn-low2`) the picture is drawn as before. The queries cost 0.01 to 0.07 ms of CPU and 0 to 0.16 of
+    GPU at every view measured. A scratch debug build logged the answers: hidden (0) at `spawn-low` once the eye was
+    there, in view (1) at `spawn` and `spawn-low2`.
+- **Open question 12 again** (paused shots, HEAD against the variant that marches over the picture, R9a's): 30,374
+  pixels by more than 8 at `pane-graze-near`, 2,640 at `glass-pane` (head-on); the water cannot be told from its
+  animation. Decision stands (decisions "R9a's forks" 2).
+- **The waterline** (`water-graze-north`, debug view, HEAD against R9b; the water animates in real time, so the pair
+  differs everywhere): the black ellipses along the far waterline are gone; near-black pixels (below 6) in the lower
+  part of the picture 4,252 → 1,411, the rest along the reflection of a dark pillar standing in the water. In the
+  normal view the water's texture dominates. Panes (`reflect` 1, a lookup at 64 units): `pane-graze-near` 1,351
+  pixels by more than 8, 1 by more than 24; `glass-pane` 83.
+- **Panes:** at `two-panes` HEAD and R9b give the picture to the pane in view (179 pixels differ, the HUD clock): since
+  R8b's frustum test this view does not show a hidden pane winning, and nothing changed there.
+- **The developer's spots** (run 5, HEAD against R9b): the window spot differs only by the spinning power-up (21
+  pixels right of it, 47 in the left window beside it); the light-grid spot is identical. All four of the developer's
+  items are older than R9b (Phase R9b2).
+- **Tests:** see Testing's R9b entry. `npm test` 3816/3816, `npm run typecheck` clean, ESLint clean on every changed
+  file.
+- **Verification (GPU):** five runs, one at a time, every browser checked gone by exact PID, no build or test next to
+  one: R9a's shots again with the picture (open question 12), CPU profiles at the water and the panes before and after,
+  shots of the water, the panes and the spawn, the hidden water, the scratch debug build of the queries, the
+  developer's two spots. **Not seen:** the queries' latency in a real browser with vsync (expected a few frames, not 25
+  to 31); anything in motion; an opaque mirror with the key (no map has one).
+- **Docs:** `docs/reflections.md` ("Hidden planes", the waterline in "The lookup", the cost of a plane, the known limits,
+  the code list), `docs/frame-profiling.md` (`planar occlusion`), `docs/shader-chunks.md` (`planar-reflection.glsl`'s
+  lookup, `view-projection.glsl`'s users). `README.md` unchanged.
+- **Left open:**
+  1. **`FrameUniforms.Upload` writes ~30 uniforms to all ~41 programs**, 0.28 to 0.38 ms per mirrored view and as much
+     in every frame's `SetupGL`. A lazy upload (a program takes the frame's values when it is next used) would save
+     most of it everywhere; a renderer-wide change touching `GL.UseProgram`, not R9b's.
+  2. **The queries' latency in a real browser** is not measured: a plane coming into view shows its probe until the
+     answer to a query drawn after it did arrives (25 to 31 frames headless). R9b2's fade would soften the switch; the
+     developer's look decides whether it needs more.
+  3. A world batch's box spans all its faces on the plane in its leafs (hw_e1m2's water at z 148: 20 boxes); where a
+     box reaches past a wall that hides the faces themselves, the plane stays in view. Not seen.
+  4. The rest of the visibility: `MarkRevealed` 0.12 to 0.56 ms; the PVS union per plane is not cached (0.01 to
+     0.16 ms).
+  5. R9a "Left open" 2 (the refraction copies under MSAA) untouched.
+  6. Scratch builds, trees, scripts and shots in `/home/cr/.cache/claude-scratch/r9b/` (`sheets/` for the pairs).

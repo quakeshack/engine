@@ -42,14 +42,28 @@ float planarReflectionLevel(float roughness) {
  * liquid's waves; 0 reads it at the fragment's own pixel, a flat mirror whatever the normal.
  * @param roughness Perceptual roughness of the surface, for the level of the picture (planarReflectionLevel).
  * @returns The reflection in lit units, and in alpha how much of the base it is: 0 where the plane has no picture or
- * the picture has nothing there, between 0 and 1 where a blurred level reaches past the edge of what was drawn.
+ * the picture has nothing there, between 0 and 1 where a blurred level reaches past the edge of what was drawn. Where
+ * a tilted lookup finds less than all of it, the fragment's own pixel fills in the rest.
  */
 vec4 samplePlanarReflection(vec3 origin, vec3 direction, vec3 planeNormal, float lookupDistance, float roughness) {
   // the ray's mirror image goes on behind the surface; for a flat one it is the line of sight through the fragment
   vec3 mirrored = direction - 2.0 * dot(direction, planeNormal) * planeNormal;
   vec3 lookup = viewToScreen(worldToView(origin + mirrored * lookupDistance, uViewOrigin, uViewAngles), vec2(1.0));
+  float level = planarReflectionLevel(roughness);
   // the picture clamps at its edges, where the tilt would reach past it; explicit level: callers branch per fragment
-  vec4 picture = textureLod(tPlanarReflection, lookup.xy, planarReflectionLevel(roughness));
+  vec4 picture = textureLod(tPlanarReflection, lookup.xy, level);
+
+  // A tilt can carry the lookup above a waterline, where the mirrored view drew nothing: the probe showed through in
+  // spots there. The picture at the fragment's own pixel shows through instead, premultiplied under the tilted one: the
+  // fragment lies on the mirror, so the mirrored view drew something there. The branch skips a second read where the
+  // tilted one is covered, which is everywhere but along the edges of what the mirrored view drew: neighboring
+  // fragments take the same side.
+  if (picture.a < 1.0 && lookupDistance > 0.0) {
+    vec3 own = viewToScreen(worldToView(origin, uViewOrigin, uViewAngles), vec2(1.0));
+
+    picture += (1.0 - picture.a) * textureLod(tPlanarReflection, own.xy, level);
+  }
+
   // where a level averages drawn and undrawn texels, the color is the drawn ones' and alpha their share: the caller
   // mixes by alpha, so a color still scaled by it would darken that edge twice
   vec3 light = picture.rgb / max(picture.a, 1e-4);

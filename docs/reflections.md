@@ -323,7 +323,17 @@ only the probe.
   a liquid, liquids keep their probe (the underside's plane faces the eye there, and the mirrored view would show the
   water's inside without its fog); glass and mirrors are still chosen. The planes whose surfaces cover the most screen
   times their reflectance (F0) get the pictures, as many as `r_planar_reflections` allows
-  (`PlanarReflections.GatherCandidates`, `SelectPlanes`).
+  (`PlanarReflections.GatherCandidates`, `SelectPlanes`), but none the opaque scene hides.
+- **Hidden planes** (`PlanarOcclusion`). The frustum and the PVS keep water behind a wall and a pane in the next room,
+  which took the picture from what is in view. After the opaque pass, the boxes of each candidate plane's surfaces (a
+  world batch's bounds, or the box of a brush entity's faces on the plane where the entity puts it), 2 units larger,
+  are drawn against its depth in one occlusion query per plane and frame (`ANY_SAMPLES_PASSED_CONSERVATIVE`, no color
+  or depth written). The answers arrive a frame or more later (25 to 31 frames in headless Chromium with the GPU behind
+  the frames), so a plane counts as in view until one says it is hidden, and the newest answer read counts: a plane
+  that comes into view shows its probe until the answer to a query drawn after it did arrives. A plane whose box is
+  around the eye (within 8 units, where the near plane would cut the box's sides off) counts as in view without a
+  query, and one whose answers have not come for 240 frames counts as in view again. `r_speeds 2` shows the queries as
+  `planar occlusion`.
 - **The mirrored view** (`PlanarReflections.Render`, before the opaque pass): the camera reflected about the plane, with
   the plane as the near plane of the projection (Lengyel's oblique near plane; WebGL 2 has no clip planes) and as a
   fifth culling plane, so nothing behind the mirror is drawn (`Camera.BeginMirror`). It sees what the leafs the plane's
@@ -336,7 +346,10 @@ only the probe.
 - **The lookup.** A flat surface reads the picture at its own pixel. A liquid's waves tilt the reflected ray, and the
   picture is read where the tilted ray is 64 units from the surface (`PLANAR_REFLECTION_LOOKUP_DISTANCE`): the picture
   has no distances. A brush surface's normal map does the same, that distance scaled by the material's `reflect` value
-  (0: its own pixel whatever the normal map). A lookup beyond the picture's edge reads the edge.
+  (0: its own pixel whatever the normal map). A lookup beyond the picture's edge reads the edge. A tilt can carry the
+  lookup above a waterline, where the mirrored view drew nothing; the picture at the surface's own pixel fills in what
+  the tilted lookup lacks there (the surface lies on the mirror, so the mirrored view drew something at its pixel), so
+  the probe does not show through in spots.
 - **The blur** (`r_planar_reflections_blur`, off by default: suspected of making planar reflections flicker, under
   investigation). While it is on, the picture is mipmapped after its compose, and a surface reads the level of its
   roughness; off, every surface reads level 0, a sharp mirror, and the picture has no mips. The level is the cone
@@ -353,8 +366,11 @@ only the probe.
   distance, are drawn by `brush` with the picture and without a march.
 - **Cost:** a plane is a second view of the scene: on the developer's notebook (Radeon 890M, 1080p) about 1 ms of GPU
   for its picture at half the scene's size (0.9 to 1.0 ms for hellwave's hw_e1m2 water, 1.1 to 1.4 ms for a hw_doom
-  pane), and about 3 ms of CPU (its visibility and draw calls). `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture. `r_speeds 2`
-  shows the render as its own section, and `gpu-bench` times it apart (`docs/frame-profiling.md`).
+  pane), and about 2 ms of CPU for the water and 4 to 4.6 ms for a hw_doom pane, whose mirrored view draws more
+  (`plans/reflections-rework.md`, R9b: the draw calls and the uniforms of every program written for the mirrored view;
+  its visibility is about 0.5 ms). A hidden plane costs no mirrored view, only its occlusion query (about 0.1 ms of GPU
+  and 0.05 ms of CPU). `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture.
+  `r_speeds 2` shows the render as its own section, and `gpu-bench` times it apart (`docs/frame-profiling.md`).
 
 ## Screen-space reflections
 
@@ -660,10 +676,13 @@ for the placement and assignment before them (the browser has not been measured 
   or the probe's where it crosses that distance.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - Planar reflections: the mirrored view draws only what the view's own entity list holds: a monster that only the
-  reflection would show is not in it. Where the waves push the lookup past the waterline, the picture has nothing and
-  the probe shows in small spots. A mirror seen in a mirror shows its probe. Planes compete for the budget by their
-  area on screen, a plane hidden behind a wall too; one that loses reflects its probe, and nothing where the leafs of
-  its faces have none. The blur takes what the picture shows to be as far behind the mirror as the eye is in front:
+  reflection would show is not in it. Where the waves push the lookup past the waterline, the surface's own pixel of
+  the picture stands in, so the reflection there does not follow the waves. A mirror seen in a mirror shows its probe.
+  Planes compete for the budget by their area on screen; one that loses reflects its probe, and nothing where the leafs
+  of its faces have none. A plane hidden behind the opaque scene gets no picture, but the query that tells answers a
+  frame or more late: one that comes into view shows its probe for those frames, and one that just went out of view
+  keeps its picture for as long. A box larger than its faces (a world batch spans every face of its plane in its leafs)
+  can show past a wall that hides the faces themselves. The blur takes what the picture shows to be as far behind the mirror as the eye is in front:
   what touches the mirror blurs as much as what is far behind it.
 - A surface weighs only the probes its leaf can see: a reflection of an object that stands in another room's probe is not
   there.
@@ -693,7 +712,8 @@ for the placement and assignment before them (the browser has not been measured 
 - `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
   `LiquidReflectance` resolve its strength.
 - `source/engine/client/renderer/scene/PlanarReflections.ts`: the planes of a frame, the mirrored views and their
-  pictures; `Camera.BeginMirror`/`EndMirror` (the mirrored camera and the oblique near plane), `Visibility.MarkRevealed`,
+  pictures; `PlanarOcclusion.ts` and `shaders/occlusion-box.*` (the occlusion queries of the planes' boxes);
+  `Camera.BeginMirror`/`EndMirror` (the mirrored camera and the oblique near plane), `Visibility.MarkRevealed`,
   `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup and its level),
   `include/reflection-cone.glsl` (the cone it shares with the forward march), `RenderTarget.generateMipmaps`;
   `BrushModelRenderer.collectPlanarSurfaces` and `EntityPlane` (the surfaces that may have a picture, the planes of brush

@@ -221,6 +221,12 @@ class ShaderPrograms {
         [['aPosition', gl.FLOAT, 3]],
         [])),
 
+      // the boxes of the planes that may reflect a picture, drawn in occlusion queries (PlanarOcclusion)
+      Promise.resolve(GL.CreateProgram('occlusion-box',
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uBoxMins', 'uBoxMaxs'],
+        [['aPosition', gl.FLOAT, 3]],
+        [])),
+
       // rendering volumetric fog brush volumes
       Promise.resolve(GL.CreateProgram('fog-volume',
         ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma',
