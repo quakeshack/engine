@@ -137,7 +137,11 @@ fixed "press Backquote, type, press Enter, press Backquote" sequence drifts out 
 Backquote then opens it again and the next command's first Backquote closes it, so the text lands in
 the game); check whether the drawer is open before and after each command instead (read `window.engine.ConsoleOverlay.isOpen`, or take a screenshot, or look at whether `window.engine.Con.text` grew). And the first
 character typed right after the console opens can be swallowed, so wait about 700 ms after the
-opening Backquote (`harness.mjs`' `createConsole` waits, checks the echo and retries with a leading space). To start a single-player game without typing `map`, press Enter twice on the main
+opening Backquote (`harness.mjs`' `createConsole` waits, checks the echo and retries with a leading space; it looks
+for the echo only among the lines printed since it typed, so an earlier copy of the same command cannot pass for it).
+A cvar the scripts set (`setCvar`, `applySetting` for the settings of a path, views or bench file) is read back
+(`readCvar`: the command prints `"name" is "value"` with the next frame, not at once) and the run fails when it did
+not take: a swallowed `r_envprobe_debug 0` once left the next "plain" view in a debug view. To start a single-player game without typing `map`, press Enter twice on the main
 menu (Single Player, New Game). `window.engine.Con.text` holds the console lines, which is how to
 read the output of a command such as `status`.
 
@@ -234,7 +238,10 @@ node scripts/renderer-capture/compare.mjs \
   views: the spawn view, two dynamic lights with particles and a decal, the player model in chase view, bloom, fog,
   a camera under the largest sky face, above the largest liquid surface and inside it, and the spawn view again.
   It records the `r_speeds` lines of each view in `views.json`. A capture takes about 80 seconds; the page runs on
-  software GL at 3 to 5 FPS, so it says nothing about frame time (section 9 does).
+  software GL at 3 to 5 FPS, so it says nothing about frame time (section 9 does). With `CAPTURE_VIEWS` and
+  `CAPTURE_DEBUG` (29 pictures on `hw_doom`) that is half an hour; `CAPTURE_GPU=1` renders on the real GPU
+  (`--use-angle=vulkan`) in about five minutes. The two kinds differ a little, so compare only captures of one kind
+  (`views.json` names the renderer under `setup`), and run one GPU capture at a time (section 9).
 - `compare.mjs` needs at least two captures on one side. It measures how far two captures of one build are apart
   and flags a view only when even the closest before/after pair is further apart than that. A view that is
   flagged by a small margin is worth a third capture before it is worth a look. A broken sky or particle pass is
@@ -343,7 +350,8 @@ CAPTURE_GAME=<mod> BENCH_MSAA=4,0 node scripts/renderer-capture/gpu-bench.mjs \
 - **It runs the GPU flat out, so one run at a time.** A notebook heats up within minutes: `BENCH_MSAA=4` and the default
   rounds take about two. Do not run two builds at once, and do not script screenshot sweeps on the real GPU (a sweep
   of 90 angles per view at 1080p with two builds running made a notebook unresponsive). A pixel comparison of a few
-  fixed views does not need the GPU at all: leave out `--use-angle=vulkan`, as `capture.mjs` does.
+  fixed views does not need the GPU at all: leave out `--use-angle=vulkan`, as `capture.mjs` does unless
+  `CAPTURE_GPU=1` (worth it for many views: a few minutes instead of half an hour, one capture at a time).
 - It needs a real GPU and warns on software GL. `--use-angle=vulkan` is what gives headless Chromium the GPU here, and
   `EXT_disjoint_timer_query_webgl2` has to be available.
 - The game is paused at every view, because a running game changes the scene being measured. Its screenshots are not

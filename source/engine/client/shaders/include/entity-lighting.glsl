@@ -30,8 +30,11 @@ const float ENTITY_F0 = DIELECTRIC_F0;
  *   without one it stays, except in a probe bake (`uStaticHighlight` 0). The dynamic light has a highlight of its own,
  *   physically normalized with Fresnel at `ENTITY_F0`. The glints of the glowing things the probes see (lamps, glowing
  *   textures, torches) are added to it, not shadowed or occluded: a lamp the probe sees is a lamp.
+ * @param reflection What specular holds of the reflection (RGB) and its weight (A: Fresnel, shadow and strength), zero
+ *   without a probe: for the outputs of the opaque pass (reflection-outputs.glsl). The caller scales both as it scales
+ *   specular.
  */
-void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular) {
+void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular, out vec4 reflection) {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vViewVec);
   // the ambient light, shaped by what is around the model: brighter or colored on the sides that face light
@@ -75,6 +78,8 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   vec3 dynamicSpecular = ggxSpecular(N, V, dynamicLightDirection, specularRoughness, ENTITY_F0) * uDynamicShadeLight * pointShadow;
   vec3 staticSpecular;
 
+  reflection = vec4(0.0);
+
   if (hasEnvProbe() && uEnvProbeEntities > 0.0) {
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness);
@@ -96,7 +101,10 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
       probeReflection = mix(probeReflection, hit.rgb, hit.a * ssrFade);
     }
 
-    staticSpecular = probeReflection * fresnel * shadow * uEnvProbeStrength * uEnvProbeEntities;
+    float reflectionWeight = fresnel * shadow * uEnvProbeStrength * uEnvProbeEntities;
+
+    staticSpecular = probeReflection * reflectionWeight;
+    reflection = vec4(staticSpecular, reflectionWeight);
   } else {
     staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity * uStaticHighlight;
   }

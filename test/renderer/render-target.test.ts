@@ -220,6 +220,144 @@ void describe('RenderTarget', () => {
     });
   });
 
+  void describe('optional attachments', () => {
+    /**
+     * A scene-like target: two color textures always there, a half-float and an 8-bit one only while asked for.
+     * @returns The target.
+     */
+    function createTarget(): RenderTarget {
+      return new RenderTarget({
+        name: 'scene',
+        color: [
+          { storage: 'texture' },
+          { storage: 'texture' },
+          { storage: 'texture', format: 'rgba16f', optional: true },
+          { storage: 'texture', filter: 'nearest', optional: true },
+        ],
+        depth: { storage: 'texture' },
+      });
+    }
+
+    void test('are neither attached nor drawn into nor given storage until asked for', () => {
+      const target = createTarget();
+
+      target.resize(640, 480);
+
+      assert.deepEqual(recording.calls('framebufferTexture2D').map((call) => call.split(',')[1].trim()), ['COLOR_ATTACHMENT0', 'COLOR_ATTACHMENT1', 'DEPTH_ATTACHMENT']);
+      assert.deepEqual(recording.calls('drawBuffers'), ['drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
+      // color, emissive and depth: the half-float texture has no storage, and no 0 by 0 call either
+      assert.equal(recording.calls('texImage2D').length, 3);
+      assert.equal(target.isAttached(target.colorTexture(2)), false);
+    });
+
+    void test('are attached with storage at the size of the target, and the binding the renderer knows is kept', () => {
+      const target = createTarget();
+      const other = new RenderTarget({ name: 'other', color: [{ storage: 'texture' }], depth: null });
+
+      target.resize(640, 480);
+      other.bind();
+      recording.log.length = 0;
+
+      target.attachOptional(true);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 640, 480, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 0, RGBA, 640, 480, 0, RGBA, UNSIGNED_BYTE, null)',
+      ]);
+      assert.deepEqual(recording.calls('framebufferTexture2D'), [
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT2, TEXTURE_2D, texture 3, 0)',
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT3, TEXTURE_2D, texture 4, 0)',
+      ]);
+      assert.equal(recording.calls('bindFramebuffer').at(-1), 'bindFramebuffer(FRAMEBUFFER, framebuffer 2)');
+      assert.equal(RenderTarget.bound, other);
+      assert.equal(target.isAttached(target.colorTexture(3)), true);
+    });
+
+    void test('follow a resize while attached', () => {
+      const target = createTarget();
+
+      target.attachOptional(true);
+      recording.log.length = 0;
+
+      target.resize(320, 200);
+
+      assert.equal(recording.calls('texImage2D').filter((call) => call.includes('320, 200')).length, 5);
+    });
+
+    void test('taken off, they release their storage and are no longer drawn into', () => {
+      const target = createTarget();
+
+      target.resize(640, 480);
+      target.attachOptional(true);
+      target.bind();
+      target.drawToOptional(true);
+      recording.log.length = 0;
+
+      target.attachOptional(false);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 0, 0, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 0, RGBA, 0, 0, 0, RGBA, UNSIGNED_BYTE, null)',
+      ]);
+      assert.deepEqual(recording.calls('framebufferTexture2D'), [
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT2, TEXTURE_2D, null, 0)',
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT3, TEXTURE_2D, null, 0)',
+      ]);
+      // drawing into an attachment point that holds nothing makes the framebuffer incomplete
+      assert.deepEqual(recording.calls('drawBuffers'), ['drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
+      assert.equal(target.optionalAttached, false);
+    });
+
+    void test('multisampled renderbuffers get the sample count of the target', () => {
+      const target = new RenderTarget({
+        name: 'scene-msaa',
+        color: [{ storage: 'renderbuffer' }, { storage: 'renderbuffer', format: 'rgba16f', optional: true }],
+        depth: { storage: 'renderbuffer' },
+      });
+
+      target.resize(640, 480, 4);
+      recording.log.length = 0;
+
+      target.attachOptional(true);
+
+      assert.deepEqual(recording.calls('renderbufferStorageMultisample'), ['renderbufferStorageMultisample(RENDERBUFFER, 4, RGBA16F, 640, 480)']);
+      assert.deepEqual(recording.calls('framebufferRenderbuffer'), ['framebufferRenderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT1, RENDERBUFFER, renderbuffer 2)']);
+    });
+
+    void test('are drawn into only while asked for', () => {
+      const target = createTarget();
+
+      target.attachOptional(true);
+      target.bind();
+      recording.log.length = 0;
+
+      target.drawToOptional(true);
+      target.drawToOptional(false);
+
+      assert.deepEqual(recording.calls('drawBuffers'), [
+        'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1, COLOR_ATTACHMENT2, COLOR_ATTACHMENT3])',
+        'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])',
+      ]);
+    });
+
+    void test('are put back with the others after a pass attached other images, and only while attached', () => {
+      const target = createTarget();
+
+      target.bind();
+      recording.log.length = 0;
+      target.reattach();
+
+      assert.equal(recording.calls('framebufferTexture2D').length, 2);
+
+      target.attachOptional(true);
+      recording.log.length = 0;
+      target.reattach();
+
+      assert.deepEqual(recording.calls('framebufferTexture2D').map((call) => call.split(',')[1].trim()), ['COLOR_ATTACHMENT0', 'COLOR_ATTACHMENT1', 'COLOR_ATTACHMENT2', 'COLOR_ATTACHMENT3']);
+      assert.deepEqual(recording.calls('drawBuffers'), ['drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
+    });
+  });
+
   void describe('cube faces', () => {
     void test('attaches a face and level of a cube texture as the only color attachment', () => {
       const target = new RenderTarget({ name: 'cube', color: [], depth: null });

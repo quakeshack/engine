@@ -19,6 +19,7 @@ uniform float uAlpha;
 uniform float uBloomEmissiveScale;
 
 #include "entity-lighting.glsl"
+#include "reflection-outputs.glsl"
 #include "fog-fragment.glsl"
 
 // Specular highlight, fixed like the other entity programs: a skeletal model carries no specular map. Ambient light is
@@ -37,7 +38,8 @@ void main(void) {
 
   vec3 lighting;
   vec3 specular;
-  computeEntityLighting(kSkeletalSpecularRoughness, kSkeletalSpecularIntensity, lighting, specular);
+  vec4 reflection;
+  computeEntityLighting(kSkeletalSpecularRoughness, kSkeletalSpecularIntensity, lighting, specular, reflection);
 
   // The glow is added after lighting, so it stays visible in the dark.
   vec3 litColor = baseColor * lighting + specular + glow;
@@ -51,4 +53,5 @@ void main(void) {
   vec3 emissiveColor = pow(glow + baseColor * uBloomEmissiveScale, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   fragEmissive = vec4(emissiveColor, fragColor.a);
+  writeReflectionOutputs(reflection.rgb, reflection.a, normalize(vNormal), kSkeletalSpecularRoughness, vFog);
 }

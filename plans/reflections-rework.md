@@ -10,12 +10,14 @@ atlas and a flicker measure that sees SSR, committed 1f3ca5c1), Phase R3 (influe
 flicker while only turning", its "Analysis (2026-12-15)" and "What shipped: the view-vector fix (2026-12-15)" at the
 end of the log. Two findings: (1) the dark crack under the lamp column was mostly a **vertex-stage bug**: `vViewVec`
 was normalized per vertex and interpolated, so on large faces the fragment's view direction was off (2.26° there) and
-reflected rays bent behind the column. **Fixed and committed on its own** (2026-12-15, verified: frozen views on the
+reflected rays bent behind the column. **Fixed and committed on its own** (fdf42b4a, 2026-12-15, verified: frozen views on the
 GPU, the developer's smoke test). (2) The **flicker while turning** is SSR's per-pixel binary hit/miss decision on
 the bumped floor, never averaged by `r_ssr_temporal`: R5's job, as designed.
-**Phase R4 (scene targets, no composite): implemented in the working tree, verification in progress** (2026-12-15;
-forks settled with the developer, see Decisions). The developer (2026-12-15): once it is confirmed to work, commit
-it without waiting and go on with R5 in the same session. R2's unexplained
+**Phase R4 (scene targets, no composite): done (2026-12-15), committed on `reflections`.** No pixel changes; made
+cheaper after its first measurement (`reflection` in `RGBA8`, the outputs not cleared, the sky writes them): still
+**about +5 ms of GPU time a frame at MSAA 4, 1080p** on the Radeon 890M (+0.25 to 0.44 ms without MSAA), for the
+developer to weigh (R4 "Left open" 1). **Next: Phase R5 (the SSR pass)**; the developer (2026-12-15): commit each
+phase once it is confirmed to work, without waiting, and go on with R5 in the same session. R2's unexplained
 debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -122,6 +124,11 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
      turns and steps by up to about a degree, which would make a mirror floor's reflection jump while turning (R5's
      target); in world space a flat floor or wall keeps one code, and an untilted floor and wall are exact. The fold
      (downward normals) only matters at a ceiling's MSAA edges.
+- **R4's cost (2026-12-15, decided without the developer, who was away; see R4's log):** the first version added about
+  10.5 ms of GPU time a frame at MSAA 4, 1080p, on the Radeon 890M, a third each for the clear, the opaque pass's
+  writes and the resolve. `reflection` became `RGBA8` (the color it comes out of is 8 bits and clamps at 1 too) and the
+  outputs are no longer cleared (the sky writes a weight of 0; the void keeps an earlier frame's values, which R5 skips
+  by depth): about +5 ms left at MSAA 4, for the developer to weigh (R4 "Left open").
 
 ## Goals
 
@@ -213,14 +220,15 @@ influence box (D) gets its place in the data row now (mins, maxs, blend margin) 
 *Revised 2026-12-15 with the developer's answers to its forks (see Decisions): the color keeps the reflection, no
 composite in R4.*
 
-- **Two more scene outputs** in the opaque pass: `reflection` (`RGBA16F`: in RGB the reflection the color holds, what
-  the shader added to the lit color before gamma and fog, so already weighted by Fresnel × mask × strength × occlusion;
-  in A that weight) and `surface` (`RGBA8`: the normal the reflection was taken along, world space, octahedral, in RG;
+- **Two more scene outputs** in the opaque pass: `reflection` (`RGBA8` since R4's measurement, first `RGBA16F`: in RGB
+  the reflection the color holds, what the shader added to the lit color before gamma and fog, so already weighted by
+  Fresnel × mask × strength × occlusion; in A that weight) and `surface` (`RGBA8`: the normal the reflection was taken along, world space, octahedral, in RG;
   roughness in B; the fog factor in A, 1 without fog). The opaque color and emissive are written **as before**.
   Surfaces that do not reflect write zeros (weight 0).
 - **Programs:** the five that draw in the opaque pass (`brush`, `alias`, `player`, `mesh`, `skeletal`) declare four
   outputs, through one chunk. The opaque pass (the view model, the world, the opaque entities) draws into four
-  buffers, everything else into two (sky, coronas, the transparent pass).
+  buffers, everything else into two (sky, coronas, the transparent pass). *Since R4's measurement the sky draws into
+  four as well (a weight of 0) and the outputs are not cleared; R5's passes skip pixels at the far plane.*
 - **Only while SSR is on** (`r_ssr`, `r_envprobe`, HDR probes): the two attachments of `scene` and `scene-msaa` are
   attached and allocated then and released otherwise, so `r_ssr 0` costs nothing.
 - **MSAA:** both targets are multisampled with the scene and blit-resolved (averaged) with it.
@@ -276,7 +284,7 @@ C. The picture stays but for the resampling: frozen views before and after, `r_e
 D. The influence script first, then the lists, the shader loop, the removals. Measured: the floor path (the streak
 holds), the blade path, debug 2 on a large floor (a gradient).
 
-### Phase R4: scene targets (no composite, decided 2026-12-15)
+### Phase R4: scene targets (no composite, decided 2026-12-15; done 2026-12-15)
 E. No pixel changes: a before/after pair of frozen views, and the targets read back. The cost of two more targets
 measured (`gpu-bench`, MSAA 4).
 
@@ -1052,3 +1060,130 @@ as its own commit before R4.
      the three stages, the test, `paths/lamp-turn.json` and this plan; not `plans/plan-file-sync.md`, never
      `source/game/hellwave`. The scratch directory is kept until R5 is measured (its `scripts/` are R5's acceptance:
      `stabilized.mjs`, `boundary.mjs`, `strip.mjs`, `turn-capture.mjs`).
+
+### What actually shipped in Phase R4 (2026-12-15)
+
+Design E as revised with the developer's answers (the color keeps the reflection, four draw buffers in the opaque pass
+only, `surface` multisampled and averaged), then made cheaper after the first measurement (see Deviations 5 and the
+Cost). No pixel changes, by construction and by measurement.
+
+- **Shipped, committed on `reflections`** (the developer's standing go of 2026-12-15):
+  - **`RenderTarget`** (`renderer/frame/RenderTarget.ts`): a color descriptor can be `optional` (they come last). An
+    optional attachment has no storage and is not attached until `attachOptional(true)`, which allocates it at the
+    target's size and sample count (`attachOptional(false)` frees it again); `optionalAttached` says which.
+    `drawToOptional(enabled)` picks the draw buffers of the bound target (all, or the required ones only);
+    `reattach()` puts the attachments back after a resolve that attached single textures one at a time. `resize` and
+    `isAttached` skip what is absent; `free` resets the state.
+  - **`PostProcess`**: `scene` and `scene-msaa` get two optional attachments, `reflection` (`rgba8`, linear) and
+    `surface` (`rgba8`, nearest); renderbuffers in `scene-msaa`. `requestSurfaceOutputs(required)` (called by
+    `R.PreRenderScene` with `ReflectionHistory.wanted()`: `r_ssr`, `r_envprobe` and HDR probes) attaches or frees them
+    at the next `resize`/`begin`; `beginSurfaceOutputs()`/`endSurfaceOutputs()` bracket the sky and the opaque pass.
+    Nothing clears them: `begin()` clears color and emissive only.
+    `resolveMSAA()` blit-resolves four attachments when they are there (`_resolveMSAAColorAttachment` gained the
+    attachment count: it empties every draw-buffer slot but the one it blits), then `reattach()`. Getters
+    `reflectionTexture`, `surfaceTexture` (null while off).
+  - **`R.ts`**: `RenderWorld` is split into `RenderOpaque` (world, brush entities, opaque models) and `RenderBlended`
+    (the rest), so `RenderScene` is: `beginSurfaceOutputs`, the sky, the view model, `RenderOpaque`,
+    `endSurfaceOutputs`, `RenderBlended`, the blended view model.
+  - **Shaders**: `include/surface-encoding.glsl` (new: `encodeSurfaceNormal`/`decodeSurfaceNormal`, world-space full
+    octahedral, signed around 128/255; the decode is R5's) and `include/reflection-outputs.glsl` (new: the outputs at
+    locations 2 and 3 and `writeReflectionOutputs(reflection, weight, normal, roughness, fog)`).
+    `shadeBrushSurface` (`brush-shading.glsl`) and `computeEntityLighting` (`entity-lighting.glsl`) hand out the
+    reflection they added and its weight (zero in the debug views); `brush.frag`, `alias.frag`, `mesh.frag`,
+    `player.frag`, `skeletal.frag` write the outputs, `sky.frag` writes a weight of 0 (the sky box draws with `mesh`),
+    `brush-refract.frag` (blended) passes dummies and declares none.
+  - **Capture harness** (`scripts/renderer-capture/`): `createConsole` returns `enter`, `readCvar`, `setCvar`,
+    `applySetting`; `enter` looks for the command's echo only among the lines printed since it typed (an older echo of
+    the same line passed before), and every setting of `capture.mjs`, `motion.mjs` and `gpu-bench.mjs` is read back and
+    fails on a mismatch. `capture.mjs` gained `CAPTURE_GPU=1` (ANGLE Vulkan, as `MOTION_GPU`), records the renderer in
+    `views.json` and warns when it asked for the GPU and got software GL. `compare.mjs` opens a page per view (one
+    page for 30 views of four captures ran out of memory and crashed). `paths/ssr-walk.json`: the eye at z 46.9 (it
+    was the player's origin), as decided.
+- **Deviations:**
+  1. The normal is **world space, full octahedral** instead of view space, hemisphere-octahedral (why: Decisions, R4's
+     forks, 3).
+  2. `surface.a` holds the **fog factor** (R5's composite undoes fog with it) instead of free; Design E and F say so.
+  3. The encoding is a chunk of its own (`surface-encoding.glsl`) so R5's passes can decode without the outputs.
+  4. Not in the plan: the `RenderWorld` split (the draw-buffer switch needs the opaque pass to end before the blended
+     one starts), the harness read-back (found while measuring: a mangled setting could pass unnoticed), `CAPTURE_GPU`.
+  5. **Cost, decided without the developer** (the first measurement: +10.5 ms a frame at MSAA 4, 1080p): `reflection`
+     is **`rgba8`** instead of `rgba16f` (the color it is taken out of is `rgba8` and clamps at 1 as well, so the half
+     floats kept nothing the swap could use), and the two outputs are **not cleared**: the sky moved into the bracket
+     and writes a weight of 0, so every pixel but the void outside the map is written each frame; R5's passes skip
+     pixels at the far plane. The draw-buffer switches were measured and cost nothing (below).
+  6. R5's shaders (`ssr-*.frag`/`.vert`, `include/display-color.glsl`) were written next to R4 and stay **out of R4's
+     commit**; R5 commits them.
+- **Tests:** `render-target.test.ts`, "optional attachments" (7: not attached, drawn into or given storage until
+  asked for; attached at the target's size with the binding kept; follow a resize; taken off, storage released and no
+  longer drawn into; multisampled renderbuffers at the target's sample count; drawn into only while asked for; put back
+  after a pass attached other images, only while attached). `post-process-surface-outputs.test.ts` (new, 7: storage
+  while a frame asks (`rgba8` multisampled), none multisampled without MSAA, released when no longer asked; `begin`
+  clears color and emissive only and draws into two; the opaque pass draws into four, the rest into two, nothing
+  changes without them; `resolveMSAA` resolves four into their own textures and attaches them again, two without
+  them). `shader-programs.test.ts`: the programs of the sky and the opaque pass, and no other, write the outputs. `renderer-init.test.ts` and
+  `post-process.test.ts` adjusted. Last runs: `npm test` 3750 pass, 0 fail; `npm run typecheck` 0 errors; ESLint clean
+  on every changed file.
+- **Verification** (all on the GPU: AMD Radeon 890M, RADV, ANGLE Vulkan, headless Chromium; production builds in
+  `/home/cr/.cache/claude-scratch/5164e0f6/`, `dist-after` = the committed view-vector fix, `dist-r4` = the first
+  version, `dist-r4b` = this tree):
+  1. **Frozen views, first version** (`capture.mjs`, `hw_doom-reflections.json`, `CAPTURE_DEBUG=1`, `CAPTURE_GPU=1`, two captures per
+     build, `compare.mjs`): every view within the noise of its own pair but `07-water-above` (pixels 328 865 against
+     251 362, blocks 12.9 against 3.3), animated slime whose blocks noise on `dist-after`'s own pair was 13.4; R4 does
+     not touch the liquid path. `r_speeds` identical, no console message but the known 404s.
+     `frozen/compare-after-r4.txt`. **This tree** (`g-r4b-1`/`-2` against `g-after-1`/`-2`): every view
+     within the noise, `07-water-above` too this time; `r_speeds` identical. `frozen/compare-after-r4b.txt`.
+  2. **Targets read back, first version** (`scripts/readback-targets.mjs`, the 10 views, 960×720, MSAA 4, gamma 0.8, `r_ssr 1`):
+     `glError` 0, attachments attached; rgb 0 wherever the weight is 0; `r_envprobe_strength 0` gives weight 0
+     everywhere; normals as expected (`startan3-wall` mean 0, 0.971, 0); roughness codes match the materials; fog 255
+     (hw_doom has none). The color minus the same view at `r_envprobe_strength 0`, in linear light, against the stored
+     reflection: mean error 0.002 to 0.004 on metal and glass (8-bit rounding of the color); 0.009 to 0.012 on `flat5`,
+     0.024 on `startan3`, whose materials carry `environmentLight`, which the strength scales too and which is not part
+     of the reflection. `readback-r4/` (report.json, a `-targets.png` per view). **This tree** (`rgba8`, not
+     cleared, `readback-r4b/`): the same, every pixel of weight 0 has rgb 0 with no clear, the mean error up by at
+     most 0.0006 (8-bit rounding of the reflection: metal-a 0.0018 → 0.0021, startan3 0.0242 → 0.0238).
+  3. **Cost** (`gpu-bench.mjs`, 1920×1080, `bench-r4.json`: five views, scene GPU ms, two rounds; `ssr on` runs the old
+     march as well, `ssr off` has no outputs):
+
+     | View | `dist-after` on / off | first version on / off | this tree on / off |
+     |---|---|---|---|
+     | flat5-floor | 8.91 / 8.59 | 19.24 / 8.69 | 13.85 / 8.63 |
+     | flat5-grazing | 8.93 / 8.69 | 19.08 / 8.59 | 13.63 / 8.55 |
+     | metal-a | 10.36 / 9.52 | 21.34 / 9.43 | 15.59 / 9.51 |
+     | startan3-wall | 8.57 / 8.50 | 18.77 / 8.53 | 13.41 / 8.55 |
+     | support3 | 10.46 / 10.14 | 21.37 / 10.17 | 15.95 / 10.07 |
+
+     (MSAA 4, middle of each range.) Where the first version's 10.5 ms went (`r4-cost.mjs`, the page patched, MSAA 4,
+     flat5-floor / metal-a, means of four and two samples): without the opaque pass drawing into them −3.5 / −4.5
+     ms, without the clear −2.9 / −2.9, without their resolve −3.2 / −3.0; four draw buffers all frame, or the clear left in the render pass, within the
+     noise (`r4-clear.mjs`). So every full pass over a multisampled 1080p target is milliseconds on this GPU, by bytes,
+     not by ANGLE's render-pass breaks. This tree: **+4.9 to 6.1 ms** at MSAA 4 (the opaque writes and the resolve;
+     less the old march's own cost, `dist-after`'s on − off, +4.8 to 5.6). Without MSAA (same bench, `BENCH_MSAA=0`), this tree's `ssr on`
+     against `dist-after`'s: flat5-floor 3.13 / 2.82, flat5-grazing 3.11 / 2.86, metal-a 4.02 / 3.75, startan3-wall
+     3.12 / 2.85, support3 3.53 / 3.09: **+0.25 to 0.44 ms**.
+  4. **`ssr-walk` baseline** with the corrected eye (`dist-r4b`, z 46.9; R0 to R3 looked from z 24.9, so their numbers
+     do not compare). Mean / lower half / probe mask / ssr mask (the masks cover 55.5% and 17.2% of the frame):
+
+     | Run | Setting | R4 |
+     |---|---|---|
+     | full, 0.25 unit, paused | ssr on, probes on | 0.853 / 0.965 / 1.041 / 1.122 |
+     | | ssr off, probes on | 0.819 / 0.897 / 0.979 / 0.959 |
+     | | ssr on, probes off | 0.822 / 0.908 / 0.982 / 0.976 |
+     | | ssr off, probes off | 0.822 / 0.909 / 0.983 / 0.976 |
+     | quarter, 1 unit, paused | ssr on, probes on | 2.769 / 3.417 / 3.387 / 3.710 |
+     | | ssr off, probes on | 2.763 / 3.403 / 3.375 / 3.676 |
+     | quarter, 1 unit, running | ssr on, probes on | 2.781 / 3.431 / 3.403 / 3.741 |
+     | | ssr off, probes on | 2.770 / 3.415 / 3.389 / 3.695 |
+
+     SSR's share under its mask at 0.25 units: **+0.163** (at the old eye R3 had +0.121): R5's target on this path.
+     Folders `walk-r4b-full/`, `walk-r4b-quarter/`.
+- **Docs:** `docs/reflections.md` ("What the opaque pass writes for a screen pass", with the cost),
+  `docs/shader-chunks.md` (the two new chunks, `sky` among the writers; who includes `octahedral.glsl`), `docs/browser-verification.md` (console read-back, `CAPTURE_GPU`).
+  `docs/frame-profiling.md` unchanged: R4 adds no `r_speeds` section.
+- **Left open:**
+  1. **The cost under MSAA, for the developer:** about 5 ms a frame at MSAA 4, 1080p, on the Radeon 890M, for writing
+     and resolving two more multisampled targets. What is left to cut, each a decision: fewer bytes (one `rgba8`
+     target: recompute the fog factor from depth, pack roughness and the weight), SSR only without MSAA or at MSAA 2,
+     or accept it as the price of `gl_msaa 4` with SSR. R5 resolves them once mid-frame instead of at the end (no
+     more cost). Memory while on: 8.3 MB a target single sampled at 1080p, four times that multisampled, about 83 MB
+     together.
+  2. Open question 6 (R2's debug views) and 8 (the probes' sky) untouched.

@@ -355,13 +355,15 @@ class R {
       || (waterfogEnabled && isUnderwater && rendererCvars.drawturbulents.value !== 0)
       || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel))
       || ReflectionHistory.wanted());
+
+    // what screen-space reflections will read of the opaque pass: its reflection and the surfaces it came from
+    PostProcess.requestSurfaceOutputs(ReflectionHistory.wanted());
   }
 
   /**
-   * Draws the world, the entities and everything blended, in the order the passes need: opaque world surfaces,
-   * opaque entities, coronas, then the single sorted pass of everything transparent.
+   * Draws the opaque world surfaces, then the opaque entities.
    */
-  static RenderWorld() {
+  static RenderOpaque() {
     // Render world and entities using the renderer registry
     const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
     if (worldEntity && worldEntity.model) {
@@ -377,6 +379,13 @@ class R {
     FrameProfiler.begin('entities');
     R.DrawEntitiesOnList();
     FrameProfiler.end();
+  }
+
+  /**
+   * Draws what is blended over the opaque scene: the coronas, then the single sorted pass of everything transparent.
+   */
+  static RenderBlended() {
+    const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
 
     gl.disable(gl.CULL_FACE);
     FrameProfiler.begin('coronas');
@@ -453,8 +462,8 @@ class R {
 
   /**
    * Renders the 3D scene of the frame into the current target, in pass order: visibility, shadow maps, the dynamic
-   * lightmap, the frame's GL and uniform setup, the turbulent boundary depth, sky, view model, then world and
-   * entities, and last what hangs on the view model and is blended.
+   * lightmap, the frame's GL and uniform setup, the turbulent boundary depth, sky, then the opaque pass (view model,
+   * world, entities), what is blended, and last what hangs on the view model and is blended.
    */
   static RenderScene() {
     Camera.SetFrustum();
@@ -488,6 +497,10 @@ class R {
 
     gl.enable(gl.CULL_FACE);
 
+    // the sky and the opaque pass write the reflection and surface outputs as well, when the frame has them; nothing
+    // clears them, and everything blended after does not touch them (PostProcess.beginSurfaceOutputs)
+    PostProcess.beginSurfaceOutputs();
+
     FrameProfiler.begin('sky');
     SkyBox.Draw();
     FrameProfiler.end();
@@ -496,7 +509,11 @@ class R {
     R.DrawViewModel();
     FrameProfiler.end();
 
-    R.RenderWorld();
+    R.RenderOpaque();
+
+    PostProcess.endSurfaceOutputs();
+
+    R.RenderBlended();
 
     FrameProfiler.begin('view model blended');
     R.DrawViewModelBlended();

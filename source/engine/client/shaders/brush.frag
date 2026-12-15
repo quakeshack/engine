@@ -10,6 +10,7 @@ layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fragEmissive;
 
 #include "brush-shading.glsl"
+#include "reflection-outputs.glsl"
 
 // Shadow mapping
 #include "shadow-topdown.glsl"
@@ -155,8 +156,11 @@ void main(void) {
   vec3 color;
   vec3 emissive;
   float alpha;
-  shadeBrushSurface(shadow, pointDlight, color, emissive, alpha);
+  vec4 reflection;
+  vec3 reflectionNormal;
+  shadeBrushSurface(shadow, pointDlight, color, emissive, alpha, reflection, reflectionNormal);
 
   fragColor = vec4(color, alpha);
   fragEmissive = vec4(emissive, alpha);
+  writeReflectionOutputs(reflection.rgb, reflection.a, reflectionNormal, uRoughness, vFog);
 }

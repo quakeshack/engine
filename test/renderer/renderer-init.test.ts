@@ -210,7 +210,8 @@ void describe('R.RenderScene', () => {
     mock.method(SkyBox, 'Draw', () => {});
     mock.method(R, 'DrawViewModel', () => {});
     mock.method(R, 'DrawViewModelBlended', () => {});
-    mock.method(R, 'RenderWorld', () => {});
+    mock.method(R, 'RenderOpaque', () => {});
+    mock.method(R, 'RenderBlended', () => {});
 
     R.RenderScene();
 

@@ -40,7 +40,10 @@ eventBus.subscribe('gl.shutdown', () => {
 export default class PostProcess {
   // ─── Scene target (depth-aware rendering) ────────────────────────
 
-  /** The scene: color and emissive textures and a depth texture, drawn into when nothing is multisampled. */
+  /**
+   * The scene: color and emissive textures and a depth texture, drawn into when nothing is multisampled, and while
+   * {@link PostProcess.requestSurfaceOutputs} asks for them the reflection and surface textures of the opaque pass.
+   */
   static scene: RenderTarget | null = null;
 
   /**
@@ -73,11 +76,17 @@ export default class PostProcess {
   /** MSAA sample count (0 = off, 2/4/8). */
   static msaa: Cvar | null = null;
 
-  /** Multisampled scene target: two color renderbuffers (color, emissive) and a depth renderbuffer. */
+  /**
+   * Multisampled scene target: color renderbuffers in the order of the attachments of {@link PostProcess.scene}
+   * (color, emissive, and the optional reflection and surface) and a depth renderbuffer.
+   */
   static msaaTarget: RenderTarget | null = null;
 
   /** Current MSAA sample count (0 = disabled). */
   static msaaSamples = 0;
+
+  /** Whether the frame wants the reflection and surface outputs, see {@link PostProcess.requestSurfaceOutputs}. */
+  static #surfaceOutputsRequested = false;
 
   // ─── Turbulent boundary depth FBO (underwater fog) ───────────────
 
@@ -133,6 +142,28 @@ export default class PostProcess {
    */
   static get emissiveTexture(): GLRenderTexture | null {
     return PostProcess.scene?.colorTexture(1) ?? null;
+  }
+
+  /**
+   * What the opaque pass reflects: in RGB the reflection its color holds (added before gamma and fog, so already
+   * weighted, and like the color no brighter than 1), in A that weight, 0 where nothing reflects. Resolved with the
+   * scene. The sky and the opaque pass write every pixel they draw and nothing clears it: where neither drew (the
+   * depth at the far plane, the void outside the map) it holds what an earlier frame left.
+   * @returns The texture, `null` while the frame does not draw it (see {@link PostProcess.requestSurfaceOutputs}).
+   */
+  static get reflectionTexture(): GLRenderTexture | null {
+    return PostProcess.scene?.optionalAttached ? PostProcess.scene.colorTexture(2) : null;
+  }
+
+  /**
+   * The surfaces of the opaque pass: in RG the normal the reflection was taken along (world space, octahedral as
+   * `encodeSurfaceNormal` in `surface-encoding.glsl` stores it), in B the roughness, in A the fog factor (1 without
+   * fog). Where the reflection's weight is 0 it says nothing. Resolved with the scene: an edge pixel holds the average
+   * of its samples.
+   * @returns The texture, `null` while the frame does not draw it (see {@link PostProcess.requestSurfaceOutputs}).
+   */
+  static get surfaceTexture(): GLRenderTexture | null {
+    return PostProcess.scene?.optionalAttached ? PostProcess.scene.colorTexture(3) : null;
   }
 
   /**
@@ -266,9 +297,17 @@ export default class PostProcess {
   static init(): void {
     PostProcess.msaa = new Cvar('gl_msaa', '4', Cvar.FLAG.ARCHIVE, ' MSAA sample count (0 = off, 2/4/8)');
 
+    // the reflection and surface outputs of the opaque pass are there only while a frame asks for them
     PostProcess.scene = new RenderTarget({
       name: 'scene',
-      color: [{ storage: 'texture', filter: 'linear' }, { storage: 'texture', filter: 'linear' }],
+      color: [
+        { storage: 'texture', filter: 'linear' },
+        { storage: 'texture', filter: 'linear' },
+        // 8 bits as the color: the reflection the color holds is no brighter than the color, and every touch of a
+        // multisampled 1080p target costs milliseconds on an integrated GPU (plans/reflections-rework.md, Phase R4)
+        { storage: 'texture', filter: 'linear', optional: true },
+        { storage: 'texture', filter: 'nearest', optional: true },
+      ],
       depth: { storage: 'texture', filter: 'nearest' },
     });
 
@@ -296,7 +335,12 @@ export default class PostProcess {
     // MSAA target with multisampled renderbuffers (storage allocated in resize()).
     PostProcess.msaaTarget = new RenderTarget({
       name: 'scene-msaa',
-      color: [{ storage: 'renderbuffer' }, { storage: 'renderbuffer' }],
+      color: [
+        { storage: 'renderbuffer' },
+        { storage: 'renderbuffer' },
+        { storage: 'renderbuffer', optional: true },
+        { storage: 'renderbuffer', optional: true },
+      ],
       depth: { storage: 'renderbuffer' },
     });
 
@@ -329,6 +373,48 @@ export default class PostProcess {
     } else {
       // nothing is drawn into it, so it does not keep the memory
       PostProcess.msaaTarget!.resize(0, 0, 0);
+    }
+
+    PostProcess.scene!.attachOptional(PostProcess.#surfaceOutputsRequested);
+    PostProcess.msaaTarget!.attachOptional(PostProcess.#surfaceOutputsRequested && samples > 0);
+  }
+
+  /**
+   * Says whether the frame's opaque pass is to write its reflection and surface outputs (for screen-space
+   * reflections), set before the scene is captured. Their attachments take memory only while asked for: the next
+   * {@link PostProcess.resize} attaches them at the scene's size, and they are released at once when not wanted (a
+   * frame that does not capture the scene does not resize it).
+   * @param required Whether the frame wants them.
+   */
+  static requestSurfaceOutputs(required: boolean): void {
+    PostProcess.#surfaceOutputsRequested = required;
+
+    if (!required) {
+      PostProcess.scene?.attachOptional(false);
+      PostProcess.msaaTarget?.attachOptional(false);
+    }
+  }
+
+  /**
+   * Draws the sky and the opaque pass into the reflection and surface outputs as well, when the frame captures the
+   * scene and has them. Every program drawn until {@link PostProcess.endSurfaceOutputs} writes all four outputs
+   * (`reflection-outputs.glsl`; the sky a weight of 0), since nothing clears them; the blended passes after draw into
+   * color and emissive only.
+   */
+  static beginSurfaceOutputs(): void {
+    const target = RenderTarget.bound;
+
+    if (PostProcess.active && target !== null && target.optionalAttached) {
+      target.drawToOptional(true);
+    }
+  }
+
+  /** Back to drawing into color and emissive only, see {@link PostProcess.beginSurfaceOutputs}. */
+  static endSurfaceOutputs(): void {
+    const target = RenderTarget.bound;
+
+    if (PostProcess.active && target !== null && target.optionalAttached) {
+      target.drawToOptional(false);
     }
   }
 
@@ -395,6 +481,8 @@ export default class PostProcess {
     gl.viewport(0, 0, PostProcess.width, PostProcess.height);
     gl.clearBufferfv(gl.COLOR, 0, [0.0, 0.0, 0.0, 0.0]);
     gl.clearBufferfv(gl.COLOR, 1, [0.0, 0.0, 0.0, 0.0]);
+    // the reflection and surface outputs are not cleared: the sky and the opaque pass write every pixel they draw, and
+    // a clear of them cost about 3 ms a frame multisampled at 1080p on an integrated GPU (see reflectionTexture)
     gl.clear(gl.DEPTH_BUFFER_BIT);
     PostProcess.active = true;
     PostProcess.#depthCopyCurrent = false;
@@ -496,7 +584,7 @@ export default class PostProcess {
     source!.bindForRead();
     copy.bindForDraw();
 
-    // the read buffer is state of the source framebuffer, and resolveMSAA() leaves the emissive selected
+    // the read buffer is state of the source framebuffer, and resolveMSAA() leaves the last attachment it read selected
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
     gl.blitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     Frame.endPass();
@@ -510,15 +598,21 @@ export default class PostProcess {
   /**
    * Blit one color attachment of the read framebuffer into a texture-backed attachment 0 of the draw framebuffer,
    * resolving it when the source is multisampled. Some browsers reject `drawBuffers([COLOR_ATTACHMENT1])` during
-   * blits, so the destination texture is temporarily rebound to slot 0; the caller puts the attachments back.
+   * blits, so the destination texture is temporarily rebound to slot 0, and the other slots are emptied, so that no
+   * texture is attached twice; the caller puts the attachments back.
    * @param readAttachment Source color attachment.
    * @param targetTexture Destination texture.
    * @param width Resolve width in pixels.
    * @param height Resolve height in pixels.
+   * @param attachments How many color attachments the draw framebuffer has.
    */
-  static _resolveMSAAColorAttachment(readAttachment: GLenum, targetTexture: GLRenderTexture, width: number, height: number): void {
+  static _resolveMSAAColorAttachment(readAttachment: GLenum, targetTexture: GLRenderTexture, width: number, height: number, attachments: number): void {
     gl.readBuffer(readAttachment);
-    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+
+    for (let i = 1; i < attachments; i++) {
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, null, 0);
+    }
+
     targetTexture.attachToFramebuffer(gl.COLOR_ATTACHMENT0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -539,15 +633,16 @@ export default class PostProcess {
     PostProcess.msaaTarget!.bindForRead();
     scene.bindForDraw();
 
-    PostProcess._resolveMSAAColorAttachment(gl.COLOR_ATTACHMENT0, scene.colorTexture(0), w, h);
-    PostProcess._resolveMSAAColorAttachment(gl.COLOR_ATTACHMENT1, scene.colorTexture(1), w, h);
+    // the multisampled target has the reflection and surface outputs exactly when the scene has them (resize())
+    const attachments = scene.optionalAttached ? 4 : 2;
 
-    scene.colorTexture(0).attachToFramebuffer(gl.COLOR_ATTACHMENT0);
-    scene.colorTexture(1).attachToFramebuffer(gl.COLOR_ATTACHMENT1);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    for (let i = 0; i < attachments; i++) {
+      PostProcess._resolveMSAAColorAttachment(gl.COLOR_ATTACHMENT0 + i, scene.colorTexture(i), w, h, attachments);
+    }
+
+    scene.reattach();
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     scene.bind();
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     Frame.endPass();
 
     // the part of the frame that was multisampled is over: what is drawn from here on goes into the resolved scene
@@ -775,6 +870,7 @@ export default class PostProcess {
     PostProcess.msaaTarget?.free();
     PostProcess.msaaTarget = null;
     PostProcess.msaaSamples = 0;
+    PostProcess.#surfaceOutputsRequested = false;
 
     // Ping-pong targets
     PostProcess.ping?.free();

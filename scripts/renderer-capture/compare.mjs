@@ -162,14 +162,17 @@ function splitPairs(matrix) {
 }
 
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
-const page = await browser.newPage();
 const flagged = [];
 
 console.log(`${'view'.padEnd(20)} ${'pixels: noise'.padStart(14)} ${'closest'.padStart(9)}   ${'blocks: noise'.padStart(14)} ${'closest'.padStart(9)}`);
 
 for (const name of names) {
   const pngs = runs.map((run) => fs.readFileSync(path.join(run.dir, name)).toString('base64'));
+  // a page per view: one page decoding every view of four or more captures runs out of memory and crashes
+  const page = await browser.newPage();
   const { pixels, blocks } = await page.evaluate(measureView, { pngs, threshold: PIXEL_THRESHOLD, block: BLOCK_SIZE });
+
+  await page.close();
   const pixelPairs = splitPairs(pixels);
   const blockPairs = splitPairs(blocks);
   const pixelNoise = Math.max(...pixelPairs.within);

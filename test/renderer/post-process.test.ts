@@ -46,7 +46,7 @@ void describe('PostProcess._resolveMSAAColorAttachment', () => {
     publishGlReady();
 
     try {
-      PostProcess._resolveMSAAColorAttachment(mockGl.COLOR_ATTACHMENT1, targetTexture, 320, 200);
+      PostProcess._resolveMSAAColorAttachment(mockGl.COLOR_ATTACHMENT1, targetTexture, 320, 200, 2);
     } finally {
       GL.gl = originalGl;
       eventBus.publish('gl.shutdown');

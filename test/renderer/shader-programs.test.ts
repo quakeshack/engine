@@ -172,6 +172,25 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
+  // While screen-space reflections are on, the sky and the opaque pass (the view model, the world, brush entities and
+  // models) draw into four buffers (PostProcess.beginSurfaceOutputs), which nothing clears. A program drawn there that
+  // leaves an output unwritten leaves an earlier frame's values where it drew: stale reflections under it in the
+  // screen pass. One drawn later that writes them would draw into buffers that are off.
+  void test('the programs of the sky and the opaque pass, and no other, write the reflection and surface outputs', () => {
+    const writers = entries
+      .filter((entry) => /\bfragSurface\b/.test(library.build(entry.identifier).fragment.source))
+      .map((entry) => entry.identifier)
+      .sort();
+
+    assert.deepEqual(writers, ['alias', 'brush', 'mesh', 'player', 'skeletal', 'sky']);
+
+    for (const identifier of writers) {
+      const main = library.build(identifier).fragment.source.split(/\bvoid main\s*\(/)[1];
+
+      assert.match(main, /\n {2}writeReflectionOutputs\(/, `${identifier} writes them in main, unconditionally`);
+    }
+  });
+
   void test('the liquid program has what its reflection reads, and the face normal as its bitangent', () => {
     const entry = entries.find((candidate) => candidate.identifier === 'turbulent')!;
 

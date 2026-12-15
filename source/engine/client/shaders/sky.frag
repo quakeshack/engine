@@ -13,6 +13,7 @@ uniform sampler2D tAlpha;
 
 in vec2 vTexCoord;
 #include "fog-fragment.glsl"
+#include "reflection-outputs.glsl"
 
 void main(void) {
   vec4 alpha = texture(tAlpha, vTexCoord + uTime.x);
@@ -24,4 +25,6 @@ void main(void) {
   vec3 finalRgb = mix(uFogColor, fragColor.rgb, vFog);
   fragColor = vec4(finalRgb, fragColor.a);
   fragEmissive = vec4(finalRgb * uBloomEmissiveScale, fragColor.a);
+  // the sky reflects nothing; it writes so, as nothing clears the outputs (PostProcess.beginSurfaceOutputs)
+  writeReflectionOutputs(vec3(0.0), 0.0, vec3(0.0, 0.0, 1.0), 0.0, vFog);
 }

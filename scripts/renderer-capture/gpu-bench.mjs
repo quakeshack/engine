@@ -202,7 +202,7 @@ const browser = await chromium.launch({
   args: ['--no-sandbox', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-webgl'],
 });
 const page = await browser.newPage({ viewport: VIEWPORT });
-const enter = createConsole(page);
+const { enter, setCvar, applySetting } = createConsole(page);
 const pageErrors = [];
 
 page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -235,7 +235,7 @@ await enter('noclip');
 const results = [];
 
 for (const msaa of MSAA_VALUES) {
-  await enter(`gl_msaa ${msaa}`);
+  await setCvar('gl_msaa', msaa);
   await page.waitForTimeout(1000);
 
   for (const view of bench.views) {
@@ -254,9 +254,7 @@ for (const msaa of MSAA_VALUES) {
 
     for (let round = 0; round < ROUNDS; round++) {
       for (const setting of bench.settings) {
-        for (const command of setting.commands) {
-          await enter(command);
-        }
+        await applySetting(setting.commands);
 
         const measured = await page.evaluate(sample, { settle: SETTLE_FRAMES, frames: SAMPLE_FRAMES });
         const entry = row.settings[setting.name];

@@ -452,7 +452,7 @@ page.on('console', (message) => {
 });
 page.on('pageerror', (error) => consoleLog.push(`[pageerror] ${error.message}`));
 
-const enter = createConsole(page);
+const { enter, applySetting } = createConsole(page);
 
 await page.goto(`http://127.0.0.1:${portArgument}/?${GAME === 'id1' ? '' : `game=${GAME}&`}serverthread`, { waitUntil: 'load' });
 await page.waitForFunction(() => window.engine?.CL?.cls !== undefined, null, { timeout: 60000 });
@@ -511,9 +511,7 @@ for (const mode of MODES) {
   const packed = new Map();
 
   for (const setting of SETTINGS) {
-    for (const command of setting.commands) {
-      await enter(command);
-    }
+    await applySetting(setting.commands);
 
     await page.waitForTimeout(SETTLE_MS);
 

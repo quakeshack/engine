@@ -14,6 +14,7 @@ uniform float uAlpha;
 uniform float uBloomEmissiveScale;
 
 #include "entity-lighting.glsl"
+#include "reflection-outputs.glsl"
 #include "fog-fragment.glsl"
 
 // Specular highlight for alias models — MDL models carry no per-texel
@@ -30,7 +31,8 @@ void main(void){
 
   vec3 lighting;
   vec3 specular;
-  computeEntityLighting(kAliasSpecularRoughness, kAliasSpecularIntensity, lighting, specular);
+  vec4 reflection;
+  computeEntityLighting(kAliasSpecularRoughness, kAliasSpecularIntensity, lighting, specular, reflection);
 
   fragColor = vec4(texel.rgb * mix(vec3(1.0), lighting, texel.a) + specular * texel.a, uAlpha);
   fragColor.rgb = pow(fragColor.rgb, vec3(uGamma));
@@ -41,4 +43,6 @@ void main(void){
   emissiveColor = pow(emissiveColor, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   fragEmissive = vec4(emissiveColor, fragColor.a);
+  // the reflection is part of specular, which is scaled by the texel's alpha
+  writeReflectionOutputs(reflection.rgb * texel.a, reflection.a * texel.a, normalize(vNormal), kAliasSpecularRoughness, vFog);
 }

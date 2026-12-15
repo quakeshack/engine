@@ -27,9 +27,11 @@ vec3 pointLightAttenuation(vec3 lightPos, float lightRadius, vec3 lightColor) {
 /**
  * Shades the surface. shadow is the top-down shadow factor (1 = lit), pointDlight the light of the point lights that
  * are not in the baked dlight texture. color and emissive come out with gamma and fog applied, alpha is the texel's
- * alpha times uAlpha.
+ * alpha times uAlpha. reflection is what color holds of the reflection (RGB, added before gamma and fog) and its
+ * weight (A, 0 where nothing reflects or a debug view replaced the color), reflectionNormal the normal it was taken
+ * along: for the outputs of the opaque pass (reflection-outputs.glsl).
  */
-void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha) {
+void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
   // Combine texture samples at the start
   vec4 textureA = texture(tTextureA, vTexCoord.xy);
   vec4 textureB = texture(tTextureB, vTexCoord.xy);
@@ -59,7 +61,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   float dynamicSpecular = 0.0;
 
   // What the reflection is taken along: the surface itself until the normal map is read.
-  vec3 reflectionNormal = normalize(vNormal);
+  reflectionNormal = normalize(vNormal);
   vec3 reflectionView = normalize(vViewVec);
   // Where and how much the surface reflects: evenly, unless the material has a reflection mask (read below; outside
   // the block tSpecular is not bound).
@@ -183,7 +185,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   }
 
   float reflectionFresnel = fresnelSchlickRoughness(max(dot(reflectionNormal, reflectionView), 0.0), uReflectivity, uRoughness);
-  vec3 reflection = vec3(0.0);
+  reflection = vec4(0.0);
   vec3 reflected = reflect(-reflectionView, reflectionNormal);
   // out here: the branch below differs per texel of the reflection mask, and derivatives need the whole quad
   float reflectionSpread = ssrPixelSpread(reflected);
@@ -209,7 +211,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
       probeReflection = mix(probeReflection, ssrHit.rgb, ssrHit.a);
     }
 
-    reflection = probeReflection * reflectionWeight;
+    reflection = vec4(probeReflection * reflectionWeight, reflectionWeight);
   }
 
   // The light of the surroundings, on top of the lightmap (which has it already, so this is opt-in per material); the
@@ -223,9 +225,10 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
 
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;
-  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection + environmentLight;
+  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection.rgb + environmentLight;
 
   if (uEnvProbeDebug != 0 && hasEnvProbe()) {
+
     // 1 and 3: a mirror, 2: the probes the surface takes its reflection from, as colors weighed like the probes, 4: the
     // light around the surface, 5: distance bands along the corrected direction
     switch (uEnvProbeDebug) {
@@ -260,8 +263,11 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   alpha = texel.a * uAlpha;
 
   emissiveColor += texel.rgb * surfaceDlight * uBloomDlightScale;
-  emissiveColor += (specularColor + reflection) * uBloomSpecularScale;
+  emissiveColor += (specularColor + reflection.rgb) * uBloomSpecularScale;
   emissiveColor = pow(emissiveColor, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   emissive = emissiveColor;
+
+  // a debug view is all the color holds (the emissive above keeps the reflection, as it always did)
+  reflection *= float(uEnvProbeDebug == 0 || !hasEnvProbe());
 }

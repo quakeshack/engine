@@ -356,6 +356,26 @@ second set of attachments:
   The reflecting surface itself is in it; the plane test of the march keeps it from hitting itself.
 - **Front to back:** `Visibility` lists the visible leafs of the world front to back, so the depth test rejects most hidden
   fragments before they march.
+- **What the opaque pass writes for a screen pass** (the rework's Phase R4, `plans/reflections-rework.md`; nothing reads
+  it yet, the screen pass that will replace the march is its next phase): while SSR is on (`r_ssr`, `r_envprobe`, float
+  targets), the scene has two more color attachments, `PostProcess.reflectionTexture` (RGBA8 as the color: the
+  reflection the color holds, as the shader added it before gamma and fog, so already weighted; in alpha that weight,
+  0 where nothing reflects) and `PostProcess.surfaceTexture` (RGBA8: the normal the reflection was taken along, world space,
+  octahedral, stored around 128/255 so an untilted floor and an upright wall are exact (`encodeSurfaceNormal`); the
+  roughness; the fog factor, 1 without fog). The color keeps its reflection: these say what it holds, so a later pass
+  can swap the probe's part for the screen's where the screen has an answer, undoing gamma and fog only there. Only the
+  sky and the opaque pass draw into them (`PostProcess.beginSurfaceOutputs`: the sky with a weight of 0, the view
+  model, the world, brush entities, models; every program drawn then writes them through
+  `include/reflection-outputs.glsl`); coronas and the blended pass draw into color and emissive only, since WebGL 2
+  cannot switch blending off for some attachments. They are **not cleared**: where nothing drew (the depth at the far
+  plane, the void outside the map) they hold an earlier frame's values, so a pass that reads them skips those pixels.
+  They are multisampled with the scene and resolved with it (an MSAA edge pixel holds the average of its samples;
+  WebGL 2 cannot read one sample of a multisampled buffer). **Cost:** with MSAA 4 at 1920 × 1080 on an integrated
+  GPU (Radeon 890M) every pass over them is milliseconds: the first version (`reflection` in RGBA16F, both cleared
+  every frame) added about 10.5 ms of GPU time a frame, split about evenly between the clear, the writes of the
+  opaque pass and the resolve; with RGBA8 and no clear they add about 5 ms there (the writes and the resolve), and
+  0.25 to 0.45 ms without MSAA (`gpu-bench.mjs`, numbers in the plan's R4 log). With `r_ssr 0` they are released and
+  nothing is drawn into them.
 - **Cost:** a half-resolution full-screen draw and a mip chain per frame (`r_speeds 2`, section `reflection history`;
   with `r_ssr_temporal` 16 source texels per history texel instead of 4, and 5 reads of the last capture), a second
   history target (about 5.5 MB at 1080p), and
