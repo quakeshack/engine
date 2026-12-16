@@ -113,7 +113,7 @@ this branch, before R9d and the PR**; they no longer go to a follow-up plan. R9e
 hw_doom spots with 128 probes, which probes a leaf takes (open question 7) and how models take light from probes (the
 developer's suggestion: the probe's cubemap at the model's normal, on top of the light grid; open question 13).
 Measured first, the forks brought to the developer before anything is built.
-**Phase R9e (the probes): done (2026-12-16), verified on the GPU, not committed yet (waits for the developer's go).**
+**Phase R9e (the probes): done (2026-12-16), verified on the GPU, committed on `reflections` (5a9455a2) and pushed** with the developer's go.
 Decisions "R9e's forks"; R9e's log. The cause at the three spots was both: the leafs take a probe in the slime trench
 beside the walkway (green, its box up through the walkway, blind to the point), and the ratio put the probe's color on
 the grid's brightness; over the whole map the ratio is the larger part (hw_e1m2: 99% of its floor tinted more than 2×).
@@ -3091,7 +3091,7 @@ browser checked gone by exact PID. Scripts, logs, cubes and shots in `/home/cr/.
 
 ### What actually shipped in Phase R9e (2026-12-16)
 
-- **Shipped, not committed yet** (waits for the developer's go), as decided ("R9e's forks"):
+- **Shipped, committed on `reflections` (5a9455a2) and pushed** with the developer's go, as decided ("R9e's forks"):
   - **Brightness only from the ambient cube.** `envProbeAmbientRatio` (`envprobe.glsl`) returns a float: the luminance
     of the cube along the normal over the luminance of its average, at most `AMBIENT_MAX_RATIO`; `entity-lighting.glsl`
     scales `uAmbientLight` by it. The color of a model's light is the grid's. `r_envprobe_ambient`'s description says so.
