@@ -108,12 +108,23 @@ window shows a strong flicker with `r_planar_reflections_blur 1`, and less of it
 default stays 0**, the flicker's cause not looked at. With `r_envprobe_max 128` (now in their config), models are
 still lit in a wrong color at three other hw_doom spots; their suggestion: the probe's cubemap on models, on top of the
 light grid, instead of the ambient cube's ratio.
-**Next: Phase R9d (the flicker walking toward a window, measured first; decisions "After R9c" 1), then the PR from
-`reflections` to `main`** (offered at the end of R9d; pushing and opening it need the developer's go). Models lit in a
-wrong color and the probe's cubemap on models go to open question 7's follow-up plan ("After R9c" 2). Still for the
-developer: the panes and the water in motion, the fades and the distance in motion (R9b2 "Left open" 4), R9b's query latency in a real browser
-(R9b "Left open" 2), and R8 "Left open" 3 (entities without leafs are never PVS-culled). Open question 7 becomes a
-follow-up plan after the PR.
+**Change of order (2026-12-16, the developer, decisions "Probes before R9d"): the probes come next, as Phase R9e on
+this branch, before R9d and the PR**; they no longer go to a follow-up plan. R9e: models lit in a wrong color at three
+hw_doom spots with 128 probes, which probes a leaf takes (open question 7) and how models take light from probes (the
+developer's suggestion: the probe's cubemap at the model's normal, on top of the light grid; open question 13).
+Measured first, the forks brought to the developer before anything is built.
+**Phase R9e (the probes): done (2026-12-16), verified on the GPU, not committed yet (waits for the developer's go).**
+Decisions "R9e's forks"; R9e's log. The cause at the three spots was both: the leafs take a probe in the slime trench
+beside the walkway (green, its box up through the walkway, blind to the point), and the ratio put the probe's color on
+the grid's brightness; over the whole map the ratio is the larger part (hw_e1m2: 99% of its floor tinted more than 2×).
+Models now take the brightness of the ambient cube only, the color the grid's, from the 3 nearest probes that see
+their lighting point (`EnvProbeEntityChoices`, `EnvProbePlacement.NearestVisible`). Surfaces keep their lists (open
+question 7 stays open for reflections).
+**Next: Phase R9d (the flicker walking toward a window, measured first; decisions "After R9c" 1) in a fresh session,
+then the PR from `reflections` to `main`** (offered at the end of R9d; pushing and opening
+it need the developer's go). Still for the developer: the panes and the water in motion, the fades and the distance in
+motion (R9b2 "Left open" 4), R9b's query latency in a real browser (R9b "Left open" 2), and R8 "Left open" 3 (entities
+without leafs are never PVS-culled).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -428,6 +439,33 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
      new on this branch (`main` has none of them), and no pops while moving is the plan's first goal. Measured first.
   2. **Models lit in a wrong color, and the probe's cubemap on models, go to the follow-up plan of open question 7**
      (after the PR): which probe a leaf takes and what a model reads from it, together.
+     **Superseded by "Probes before R9d" (2026-12-16).**
+- **Probes before R9d (2026-12-16, the developer, at the start of the next session):** the probes come next, as
+  Phase R9e on this branch, before R9d (the flicker) and the PR, instead of a follow-up plan after the PR. Which
+  probes a leaf takes (open question 7) and how models take light from probes (open question 13, the developer's
+  suggestion of the probe's cubemap at the model's normal on top of the light grid) are decided together, after
+  measuring at the three spots of "The developer's look at R9c" 2 what a model takes (the light grid's color, the
+  leaf's probe list and fallback, each probe's position and ambient cube, the ratio `envProbeAmbientRatio` gives), on
+  the GPU and offline. The forks come to the developer, each option measured where it can be, before anything is
+  built. Verified on the GPU against R9c at all five spots (the three, and open question 13's two) and on hw_e1m2's
+  water; committed only with the developer's go. R9d follows in a fresh session, then the PR.
+- **R9e's forks (2026-12-16, the developer, after step 1's measurements; R9e's log):**
+  1. **Models take only brightness from probes.** `envProbeAmbientRatio` becomes the luminance of the cube along the
+     normal over the luminance of its average: it shapes how bright each side of a model is, the color stays the
+     grid's, which the light compiler made with the colored surface lights and the bounce. Not chosen: per channel
+     (8.9% of hw_doom's floor points still tinted more than 2×), and the developer's suggestion, the probe's light
+     added on top of the grid (it counts the bounce and the surface lights a second time: ambient 27% brighter at the
+     median, 85% at p90, 160% at p99 on hw_doom). Other engines take a reflection probe's light for specular only
+     (Unity and Unreal light probes, Source's ambient cube, Quake 3 and DarkPlaces' light grid for diffuse); where a
+     probe gives diffuse light (Godot), it replaces the ambient.
+  2. **A model takes the 3 nearest probes that see its lighting point**, weighed by 1/distance², chosen on the CPU and
+     kept while it does not move; a lighting point in a solid leaf (an item on the floor) is lifted into the model.
+     Without a visible probe, the leaf's fallback.
+  3. **Surfaces keep their lists (open question 7 stays open for reflections).** The per-pixel distance weighting
+     first measured (13.2% blind) took most of its gain from each leaf's own fallback, which differs between two leafs
+     that share a face, so a face's reflection would switch with the camera. Seam-safe it gives 25.9% (only up to the
+     first box that holds the point) or 20.4% (every entry, the fallback filling what no box covers; pops 3.5% → 2.6%).
+     Lists without the cut overflow 8 entries in 826 of hw_doom's leafs. Not built.
 
 ## Goals
 
@@ -696,7 +734,8 @@ Measured as R8 was: the paused before/after pairs at the panes against R8 (`SMOK
 checked to reflect with and without the picture.
 
 ### Phase R9: tuning (was R7 until 2026-12-15; split in three, decisions "R9's scope")
-H. Three sessions, then the PR offered; a fourth, R9d, added after R9c (decisions "After R9c" 1).
+H. Three sessions, then the PR offered; a fourth, R9d, added after R9c (decisions "After R9c" 1), and a fifth, R9e,
+put before R9d (decisions "Probes before R9d").
 
 #### Phase R9a: costs
 The cost of R5's screen pass (its "Left open" 1: the composite and write-back, the pyramid, the depth resolved twice,
@@ -741,6 +780,22 @@ planar picture, as `ssr-source.frag` builds SSR's, checked in motion with `r_pla
 default goes back to 1 only if the flicker stays gone, else it stays off. And the developer's glass behind glass
 (decisions "The developer's item for R9c"). As decided: "R9c's forks". As built: R9c's log; the blur's default stays
 0 (decisions "R9c, settled along the way" 1, confirmed by "The developer's look at R9c" 1). The PR moved behind R9d.
+
+#### Phase R9e: the probes (decided 2026-12-16, after R9c; before R9d; done 2026-12-16)
+Decisions "Probes before R9d". Open questions 7 and 13, and the developer's three spots (decisions "The developer's
+look at R9c" 2; hw_doom, the player's origin, the eye 22 units higher): −670.8 −1495.3 24.9, −352 −1616.6 24.9 and
+−1154 −15.1 24, where models are lit in a wrong color with `r_envprobe_max 128`.
+1. **Measure first, change nothing.** At each spot, what a model takes: the light grid's color, the leaf's probe list
+   and fallback, each probe's position and ambient cube, the ratio `envProbeAmbientRatio` gives. On the GPU and offline
+   (`scripts/measure-probe-influence.mts`, R9c's scratch `leaf-probes.mts` and `cell-influence.mts`). The cause: the
+   probe the leaf takes, the ratio, or both.
+2. **The forks, each with a recommendation and measured where it can be:** which probes a leaf takes (open question
+   7; cells around probes measured worse in R9c), and how models take light from probes (the developer's suggestion:
+   the probe's cubemap at the model's normal on top of the light grid, instead of the ambient cube's ratio around the
+   grid's color; from how other engines do it, and what it would double-count with the grid).
+3. **Build what the developer chooses**, with tests that would catch a real bug. Verified on the GPU against R9c at
+   all five spots (the three, and open question 13's two) and on hw_e1m2's water. Logged as "What actually shipped in
+   Phase R9e"; committed with the developer's go.
 
 #### Phase R9d: the flicker walking toward a window (decided 2026-12-16, after R9c)
 The developer's look at R9c (decisions "The developer's look at R9c" 1, "After R9c" 1): walking toward hw_doom's
@@ -791,6 +846,9 @@ default goes back to 1 only if the flicker is gone with it. Ends with the PR off
   overlap, the coplanar and mutual-behind sharing, an entity's glass per plane), `docs/shader-chunks.md`
   (`shadeBrushSurface` without a probe). `README.md` unchanged (its reflections line still holds);
   `docs/frame-profiling.md` unchanged (the level is drawn inside `compose`).
+  Done in R9e: `docs/reflections.md` ("Reflections on models": the nearest probes that see the model; "Light from the
+  surroundings": brightness only, and why; the leaf-list paragraph, the glint sources and the cvar table),
+  `r_envprobe_ambient`'s description.
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
 ## Testing
@@ -847,6 +905,14 @@ default goes back to 1 only if the flicker is gone with it. Ends with the PR off
   mipmapped texture allocated at its size, levels made from a level a pass drew, the texture's unit made active
   before it is changed though the bind cache skips the bind); glslang compile and link of every program; the GPU
   check: R9c's log.
+- **R9e:** done: `env-probe-placement.test.ts` (`NearestVisible`: a nearer probe behind a wall loses to a farther one
+  in view, inverse squared weights nearest first, at most the count asked, a probe outside the PVS costs no trace, the
+  trace cap ends the search, nothing where no probe sees the point, a probe at the point does not take all the weight),
+  `env-probe-entity-choices.test.ts` (new: chosen again after a move, no trace within the move distance, a point in
+  rock lifted, the leaf's fallback where nothing sees the point), `env-probes.test.ts` (`bindEntity`: the probe that
+  sees the entity with all the weight and no fallback; its rock blocks sight now). The test world of
+  `env-probe-placement.test.ts` moved to `test/support/envProbeWorld.ts`. Each new test was checked to fail with its
+  rule broken (in a worktree); glslang compile and link of every program; the GPU check: R9e's log.
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
@@ -867,6 +933,12 @@ default goes back to 1 only if the flicker is gone with it. Ends with the PR off
    than the boxes (R9c's log); 128 probes ease it meanwhile. **That plan also takes (2026-12-16, decisions "After
    R9c" 2):** models lit in a wrong color at three hw_doom spots with 128 probes, and the developer's suggestion to
    light models from the probe's cubemap on top of the light grid (open question 13).
+   **Moved back onto this branch as Phase R9e (2026-12-16, decisions "Probes before R9d"),** before R9d and the PR,
+   together with open question 13.
+   **R9e (2026-12-16, "R9e's forks" 2 and 3):** models no longer take a leaf's list. Surfaces keep it: a seam-safe
+   per-pixel weighting by distance measured 25.9% or 20.4% of hw_doom's floor points whose strongest probe cannot see
+   them (26.2% now), and lists without the cut overflow 8 entries in 826 leafs. **Still open for surfaces' reflections**;
+   its fix needs lists that hold every candidate (longer lists, or a placement that makes fewer overlap).
 
 8. **Fixed in R9b2 (moved from R9c, "R9b2's forks" 1). Reported by the developer 2026-12-15:** the env probes do not show the sky on
    hw_doom at `origin 1409 -1392.1 64` (the developer's printout; if it is the player's origin as in the turn-flicker
@@ -907,7 +979,11 @@ default goes back to 1 only if the flicker is gone with it. Ends with the PR off
     #71 at −196 −1279 136 (HEAD: an empty list, the blind fallback #46), and the axe at the window is no longer purple.
     **The developer's look with 128 probes (2026-12-16):** still a wrong color at three other hw_doom spots, and their
     suggestion: the probe's cubemap on models, on top of the light grid (decisions "The developer's look at R9c" 2).
-    Goes to open question 7's follow-up plan, after the PR ("After R9c" 2).
+    Goes to open question 7's follow-up plan, after the PR ("After R9c" 2). **Now Phase R9e, before R9d and the PR
+    (2026-12-16, decisions "Probes before R9d").**
+    **Fixed in R9e (2026-12-16, "R9e's forks" 1 and 2), checked on the GPU at all five spots:** the cause was both, the
+    ratio more than the probe. Models take the brightness of the ambient cube only (the color is the grid's) from the
+    3 nearest probes that see their lighting point. The axe at the three spots goes from green to its own color.
 
 ## Phase log
 
@@ -2964,3 +3040,107 @@ picture), and, at the developer's request during the phase, the planar blur swit
      one costs a copy of its rectangle (the price fork 1 chose).
   6. R2's open question 6 is still open.
   7. Scratch builds (`dist-head`, `dist-r9c`), scripts and shots in `/home/cr/.cache/claude-scratch/r9c/`.
+
+### Phase R9e, step 1: what a model takes (measured 2026-12-16, no change)
+
+HEAD (1703525b) built for hellwave; GPU run 1 at the five spots (`spots.mjs`), GPU run 2 dumps every probe's cube
+(`dump-cubes.mjs`; hw_doom 128, hw_e1m2 81, the same origins as the offline placement), then offline
+(`spots.mts`, `model-light.mts`, a copy of `EnvProbePlacement` with the list cut removed). One run at a time, every
+browser checked gone by exact PID. Scripts, logs, cubes and shots in `/home/cr/.cache/claude-scratch/r9e/`.
+- **The grid is neutral at all five spots** (offline, lightstyles at `m`: A 203 204 199, B 130 129 122, C 169 171 163,
+  the corridor and the window 264 263 263); the axe's `uAmbientLight` on the GPU is 0.95 to 1.0 per channel. hw_doom
+  is lit with `bounce 1` and surface lights for its lamp textures, `*slime0`, `EXITSIGN` and others
+  (`hw_doom-light.log`): the grid already holds the colored light of the slime and the lamps, and one bounce.
+- **The probes at A, B and C sit in the slime trench beside the walkway** (#75 at −360 −1727 16, #81 at z −72, #88 at
+  z −20; the walkway's floor is at z ≈ 1), their cubes green (#75's mean 0.02 0.08 0.02, #88's 0.03 0.17 0.02), their
+  boxes from z −129 up to the walkway's ceiling (273), so they hold the walkway. A's eye: #75 0.93 (+ #81 0.07),
+  neither sees the point; B: the list is `[75]`, cut there because #75's box holds the leaf, #75 cannot see the point,
+  #77 (94 units, warm, mean 0.26 0.24 0.20) can; C's eye: #88 0.55 (cannot see it), #1 0.38. The corridor takes #71,
+  the window #7 0.48 (cannot see it) and #72 0.52.
+- **The ratio** (`envProbeAmbientRatio`) divides the cube's color by its *luminance* average, so the probe's chroma
+  lands whole on the grid's brightness: at B the axe's ambient is 0.21 1.13 0.14 on +x, the worst axis 10.7× more green
+  than the grid. Shots (`sheet-ABC.png`): the axe handle at B and the biosuit at C bright green with
+  `r_envprobe_ambient 1`, their own colors at 0 and with `r_envprobe 0`.
+- **Cause: both, and the ratio more than the probe.** At the three spots the probe the leaf takes is the larger part
+  (the worst tint 9.8, 9.7, 7.0 with it; 2.0, 1.5, 1.8 with the nearest probe that sees the point, ratio unchanged).
+  Over the whole map it is the ratio: on 5369 points 24 units above hw_doom's floors (every 32 units), 21.7% are tinted
+  more than 2× against the grid with the leaf's probes and still 19.6% with the nearest probe that sees each point
+  (p95 7.3 and 12.8); hw_e1m2 99% (median 2.77), whatever the probe. A probe from a colored room colors a model on top
+  of a grid that already has that color.
+- **Model light, measured (tint: the worst over the six axes of max/min of the color over the grid's, per channel):**
+
+  | Mode | hw_doom >2 / >4 / p95 | hw_e1m2 >2 / p95 | Ambient brightness / the grid's |
+  |---|---|---|---|
+  | ratio as now (rgb over luminance) | 21.7% / 9.1% / 7.28 | 99.3% / 4.63 | as the grid |
+  | brightness only (luminance over luminance) | 0 / 0 / 1.00 | 0 / 1.00 | as the grid |
+  | per channel (each channel over its own average) | 8.9% / 2.4% / 3.02 | 0 / 1.56 | as the grid |
+  | the cube added on top of the grid | 0.4% / 0 / 1.31 | 0 / 1.16 | hw_doom median 1.27, p90 1.85, p99 2.60; hw_e1m2 1.09 / 1.17 / 1.27 |
+
+- **Probe choice, measured (hw_doom / hw_e1m2):** the strongest probe cannot see the point at 26.2% / 18.0% of the
+  points with the leaf's lists; 13.2% / 12.2% with the same lists weighed per pixel by influence × 1/distance² instead
+  of the first box taking all (no traces); 0% with the nearest 1 or 3 probes that see the point (3 weighed by
+  1/distance²; 2.8% / 3.8% of the points see none; 40 to 50 traces a point uncached, 5 to 6 for the nearest one).
+  Neighbors 32 units apart whose ambient (brightness only) jumps by more than half the grid's: 3.5% / 1.0% now, 1.6% /
+  0.3% per pixel by distance, 1.2% / 0.7% nearest 3, 4.8% / 2.8% nearest 1. The per-pixel weighting does not fix B (its
+  list is cut to `[75]`); without the cut and ranked by distance it does (#77 0.46, #75 0.31), but 826 of hw_doom's
+  leafs then have more than 8 candidates (68 now), so leafs that share a face disagree.
+- **Found on the way (corrected while building):** run 1 printed a solid leaf for items whose origin lies on the floor
+  plane. For the brush-model items (`b_batt1.bsp` at z 0) that was the script's mistake: they take the leaf at the
+  middle of their bounds (`EnvProbes.leafOfBrushEntity`). An alias item can be in one (`g_shot.mdl` at −1064 −360 144,
+  leaf 0), and got no probe (`EnvProbes.bindEntity` took the leaf of the lighting point).
+
+### What actually shipped in Phase R9e (2026-12-16)
+
+- **Shipped, not committed yet** (waits for the developer's go), as decided ("R9e's forks"):
+  - **Brightness only from the ambient cube.** `envProbeAmbientRatio` (`envprobe.glsl`) returns a float: the luminance
+    of the cube along the normal over the luminance of its average, at most `AMBIENT_MAX_RATIO`; `entity-lighting.glsl`
+    scales `uAmbientLight` by it. The color of a model's light is the grid's. `r_envprobe_ambient`'s description says so.
+  - **A model's probes: the 3 nearest that see its lighting point.** `EnvProbePlacement.NearestVisible` (nearest first;
+    a probe whose leaf's PVS does not hold the point's leaf costs no trace; at most 16 traces; weights ∝
+    1/max(distance, 16)², normalized), `ENTITY_PROBE_COUNT` 3. `EnvProbeEntityChoices` (new, built per map by
+    `EnvProbes.NewMap` over a `BrushEnvProbeWorld` of its own, dropped by `Clear`): keeps a choice per entity until it
+    moves 8 units (`ENTITY_PROBE_MOVE`), lifts a lighting point in a solid leaf by 16 (`ENTITY_PROBE_LIFT`), gives the
+    leaf's fallback where no probe sees the point. `EnvProbes.bindEntity` binds the list (fallback −1 when found),
+    `uEntityProbeWeights` (a `vec4`, listed for the alias, mesh, player and skeletal programs), the glints of those
+    probes. `entity-lighting.glsl`'s `entityProbeBlend` reads the weights for the list's usable entries (a probe not
+    baked yet is −1), renormalized, the fallback taking it all when none is usable; no influence boxes on models.
+- **Deviations:**
+  1. **Fork 2 as first chosen ("Both") was cut back to models only before building** (decisions "R9e's forks" 3): the
+     surface weighting as measured was not seam-safe.
+  2. **Step 1's "items in a solid leaf" was half wrong** (step 1's log, corrected): brush-model items take the middle
+     of their bounds; only alias items needed the lift.
+  3. The entity cache became a class of its own (`EnvProbeEntityChoices`) instead of state in `EnvProbes`, to be
+     tested without GL; a new map gets a new one, so no generation check is needed.
+- **Offline (the real `NearestVisible`, hw_doom / hw_e1m2 floor points):** the trace cap 16 finds 3 probes at 60.8% /
+  56.8% of the points (67.6% / 56.8% without a cap), none at 3.0% / 3.8%; 9.8 / 5.8 traces and about 80 / 43 µs a choice
+  (`cap.mts`). Without the PVS test the nearest 3 cost 50.6 / 39.9 traces.
+- **Verification (GPU):** headless Chromium on the real GPU, HEAD (1703525b) then R9e, one run each, every browser
+  checked gone by exact PID, no build, watch or test next to them (the developer stopped their `npm run dev` first).
+  Stills paused at 1280 × 720, MSAA 4; the binds of every model recorded by wrapping `EnvProbes.bindEntity` and
+  `EnvProbes.bind` in the page (`spots.mjs`, `views-verify.json`).
+  - **What the axe binds:** A HEAD `[112 82 81 75 92 76 74 93]` (#75 0.93, #81 0.07, neither sees the point) → R9e
+    `[5 2 77]` (0.55 0.28 0.17); B `[75]` → `[77 76 5]` (0.74 0.14 0.12); C `[88 83 108 1]` (#88 0.55 blind) →
+    `[89 4 116]` (0.59 0.23 0.18); the corridor `[71]` both; the window `[7 72]` (#7 0.48 blind) → `[9 8 13]`. The
+    biosuit at C `[88 83]` → `[85 94 4]`, the power-up at the window `[7 72]` → `[9 8 72]`. The ratio is neutral in
+    every direction in R9e; the shaping stays (B: +z 1.51, −z 0.71; the window: +z 1.99, −z 0.39).
+  - **The pixels:** HEAD against R9e differs by more than 8 on 5.4 to 8.2% of the y180 views (the axe is in them), 0 to
+    0.14% of the y0 views (it is not); with `r_envprobe_ambient 0` or `r_envprobe 0` the two builds differ by at most
+    0.38% (what moves on its own), except the window y180 (1.9% either way: a monster moved). The axe handle's mean
+    color (the pixels HEAD's ratio changes): A 40 102 22 → 107 90 70, B 104 136 61 → 155 127 98, C 87 132 52 → 137 117 89
+    (without probes 102 86 67, 158 130 100, 139 120 92); the window 116 92 99 (purple) → 115 97 88; the corridor
+    106 81 54 → 100 81 66. The biosuit at C: its greenest 200 pixels 72 153 31 → 62 84 33 (without probes 69 90 37).
+    Sheets: `sheet-verify.png` (HEAD | R9e | R9e without probes, the four y180 views), `suit-C.png`.
+  - **Water** (hw_e1m2, `water-east` and `water-north`): 0.12% and 0.13% of the pixels differ, models only.
+  - **Not seen:** models moving (the choice is kept for 8 units, then made again: a probe that comes into or goes out
+    of sight changes their shape and reflection in one step), a real browser at its frame rate.
+- **Tests:** see Testing's R9e entry. `npm test` 3852/3852, `npm run typecheck` clean, ESLint clean on every changed
+  file; glslang compiles and links every program.
+- **Docs:** as Documentation's R9 entry ("Done in R9e").
+- **Left open:**
+  1. **Open question 7 for surfaces' reflections** (decisions "R9e's forks" 3).
+  2. A model's probes change in one step when one comes into or goes out of sight (measured offline: 1.2% of
+     neighboring points 32 apart jump by more than half the grid's ambient on hw_doom, 3.5% before); not smoothed over
+     time.
+  3. The light of a model next to a colored glow takes no color from the probe; it has the grid's, which is what the
+     light compiler made of the surface lights there.
+  4. Scratch builds (`dist-head`, `dist-r9e`), scripts, cubes, logs and shots in `/home/cr/.cache/claude-scratch/r9e/`.

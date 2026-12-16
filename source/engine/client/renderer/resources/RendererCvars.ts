@@ -145,7 +145,7 @@ export class RendererCvars {
   /** `r_envprobe_glints`: brightness scale of the glints of glowing things on models; 0 (off) by default, they are parked. */
   envProbeGlints: Cvar = null!;
 
-  /** `r_envprobe_ambient`: how much the ambient cube shapes the ambient light of models. */
+  /** `r_envprobe_ambient`: how much the ambient cube shapes the brightness of each side of a model's ambient light. */
   envProbeAmbient: Cvar = null!;
 
   /** `r_envprobe_environment`: `environmentLight` of world materials without the key. */
@@ -214,7 +214,7 @@ export class RendererCvars {
     this.envProbeBlendDistance = new Cvar('r_envprobe_blend_distance', '64', Cvar.FLAG.ARCHIVE, 'How far outside the room of a reflection probe its reflection fades out, in units: where the rooms of two probes meet, their reflections blend over this distance. Takes effect on the next map.');
     this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
     this.envProbeGlints = new Cvar('r_envprobe_glints', '0', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights), 8 for a start. 0 = off.');
-    this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probe) shapes its ambient light, 0 to 1. 0 = flat, the same from every side.');
+    this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probes) shapes how bright each side of it is, 0 to 1; the color stays the light grid\'s. 0 = flat, the same from every side.');
     this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without an environmentLight key.');
     this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.ARCHIVE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
     this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right).');

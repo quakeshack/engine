@@ -29,6 +29,12 @@ const MAX_CANDIDATES = 8;
 /** The most probes a draw weighs per pixel: the length of a candidate list, `PROBE_LIST_SIZE` in `envprobe.glsl`. */
 export const PROBE_LIST_SIZE = 8;
 
+/** How many probes a model weighs: the length of `uEntityProbeWeights` in `entity-lighting.glsl`. */
+export const ENTITY_PROBE_COUNT = 3;
+
+/** How near a probe counts at most when a model's probes are weighed, in units: a probe at the model is not infinitely heavy. */
+const ENTITY_PROBE_NEAREST = 16;
+
 /** Lightstyles that fit the style mask. */
 const MASK_STYLES = 64;
 
@@ -168,6 +174,18 @@ export interface EnvProbeInfluence {
   readonly overflows: readonly number[];
 }
 
+/** The probes a model weighs, see {@link EnvProbePlacement.NearestVisible}. */
+export interface EnvProbeChoice {
+  /** The probes, nearest first. */
+  readonly probes: number[];
+
+  /** The weight of each, in the order of `probes`; they add up to 1. */
+  readonly weights: number[];
+}
+
+/** What {@link EnvProbePlacement.NearestVisible} asks of the map. */
+export type EnvProbeSight = Pick<EnvProbeWorld, 'leafOfPoint' | 'isRevealed' | 'traceFraction'>;
+
 /** Everything {@link EnvProbePlacement.Assign} finds for the probes of a map. */
 export interface EnvProbeAssignment {
   /** Every probe's position and leaf, in the order of the sites. */
@@ -253,6 +271,50 @@ export class EnvProbePlacement {
     const boxes = EnvProbePlacement.GrowBoxes(world, anchors, sites.map((site) => EnvProbePlacement.ProjectionBox(world, site.origin, reach)), primary);
 
     return { anchors, primary, boxes, influence: EnvProbePlacement.InfluenceLists(world, anchors, boxes, margin) };
+  }
+
+  /**
+   * The probes a model lit at a point takes: the nearest ones that see the point, weighed by inverse squared distance.
+   * A model is small, so it weighs its probes the same all over (no per-pixel influence boxes); and a leaf's list is
+   * made for the surfaces it draws, where a probe whose box holds the leaf takes all the weight even where it cannot
+   * see a point of it (a probe in a trench beside a walkway, whose box reaches up through the walkway). The probes are
+   * tried nearest first; one in a leaf whose PVS does not hold the point's leaf costs no trace.
+   * @param world The map.
+   * @param probes The probes.
+   * @param point Where the model is lit, in the open.
+   * @param count How many probes to take at most.
+   * @param maxTraces How many lines of sight to trace at most: a point in a closed room stops early, a point that sees
+   *   few probes does not trace to every probe of the map.
+   * @returns The probes found, nearest first, and their weights; none when no probe sees the point within `maxTraces`.
+   */
+  static NearestVisible(world: EnvProbeSight, probes: readonly EnvProbeAnchor[], point: Vector, count: number, maxTraces: number): EnvProbeChoice {
+    const leaf = world.leafOfPoint(point);
+    const order = probes.map((probe, index) => ({ index, distance: probe.origin.distanceTo(point) })).sort((a, b) => a.distance - b.distance || a.index - b.index);
+    const found: { index: number; distance: number }[] = [];
+    let traces = 0;
+
+    for (const entry of order) {
+      if (found.length === count || traces === maxTraces) {
+        break;
+      }
+
+      const probe = probes[entry.index];
+
+      if (!world.isRevealed(probe.leaf, leaf)) {
+        continue;
+      }
+
+      traces++;
+
+      if (world.traceFraction(point, probe.origin) >= 1) {
+        found.push(entry);
+      }
+    }
+
+    const inverse = found.map((entry) => 1 / Math.max(entry.distance, ENTITY_PROBE_NEAREST) ** 2);
+    const total = inverse.reduce((sum, value) => sum + value, 0);
+
+    return { probes: found.map((entry) => entry.index), weights: inverse.map((value) => value / total) };
   }
 
   /**

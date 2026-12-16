@@ -410,10 +410,17 @@ void describe('EnvProbes.bindEntity', () => {
     uEnvProbeDebug: 'debug',
     uEnvProbeParallax: 'parallax',
     uEnvProbeEntities: 'entities',
+    uEntityProbeWeights: 'weights',
     uGlintCount: 'glintCount',
     'uGlintPosition[0]': 'glintPosition',
     'uGlintRadiance[0]': 'glintRadiance',
   } as unknown as GLProgramInfo;
+
+  /** The world of `createWorld`, where rock (x below 0) blocks the line of sight, as the client's collision does. */
+  const ROCK_COLLISION: EnvProbeCollision = {
+    pointContents: (point) => (point[0] < 0 ? content.CONTENT_SOLID : content.CONTENT_EMPTY),
+    traceStaticWorldLine: (start, end) => ({ fraction: start[0] < 0 || end[0] < 0 ? 0 : 1 }),
+  };
 
   /**
    * @param x Position along the plane normal of the test world: in front of the plane is the open leaf, behind it rock.
@@ -453,7 +460,7 @@ void describe('EnvProbes.bindEntity', () => {
         envProbeGlints: createCvarStub(2),
       }),
     ];
-    EnvProbes.NewMap(createWorld('{ "classname" "worldspawn" } { "classname" "env_cubemap" "origin" "64 64 64" }'), OPEN_COLLISION);
+    EnvProbes.NewMap(createWorld('{ "classname" "worldspawn" } { "classname" "env_cubemap" "origin" "64 64 64" }'), ROCK_COLLISION);
     EnvProbes.probes[0].bake = { texture: null, ambient: new Float32Array(18) };
   });
 
@@ -468,18 +475,20 @@ void describe('EnvProbes.bindEntity', () => {
     GL.gl = previousContext;
   });
 
-  void test('gives an entity the probe of the leaf it stands in and the r_envprobe_entities scale', () => {
+  void test('gives an entity the probe that sees it with all the weight, and the r_envprobe_entities scale', () => {
     EnvProbes.bindEntity(program, entityAt(32));
 
     assert.ok(calls.includes('list 0,-1,-1,-1,-1,-1,-1,-1'));
-    assert.ok(calls.includes('fallback 0'));
+    assert.ok(calls.includes('weights 4 1 undefined'));
+    assert.ok(calls.includes('fallback -1'), 'a probe that sees the entity leaves nothing to the fallback');
     assert.ok(calls.includes('entities 0.25'));
   });
 
-  void test('gives an entity in a leaf without a probe no reflection, but still the scale', () => {
+  void test('gives an entity no probe sees, in a leaf without a fallback, no reflection, but still the scale', () => {
     EnvProbes.bindEntity(program, entityAt(-32));
 
     assert.ok(calls.includes('list -1,-1,-1,-1,-1,-1,-1,-1') && calls.includes('fallback -1'), 'the shader falls back to the highlight of the static light');
+    assert.ok(calls.includes('weights 4 0 undefined'));
     assert.ok(calls.includes('entities 0.25'));
   });
 
@@ -488,7 +497,7 @@ void describe('EnvProbes.bindEntity', () => {
     calls.length = 0;
     EnvProbes.bindEntity(program, entityAt(40));
 
-    assert.deepEqual(calls, ['bind black 15', 'bind black 16', 'glintCount 0', 'entities 0.25']);
+    assert.deepEqual(calls, ['bind black 15', 'bind black 16', 'weights 4 1 undefined', 'glintCount 0', 'entities 0.25']);
   });
 
   /**

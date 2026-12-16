@@ -13,6 +13,7 @@ import { clientCollision } from '../../ClientPhysics.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import { EntityLighting } from './EntityLighting.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
+import { ENTITY_PROBE_SLOTS, EnvProbeEntityChoices } from './EnvProbeEntityChoices.ts';
 import EnvProbeAtlas, { MAX_PROBE_LAYERS, type EnvProbeBake } from './EnvProbeAtlas.ts';
 import Glints from './Glints.ts';
 import { EnvProbePlacement, PROBE_LIST_SIZE, type EnvProbeFace, type EnvProbeSite, type EnvProbeWorld } from './EnvProbePlacement.ts';
@@ -216,9 +217,6 @@ export class BrushEnvProbeWorld implements EnvProbeWorld {
   }
 }
 
-/** Scratch copy of the point `bindEntity` lights an entity at. */
-const entityPoint = new Vector();
-
 /** Scratch point `leafOfBrushEntity` looks the leaf up at. */
 const brushEntityCenter = new Vector();
 
@@ -227,6 +225,9 @@ const usableList = new Int32Array(PROBE_LIST_SIZE);
 
 /** A list of no probes. */
 const NO_PROBES = new Int16Array(PROBE_LIST_SIZE).fill(-1);
+
+/** The weights of a model's list without probes (`uEntityProbeWeights`). */
+const NO_WEIGHTS = new Float32Array(ENTITY_PROBE_SLOTS);
 
 /**
  * The reflection probes of the current map: where they are, which probes each leaf, batch and entity weighs per pixel
@@ -247,6 +248,11 @@ export class EnvProbes {
   static #batchLists = new Map<WorldSurfaceBatch, Int16Array>();
   /** What each program was last given: the list, then the fallback. */
   static readonly #boundLists = new Map<GLProgramInfo, Int32Array>();
+  /**
+   * The probes each entity weighs ({@link EnvProbes.bindEntity}); built per map over a world of its own, so it caches
+   * the PVS of the probes' leafs only.
+   */
+  static #entityChoices: EnvProbeEntityChoices | null = null;
 
   /**
    * Registers the console command. Called once by `R.Init()`.
@@ -295,6 +301,7 @@ export class EnvProbes {
     }
 
     EnvProbes.#worldmodel = worldmodel;
+    EnvProbes.#entityChoices = new EnvProbeEntityChoices(new BrushEnvProbeWorld(worldmodel, collision), EnvProbes.probes, (leaf: number): number => EnvProbes.probeOfLeaf(leaf));
     EnvProbes.#leafProbes = primary;
     EnvProbes.#leafLists = influence.leafLists;
     EnvProbes.#rank = EnvProbePlacement.RankBySize(boxes);
@@ -318,6 +325,7 @@ export class EnvProbes {
     EnvProbeBaker.ForgetProbes();
     Glints.Clear();
     EnvProbes.#worldmodel = null;
+    EnvProbes.#entityChoices = null;
     EnvProbes.#leafProbes = new Int16Array(0);
     EnvProbes.#leafLists = new Int16Array(0);
     EnvProbes.#rank = new Int32Array(0);
@@ -423,19 +431,33 @@ export class EnvProbes {
   }
 
   /**
-   * Gives a model program the probes of the entity it draws: {@link EnvProbes.bindLeaf} with the leaf of the entity's
-   * lighting point, the `r_envprobe_entities` scale the model programs multiply the reflection with, and the glints
-   * of the glowing things those probes see ({@link Glints.bind}).
-   * @param program A model program (it includes `envprobe.glsl` and has `uEnvProbeEntities`).
+   * Gives a model program the probes of the entity it draws: the nearest probes that see the entity's lighting point,
+   * weighed by inverse squared distance (`EnvProbePlacement.NearestVisible`, `uEntityProbeWeights`), the same over the
+   * whole model; without one that sees it, the fallback of its leaf. Not the leaf's list: that is made for the leaf's
+   * surfaces, and a probe whose box holds the leaf takes all its weight even where it cannot see the entity (a probe in
+   * a slime trench lit a walkway's models green). The choice is {@link EnvProbeEntityChoices}': a lighting point in a
+   * solid leaf is lifted, and the choice is kept while the entity stays near and the probes are not placed again. Also
+   * the `r_envprobe_entities` scale the model programs multiply the reflection with, and the glints of the glowing
+   * things those probes see ({@link Glints.bind}).
+   * @param program A model program (it includes `entity-lighting.glsl`).
    * @param entity The entity about to be drawn.
    */
   static bindEntity(program: GLProgramInfo, entity: ClientEdict): void {
-    entityPoint.set(EntityLighting.GetEntityLightSamplePoint(entity));
+    const sample = EntityLighting.GetEntityLightSamplePoint(entity);
+    const choices = EnvProbes.#entityChoices;
 
-    const leaf = EnvProbes.#leafOfPoint(entityPoint);
+    if (choices === null) {
+      EnvProbes.bind(program, NO_PROBES, -1);
+      gl.uniform4fv(program.uEntityProbeWeights!, NO_WEIGHTS);
+      Glints.bind(program, sample, NO_PROBES, -1);
+    } else {
+      const probes = choices.of(entity, sample);
 
-    EnvProbes.bindLeaf(program, leaf);
-    Glints.bind(program, entityPoint, EnvProbes.probesOfLeaf(leaf), EnvProbes.probeOfLeaf(leaf));
+      EnvProbes.bind(program, probes.list, probes.fallback);
+      gl.uniform4fv(program.uEntityProbeWeights!, probes.weights);
+      Glints.bind(program, probes.point, probes.list, probes.fallback);
+    }
+
     gl.uniform1f(program.uEnvProbeEntities!, rendererCvars.envProbeEntities.value);
   }
 

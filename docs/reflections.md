@@ -102,7 +102,7 @@ The lists are made when the map loads (`EnvProbePlacement.InfluenceLists`):
   (`EnvProbePlacement.AssignLeafs`; distance only ranks what the PVS and the traces did not rule out). Where the fallbacks
   of two leafs that list one face differ and the list leaves weight there, that part of the face can still switch.
 - A translucent or liquid batch takes the probes of all the leafs that list it and the fallback of the lowest; a model
-  the list and fallback of the leaf its light is sampled in (`EnvProbes.bindEntity`). A brush entity's surfaces on a
+  takes the probes that see it, not a leaf's list ("Reflections on models"). A brush entity's surfaces on a
   plane of their own (its liquids, and those whose material has the `reflect` key: "Planar reflections" below) take the
   probes of the leafs their faces on that plane lie in, at most eight, the smallest boxes first, and the fallback of the
   lowest of those leafs that has one (`EnvProbes.probesOfLeafs`, found again when the entity moves or turns). Its other
@@ -549,8 +549,18 @@ depth pyramid of this frame.
 
 ## Reflections on models
 
-Alias, mesh, skeletal and player models take the probes of the leaf their lighting point is in (`EnvProbes.bindEntity`,
-once per draw), the same point their light is sampled at, weighed per pixel like a surface's. Models have no specular map, so every model reflects, like a
+Alias, mesh, skeletal and player models take the **nearest three probes that see their lighting point** (the point their
+light is sampled at), weighed by inverse squared distance and the same over the whole model (`EnvProbes.bindEntity`,
+`EnvProbePlacement.NearestVisible`, `uEntityProbeWeights`). Probes are tried nearest first, those whose leaf's PVS does
+not hold the point's leaf without a trace, at most 16 traces; the choice is kept until the model moves 8 units
+(`EnvProbeEntityChoices`, built per map). A lighting point in a solid leaf (an item whose origin lies on the floor) is
+lifted 16 units; where no probe sees the point, the leaf's fallback takes it all. Not the leaf's list: it is made for
+the leaf's surfaces, and a probe whose box holds a leaf takes all its weight there even where it cannot see a point of it
+(on hw_doom, a probe in a slime trench whose box reached up through the walkway beside it lit the walkway's models green;
+`plans/reflections-rework.md`, Phase R9e). Their ambient light takes its shape from these probes, not its color ("Light
+from the surroundings").
+
+Models have no specular map, so every model reflects, like a
 dielectric: Fresnel F0 0.04 at the roughness the program already uses for its highlight (`include/entity-lighting.glsl`):
 
 ```
@@ -591,7 +601,7 @@ lobe, sharp on smooth surfaces and wide on rough ones. This section is what find
   brightness (`light / 300`, clamped to 0.25 to 4); else the nearest light entity within 96 units with a clear line does.
   A light entity alone never makes a source: a fill light in mid-air must not reflect as a floating orb.
 - **Per probe:** each probe lists the sources it can see (PVS, then a trace from its origin), the strongest 32. A model
-  takes the lists of the probes of its leaf (its list and its fallback). Without probes (`r_envprobe 0`) there are no sources.
+  takes the lists of its probes (see "Reflections on models"). Without probes (`r_envprobe 0`) there are no sources.
 - **When:** the faces are found when the map loads (`Glints.NewMap`, at the end of `EnvProbes.NewMap`); decorations arrive
   with the server's static entities, so `Glints.Update` adds them once the signon is complete and again when their number
   changes.
@@ -635,10 +645,18 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
   or "ambient not measured".
 - **Evaluated** along a normal as `N.x² · cube(x side) + N.y² · cube(y side) + N.z² · cube(z side)`, mixed between the
   probes of a surface by the same weights as the reflection; a probe whose cube is not measured yet is left out.
-- **Models** (alias, mesh, player, skeletal, the view model) multiply their flat ambient light by the cube's color in the
-  direction of the normal divided by the cube's average (at most 4 times), so the side facing a red wall is red and the side
-  facing away from the light is darker, while the average stays the model's own ambient light. `r_envprobe_ambient` (0 to 1)
-  blends it in; `0` is the flat ambient light. Their highlight, glints and roughness stay as they were.
+- **Models** (alias, mesh, player, skeletal, the view model) multiply their flat ambient light by the luminance of the
+  cube in the direction of the normal over the luminance of the cube's average (at most 4 times,
+  `envProbeAmbientRatio`): the side facing light is brighter, the side facing away darker, the average stays the model's
+  own ambient light. **Brightness only**: the color is the light grid's, which the light compiler made with the colored
+  lights, the surface lights and the bounce, all of which the probe's picture holds again. The cube's color on top
+  counted that light twice: under a white grid, a model in a green-lit place turned green (hw_doom, the slime trench
+  beside a walkway), and on hw_e1m2 99% of the floor was tinted more than 2 times. Adding the probe's light on top of the
+  grid would count it twice too (on hw_doom, lit with one bounce, the ambient up to 2.6 times brighter). As in other
+  engines (Unity's and Unreal's light probes, Source's ambient cube, the light grids of Quake 3 and DarkPlaces), the
+  light of a model comes from the baked light, and a probe's picture gives its reflection and the shape.
+  `r_envprobe_ambient` (0 to 1) blends it in; `0` is the flat ambient light. Their highlight, glints and roughness stay
+  as they were (`plans/reflections-rework.md`, Phase R9e).
 - **World surfaces** add `texel color × cube(normal) × specular occlusion × environmentLight × r_envprobe_strength`, with
   `environmentLight` a qsmat key ([qsmat-format.md](qsmat-format.md)) or `r_envprobe_environment`. It is opt-in because the
   lightmap already holds the light of the compiled level: the add-on is for materials that should pick up the
@@ -671,7 +689,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_blend_distance` | `64` | How far outside its box (its room) a probe's influence falls from 1 to 0, in units: where the rooms of two probes meet, their reflections blend over this distance. Takes effect on the next map. |
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
 | `r_envprobe_glints` | `0` | Brightness scale of the glints of glowing things on models, `8` for a start. `0` = off (parked, see "Glints"). |
-| `r_envprobe_ambient` | `1` | How much the ambient cube shapes the ambient light of models, 0 to 1. `0` = flat, the same from every side. |
+| `r_envprobe_ambient` | `1` | How much the ambient cube shapes how bright each side of a model is, 0 to 1; the color stays the light grid's. `0` = flat, the same from every side. |
 | `r_envprobe_environment` | `0` | `environmentLight` of world materials without the key, 0 to 1. |
 | `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |

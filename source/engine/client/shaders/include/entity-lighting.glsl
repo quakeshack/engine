@@ -13,9 +13,42 @@ uniform vec3 uDynamicShadeLight;
 uniform float uEnvProbeEntities;
 // 0 in a probe bake (FrameUniforms): no highlight of the nearest static light, which would show from the probe's origin.
 uniform float uStaticHighlight;
+// How much each probe of the draw's list counts (EnvProbes.bindEntity): the nearest probes that see the model, the same
+// over the whole model; all 0 when none does, and the fallback takes it all.
+uniform vec4 uEntityProbeWeights;
 
 // What a model's reflection and highlights are weighted with: models are dielectrics.
 const float ENTITY_F0 = DIELECTRIC_F0;
+
+// How many of the list's slots uEntityProbeWeights covers (EnvProbePlacement's ENTITY_PROBE_COUNT is at most this).
+const int ENTITY_PROBE_SLOTS = 4;
+
+/**
+ * How much each probe of a model's draw counts: the weights it was given, for the probes of its list that can be shown
+ * (a probe not baked yet is -1 in the list); what they leave goes to the fallback. Not weighed by influence boxes per
+ * pixel: those are made for the surfaces of a leaf, and a box that holds a model's leaf can belong to a probe that does
+ * not see the model.
+ */
+EnvProbeBlend entityProbeBlend() {
+  EnvProbeBlend blend = envProbeNoBlend();
+  float total = 0.0;
+
+  for (int slot = 0; slot < ENTITY_PROBE_SLOTS; slot++) {
+    float weight = blendProbe(slot) >= 0 ? uEntityProbeWeights[slot] : 0.0;
+
+    blend.weights[slot] = weight;
+    total += weight;
+  }
+
+  // all 0 without a probe that can be shown, else they add up to 1
+  for (int slot = 0; slot < ENTITY_PROBE_SLOTS; slot++) {
+    blend.weights[slot] /= max(total, 1e-4);
+  }
+
+  blend.weights[PROBE_LIST_SIZE] = (1.0 - step(1e-4, total)) * float(uProbeFallback >= 0);
+
+  return blend;
+}
 
 /**
  * Lighting of one fragment of a lit entity.
@@ -23,7 +56,8 @@ const float ENTITY_F0 = DIELECTRIC_F0;
  * @param specularIntensity Strength at the peak of its lobe of the highlight of the nearest static light, fixed per model
  *   kind. Only that fallback highlight (no probe bound, or `r_envprobe_entities` 0) uses it.
  * @param lighting Shadowed diffuse light, to multiply the base color with. The ambient part is shaped by the ambient cube
- *   of the probes (`r_envprobe_ambient`): brighter or colored on the sides that face light, the same average.
+ *   of the probes (`r_envprobe_ambient`): brighter on the sides that face light, darker on the others, in the light
+ *   grid's color.
  * @param specular Shadowed highlight and reflection, to add to the lit color. With a reflection probe bound the
  *   highlight of the one nearest static light is replaced by what the probe reflects (light of every lamp it sees);
  *   without one it stays, except in a probe bake (`uStaticHighlight` 0). The dynamic light has a highlight of its own,
@@ -37,9 +71,9 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vViewVec);
   // the ambient light, shaped by what is around the model: brighter or colored on the sides that face light
-  // how much each probe of the draw counts here, read once for the ambient cube and the reflection
-  EnvProbeBlend probeBlend = envProbeBlend(vWorldPos);
-  vec3 ambientLight = uAmbientLight * mix(vec3(1.0), envProbeAmbientRatio(probeBlend, N), uEnvProbeAmbient);
+  // how much each probe of the draw counts, read once for the ambient cube and the reflection
+  EnvProbeBlend probeBlend = entityProbeBlend();
+  vec3 ambientLight = uAmbientLight * mix(1.0, envProbeAmbientRatio(probeBlend, N), uEnvProbeAmbient);
 
   // Top-down shadow — fades smoothly to fully-lit at the coverage edge (no hard clip).
   float shadow = sampleLocalShadow(tShadowMap, vShadowCoord);

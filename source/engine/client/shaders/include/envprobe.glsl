@@ -29,7 +29,7 @@ uniform int uEnvProbeDebug;
 uniform float uEnvProbeOcclusion;
 // r_envprobe_parallax and HDR probes: 1 = refine the box's guess against the distances in the probe's alpha, 0 = box only.
 uniform int uEnvProbeParallax;
-// r_envprobe_ambient: how much the ambient cube shapes the ambient light of a model.
+// r_envprobe_ambient: how much the ambient cube shapes how bright each side of a model's ambient light is.
 uniform float uEnvProbeAmbient;
 
 // The most the light from a side may exceed the average of the six: a model next to a lamp is not blown out.
@@ -388,13 +388,15 @@ vec3 envProbeIrradiance(EnvProbeBlend blend, vec3 N) {
 
 /**
  * How much brighter than the average the light from the side of a normal is, to scale the flat ambient light of a model
- * with.
+ * with. Brightness only: the color of a model's light is the light grid's, which the light compiler made with the
+ * colored lights and the bounce; the probe's picture holds that light again, so its color on top would count it twice
+ * (a probe of a green-lit room tinted every model green under a white grid).
  * @param blend The weights of the probes at the surface.
  * @param N Unit normal in world space.
- * @returns A color around 1, at most AMBIENT_MAX_RATIO; 1 without a probe and while no cube of the blend is measured.
+ * @returns Around 1, at most AMBIENT_MAX_RATIO; 1 without a probe and while no cube of the blend is measured.
  */
-vec3 envProbeAmbientRatio(EnvProbeBlend blend, vec3 N) {
-  vec3 irradiance = vec3(0.0);
+float envProbeAmbientRatio(EnvProbeBlend blend, vec3 N) {
+  float irradiance = 0.0;
   float average = 0.0;
   float measured = 0.0;
 
@@ -409,12 +411,12 @@ vec3 envProbeAmbientRatio(EnvProbeBlend blend, vec3 N) {
     float probeAverage = ambientAverage(index);
     float known = weight * step(0.0001, probeAverage);
 
-    irradiance += ambientCube(index, N) * known;
+    irradiance += dot(ambientCube(index, N), LUMINANCE_WEIGHTS) * known;
     average += probeAverage * known;
     measured += known;
   }
 
-  vec3 ratio = min(irradiance / max(average, 0.0001), vec3(AMBIENT_MAX_RATIO));
+  float ratio = min(irradiance / max(average, 0.0001), AMBIENT_MAX_RATIO);
 
-  return mix(vec3(1.0), ratio, step(1e-4, measured));
+  return mix(1.0, ratio, step(1e-4, measured));
 }
