@@ -203,7 +203,7 @@ export class RendererCvars {
     this.planarReflectionsBlur = new Cvar('r_planar_reflections_blur', '0', Cvar.FLAG.ARCHIVE, 'Planar reflections: 1 = a surface reads the mirrored picture blurred by its roughness, as screen-space reflections blur; 0 = always sharp.');
     this.planarReflectionsDistance = new Cvar('r_planar_reflections_distance', '1024', Cvar.FLAG.ARCHIVE, 'Planar reflections: units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. 0 = no limit.');
     this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
-    this.envProbeMax = new Cvar('r_envprobe_max', '64', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
+    this.envProbeMax = new Cvar('r_envprobe_max', '128', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
     this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
     this.envProbeSize = new Cvar('r_envprobe_size', '64', Cvar.FLAG.ARCHIVE, 'Edge of a reflection probe face in texels, 32 to 256, rounded to a power of two. Bakes every probe again when it changes.');
     this.envProbeStrength = new Cvar('r_envprobe_strength', '1', Cvar.FLAG.ARCHIVE, 'Scales every reflection probe reflection.');

@@ -20,7 +20,8 @@ uniform highp sampler2D tEnvProbeData;
 uniform ivec4 uProbeList[2];
 // The probe that takes what the list leaves, -1 for none.
 uniform int uProbeFallback;
-// r_envprobe_strength.
+// r_envprobe_strength: scales the whole reflection, probe, planar picture and screen alike, so none of them steps
+// against another where they meet. Set with or without a probe: hasEnvProbe() is what says whether there is one.
 uniform float uEnvProbeStrength;
 // r_envprobe_debug.
 uniform int uEnvProbeDebug;

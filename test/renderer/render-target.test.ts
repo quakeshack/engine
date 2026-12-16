@@ -441,6 +441,56 @@ void describe('RenderTarget', () => {
       assert.deepEqual(maxLevels().slice(2), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 0)']);
     });
 
+    // A pass draws the planar picture's level 1 itself (R9c): a mutable texture's level above its base can be attached
+    // only while the texture is mipmap complete, and with level 0 alone the framebuffer was incomplete
+    void test('get their storage with level 0, each at its size down to one texel', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', format: 'rgba16f', mipmapped: true }], depth: null });
+
+      target.resize(5, 3);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 5, 3, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 1, RGBA16F, 2, 1, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 2, RGBA16F, 1, 1, 0, RGBA, HALF_FLOAT, null)',
+      ]);
+    });
+
+    void test('are made from the level a pass drew, which the texture is then sampled from no longer', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+
+      target.resize(64, 32);
+      target.openMipLevels();
+      // level 1 can be attached only once the top level reaches it, before any generateMipmap
+      assert.equal(recording.calls('texParameteri').at(-1), 'texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 6)');
+
+      const start = recording.log.length;
+
+      target.generateMipmaps(0, 1);
+
+      assert.deepEqual(recording.log.slice(start).filter((line) => line.includes('BASE_LEVEL') || line.startsWith('generateMipmap')), [
+        'texParameteri(TEXTURE_2D, TEXTURE_BASE_LEVEL, 1)',
+        'generateMipmap(TEXTURE_2D)',
+        'texParameteri(TEXTURE_2D, TEXTURE_BASE_LEVEL, 0)',
+      ]);
+    });
+
+    // texParameteri and generateMipmap act on the active unit's texture, and the bind cache skips activeTexture when
+    // the texture is on its unit already: they changed whatever texture was bound where another bind had left the unit
+    void test('are made on the unit of the texture, though another unit was made active since it was bound there', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+
+      target.resize(64, 32);
+      new GLRenderTexture().bind(3);
+
+      const start = recording.log.length;
+
+      target.generateMipmaps();
+
+      const calls = recording.log.slice(start);
+
+      assert.equal(calls.slice(0, calls.indexOf('generateMipmap(TEXTURE_2D)')).findLast((line) => line.startsWith('activeTexture(')), 'activeTexture(TEXTURE0)');
+    });
+
     void test('a texture without levels keeps the default range', () => {
       const target = new RenderTarget({ name: 'scene', color: [{ storage: 'texture' }], depth: { storage: 'texture' } });
 

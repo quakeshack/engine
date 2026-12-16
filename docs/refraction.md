@@ -71,22 +71,29 @@ At 1024 units the shift is a pixel or two at 1080p. `0` means no limit.
 ## How it works
 
 - `TransparentPass.Render` decides, with `TransparentPass.PlanSceneCopies`, where in the sorted back-to-front pass the
-  scene is copied: once before every run of refracting items, and again within a run where the owner changes
-  (`TransparentPass.SharesCopy`): a brush entity, the world's liquids and the world's glass each get a copy that holds
-  what was drawn before them. A refracting surface replaces its pixels with the copy, so without that a glass wall in
-  front of a pool would erase the pool. It copies the color (`PostProcess.copySceneColor`) drawn so far, and the
-  depth when it changed (`PostProcess.sceneDepthCopy`), so whatever was drawn before shows through, other translucent
-  things included. Within one owner nothing is copied again: the faces of the world's liquids do not see each other (water
-  seen through water), which keeps a map full of liquid down to a few copies. A brush entity out of the frustum is not
-  in the pass at all, so glass behind the camera does not get a copy.
+  scene is copied: once before every run of refracting items, and again within a run before an item that reads where
+  an earlier item drawn with the same copy drew (`TransparentPass.SharesCopy`, on the rectangles of
+  `TransparentPass.PlanItemRects`): a pane behind a nearer one, a glass wall in front of a pool, the water seen through
+  a window. A refracting surface replaces its pixels with the copy, so without that the nearer pane would erase the
+  farther one. It copies the color (`PostProcess.copySceneColor`) drawn so far, and the depth when it changed
+  (`PostProcess.sceneDepthCopy`), so whatever was drawn before shows through, other translucent things included.
+  Items that do not overlap on screen share a copy, and so do the world's batches on one plane, whose shift may read
+  across their edges (the faces of one lake do not see each other), which keeps a map full of liquid down to a few
+  copies. Two items whose faces each lie behind the other's plane share one too: the faces of one pane meet along an
+  edge at most, so neither can be in front of the other. A brush entity out of the frustum is not in the pass at all,
+  so glass behind the camera does not get a copy.
 - `BrushModelRenderer` decides which items refract (`refractionOfWorldTurbulentChain`, `refractionOfWorldBatch`,
-  `refractionOfEntity`) with the same alpha the draw uses, so a surface samples a copy only when one was made for it. The
+  `refractionOfEntity`, `refractionOfEntityGlassPlane`) with the same alpha the draw uses, so a surface samples a copy only when one was made for it. The
   strengths are set for the pass by `prepareRefraction` and back to 0 after it. Refracting world glass is its own
   item kind (`RefractiveWorldSurface`), drawn by the `brush-refract` program.
 - The world's liquids and translucent surfaces are packed once per face, in batches shared by the leafs that list
   them, and handed out once per frame, so a face on a leaf boundary is not blended over itself.
-- Within a brush entity, glass is drawn after its other translucent surfaces and does not see them through itself:
-  the scene was copied before the entity.
+- A brush entity's refracting translucent glass (`MF_TRANSPARENT`, or any refracting material while the entity's alpha
+  is below 1) is split by plane when the display lists are built, and each plane is an item of its own
+  (`TransparentKind.EntityGlass`, `BrushModelRenderer.collectEntityGlassPlanes`), sorted by its distance like the
+  rest: two panes of one `func_wall` are drawn back to front, the farther one in the nearer one's copy. A plane whose
+  faces turn away from the eye is no item: culling draws nothing of it. The entity's
+  other translucent surfaces stay one item (`TransparentKind.Entity`), sorted and copied for like any other.
 - The `turbulent` and `brush-refract` shaders sample the copies through `include/refraction.glsl`. A shifted sample that lands on something
   in front of the surface falls back to the unshifted one, so near geometry does not bleed into the liquid. Only the
   color is copied and refracted: the surface blends its emissive over the unshifted emissive behind it, so bloom of

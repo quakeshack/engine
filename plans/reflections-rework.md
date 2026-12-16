@@ -92,9 +92,28 @@ it no candidate. Item 3: a picture fades in and out over 0.3 s, a plane that los
 (one mirrored view over the budget), and a plane that has it keeps it until another scores 1.5 times as much; the
 screen march refines the probe's share under a fading or far picture. Item 4: no code, the light grid is right; the
 blue is the ambient cube of probes from other places, for R9c (open question 13).
-**Next: Phase R9c (look and correctness), in a new session**, then the PR. Still for the developer: the panes and the
-water in motion, the fades and the distance in motion (R9b2 "Left open" 4), R9b's query latency in a real browser
-(R9b "Left open" 2), and R8 "Left open" 3 (entities without leafs are never PVS-culled).
+**Phase R9c (look and correctness): done (2026-12-16), verified on the GPU, committed on `reflections`** with the
+developer's go. Decisions "The developer's item for R9c", "R9c's forks" and "R9c, settled along the way". **Glass
+behind glass:** a refracting item gets a scene copy of its own where its rectangle overlaps one drawn earlier with the
+same copy (unless each lies behind the other's plane), and a brush entity's refracting glass is drawn per facing plane,
+back to front: the far window seen through a pane is drawn again (HEAD left it out), for one copy more at that view
+(2 → 3). `r_envprobe_strength` scales the whole reflection; without a probe a surface reflects its picture and never
+the screen (R6 "Left open" 6). `r_envprobe_max` 128 (open question 5): the models at both of the developer's spots are
+lit by probes near them (open question 13). Far glass's march fades with the refraction (open question 9). The planar
+picture's level 1 is weighted by brightness, but the flicker did not show in either build, so
+`r_planar_reflections_blur` stays 0 (the developer's look, below, kept it there). A latent bug fixed on the way: a texture
+update after a cached bind could change another unit's texture (`GLRenderTexture.bindForUpdate`).
+**The developer's look at R9c (2026-12-16, decisions "The developer's look at R9c"):** walking toward a hw_doom
+window shows a strong flicker with `r_planar_reflections_blur 1`, and less of it without the blur: **the blur's
+default stays 0**, the flicker's cause not looked at. With `r_envprobe_max 128` (now in their config), models are
+still lit in a wrong color at three other hw_doom spots; their suggestion: the probe's cubemap on models, on top of the
+light grid, instead of the ambient cube's ratio.
+**Next: Phase R9d (the flicker walking toward a window, measured first; decisions "After R9c" 1), then the PR from
+`reflections` to `main`** (offered at the end of R9d; pushing and opening it need the developer's go). Models lit in a
+wrong color and the probe's cubemap on models go to open question 7's follow-up plan ("After R9c" 2). Still for the
+developer: the panes and the water in motion, the fades and the distance in motion (R9b2 "Left open" 4), R9b's query latency in a real browser
+(R9b "Left open" 2), and R8 "Left open" 3 (entities without leafs are never PVS-culled). Open question 7 becomes a
+follow-up plan after the PR.
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -342,6 +361,73 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   4. **Item 3: a crossfade.** Where a plane loses its picture to another while in view, both keep a picture for the
      fade (one mirrored view over the budget during it), and the plane that has the picture keeps it until a challenger
      clearly outscores it, so swaps are rare.
+- **The developer's item for R9c (2026-12-16, after R9b2's commit):** "reflective glass behind reflective glass. Right
+  now the farther away material is not rendered at all, it would be great if it was just regular alpha transparency
+  there, no refraction and reflection (or better just cube map again)". Cause, from the code: the refracting glass of
+  one brush entity, and the world's glass among itself, share one copy of the scene (`TransparentPass.SharesCopy`), so
+  the nearer pane replaces its pixels from a copy that never had the farther one; a brush entity also draws its chains
+  in chain order without depth writes, so a farther pane drawn later covers the nearer one.
+- **R9c's forks (2026-12-16, the developer, all as recommended):**
+  1. **Glass behind glass: a copy of its own where panes overlap.** A refracting item gets a new copy of the scene when
+     its screen rectangle overlaps one drawn earlier with the same copy (coplanar items never cover each other); a
+     brush entity's refracting glass is drawn per plane, back to front, as items of their own. Both panes refract and
+     reflect, the far one seen through the near one, for one more copy of the near pane's rectangle while they
+     overlap. Not chosen: the farther panes drawn plain with their probe before the copy (per pane, not per pixel: a
+     pane would lose its refraction whole while the rectangles overlap and switch while turning).
+  2. **`r_envprobe_strength` scales the whole reflection everywhere** (R8 deviation 5): probe, picture and screen, on
+     brush surfaces, models and liquids, so nothing steps where the screen or the picture meets the probe. Found while
+     deciding it: `EnvProbes.bind` writes a strength of 0 when a draw has no probe, which since Phase 2 has been what
+     keeps a surface without a probe from reflecting, so a pane without a probe showed no picture either (the docs
+     said it does). "No probe" becomes a shader gate (`hasEnvProbe()`, as models and liquids have it): without a probe
+     a surface reflects its picture where it has one, the screen never (R6 "Left open" 6, which this answers).
+  3. **Probes: `r_envprobe_max` 128** (open question 5): the fallback weighs on 14.7% of hw_doom's face area (24.4% at
+     64), empty lists 809 → 373, and the light-grid spot takes a probe 59 units away across the floor (#71) instead of the blind #46;
+     the atlas 11 → 22 MB. Checked on the GPU at both of the developer's spots. Open question 7 (the first box that
+     holds a leaf takes it: in hw_doom's courtyard every probe's grown box spans the courtyard, through the
+     `func_wall` windows the traces do not see) is **a follow-up plan after this PR**; cells around automatic probes
+     were measured offline and did worse (R9c's log).
+  4. **Open question 9: the glass march fades out** over the last quarter of `r_refraction_distance` as the refraction
+     does, so the switch to `brush` beyond it changes nothing: far glass takes its probe, as the planar picture hands
+     over to the probe there.
+- **R9c, settled along the way (2026-12-16, without the developer):**
+  1. **`r_planar_reflections_blur` stays 0.** The brightness-weighted level 1 ships, but the flicker could not be
+     reproduced: on two paused strafes on the GPU (a hw_doom window, hw_e1m2's water) the blur adds no flicker in HEAD
+     or in R9c (R9c's log). The decision's rule (back to 1 only if the flicker stays gone) cannot be met without the
+     developer's eyes, so the default waits for their look with `r_planar_reflections_blur 1`.
+  2. **A pane copies only where it can cover another.** Fork 1 as first built cost 11 to 16 copies a frame at hw_doom's
+     views (HEAD 2), because every face of a window counted as overlapping the next. Two rules bring it back to 2 or 3:
+     an entity's back-facing and edge-on planes are no items (culled faces, they would only cost a copy), and two
+     items that each lie wholly behind the other's plane (the boxes of their faces, 0.5 units of slack) share the copy:
+     front-facing planes so placed cannot overlap on screen except along an edge (a window's front and side faces).
+  3. **A model without a draw chain is not a transparent item** (`#hasTransparentSurfaces`): it draws nothing.
+  4. **`GLRenderTexture.bindForUpdate`** for `RenderTarget`'s texture updates: the bind cache skips `activeTexture`
+     when the texture is on the unit already, so `texImage2D`, `texParameteri` and `generateMipmap` could change another
+     unit's texture. Found while building the level; the other places that update a texture after `bind`
+     (`GLTexture.upload`, `_setTextureMode`, SSR's `#buildPyramid`) are left as they are.
+- **The developer's look at R9c (2026-12-16, before its commit):**
+  1. **The blur in motion:** "origin [610 -670.5999755859375 24], v_angle [-0.10000000149011612 269.8999938964844 0],
+     walking toward the window shows a strong flicker, but that's also without blur (only less noticeable then)"
+     (hw_doom; the player's origin, the eye 22 units higher). The flicker shows with `r_planar_reflections_blur 1`, so
+     by the rule of "R9's scope" 4 **the default stays 0**, now on the developer's look ("settled along the way" 1
+     only waited for it). The brightness-weighted level 1 did not cure it, and the flicker is not the blur's alone: it
+     shows without it, less. Its cause is not looked at. R9c's motion runs strafed sideways at 1 unit a frame (a window
+     path on hw_doom, hw_e1m2's water); none walked toward a window.
+  2. **The probes at 128** (`r_envprobe_max 128` set in the developer's config, then a new map): "so far only at
+     [-670.7999877929688 -1495.300048828125 24.899999618530273], [-352 -1616.5999755859375 24.899999618530273],
+     [-1154 -15.100000381469727 24], probably it would be better to apply the cubemap on the model instead of an
+     averaged single color in addition to what the lightgrid reports". Read as: models are still lit in a wrong color
+     at these three spots (hw_doom, the player's origin), and nothing more is wrong at the two spots of open question
+     13. What a model takes now (from the code, not measured at these spots): the light grid's flat ambient
+     (`uAmbientLight`), scaled per color channel by the ambient cube of its probes in the normal's direction over that
+     cube's average (`envProbeAmbientRatio` in `envprobe.glsl`, at most `AMBIENT_MAX_RATIO` 4, `r_envprobe_ambient` 1):
+     a shape from six directions, but as a ratio around the grid's color, so it tints wherever a probe's colors differ
+     from the grid's at that place. The developer's suggestion: the probe's cubemap itself, read at the model's normal,
+     on top of the grid's light instead of that ratio.
+- **After R9c (2026-12-16, the developer, as recommended):** R9c is committed as it stands (the blur's default 0), and:
+  1. **The flicker walking toward a window is Phase R9d, before the PR.** Planar pictures, the probes and SSR are all
+     new on this branch (`main` has none of them), and no pops while moving is the plan's first goal. Measured first.
+  2. **Models lit in a wrong color, and the probe's cubemap on models, go to the follow-up plan of open question 7**
+     (after the PR): which probe a leaf takes and what a model reads from it, together.
 
 ## Goals
 
@@ -610,7 +696,7 @@ Measured as R8 was: the paused before/after pairs at the panes against R8 (`SMOK
 checked to reflect with and without the picture.
 
 ### Phase R9: tuning (was R7 until 2026-12-15; split in three, decisions "R9's scope")
-H. Three sessions, then the PR offered.
+H. Three sessions, then the PR offered; a fourth, R9d, added after R9c (decisions "After R9c" 1).
 
 #### Phase R9a: costs
 The cost of R5's screen pass (its "Left open" 1: the composite and write-back, the pyramid, the depth resolved twice,
@@ -645,14 +731,26 @@ log):
    −138.4 −1266.4 88.4 "wrong color", by the developer's guess from the light grid's sampling. Confirm on the GPU what
    a model takes there (the light grid, `RecursiveLightPoint`, the ambient cube of a probe), then fix.
 
-#### Phase R9c: look and correctness
+#### Phase R9c: look and correctness (done 2026-12-16)
 `r_envprobe_strength` on brush surfaces' pictures (R8 deviation 5), R6 "Left open" 6 (opaque brush surfaces get a
 screen reflection without a probe), open questions 5, 7 and 9 (5 and 7, the probe a leaf takes, now also fix R9b2's
 item 4: models lit blue by the ambient cube of a probe from another place, open question 13; open question 8's sky fix
 moved to R9b2, "R9b2's forks" 1), and the
 planar blur's flicker (confirmed by the developer, decisions "R9's scope" 4): a Karis-weighted first level for the
 planar picture, as `ssr-source.frag` builds SSR's, checked in motion with `r_planar_reflections_blur 1`; the blur's
-default goes back to 1 only if the flicker stays gone, else it stays off. Ends with the PR offered.
+default goes back to 1 only if the flicker stays gone, else it stays off. And the developer's glass behind glass
+(decisions "The developer's item for R9c"). As decided: "R9c's forks". As built: R9c's log; the blur's default stays
+0 (decisions "R9c, settled along the way" 1, confirmed by "The developer's look at R9c" 1). The PR moved behind R9d.
+
+#### Phase R9d: the flicker walking toward a window (decided 2026-12-16, after R9c)
+The developer's look at R9c (decisions "The developer's look at R9c" 1, "After R9c" 1): walking toward hw_doom's
+window from origin 610 −670.6 24 (the eye 22 higher), yaw 269.9, shows a strong flicker with
+`r_planar_reflections_blur 1`, and less of it at 0. Measure first, on the GPU, HEAD (R9c) only unless a comparison
+needs another build: a camera path that walks toward that window (R9c's runs strafed sideways; its scripts,
+`motion-blur.mjs` and `path-window.json`, are in `/home/cr/.cache/claude-scratch/r9c/scripts/`), R0's flicker metric
+per cell, with the blur at 0 and 1 and `r_planar_reflections` at 0 and 1, and the planar debug view to tell the
+picture's share from the probe's and the screen's. Then the cause, then the fix, measured on the same path. The blur's
+default goes back to 1 only if the flicker is gone with it. Ends with the PR offered.
 
 ## Documentation
 
@@ -687,6 +785,12 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
   weight, `uPlanarReflectionFade`, `shadeBrushSurface`'s probe share); item 4 changed no code, so no doc;
   `README.md` unchanged.
 - **R9 (was R7):** `docs/qsmat-format.md` ("Tuning reflections"), `README.md`'s reflections line.
+  Done in R9c: `docs/qsmat-format.md` ("Tuning reflections", new), `docs/reflections.md` (128 probes, their memory and
+  the influence measurement; the strength over the whole reflection; no screen without a probe; the march's fade with
+  the refraction; the brightness-weighted level and the blur's default), `docs/refraction.md` (copies where items
+  overlap, the coplanar and mutual-behind sharing, an entity's glass per plane), `docs/shader-chunks.md`
+  (`shadeBrushSurface` without a probe). `README.md` unchanged (its reflections line still holds);
+  `docs/frame-profiling.md` unchanged (the level is drawn inside `compose`).
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
 ## Testing
@@ -732,6 +836,17 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
   alone; the test that pinned the old order is replaced), `planar-reflections.test.ts` (surfaces beyond the distance,
   the holder's advantage, the fades in and out, a plane that leaves the view, the limit, the fade range, when a
   picture covers its plane), `renderer-init.test.ts` (the new cvar); the GPU check: R9b2's log.
+- **R9c:** done: `transparent-sorting.test.ts` (a pane over one drawn with the same copy gets a copy of its own, items
+  that do not overlap share one, the check against every earlier item of the copy, coplanar world batches share,
+  touching rectangles do not overlap; an entity's glass plane marches within the distance only),
+  `brush-model-renderer.test.ts` (an entity's glass split per plane with each plane's distance, a culled plane left
+  out, opaque refracting glass per plane only below alpha 1, the entity's own item leaves its plane glass to the plane
+  items, the picture bound only where the material reflects one, plane glass marches by its own plane's picture),
+  `transparent-collect.test.ts` (its brush fixtures get a draw: a model without one is left out now),
+  `env-probes.test.ts` (the strength is set without a usable probe), `render-target.test.ts` (every level of a
+  mipmapped texture allocated at its size, levels made from a level a pass drew, the texture's unit made active
+  before it is changed though the bind cache skips the bind); glslang compile and link of every program; the GPU
+  check: R9c's log.
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
@@ -739,8 +854,8 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
 1. **R0:** whether the blade and lamp-streak screenshots need paths of their own beside `ssr-walk` (confirm on screen). Still open: only `ssr-walk` exists.
 4. **R5, settled without the developer (2026-12-15):** one ray per 2 × 2 block at half resolution (Design F, as built 2);
    R9 (the tuning phase, called R7 when this was written) revisits it with the developer at the browser.
-5. **R9 (was R7):** whether `r_envprobe_max` rises to 128 (the old plan measured 32% of vertices without a visible probe at
-   64, 11% at 128; R3's influence script: the fallback weighs on 24.4% of hw_doom's face area at 64, 15.5% at 128).
+5. **Settled in R9c (2026-12-16, "R9c's forks" 3):** `r_envprobe_max` is 128 (the influence script on hw_doom: the
+   fallback weighs on 24.4% of the face area at 64, 14.7% at 128; empty lists 809 → 373).
 6. **R2 left:** why the parallax-corrected debug views (`r_envprobe_debug` 1 and 5) differ from R1's on walls and
    ceilings (R2 "Left open" 1).
 7. **R3 left, R9 (was R7):** in a hall the first probe whose box holds a leaf takes all its weight, so a hall's grid probes,
@@ -748,6 +863,10 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
    correction fits that one probe to the hall; whether that looks worse than the nearest probe did is for the
    developer at the browser. If it does: shrink the boxes GrowBoxes widens, or make the influence of a grid probe a
    box around it rather than its room.
+   **Moved to a follow-up plan after this PR (2026-12-16, "R9c's forks" 3):** a cell around each probe measured worse
+   than the boxes (R9c's log); 128 probes ease it meanwhile. **That plan also takes (2026-12-16, decisions "After
+   R9c" 2):** models lit in a wrong color at three hw_doom spots with 128 probes, and the developer's suggestion to
+   light models from the probe's cubemap on top of the light grid (open question 13).
 
 8. **Fixed in R9b2 (moved from R9c, "R9b2's forks" 1). Reported by the developer 2026-12-15:** the env probes do not show the sky on
    hw_doom at `origin 1409 -1392.1 64` (the developer's printout; if it is the player's origin as in the turn-flicker
@@ -772,6 +891,8 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
    march, but lose the shadows `brush` gives them, and need the scene copy bound); (c) a program of its own for
    translucent non-refracting surfaces (`brush` plus the march, within the 16 samplers: `brush` has 15, the march
    needs 2, so one of its inputs has to go). Recommendation: (a) until the developer sees the pop, then (b).
+   **Settled in R9c (2026-12-16, "R9c's forks" 4):** (a), and the march fades out with the refraction over the last
+   quarter of the distance (`uRefractionFade`), so there is no step where a pane crosses it.
 10. **R7, measured (2026-12-15), kept on unless the developer says otherwise:** whether the planar render keeps
     shadows and dynamic lights (the bake turns both off): without them a reflection misses a muzzle flash; with them it
     costs more. R7 measured no difference on hw_e1m2's water (the mirrored view 0.87 to 0.97 ms of GPU either way, the
@@ -780,8 +901,13 @@ default goes back to 1 only if the flicker stays gone, else it stays off. Ends w
     review"); built in Phase R8b.
 12. **Settled (2026-12-15, R9a), confirmed in R9b with the picture showing:** no screen-space reflection over a planar
     picture (decisions, "R9a's forks" 2).
-13. **Found in R9b2 (2026-12-16), fixed in R9c:** models lit blue or in a wrong color at two hw_doom spots (decisions
-    "The developer's items" 4): the ambient cube of a probe from another place, not the light grid ("R9b2's forks" 2).
+13. **Found in R9b2 (2026-12-16), fixed in R9c (128 probes, "R9c's forks" 3; checked on the GPU at both spots, R9c's
+    log):** models lit blue or in a wrong color at two hw_doom spots (decisions "The developer's items" 4): the ambient
+    cube of a probe from another place, not the light grid ("R9b2's forks" 2). At the corridor spot the leaf now lists
+    #71 at −196 −1279 136 (HEAD: an empty list, the blind fallback #46), and the axe at the window is no longer purple.
+    **The developer's look with 128 probes (2026-12-16):** still a wrong color at three other hw_doom spots, and their
+    suggestion: the probe's cubemap on models, on top of the light grid (decisions "The developer's look at R9c" 2).
+    Goes to open question 7's follow-up plan, after the PR ("After R9c" 2).
 
 ## Phase log
 
@@ -2749,3 +2875,92 @@ picture), and, at the developer's request during the phase, the planar blur swit
   6. Scratch builds (`dist-head`, `dist-sky`, `dist-r9b2`), scripts (`scripts/investigate.mjs`, `fade.mjs`,
      `grid-points.mts`, `leaf-probes.mts`) and shots (`investigate-head/`, `investigate-sky/`, `fade/`, the
      `compare-*.png` sheets) in `/home/cr/.cache/claude-scratch/r9b2/`.
+
+### What actually shipped in Phase R9c (2026-12-16)
+
+- **Shipped, committed on `reflections`** with the developer's go (2026-12-16), after their look (decisions "The
+  developer's look at R9c"):
+  - **Glass behind glass** (decisions "The developer's item for R9c", "R9c's forks" 1). `TransparentPass`:
+    `PlanItemRects` (the screen rectangle of each refracting item) and `PlanSceneCopies` give an item a new copy of the
+    scene when its rectangle overlaps one drawn earlier with the current copy; `SharesCopy` says when two may share it:
+    coplanar world batches (the same `Plane`), rectangles that do not overlap (touching ones count as apart), and items
+    each of which lies wholly behind the other's plane (`#liesBehind`: the farthest corner of its faces' box at most
+    `PLANE_SIDE_EPSILON`, 0.5, in front). A new kind, `TransparentKind.EntityGlass` ('entity glass'), is a brush
+    entity's refracting glass on one plane, sorted by distance with the other items: `BrushModelRenderer`'s
+    `collectEntityGlassPlanes` (an `EntityGlassPlane` per plane of a refracting material: its chains, the placed
+    `worldPlane`, the box of its faces, its own distance; back-facing and edge-on planes left out),
+    `refractionOfEntityGlassPlane`, `entityGlassPlaneMarchesScreen` (by the plane's own picture),
+    `getEntityGlassPlaneScreenBounds` and `renderEntityGlassPlane`. The entity's own item draws the rest
+    (`#hasTransparentSurfaces`, `#isPlaneGlass`); a chain binds its plane's picture only where its material reflects one
+    (`#reflectsPicture`, part of the chain-plane key).
+  - **`r_envprobe_strength` over the whole reflection** ("R9c's forks" 2; R8 deviation 5, R6 "Left open" 6).
+    `EnvProbes.bind` writes the strength always (without a usable probe it sets debug 0 and returns). `shadeBrushSurface`
+    (`brush-shading.glsl`): the probe's share is `(1 − planar.a) × hasEnvProbe()`, the strength stays in
+    `reflectionWeight`, which now weighs the picture too, and the `reflection` output (the screen pass's weight) is the
+    probe's share alone, so 0 without a probe. `turbulent.frag`: the Fresnel term × the strength (picture, probe and
+    march alike).
+  - **128 probes** ("R9c's forks" 3; open questions 5 and 13): `r_envprobe_max` '128';
+    `scripts/measure-probe-influence.mts` defaults to it.
+  - **Far glass's march fades with its refraction** ("R9c's forks" 4; open question 9): `brush-refract.frag` takes
+    `uRefractionFade` (`#setGlassDrawUniforms`, `BrushModelRenderer.RefractionFade`): the swap is
+    `screen.a × uRefractionFade × (screen × reflection.a − reflection)`, the march's weight `reflection.a`.
+  - **The planar picture's level 1 weighted by brightness** (decisions "R9's scope" 4). `planar-compose.frag` reads by
+    `texelFetch`; `uHalve` 1 composes a 2 × 2 block (clamped at the last texel), each texel weighted by drawn ÷
+    (1 + luma), the share the mean of drawn. `PlanarReflections.#composeLevel` draws it into level 1 through a colorless
+    target (`planar-picture-level`, freed with the others), then `generateMipmaps(0, 1)` fills the levels above from it.
+    `RenderTarget`: a mipmapped slot gets every level allocated at its size, `openMipLevels` makes a level above 0
+    attachable (MAX_LEVEL), `generateMipmaps(index, baseLevel)` starts at a level. `planar-compose.vert` lost
+    `vTexCoord`. **The default stays 0** (decisions "R9c, settled along the way" 1).
+  - **`GLRenderTexture.bindForUpdate`** (decisions "R9c, settled along the way" 4), used by `RenderTarget` wherever it
+    changes a texture.
+- **Deviations:**
+  1. **Fork 1 as first built made far more copies** (GPU run 1: 16, 11 and 15 a frame at hw_doom's three views; HEAD 2
+     at the two it was counted at): every face of a window overlapped the next. Back-facing entity planes are no items, and items
+     that lie behind each other's plane share (decisions "R9c, settled along the way" 2): 3, 2 and 3 after.
+  2. A model without a draw chain is no transparent item ("settled along the way" 3); `transparent-collect.test.ts`'s
+     fixtures got a chain.
+  3. `bindForUpdate` fixes a bug no one had reported, in `RenderTarget` only; its other places are left (`GLTexture.upload`,
+     `_setTextureMode`, SSR's `#buildPyramid`).
+  4. The docs got the "Tuning reflections" section in `docs/qsmat-format.md` the Documentation entry named for R9.
+- **Tests:** see Testing's R9c entry. `npm test` 3841/3841, `npm run typecheck` clean, ESLint clean on every changed
+  file; glslang compiles and links every program. The bind-cache test fails on HEAD (checked in a worktree).
+- **Offline (`scripts/measure-probe-influence.mts` on hw_doom):** 64 probes: 809 empty lists, 34 cut, the fallback on
+  24.4% of the face area, 1.6% where it can switch; 128: 373, 68, 14.7%, 0.9%. A cell around each probe (its box ∩
+  origin ± cell, scratch `cell-influence.mts`) did worse: at 64, cells of 256, 320 and 384 give 54.4% (6.3%
+  switching), 46.7% and 40.5%; at 128, 256 and 320 give 29.9% (3.2%) and 23.2% (2.4%). Open question 7 is a follow-up
+  plan.
+- **Verification (GPU):** headless Chromium on the real GPU, one run at a time, every browser checked gone by exact PID,
+  no build or test next to one; HEAD (9bf4ec94, a worktree) against R9c, both built for hellwave. Stills paused at
+  1280 × 720, MSAA 4.
+  - **Glass behind glass** (hw_doom, eye 180 −960 110, angles −2.1 −63.4 0: `*31`'s far window, x 416 to 576 at
+    y ≈ −1600, seen through pane A at x 244 to 252): in the far window's region (590 340 to 670 385) R9c against its
+    own `r_refraction 0` differs by more than 8 in 23 of 3600 pixels, so the far window is drawn; HEAD against its
+    `r_refraction 0` in 1289 (mean 78.3 → 83.0), the far window missing. Copies a frame: HEAD 2, R9c 3.
+  - **Probes** (open question 13): 64 → 128 on hw_doom (hw_e1m2 81). The corridor spot (−138.4 −1266.4 88.4): HEAD an
+    empty list and the fallback #46, blue on every face (−z 0.20 0.20 0.56); R9c lists #71 (−196 −1279 136), warm
+    (−z 0.46 0.35 0.22). The window spot: HEAD [51 7 57 61 8] fallback 9, R9c [7 72] fallback 9; the axe's handle mean
+    rgb 109 81 96 (purple) → 126 97 87 (warm).
+  - **Water** (hw_e1m2's views): no copy in R9c.
+  - **The blur in motion** (`scripts/motion-blur.mjs` in the scratch folder: a paused strafe at 1 unit a frame,
+    960 × 600 read at half size, 96 frame triples, the flicker metric of R0 per cell; masks: where planar pictures show,
+    where the blur changes the still): blur 1 minus blur 0 at the window path, HEAD planar mask −3.514, blur mask
+    −0.411; R9c −0.790, −0.503. At the water path, HEAD −0.130, −0.128; R9c −0.287, −0.079. The blur adds no flicker
+    in either build, so the developer's flicker did not show and the level cannot be shown to cure it.
+  - **One HEAD run stopped** on its switch to hw_e1m2 (a main-loop crash, then `GL.Shutdown` and a null
+    `deleteFramebuffer`); the first error was not captured. R9c made the same switch every time; the script now
+    captures crash lines.
+  - **Not seen:** glass behind glass and the march's fade in motion, the blur in a real browser at its frame rate.
+- **Docs:** as Documentation's R9 entry ("Done in R9c").
+- **Left open:**
+  1. **The blur's default stays 0** (the developer's look, decisions "The developer's look at R9c" 1): a strong
+     flicker walking toward a hw_doom window (origin 610 −670.6 24, yaw 269.9), with the blur and, less, without it.
+     Its cause is not looked at.
+  2. **The developer's config**: set to `r_envprobe_max 128` (2026-12-16). With it, models are still lit in a wrong
+     color at three hw_doom spots, and the developer suggests the probe's cubemap on models (decisions "The
+     developer's look at R9c" 2).
+  3. **Open question 7** (the first box that holds a leaf takes it): a follow-up plan after the PR.
+  4. HEAD's one crash on a map switch, cause not captured (R9c did not crash).
+  5. Copies were counted at three hw_doom views and hw_e1m2's water only: wherever panes overlap on screen, the nearer
+     one costs a copy of its rectangle (the price fork 1 chose).
+  6. R2's open question 6 is still open.
+  7. Scratch builds (`dist-head`, `dist-r9c`), scripts and shots in `/home/cr/.cache/claude-scratch/r9c/`.

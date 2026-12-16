@@ -170,9 +170,10 @@ export interface PlanarFade {
  * (`Camera.BeginMirror`: the plane is the near plane, so nothing behind the mirror shows), the leafs the surfaces' own
  * leafs see are marked, and what a probe bake draws is drawn (`R.RenderMirroredScene`: the sky, the opaque world and
  * entities, the player's own body) at `r_refractreflect_scale` of the scene's size, then joined with its glow into one
- * picture (`planar-compose.frag`), mipmapped while `r_planar_reflections_blur` is on: a surface then reads it at the
- * level of its roughness, the cone the screen march blurs what it hits with, and level 0 otherwise. A draw finds the
- * picture of its plane by the plane's equation ({@link PlanarReflections.bind}).
+ * picture (`planar-compose.frag`), mipmapped while `r_planar_reflections_blur` is on (level 1 weighted by brightness,
+ * so a speck of light does not own every level above it): a surface then reads it at the level of its roughness, the
+ * cone the screen march blurs what it hits with, and level 0 otherwise. A draw finds the picture of its plane by the
+ * plane's equation ({@link PlanarReflections.bind}).
  */
 export default class PlanarReflections {
   /** Whether a mirrored view is being drawn right now. */
@@ -183,6 +184,9 @@ export default class PlanarReflections {
 
   /** The pictures, one per plane the budget allows and one for a plane that fades out, kept across frames. */
   static readonly #pictureTargets: RenderTarget[] = [];
+
+  /** Draws a picture's level 1 while `r_planar_reflections_blur` is on: colorless, the level is attached to it. */
+  static #levelTarget: RenderTarget | null = null;
 
   /**
    * The planes that have a picture this frame, the chosen ones first: each one's is in `#pictureTargets` at its index.
@@ -569,6 +573,7 @@ export default class PlanarReflections {
    */
   static Forget(): void {
     PlanarReflections.#sceneTarget = null;
+    PlanarReflections.#levelTarget = null;
     PlanarReflections.#pictureTargets.length = 0;
     PlanarReflections.invalidate();
   }
@@ -578,6 +583,7 @@ export default class PlanarReflections {
    */
   static Shutdown(): void {
     PlanarReflections.#sceneTarget?.free();
+    PlanarReflections.#levelTarget?.free();
 
     for (const target of PlanarReflections.#pictureTargets) {
       target.free();
@@ -731,12 +737,14 @@ export default class PlanarReflections {
     emissive.bind(program.tEmissive!);
     depth.bind(program.tDepth!);
     gl.uniform1f(program.uEmissiveScale!, EnvProbeBaker.isHDR ? rendererCvars.envProbeEmissive.value : 0.0);
+    gl.uniform1i(program.uHalve!, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
     // the levels are read only for the blur
-    if (PlanarReflections.#blurred()) {
-      picture.generateMipmaps();
+    if (PlanarReflections.#blurred() && picture.maxMipLevel > 0) {
+      PlanarReflections.#composeLevel(picture, program);
+      picture.generateMipmaps(0, 1);
     }
 
     // the pass leaves sampling to the liquids: the scene target is drawn into again for the next plane
@@ -745,6 +753,32 @@ export default class PlanarReflections {
     DefaultTextures.null_texture.bind(program.tDepth!);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
+  }
+
+  /**
+   * Draws a picture's level 1 from the scene target, each texel from four, weighted by their brightness
+   * (`planar-compose.frag`): the levels above it are made from it. Not from level 0 by generateMipmap, whose plain
+   * average lets a speck of light own every level above it, and blink as the camera moves (`plans/reflections-rework.md`,
+   * R9c). The scene target's textures are still bound from the picture's level 0, and the program in use.
+   * @param picture The plane's picture, with level 0 drawn.
+   * @param program `planar-compose`.
+   */
+  static #composeLevel(picture: RenderTarget, program: GLProgramInfo): void {
+    const scene = PlanarReflections.#sceneTarget!;
+    const target = PlanarReflections.#levelTarget ??= new RenderTarget({ name: 'planar-picture-level', color: [], depth: null });
+    // binds the picture to unit 0, which may be one of the scene target's: they are bound again below
+    const texture = picture.openMipLevels();
+
+    Frame.beginPass('planar-picture-level', target, scene.colorTexture(0), [scene.colorTexture(1), scene.depthTexture!]);
+    target.bind();
+    target.attachColorTexture(texture.texture, 1);
+    gl.viewport(0, 0, Math.max(1, picture.width >> 1), Math.max(1, picture.height >> 1));
+    scene.colorTexture(0).bind(program.tColor!);
+    scene.colorTexture(1).bind(program.tEmissive!);
+    scene.depthTexture!.bind(program.tDepth!);
+    gl.uniform1i(program.uHalve!, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    Frame.endPass();
   }
 
   /**
@@ -844,6 +878,8 @@ export default class PlanarReflections {
     if (limit === 0 && PlanarReflections.#sceneTarget !== null) {
       PlanarReflections.#sceneTarget.free();
       PlanarReflections.#sceneTarget = null;
+      PlanarReflections.#levelTarget?.free();
+      PlanarReflections.#levelTarget = null;
     }
   }
 }

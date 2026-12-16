@@ -351,8 +351,10 @@ export class EnvProbes {
    * and the probes are HDR (their alpha holds distances). The shader weighs the list per pixel by each probe's influence
    * (`envprobe.glsl`, the data row of `EnvProbeAtlas.writeRow`), and what the list leaves gets the fallback. A probe that
    * is not baked yet is -1, and so is every probe during a bake (so that no probe reflects another, and a layer being
-   * filtered into is never sampled); with nothing left the strength is 0. Written only when it differs from what the
-   * program was given last.
+   * filtered into is never sampled); with nothing left the debug view is off, and the shaders reflect no probe
+   * (`hasEnvProbe()`), only a planar picture where the draw has one. `uEnvProbeStrength` (`r_envprobe_strength`) scales
+   * the whole reflection, probe, picture and screen alike, so it is written either way. Written only when it differs
+   * from what the program was given last.
    * @param program A program that includes `envprobe.glsl`, the brush and model programs.
    * @param list Indices into {@link EnvProbes.probes}, {@link PROBE_LIST_SIZE} entries, smallest box first, -1 unused.
    * @param fallback Index of the probe that takes what the list leaves, -1 for none.
@@ -387,15 +389,14 @@ export class EnvProbes {
     bound[PROBE_LIST_SIZE] = fallbackSlot;
     gl.uniform4iv(program['uProbeList[0]']!, usableList);
     gl.uniform1i(program.uProbeFallback!, fallbackSlot);
+    gl.uniform1f(program.uEnvProbeStrength!, rendererCvars.envProbeStrength.value);
 
     if (!any && fallbackSlot < 0) {
-      gl.uniform1f(program.uEnvProbeStrength!, 0.0);
       gl.uniform1i(program.uEnvProbeDebug!, 0);
 
       return;
     }
 
-    gl.uniform1f(program.uEnvProbeStrength!, rendererCvars.envProbeStrength.value);
     gl.uniform1i(program.uEnvProbeDebug!, rendererCvars.envProbeDebug.value);
     gl.uniform1f(program.uEnvProbeOcclusion!, Math.min(Math.max(rendererCvars.envProbeOcclusion.value, 0), 1));
     gl.uniform1f(program.uEnvProbeAmbient!, Math.min(Math.max(rendererCvars.envProbeAmbient.value, 0), 1));

@@ -10,6 +10,10 @@ layout(location = 1) out vec4 fragEmissive;
 #include "refraction.glsl"
 #include "ssr.glsl"
 
+// How much of its refraction and its screen reflection the draw keeps at its distance (BrushModelRenderer.RefractionFade):
+// 1 near, down to 0 at r_refraction_distance, beyond which `brush` draws the glass with its probe alone.
+uniform float uRefractionFade;
+
 // A translucent brush surface that refracts what is behind it (glass, a material with MF_REFRACT). It is shaded like
 // `brush`, except that it receives no shadows: it lets the light through. The point lights still light it. It is drawn
 // after the screen pass (ScreenSpaceReflections), so it reflects what is on screen by marching itself (ssr.glsl), over
@@ -30,16 +34,15 @@ void main(void) {
   // What is on screen replaces the probe's picture where the reflected ray meets it, by the reflection's weight, in
   // the lit color as the screen pass swaps it in the opaque one (ssr-composite.frag), and in the emissive, which holds
   // the reflection for bloom. A bumped normal can mirror the view below the face: the ray is lifted just above it, or
-  // it would start behind the face. Out of any branch: the march takes derivatives. Without a probe the weight still
-  // holds the Fresnel (of a black reflection), but the screen only ever refines the probe: no march then, and none
-  // under the plane's picture (shadeBrushSurface leaves only the probe's share to swap, nothing where the picture is
-  // all of it; the transparent pass did not make the screen's picture for a plane it covers).
+  // it would start behind the face. Out of any branch: the march takes derivatives. The screen only ever refines the
+  // probe: no march without one, and none under the plane's picture (shadeBrushSurface leaves only the probe's share to
+  // swap, nothing then; the transparent pass did not make the screen's picture for a plane the picture covers). It
+  // fades out with the refraction toward r_refraction_distance, so the switch to `brush` beyond it changes nothing.
   vec3 faceNormal = normalize(vNormal);
   vec3 reflected = reflect(-normalize(vViewVec), reflectionNormal);
   vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-  float marchWeight = hasEnvProbe() ? reflection.a : 0.0;
-  vec4 screen = marchScreenReflection(vWorldPos, marchDirection, uRoughness, faceNormal, marchWeight);
-  vec3 swap = screen.a * (screen.rgb * reflection.a - reflection.rgb);
+  vec4 screen = marchScreenReflection(vWorldPos, marchDirection, uRoughness, faceNormal, reflection.a);
+  vec3 swap = screen.a * uRefractionFade * (screen.rgb * reflection.a - reflection.rgb);
 
   color = brushDisplayColor(color + swap);
   emissive = brushDisplayColor(emissive + swap * uBloomSpecularScale);

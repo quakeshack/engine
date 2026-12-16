@@ -26,7 +26,8 @@ function createEntity(model: BrushModel | SpriteModel, origin: Vector, alpha = 0
 }
 
 /**
- * Builds an inline brush model whose geometry sits at the given world bounds.
+ * Builds an inline brush model whose geometry sits at the given world bounds, with one draw: a model without any
+ * draws nothing, and the pass leaves it out.
  * @param mins Lower corner, in world units.
  * @param maxs Upper corner, in world units.
  * @returns The model.
@@ -37,6 +38,7 @@ function createSubmodel(mins: Vector, maxs: Vector): BrushModel {
   model.submodel = true;
   model.mins = mins;
   model.maxs = maxs;
+  model.chains = [[0, 0, 6]];
 
   return model;
 }
@@ -121,6 +123,7 @@ void describe('TransparentPass.Collect', () => {
     // A pickup like b_batt0.bsp is its own file: the vertices are centered on the origin.
     const model = new BrushModel('maps/b_batt0.bsp');
     model.radius = 16;
+    model.chains = [[0, 0, 6]];
     visibleEntities.push(createEntity(model, new Vector(0, 200, 0)));
 
     const items = TransparentPass.Collect(worldEntity);
@@ -224,6 +227,7 @@ void describe('TransparentPass.Collect', () => {
       const model = new BrushModel('maps/b_batt0.bsp');
 
       model.radius = 16;
+      model.chains = [[0, 0, 6]];
       visibleEntities.push(createEntity(model, new Vector(-200, 0, 0)));
 
       assert.equal(TransparentPass.Collect(worldEntity).length, 0);

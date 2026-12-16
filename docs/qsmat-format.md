@@ -122,6 +122,25 @@ fail.
 }
 ```
 
+## Tuning reflections
+
+Look at a surface from a grazing angle and head-on: Fresnel makes the reflection strong at the one and faint at the
+other. The debug views below are cheats (`sv_cheats 1`).
+
+- **How much it reflects** is `reflectivity`, shaped by `reflectmask`. Start low (0.04 for a polished floor) and raise
+  it until the reflection shows head-on as much as the material should. `r_envprobe_debug 1` makes every surface with
+  a probe a mirror of it, to check that the room it reflects is the right one.
+- **How sharp** is `roughness`. At the default probe size only 0.25 and below show a recognizable room. The planar
+  picture of a surface with `reflect` is sharp whatever the roughness while `r_planar_reflections_blur` is 0 (the
+  default); with 1 it blurs by roughness like the probe.
+- **A mirror image** needs `reflect`, and only the planes that cover the most screen get one (`r_planar_reflections`
+  sets how many). `r_planar_reflections_debug 1` shows the picture alone, to see which surfaces have one. Beyond
+  `r_planar_reflections_distance` they fall back to the probe.
+- **Glass**: `MF_TRANSPARENT` with `MF_REFRACT` (or a `refraction` value) makes a pane that shows what is behind it,
+  shifted by its normal map. Panes behind panes show through each other, a `func_wall` holding several included.
+- **Too much or too little everywhere** is the player's `r_envprobe_strength` (default 1), which scales every
+  reflection, not a material key: tune the materials at 1.
+
 ## Notes
 
 1. Texture paths are relative to the game directory (e.g., `id1/`).

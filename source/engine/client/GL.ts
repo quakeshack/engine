@@ -755,6 +755,19 @@ export class GLRenderTexture {
     return this;
   }
 
+  /**
+   * Binds the texture to a unit and makes that unit the active one, for the calls that act on the active unit's
+   * texture (`texImage2D`, `texParameteri`, `generateMipmap`): {@link GLRenderTexture.bind} skips both when the
+   * texture is on the unit already, and the active unit may then be another, whose texture those calls would change.
+   * @param target The texture unit.
+   * @returns This texture.
+   */
+  bindForUpdate(target = 0): this {
+    bindTexture2D(target, this.#texnum, false);
+    activateTextureUnit(target);
+    return this;
+  }
+
   /** Attaches this texture to the currently bound framebuffer. */
   attachToFramebuffer(attachmentPoint: number): void {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, attachmentPoint, gl.TEXTURE_2D, this.#texnum, 0);

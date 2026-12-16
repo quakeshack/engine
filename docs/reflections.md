@@ -22,13 +22,13 @@ it weighs per pixel and the one it falls back to.
   client reads the lump. id1 defines the entity (`QUAKED env_cubemap`), so editors that read the comments offer it.
 - **Automatic placement**, for a map without any. A grid over the map, `r_envprobe_spacing` units apart (512), keeps the
   points that are in the open (air or water) and have 24 units of free space to the six walls around them. When that
-  makes more than `r_envprobe_max` (64), the grid grows 25% at a time, up to ten times, and then the first points are
+  makes more than `r_envprobe_max` (128), the grid grows 25% at a time, up to ten times, and then the first points are
   kept. Finally every leaf with surfaces that no probe sees along a clear line (the PVS alone is not enough: a room next
 to another is in its PVS through a door or window) gets one, in leaf order, while the budget lasts. The probe is moved to
 the middle of its room, and a gap narrower than 48 units (a vent, a slot between panels) gets none: its leafs take the
 probe of the room they open into. The same map always gets the same probes. The worldspawn key `_qs_envprobe_spacing`
-overrides the spacing for one map. A detailed map can use the whole budget (`hw_doom` reaches the default 64); raise
-`r_envprobe_max` if rooms still share a probe.
+overrides the spacing for one map. A detailed map can use the whole budget (`hw_doom` would make 129 at the spacing of
+512, the default keeps 128); raise `r_envprobe_max` if rooms still share a probe.
 
 ### What a probe knows
 
@@ -112,10 +112,10 @@ The lists are made when the map loads (`EnvProbePlacement.InfluenceLists`):
 
 `scripts/measure-probe-influence.mts` runs the same steps on a BSP in Node and prints the list sizes, the cut leafs, the
 shared faces whose leafs weigh a probe differently (0 where no list is cut), and the face area the fallback weighs on. On
-hw_doom at the defaults (64 probes, margin 64): 3851 leafs with faces, 809 of them with an empty list, 34 cut; 1910 faces
-listed by two or more leafs, 18 of them weighed differently (all next to a cut list); the fallback weighs on 24% of the
-face area (mostly fully, mean 0.91), and on 1.6% of it the fallbacks of the listing leafs differ. With
-`r_envprobe_max 128`: 15.5% and 1.5%.
+hw_doom at the defaults (128 probes, margin 64): 3851 leafs with faces, 373 of them with an empty list, 68 cut; 1910
+faces listed by two or more leafs, 25 of them weighed differently (all next to a cut list); the fallback weighs on 14.7%
+of the face area (mostly fully, mean 0.93), and on 0.9% of it the fallbacks of the listing leafs differ. With
+`r_envprobe_max 64` (the default before): 809 empty lists, 34 cut, 24.4% and 1.6%.
 
 ### Specular occlusion
 
@@ -200,7 +200,7 @@ its probe's bake, light or ambient cube changes, never per draw. A draw names it
 (`tEnvProbeData`) of every program that reflects.
 
 **Memory:** an HDR layer is (2 × size)² × 8 bytes × about 4/3 (an LDR one 4 bytes): at size 64, 175 KB per probe (a cube
-was 262 KB), 64 probes about 11 MB, at 128 about 45 MB, plus each kept bake not shown the same again and 176 bytes of data
+was 262 KB), the default 128 probes about 22 MB, about 90 MB at size 128, plus each kept bake not shown the same again and 176 bytes of data
 per probe. `r_envprobe_list` prints the total with the bake resources, and the atlas's size, levels and layers. The number
 of probes is capped by `MAX_ARRAY_TEXTURE_LAYERS` (at least 256).
 
@@ -217,7 +217,7 @@ place and shaped by roughness, and the lightmap draws no highlight of its own. I
 | Term | A probe is bound | No probe bound (`r_envprobe 0`, a leaf without one, before the first bake) | In a bake |
 | --- | --- | --- | --- |
 | Highlight of the baked lights (each lightstyle along the deluxemap) | none | `specular map × GGX lobe × lightSpecular` | none |
-| Reflection (probe and SSR) | when `reflectivity` > 0, below | none | none |
+| Reflection (probe and SSR) | when `reflectivity` > 0, below | none (a planar picture still shows, see "Planar reflections") | none |
 | Highlight of dynamic lights (brush entities; the world has none) | `mask × ggxSpecular(F0) × lightSpecular` | the same | none (no dynamic lights) |
 
 ```
@@ -306,11 +306,11 @@ instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled
    (`PlanarReflections.pictureCovers`: it has faded in, and none of the plane's surfaces reaches to where the distance
    fade starts).
 
-Without a probe, a surface reflects only where its picture has something (the Fresnel weight is scaled by the
-picture's coverage there). A plane the budget leaves out reflects as a surface without the key: its probe, the screen
-on top. `r_envprobe 0` turns planar reflections off with the rest. On a brush surface
-`r_envprobe_strength` scales the whole reflection, the picture with it (as it does the screen's, above); on a liquid
-only the probe.
+Without a probe (a leaf with none, or none baked yet), a surface reflects only its picture, where the picture has
+something; the probe's share is black, and the screen, which only ever refines the probe, adds nothing to it. A plane
+the budget leaves out reflects as a surface without the key: its probe, the screen on top. `r_envprobe 0` turns planar
+reflections off with the rest. `r_envprobe_strength` scales the whole reflection, the probe, the picture and the
+screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; with or without a probe).
 
 - **Planes.** The surfaces that can have a picture are split by plane when the display lists are built: by the BSP
   plane and its side (`Face.plane`, `Face.planeBack`), so the top and the underside of a water surface, or the two
@@ -371,9 +371,12 @@ only the probe.
   lookup above a waterline, where the mirrored view drew nothing; the picture at the surface's own pixel fills in what
   the tilted lookup lacks there (the surface lies on the mirror, so the mirrored view drew something at its pixel), so
   the probe does not show through in spots.
-- **The blur** (`r_planar_reflections_blur`, off by default: suspected of making planar reflections flicker, under
-  investigation). While it is on, the picture is mipmapped after its compose, and a surface reads the level of its
-  roughness; off, every surface reads level 0, a sharp mirror, and the picture has no mips. The level is the cone
+- **The blur** (`r_planar_reflections_blur`, off by default: the developer saw it make planar reflections flicker).
+  While it is on, the picture is mipmapped after its compose, and a surface reads the level of its roughness; off,
+  every surface reads level 0, a sharp mirror, and the picture has no mips. Level 1 is drawn from the mirrored view
+  itself, each texel from four weighted by 1 / (1 + luminance) (Karis, as SSR's picture is made, `planar-compose.frag`
+  with `uHalve` 1, `PlanarReflections.#composeLevel`), and `generateMipmap` makes the levels above it: a plain average
+  let one bright texel own a texel of every level above it, the likely cause of the flicker. The level is the cone
   the forward march blurs what it hits with (`REFLECTION_CONE_SPREAD`, `include/reflection-cone.glsl`), so there is no
   seam where the march fades. The picture has no distances: what it shows is taken to be as far behind the mirror as
   the eye is in front, and then the level does not depend on the distance, `log2(roughness × 0.5 × P[1][1] × picture
@@ -519,8 +522,10 @@ depth pyramid of this frame.
   read there picks a different spot with every move of the camera. `marchScreenReflection` takes it before it branches,
   where derivatives are still defined, so its callers call it outside any branch of their own.
 - **Where it runs:** `brush-refract.frag` (glass that refracts, within `r_refraction_distance`) and `turbulent.frag`
-  (liquids); nothing else marches. Translucent surfaces that do not refract, and glass beyond the refraction distance,
-  are drawn by `brush`, which does not: they keep the probe alone (see "Known limits"). A fragment marches only where
+  (liquids); nothing else marches. Glass fades its march out with its refraction, over the last quarter of that
+  distance (`uRefractionFade`, `BrushModelRenderer.RefractionFade`), so its reflection goes over to the probe without
+  a step. Translucent surfaces that do not refract, and glass beyond the refraction distance, are drawn by `brush`,
+  which does not march: they keep the probe alone (see "Known limits"). A fragment marches only where
   `ssrWeightFade` is above 0: its reflection weight (glass: Fresnel × reflection mask × strength × horizon, liquids:
   their Fresnel) must exceed `SSR_MIN_WEIGHT` (0.02), and the hit's confidence rises from 0 there to full at twice it.
   A hard switch made a fragment whose weight sits near the threshold jump between the probe and the screen, which
@@ -648,16 +653,16 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | Name | Default | Meaning |
 | --- | --- | --- |
 | `r_envprobe` | `1` | Reflection probes; `0` places and bakes none and nothing reflects. Takes effect on the next map. |
-| `r_envprobe_max` | `64` | Most probes the automatic placement makes. Next map. |
+| `r_envprobe_max` | `128` | Most probes the automatic placement makes. Next map. |
 | `r_envprobe_spacing` | `512` | Grid step of the automatic placement, in units. Next map. |
 | `r_envprobe_size` | `64` | Edge of a probe face in texels, 32 to 256, rounded to a power of two. Bakes everything again. |
-| `r_envprobe_strength` | `1` | Scales every probe reflection. |
+| `r_envprobe_strength` | `1` | Scales every reflection: the probe's, the planar picture's and the screen's, on surfaces and liquids. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
 | `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `reflect` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
 | `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing (and dimmed by its fades: in time, and with the distance). |
-| `r_planar_reflections_blur` | `0` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels); `0`: always the sharp picture. |
+| `r_planar_reflections_blur` | `0` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels, the first weighted against bright specks); `0`: always the sharp picture. |
 | `r_planar_reflections_distance` | `1024` | Units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. `0` = no limit. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
@@ -694,9 +699,8 @@ for the placement and assignment before them (the browser has not been measured 
   emissive output they add back as glow holds those too (see "Glow and bloom"). No SSR in a context without float render
   targets.
 - Liquids and glass reflect only the opaque scene: no other liquid or glass, no sprites or particles. Translucent
-  surfaces that do not refract, and refracting glass beyond `r_refraction_distance`, are drawn without a march: a glass
-  pane's reflection changes from the screen's to its planar picture's (with the `reflect` key and a picture this frame)
-  or the probe's where it crosses that distance.
+  surfaces that do not refract, and refracting glass beyond `r_refraction_distance`, are drawn without a march; a glass
+  pane's march fades out with its refraction over the last quarter of that distance.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.
 - Planar reflections: the mirrored view draws only what the view's own entity list holds: a monster that only the
   reflection would show is not in it. Where the waves push the lookup past the waterline, the surface's own pixel of

@@ -5,7 +5,7 @@
  *
  * Dev tool for `plans/reflections-rework.md` (Phase R3), not wired into any npm script:
  *
- *   node --import tsx scripts/measure-probe-influence.mts data/hellwave/maps/hw_doom.bsp [--margin 64] [--spacing 512] [--max 64]
+ *   node --import tsx scripts/measure-probe-influence.mts data/hellwave/maps/hw_doom.bsp [--margin 64] [--spacing 512] [--max 128]
  *
  * It places the probes as `EnvProbes.NewMap` does with the cvars at the given values (the `env_cubemap` entities, else
  * the automatic placement with the worldspawn's `_qs_envprobe_spacing` over `--spacing`) and runs the same
@@ -55,7 +55,7 @@ interface MeasuredFace {
  */
 function parseOptions(argv: readonly string[]): Options {
   const files: string[] = [];
-  const numbers: Record<string, number> = { margin: 64, spacing: 512, max: 64 };
+  const numbers: Record<string, number> = { margin: 64, spacing: 512, max: 128 };
 
   for (let index = 0; index < argv.length; index++) {
     const name = argv[index].startsWith('--') ? argv[index].slice(2) : null;

@@ -118,8 +118,9 @@ void main(void) {
     vec3 waveNormal = normalize(faceNormal + waveTangent * slope.x + waveBitangent * slope.y);
 
     vec3 reflectedDirection = reflect(-viewDirection, waveNormal);
-    float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS);
-    vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
+    // r_envprobe_strength scales the whole reflection, probe, picture and screen alike
+    float fresnel = fresnelSchlickRoughness(max(dot(waveNormal, viewDirection), 0.0), uReflection, LIQUID_ROUGHNESS) * uEnvProbeStrength;
+    vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS);
 
     // the scene mirrored about the surface's plane, blurred at the liquid's roughness as the march blurs what it hits
     planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE, LIQUID_ROUGHNESS);

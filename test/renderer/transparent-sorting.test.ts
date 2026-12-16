@@ -10,7 +10,7 @@ import { SpriteModel } from '../../source/engine/common/model/SpriteModel.ts';
 import { BaseMaterial, MaterialFlags } from '../../source/engine/client/renderer/models/Materials.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
-import { BrushModelRenderer } from '../../source/engine/client/renderer/models/BrushModelRenderer.ts';
+import { BrushModelRenderer, type EntityGlassPlane } from '../../source/engine/client/renderer/models/BrushModelRenderer.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import { assertNear } from '../support/assertions.ts';
 import { patchMembers } from '../support/clientState.ts';
@@ -112,21 +112,94 @@ void describe('TransparentPass.PlanSceneCopies', () => {
     assert.deepEqual(plan([true, false, true, true, false, true]), [true, false, true, false, false, true]);
   });
 
-  void test('copies again within a run where the owner changes, a nearer wall has to show the liquid before it', () => {
-    const wall = {} as ClientEdict;
-    const otherWall = {} as ClientEdict;
-    const items: TransparentItem[] = [
-      { dist: 200, kind: TransparentKind.Turbulent, data: {} as WorldSurfaceBatch },
-      { dist: 190, kind: TransparentKind.Turbulent, data: {} as WorldSurfaceBatch },
-      { dist: 100, kind: TransparentKind.Entity, data: wall },
-      { dist: 90, kind: TransparentKind.Entity, data: otherWall },
-      { dist: 80, kind: TransparentKind.Entity, data: otherWall },
-      { dist: 70, kind: TransparentKind.RefractiveWorldSurface, data: {} as WorldSurfaceBatch },
+  /**
+   * Plans the copies for refracting items with the pass's own rule ({@link TransparentPass.SharesCopy}).
+   * @param planned Each item with what it reads of the screen: lower left and upper right corner, 0..1.
+   * @returns Where the copies are made.
+   */
+  function planShared(planned: [TransparentItem, number, number, number, number][]): boolean[] {
+    const items = planned.map(([item]) => item);
+    const rects: ScreenRect[] = planned.map(([, x0, y0, x1, y1]) => ({ x0, y0, x1, y1 }));
+
+    return TransparentPass.PlanSceneCopies(items, () => true, [], (earlier, later) => TransparentPass.SharesCopy(items[earlier], rects[earlier], items[later], rects[later]));
+  }
+
+  /**
+   * @returns A batch of the world on a plane, its box a point of the plane; `null` for one on several, at the origin.
+   */
+  function batchOn(plane: Plane | null): WorldSurfaceBatch {
+    const [x, y, z] = plane?.normal ?? [0, 0, 0];
+    const dist = plane?.dist ?? 0;
+
+    return { texture: 0, firstVertex: 0, vertexCount: 6, mins: new Vector(x * dist, y * dist, z * dist), maxs: new Vector(x * dist, y * dist, z * dist), plane, leafs: [] };
+  }
+
+  /**
+   * @returns The glass of a brush entity's plane, its faces in a box, as `BrushModelRenderer.collectEntityGlassPlanes`
+   * hands it out.
+   */
+  function glassOn(normal: Vector, dist: number, mins: Vector, maxs: Vector): EntityGlassPlane {
+    return { entity: {} as ClientEdict, model: {} as BrushModel, plane: 0, dist: 0, worldPlane: new Plane(normal, dist), mins, maxs };
+  }
+
+  /**
+   * @returns A pane 64 × 64 on x, facing −x: one at a smaller x is in front of one at a larger x, seen from below both.
+   */
+  function paneAt(x: number): TransparentItem {
+    return { dist: 0, kind: TransparentKind.EntityGlass, data: glassOn(new Vector(-1, 0, 0), -x, new Vector(x, 0, 0), new Vector(x, 64, 64)) };
+  }
+
+  // the developer's glass behind glass (R9c): one copy for two panes of an entity, and the pane behind was not in it
+  void test('copies again before a pane that covers one drawn with the same copy, so the nearer one refracts it', () => {
+    assert.deepEqual(planShared([[{ ...paneAt(200), dist: 300 }, 0.2, 0.2, 0.6, 0.6], [{ ...paneAt(100), dist: 100 }, 0.4, 0.4, 0.8, 0.8]]), [true, true]);
+  });
+
+  // R9c, hw_doom: per plane, the faces of one window took a copy each, 16 a frame where 2 had been
+  void test('shares a copy among the faces of one pane, which meet along an edge at most, but not with a pane in front', () => {
+    // a window's face toward +y and its side toward −x, which meet along x = 416; then a pane on x = 244 in front of it
+    const front = glassOn(new Vector(0, 1, 0), -1596, new Vector(416, -1596, 104), new Vector(576, -1596, 168));
+    const side = glassOn(new Vector(-1, 0, 0), -416, new Vector(416, -1604, 104), new Vector(416, -1596, 168));
+    const pane = glassOn(new Vector(-1, 0, 0), -244, new Vector(244, -1152, 16), new Vector(244, -896, 144));
+
+    assert.deepEqual(planShared([
+      [{ dist: 700, kind: TransparentKind.EntityGlass, data: front }, 0.2, 0.2, 0.6, 0.6],
+      [{ dist: 690, kind: TransparentKind.EntityGlass, data: side }, 0.1, 0.2, 0.25, 0.6],
+      [{ dist: 100, kind: TransparentKind.EntityGlass, data: pane }, 0.0, 0.0, 0.9, 0.9],
+    ]), [true, false, true]);
+  });
+
+  void test('shares a copy among items that do not cover each other on screen, whoever draws them', () => {
+    const items: [TransparentItem, number, number, number, number][] = [
+      [{ dist: 300, kind: TransparentKind.Turbulent, data: batchOn(null) }, 0.0, 0.0, 0.3, 0.3],
+      [{ dist: 200, kind: TransparentKind.Entity, data: {} as ClientEdict }, 0.5, 0.0, 0.8, 0.3],
+      [{ dist: 100, kind: TransparentKind.RefractiveWorldSurface, data: batchOn(null) }, 0.0, 0.5, 0.3, 0.8],
     ];
 
-    const result = TransparentPass.PlanSceneCopies(items, () => true, [], TransparentPass.SharesCopy);
+    assert.deepEqual(planShared(items), [true, false, false]);
+  });
 
-    assert.deepEqual(result, [true, false, true, true, false, true]);
+  void test('copies again for an item that covers any earlier one of its copy, not only the one right before it', () => {
+    const items: [TransparentItem, number, number, number, number][] = [
+      [{ ...paneAt(400), dist: 300 }, 0.0, 0.0, 0.3, 0.3],
+      [{ ...paneAt(300), dist: 200 }, 0.5, 0.5, 0.8, 0.8],
+      [{ ...paneAt(200), dist: 100 }, 0.1, 0.1, 0.2, 0.2],
+      [{ ...paneAt(100), dist: 50 }, 0.6, 0.0, 0.7, 0.1],
+    ];
+
+    // the third covers the first; after its copy the fourth covers neither the third nor the first
+    assert.deepEqual(planShared(items), [true, false, true, false]);
+  });
+
+  void test('shares a copy among the batches of one plane of the world, which cannot be behind each other', () => {
+    const lake = new Plane(new Vector(0, 0, 1), 64);
+    const pool = new Plane(new Vector(0, 0, 1), 0);
+
+    assert.deepEqual(planShared([[{ dist: 300, kind: TransparentKind.Turbulent, data: batchOn(lake) }, 0.0, 0.0, 0.6, 0.6], [{ dist: 200, kind: TransparentKind.Turbulent, data: batchOn(lake) }, 0.4, 0.4, 0.9, 0.9]]), [true, false]);
+    assert.deepEqual(planShared([[{ dist: 300, kind: TransparentKind.Turbulent, data: batchOn(pool) }, 0.0, 0.0, 0.6, 0.6], [{ dist: 200, kind: TransparentKind.Turbulent, data: batchOn(lake) }, 0.4, 0.4, 0.9, 0.9]]), [true, true]);
+  });
+
+  void test('rectangles that only touch do not overlap', () => {
+    assert.deepEqual(planShared([[{ ...paneAt(200), dist: 300 }, 0.0, 0.0, 0.5, 0.5], [{ ...paneAt(100), dist: 100 }, 0.5, 0.0, 1.0, 0.5]]), [true, false]);
   });
 
   void test('a pass that does not refract copies nothing, whatever the owners are', () => {
@@ -170,7 +243,10 @@ void describe('TransparentPass.PlanCopyRects', () => {
    * @returns The rectangles.
    */
   function plan(items: PlannedItem[], copyBefore: boolean[], rects: ScreenRect[] = []): ScreenRect[] {
-    TransparentPass.PlanCopyRects(items, copyBefore, (planned) => planned.strength, (planned, out) => Object.assign(out, planned.bounds), rects);
+    const itemRects: (ScreenRect | null)[] = [];
+
+    TransparentPass.PlanItemRects(items, (planned) => planned.strength, (planned, out) => Object.assign(out, planned.bounds), itemRects);
+    TransparentPass.PlanCopyRects(copyBefore, itemRects, rects);
 
     return rects;
   }
@@ -317,6 +393,26 @@ void describe('TransparentPass.MayMarchScreen', () => {
     assert.ok(mayMarch(item(TransparentKind.Entity, pane)));
     assert.equal(mayMarch(far), false);
     assert.equal(mayMarch(item(TransparentKind.Entity, entity(new BrushModel('*2')))), false);
+  });
+
+  void test('asks for it for the glass of a brush entity\'s plane only within the distance it refracts at', () => {
+    const glass = new BrushModel('*1');
+    const material = new BaseMaterial('glass', 64, 64);
+
+    material.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
+    glass.textures.push(material);
+    glass.chains.push([0, 0, 6, 0]);
+    glass.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
+    restores.push(patchMembers(PostProcess, { active: true }));
+    restores.push(patchMembers(rendererCvars, { refraction: { value: 1 }, refractionDistance: { value: 1024 } }));
+    brushRenderer.prepareRefraction(useWorld(undefined, null));
+    restores.push(() => { brushRenderer.prepareRefraction(null); });
+
+    const plane: EntityGlassPlane = { entity: { model: glass, alpha: 1.0 } as unknown as ClientEdict, model: glass, plane: 0, dist: 100, worldPlane: glass.chainPlanes[0], mins: new Vector(), maxs: new Vector() };
+
+    assert.ok(mayMarch({ dist: 100, kind: TransparentKind.EntityGlass, data: plane }));
+    // beyond r_refraction_distance the plane's glass is drawn by `brush`, which does not march
+    assert.equal(mayMarch({ dist: 2048, kind: TransparentKind.EntityGlass, data: plane }), false);
   });
 
   // R9a: over a planar reflection the march replaced the mirror image with streaks, and its picture cost 1 to 2 ms

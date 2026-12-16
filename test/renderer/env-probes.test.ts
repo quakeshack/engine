@@ -334,13 +334,15 @@ void describe('EnvProbes.bind', () => {
     assert.ok(calls.includes('strength 0.5'));
   });
 
-  void test('gives a strength of 0 to a draw without a usable probe', () => {
+  // R9c: the strength was 0 without a probe, which scaled away the planar picture of a pane that had no probe; the
+  // shaders tell from the list that there is none (hasEnvProbe), and reflect no probe and no screen then
+  void test('keeps the strength for a draw without a usable probe and turns its debug view off', () => {
     for (const [list, fallback] of [[[], -1], [[2, 7], 2], [[-1], 7]] as const) {
       calls.length = 0;
       EnvProbes.resetBinds();
       EnvProbes.bind(program, list, fallback);
 
-      assert.deepEqual(calls, ['bind black 15', 'bind empty 16', NONE, 'fallback -1', 'strength 0', 'debug 0'], `${list} ${fallback}`);
+      assert.deepEqual(calls, ['bind black 15', 'bind empty 16', NONE, 'fallback -1', 'strength 0.5', 'debug 0'], `${list} ${fallback}`);
     }
   });
 

@@ -1,13 +1,14 @@
 import type Vector from '../../../../shared/Vector.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import { BrushModel, type FogVolumeInfo, type WorldSurfaceBatch } from '../../../common/model/BSP.ts';
+import type { Plane } from '../../../common/model/BaseModel.ts';
 import { SpriteModel } from '../../../common/model/SpriteModel.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import GL, { type GLTexture } from '../../GL.ts';
 import Decals, { type Decal } from '../effects/Decals.ts';
 import Particles, { type Particle } from '../effects/Particles.ts';
-import type { BrushModelRenderer } from '../models/BrushModelRenderer.ts';
+import type { BrushModelRenderer, EntityGlassPlane } from '../models/BrushModelRenderer.ts';
 import type { ModelRenderer } from '../models/ModelRenderer.ts';
 import { modelRendererRegistry } from '../models/ModelRendererRegistry.ts';
 import PostProcess from '../postprocess/PostProcess.ts';
@@ -40,6 +41,8 @@ export enum TransparentKind {
   Decal = 5,
   Particle = 6,
   RefractiveWorldSurface = 7,
+  /** The glass of one plane of a brush entity ({@link EntityGlassPlane}), drawn apart from the rest of the entity. */
+  EntityGlass = 8,
 }
 
 /** What the `r_speeds` section of each kind is called, by {@link TransparentKind}. */
@@ -52,6 +55,7 @@ const KIND_SECTION_NAMES: readonly string[] = [
   'decals',
   'particles',
   'refracting surfaces',
+  'entity glass',
 ];
 
 /**
@@ -66,11 +70,17 @@ export interface SortKindDistance {
  * One blended thing of a frame, with what it takes to draw it.
  */
 export interface TransparentItem extends SortKindDistance {
-  readonly data: WorldSurfaceBatch | FogVolumeInfo | ClientEdict | Particle | Decal;
+  readonly data: WorldSurfaceBatch | FogVolumeInfo | ClientEdict | Particle | Decal | EntityGlassPlane;
 }
 
 /** Depths closer than this count as equal, so fog and the water that shares its boundary rank by kind. */
 const SORT_EPSILON = 0.0001;
+
+/**
+ * Units in front of a plane that a box still counts as behind it, for the copies of the scene: the faces of a pane meet
+ * on each other's planes, and the box of a turned brush entity is rounded.
+ */
+const PLANE_SIDE_EPSILON = 0.5;
 
 /**
  * Largest shift of a refracting surface per axis and unit of strength, as a share of the screen. Must match
@@ -104,8 +114,14 @@ class TransparentPass {
   /** What each copy of the frame being drawn has to cover, see `PlanCopyRects()`. Reused, it only holds numbers. */
   static readonly #copyRects: ScreenRect[] = [];
 
-  /** The screen bounds of the item `PlanCopyRects()` is looking at. */
+  /** What each item of the frame being drawn reads of a copy, see `PlanItemRects()`. */
+  static readonly #itemRects: (ScreenRect | null)[] = [];
+
+  /** The screen bounds of the item `PlanItemRects()` is looking at. */
   static readonly #itemBounds: ScreenRect = { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 };
+
+  /** The planes of brush entities' glass `Collect()` found for the frame. Reused. */
+  static readonly #glassPlanes: EntityGlassPlane[] = [];
 
   /**
    * Resolves deterministic tie-break priority for the kinds.
@@ -121,6 +137,7 @@ class TransparentPass {
       case TransparentKind.RefractiveWorldSurface:
         return 5;
       case TransparentKind.Entity:
+      case TransparentKind.EntityGlass:
         return 4;
       case TransparentKind.Sprite:
         return 3;
@@ -152,57 +169,93 @@ class TransparentPass {
    * Decides before which items of a sorted pass the scene color is copied for the items that refract what is behind
    * them. A refracting item replaces its pixels with the copy, so everything drawn before it has to be in the copy,
    * or it vanishes behind it. A copy is made before the first item of every run of refracting items, and again within
-   * a run where the owner changes (`sharesCopy`), such as a glass wall in front of a pool. Within one owner the copy
-   * is shared: a full-screen blit per refracting item would be too much on maps full of liquid, and the price is that
-   * a refracting item does not see another one of its owner behind it.
+   * a run before an item that needs what one drawn earlier with the same copy drew (`sharesCopy` false): a pane behind
+   * a nearer one, a glass wall in front of a pool. Items that do not cover each other share a copy: a full-screen blit
+   * per refracting item would be too much on maps full of liquid.
    * @param items The items in drawing order.
    * @param isRefractive Whether an item refracts.
    * @param copyBefore Filled with one entry per item, true where the copy is made before drawing it.
-   * @param sharesCopy Whether a refracting item can do with the copy made for the refracting item drawn right before it.
+   * @param sharesCopy Whether the refracting item at index `later` can do with a copy made before the one at index
+   * `earlier` was drawn; asked for every earlier item that uses the copy.
    * @returns `copyBefore`.
    */
   static PlanSceneCopies<T extends SortKindDistance>(
     items: readonly T[],
     isRefractive: (item: T) => boolean,
     copyBefore: boolean[],
-    sharesCopy: (previous: T, item: T) => boolean = () => true,
+    sharesCopy: (earlier: number, later: number) => boolean = () => true,
   ): boolean[] {
-    let previousRefractive = false;
+    // the first item that uses the copy made last, -1 outside a run of refracting items
+    let first = -1;
 
     copyBefore.length = items.length;
 
     for (let i = 0; i < items.length; i++) {
-      const refractive = isRefractive(items[i]);
+      if (!isRefractive(items[i])) {
+        copyBefore[i] = false;
+        first = -1;
+        continue;
+      }
 
-      copyBefore[i] = refractive && (!previousRefractive || !sharesCopy(items[i - 1], items[i]));
-      previousRefractive = refractive;
+      let shares = first >= 0;
+
+      for (let earlier = first; shares && earlier < i; earlier++) {
+        shares = sharesCopy(earlier, i);
+      }
+
+      copyBefore[i] = !shares;
+      first = shares ? first : i;
     }
 
     return copyBefore;
   }
 
   /**
-   * Works out what each copy of a plan from `PlanSceneCopies` has to cover: the screen bounds of the refracting items
-   * that use it, each grown by how far it can shift. Strength has no upper limit, it comes from the map, the material
-   * and `r_refraction`, so the shift is taken from the strength of the item.
+   * Works out what each refracting item of a pass reads of the copy of the scene: its screen bounds grown by how far
+   * it can shift. Strength has no upper limit, it comes from the map, the material and `r_refraction`, so the shift is
+   * taken from the strength of the item.
    * @param items The items in drawing order.
-   * @param copyBefore The plan.
    * @param strengthOf How strongly an item refracts, 0 when it does not.
    * @param boundsOf Fills in the screen bounds of an item.
-   * @param rects Receives one rectangle per copy, in drawing order. Reused, and only as long as it has to be.
+   * @param rects Receives one entry per item: a new rectangle, `null` for an item that does not refract. Reused.
    */
-  static PlanCopyRects<T>(
+  static PlanItemRects<T>(
     items: readonly T[],
-    copyBefore: readonly boolean[],
     strengthOf: (item: T) => number,
     boundsOf: (item: T, out: ScreenRect) => void,
-    rects: ScreenRect[],
+    rects: (ScreenRect | null)[],
   ): void {
     const bounds = TransparentPass.#itemBounds;
+
+    rects.length = items.length;
+
+    for (let i = 0; i < items.length; i++) {
+      const strength = strengthOf(items[i]);
+
+      if (strength <= 0.0) {
+        rects[i] = null;
+        continue;
+      }
+
+      const shift = strength * REFRACTION_MAX_SHIFT;
+
+      boundsOf(items[i], bounds);
+      rects[i] = { x0: bounds.x0 - shift, y0: bounds.y0 - shift, x1: bounds.x1 + shift, y1: bounds.y1 + shift };
+    }
+  }
+
+  /**
+   * Works out what each copy of a plan from `PlanSceneCopies` has to cover: what the refracting items that use it read
+   * (`PlanItemRects`).
+   * @param copyBefore The plan.
+   * @param itemRects What each item reads, `null` for one that does not refract.
+   * @param rects Receives one rectangle per copy, in drawing order. Reused, and only as long as it has to be.
+   */
+  static PlanCopyRects(copyBefore: readonly boolean[], itemRects: readonly (ScreenRect | null)[], rects: ScreenRect[]): void {
     let copies = 0;
     let rect: ScreenRect | null = null;
 
-    for (let i = 0; i < items.length; i++) {
+    for (let i = 0; i < copyBefore.length; i++) {
       if (copyBefore[i]) {
         if (copies === rects.length) {
           rects.push({ x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 });
@@ -215,34 +268,91 @@ class TransparentPass {
         rect.y1 = -Infinity;
       }
 
-      if (rect === null) {
+      const read = itemRects[i];
+
+      if (rect === null || read === null) {
         continue;
       }
 
-      const strength = strengthOf(items[i]);
-
-      if (strength <= 0.0) {
-        continue;
-      }
-
-      const shift = strength * REFRACTION_MAX_SHIFT;
-
-      boundsOf(items[i], bounds);
-      rect.x0 = Math.min(rect.x0, bounds.x0 - shift);
-      rect.y0 = Math.min(rect.y0, bounds.y0 - shift);
-      rect.x1 = Math.max(rect.x1, bounds.x1 + shift);
-      rect.y1 = Math.max(rect.y1, bounds.y1 + shift);
+      rect.x0 = Math.min(rect.x0, read.x0);
+      rect.y0 = Math.min(rect.y0, read.y0);
+      rect.x1 = Math.max(rect.x1, read.x1);
+      rect.y1 = Math.max(rect.y1, read.y1);
     }
   }
 
   /**
-   * Whether two refracting items drawn one after the other can use one copy of the scene: the liquids of the world
-   * and its glass among themselves can, but not a brush entity, which can stand in front of what the world drew
-   * before it, nor the world liquids and the world glass, which cover each other.
-   * @returns True when the second item does not need what the first one drew.
+   * Whether a refracting item can be drawn with a copy of the scene made before an earlier refracting item was drawn:
+   * when the earlier one drew nowhere this one reads; when both lie on one plane of the world, so neither can be behind
+   * the other (the shift may still read across their edge, the price of one copy for the batches of a lake); and when
+   * each lies behind the other's plane, the faces of one pane, which meet at most along an edge (a ray from the eye
+   * that met both would meet each where it crosses the other's plane, the same point). A pane behind a nearer one, a
+   * glass wall in front of a pool and the liquid seen through a window get a copy of their own where they overlap on
+   * screen.
+   * @param earlierRect What the earlier item reads (`PlanItemRects`), which covers what it drew.
+   * @param laterRect What this item reads.
+   * @returns True when this item does not need what the earlier one drew.
    */
-  static SharesCopy(this: void, previous: TransparentItem, item: TransparentItem): boolean {
-    return previous.kind === item.kind && (item.kind !== TransparentKind.Entity || previous.data === item.data);
+  static SharesCopy(this: void, earlier: TransparentItem, earlierRect: ScreenRect, later: TransparentItem, laterRect: ScreenRect): boolean {
+    const earlierPlane = TransparentPass.#planeOf(earlier);
+    const laterPlane = TransparentPass.#planeOf(later);
+
+    if (earlierPlane !== null && earlierPlane === laterPlane) {
+      return true;
+    }
+
+    if (earlierRect.x1 <= laterRect.x0 || laterRect.x1 <= earlierRect.x0 || earlierRect.y1 <= laterRect.y0 || laterRect.y1 <= earlierRect.y0) {
+      return true;
+    }
+
+    return earlierPlane !== null && laterPlane !== null && TransparentPass.#liesBehind(later, earlierPlane) && TransparentPass.#liesBehind(earlier, laterPlane);
+  }
+
+  /**
+   * @returns The plane an item's surfaces lie on, facing the way they face, world space: of a batch of the world
+   * (batches on one plane name the same object) or the glass of a brush entity's plane; `null` for any other item and a
+   * batch on several.
+   */
+  static #planeOf(item: TransparentItem): Plane | null {
+    switch (item.kind) {
+      case TransparentKind.RefractiveWorldSurface:
+      case TransparentKind.Turbulent:
+        return (item.data as WorldSurfaceBatch).plane;
+      case TransparentKind.EntityGlass:
+        return (item.data as EntityGlassPlane).worldPlane;
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Whether the box of an item that has a plane ({@link TransparentPass.#planeOf}) is behind a plane or on it, up to
+   * {@link PLANE_SIDE_EPSILON}.
+   * @param item A world batch or a brush entity's glass plane.
+   * @param plane The plane, world space.
+   * @returns True when no corner of the box is in front of the plane.
+   */
+  static #liesBehind(item: TransparentItem, plane: Plane): boolean {
+    const { mins, maxs } = item.data as WorldSurfaceBatch | EntityGlassPlane;
+    const normal = plane.normal;
+    let farthest = -plane.dist;
+
+    for (let axis = 0; axis < 3; axis++) {
+      farthest += Math.max(normal[axis] * mins[axis], normal[axis] * maxs[axis]);
+    }
+
+    return farthest <= PLANE_SIDE_EPSILON;
+  }
+
+  /**
+   * {@link TransparentPass.SharesCopy} for two items of the frame being drawn, by index.
+   * @returns True when the later item does not need what the earlier one drew.
+   */
+  static #sharesCopyOf(this: void, earlier: number, later: number): boolean {
+    const items = TransparentPass.#items;
+    const rects = TransparentPass.#itemRects;
+
+    return TransparentPass.SharesCopy(items[earlier], rects[earlier]!, items[later], rects[later]!);
   }
 
   /**
@@ -361,6 +471,11 @@ class TransparentPass {
           continue;
         }
 
+        // a brush entity's glass is drawn per plane, so a pane behind another is in the copy the nearer one refracts
+        if (entity.model instanceof BrushModel && brushRenderer !== null) {
+          TransparentPass.#collectGlassPlanes(brushRenderer, entity.model, entity, vieworg);
+        }
+
         if (!renderer!.rendersTransparentPass(entity.model, entity)) {
           continue;
         }
@@ -374,6 +489,23 @@ class TransparentPass {
     }
 
     return items;
+  }
+
+  /**
+   * Adds the planes of a brush entity's glass to the items of the frame, see
+   * {@link BrushModelRenderer.collectEntityGlassPlanes}.
+   */
+  static #collectGlassPlanes(brushRenderer: BrushModelRenderer, model: BrushModel, entity: ClientEdict, vieworg: Vector): void {
+    const planes = TransparentPass.#glassPlanes;
+
+    planes.length = 0;
+    brushRenderer.collectEntityGlassPlanes(model, entity, vieworg, planes);
+
+    for (const glass of planes) {
+      TransparentPass.#items.push({ dist: glass.dist, kind: TransparentKind.EntityGlass, data: glass });
+    }
+
+    planes.length = 0;
   }
 
   /**
@@ -397,11 +529,13 @@ class TransparentPass {
     // the opaque geometry was drawn since any copy of the depth that may have been made
     PostProcess.invalidateSceneDepthCopy();
 
-    const copyBefore = TransparentPass.PlanSceneCopies(items, TransparentPass.#isRefractive, TransparentPass.#copyBefore, TransparentPass.SharesCopy);
+    TransparentPass.PlanItemRects(items, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, TransparentPass.#itemRects);
+
+    const copyBefore = TransparentPass.PlanSceneCopies(items, TransparentPass.#isRefractive, TransparentPass.#copyBefore, TransparentPass.#sharesCopyOf);
     const copyRects = TransparentPass.#copyRects;
     let copies = 0;
 
-    TransparentPass.PlanCopyRects(items, copyBefore, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, copyRects);
+    TransparentPass.PlanCopyRects(copyBefore, TransparentPass.#itemRects, copyRects);
 
     // the picture liquids and glass reflect is of the opaque scene, made before anything blended is drawn over it
     if (TransparentPass.#anyMayMarchScreen(items)) {
@@ -458,6 +592,7 @@ class TransparentPass {
     // do not keep the frame's entities and particles alive
     items.length = 0;
     copyBefore.length = 0;
+    TransparentPass.#itemRects.length = 0;
     TransparentPass.#worldmodel = null;
     TransparentPass.#brushRenderer = null;
     TransparentPass.#spriteRenderer = null;
@@ -467,7 +602,8 @@ class TransparentPass {
   /**
    * Whether an item may reflect what is on screen through the forward march (`ssr.glsl`), so the picture it reads has
    * to be made (`ScreenSpaceReflections.PrepareForwardMarch`): a liquid of the world that reflects, glass of the world
-   * that refracts, or a brush entity with either, unless the plane it lies on has a planar reflection that is all of
+   * that refracts, a brush entity with either or the glass of a plane of one, unless the plane it lies on has a planar
+   * reflection that is all of
    * its reflection this frame (`PlanarReflections.pictureCovers`). A liquid that does not reflect (the map did
    * not opt in, its material has no `reflectivity`) and glass that does not refract (drawn by `brush`, or beyond
    * `r_refraction_distance`) do not march; sprites, particles, decals, fog volumes and models do not either.
@@ -500,6 +636,9 @@ class TransparentPass {
         brushRenderer.setRefractionDistance(item.dist);
         return brushRenderer.entityMarchesScreen(entity.model, entity);
       }
+      case TransparentKind.EntityGlass:
+        brushRenderer.setRefractionDistance(item.dist);
+        return brushRenderer.entityGlassPlaneMarchesScreen(item.data as EntityGlassPlane);
       default:
         return false;
     }
@@ -557,6 +696,8 @@ class TransparentPass {
         const entity = item.data as ClientEdict;
         return entity.model !== null ? brushRenderer.refractionOfEntity(entity.model, entity) : 0.0;
       }
+      case TransparentKind.EntityGlass:
+        return brushRenderer.refractionOfEntityGlassPlane(item.data as EntityGlassPlane);
       default:
         return 0.0;
     }
@@ -579,6 +720,9 @@ class TransparentPass {
         TransparentPass.#brushRenderer!.getEntityScreenBounds(entity.model as BrushModel, entity, out);
         break;
       }
+      case TransparentKind.EntityGlass:
+        TransparentPass.#brushRenderer!.getEntityGlassPlaneScreenBounds(item.data as EntityGlassPlane, out);
+        break;
       default:
         Camera.WholeScreen(out);
         break;
@@ -605,6 +749,7 @@ class TransparentPass {
         brushRenderer?.endFogVolumePass();
         break;
       case TransparentKind.Entity:
+      case TransparentKind.EntityGlass:
         GL.StreamFlush();
         break;
       case TransparentKind.Sprite:
@@ -678,6 +823,13 @@ class TransparentPass {
         }
         return true;
       case TransparentKind.Entity:
+        gl.enable(gl.CULL_FACE);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        return true;
+      case TransparentKind.EntityGlass:
+        if (brushRenderer === null) {
+          return false;
+        }
         gl.enable(gl.CULL_FACE);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         return true;
@@ -755,6 +907,9 @@ class TransparentPass {
         GL.StreamFlush();
         break;
       }
+      case TransparentKind.EntityGlass:
+        brushRenderer?.renderEntityGlassPlane(item.data as EntityGlassPlane);
+        break;
       case TransparentKind.Sprite: {
         const entity = item.data as ClientEdict;
         if (entity.model === null || spriteRenderer === null) {

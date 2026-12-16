@@ -111,6 +111,31 @@ interface FacesOnPlane {
 }
 
 /**
+ * A plane of a brush entity's glass, which the transparent pass draws as an item of its own
+ * ({@link BrushModelRenderer.collectEntityGlassPlanes}).
+ */
+export interface EntityGlassPlane {
+  /** The brush entity. */
+  readonly entity: ClientEdict;
+
+  /** Its model. */
+  readonly model: BrushModel;
+
+  /** Index of the plane in the model's `chainPlanes`. */
+  readonly plane: number;
+
+  /** Distance from the view to the nearest point of the box of the plane's faces, where the entity puts them. */
+  readonly dist: number;
+
+  /** The plane where the entity puts it, facing the way its faces face, world space. */
+  readonly worldPlane: Plane;
+
+  /** The box of the plane's faces where the entity puts them, world space. */
+  readonly mins: Vector;
+  readonly maxs: Vector;
+}
+
+/**
  * Where the faces a brush entity has on one plane of its model are in the map, the entity where it was when this was
  * found: what the plane is measured on screen by, the leafs its mirrored view sees from and the probes it reflects.
  */
@@ -118,6 +143,9 @@ interface EntityPlaneReach {
   /** The box of the faces, turned and moved as the vertex stage moves them, world space. */
   readonly mins: Vector;
   readonly maxs: Vector;
+
+  /** The plane, turned and moved as well ({@link BrushModelRenderer.EntityPlane}). */
+  readonly plane: Plane;
 
   /** The leafs of the map the box reaches into, a unit beyond it, so that the leafs on both sides of the faces count. */
   readonly leafs: number[];
@@ -608,28 +636,25 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Whether a brush entity has anything for the transparent pass to draw.
-   * @returns True when it is translucent as a whole, or has translucent surfaces or liquids.
+   * Whether a brush entity has anything for its own item of the transparent pass to draw.
+   * @returns True when it is translucent as a whole, or has translucent surfaces or liquids, other than its glass on a
+   * plane, which the items of its planes draw ({@link BrushModelRenderer.collectEntityGlassPlanes}).
    */
   static #hasTransparentSurfaces(clmodel: BrushModel, entity: ClientEdict): boolean {
-    if (entity.alpha <= 0.0) {
-      return false;
-    }
-
-    if (entity.alpha < 1.0) {
-      return true;
-    }
-
-    if (!clmodel.chains || clmodel.chains.length === 0) {
+    if (entity.alpha <= 0.0 || !clmodel.chains) {
       return false;
     }
 
     for (let i = 0; i < clmodel.chains.length; i++) {
       const chain = clmodel.chains[i];
-      const material = clmodel.textures[chain[0]];
+      const material = clmodel.textures[chain[0]] as BaseMaterial;
+
+      if (BrushModelRenderer.#isPlaneGlass(clmodel, chain, entity)) {
+        continue;
+      }
 
       // liquids of brush entities are drawn in the transparent pass, also opaque ones, see render()
-      if ((material.flags & (MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_TURBULENT)) !== 0) {
+      if (entity.alpha < 1.0 || (material.flags & (MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_TURBULENT)) !== 0) {
         return true;
       }
     }
@@ -677,10 +702,11 @@ export class BrushModelRenderer extends ModelRenderer {
     } else if (pass === 2) {
       GL.BindVAO(clmodel.opaqueVAO!);
       RenderStats.c_brush_vbos++;
-      this._renderTransparentSurfaces(clmodel, e, viewMatrix, false);
-      // glass behind the other translucent surfaces of the entity does not see them, the scene was copied before it
+      this._renderTransparentSurfaces(clmodel, e, viewMatrix, false, -1);
+      // glass behind the other translucent surfaces of the entity does not see them, the scene was copied before it;
+      // its glass on a plane, all of it unless a face has no plane, is drawn by the items of its planes
       if (this.#hasRefractingGlass(clmodel, e)) {
-        this._renderTransparentSurfaces(clmodel, e, viewMatrix, true);
+        this._renderTransparentSurfaces(clmodel, e, viewMatrix, true, -1);
       }
       GL.UnbindVAO();
 
@@ -792,8 +818,9 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * How strongly a brush entity refracts in this pass: the strongest of its glass and of its liquids that are drawn
-   * translucent. Above 0 the scene has to be copied before it.
+   * How strongly a brush entity refracts in this pass: the strongest of its liquids that are drawn translucent and of
+   * its glass that is on no plane (the glass on a plane is drawn by the items of its planes,
+   * {@link BrushModelRenderer.collectEntityGlassPlanes}). Above 0 the scene has to be copied before it.
    * @returns The strength, 0 when nothing of it refracts.
    */
   refractionOfEntity(model: BaseModel, entity: ClientEdict): number {
@@ -805,7 +832,8 @@ export class BrushModelRenderer extends ModelRenderer {
     let strongest = 0.0;
 
     for (let i = 0; i < model.chains.length; i++) {
-      const material = model.textures[model.chains[i][0]] as BaseMaterial;
+      const chain = model.chains[i];
+      const material = model.textures[chain[0]] as BaseMaterial;
       const strength = this.#refractionOf(material);
 
       // the alpha of a liquid takes resolving, so only for one that would change the answer
@@ -813,7 +841,7 @@ export class BrushModelRenderer extends ModelRenderer {
         continue;
       }
 
-      if (this.#refractsGlassChain(material, entity)
+      if (this.#refractsOwnGlass(model, chain, entity)
         || (liquids && (material.flags & MaterialFlags.MF_SKIP) === 0 && (material.flags & MaterialFlags.MF_TURBULENT) !== 0
           && this.#turbulentAlpha(material, entity) < 1.0)) {
         strongest = strength;
@@ -824,8 +852,8 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Whether a brush entity marches what is on screen in this pass (`ssr.glsl`): it has glass that refracts, which
-   * `brush-refract` draws, or a liquid that reflects, on a plane whose planar reflection is not all of its reflection
+   * Whether a brush entity marches what is on screen in this pass (`ssr.glsl`): it has glass on no plane that refracts,
+   * which `brush-refract` draws, or a liquid that reflects, on a plane whose planar reflection is not all of its reflection
    * this frame (where it is, the surface reflects its picture alone, `PlanarReflections.pictureCovers`). Like
    * {@link BrushModelRenderer.refractionOfEntity} it reads the distance set last, see
    * {@link BrushModelRenderer.setRefractionDistance}.
@@ -837,7 +865,7 @@ export class BrushModelRenderer extends ModelRenderer {
     for (let i = 0; i < model.chains.length; i++) {
       const chain = model.chains[i];
       const material = model.textures[chain[0]] as BaseMaterial;
-      const marches = this.#refractsGlassChain(material, entity)
+      const marches = this.#refractsOwnGlass(model, chain, entity)
         || (liquids && (material.flags & MaterialFlags.MF_TURBULENT) !== 0 && (material.flags & MaterialFlags.MF_SKIP) === 0
           && this.#liquidReflectionOf(material) > 0.0);
 
@@ -850,12 +878,145 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
+   * The planes of a brush entity's glass that refracts, which the transparent pass draws as items of their own, sorted
+   * back to front with everything else: a pane behind another one of the entity is drawn first, and where they overlap
+   * the pass copies the scene again before the nearer one (`TransparentPass.PlanSceneCopies`), so that one refracts
+   * the pane behind it. Glass drawn in one item shared one copy, and the pane behind vanished. Only the planes whose
+   * faces are in the frustum, where the entity puts them, and face the view: the others' faces are culled.
+   * @param model The entity's model.
+   * @param entity The brush entity.
+   * @param vieworg Where the view is, for the distances and which way a plane faces.
+   * @param out Receives the planes.
+   */
+  collectEntityGlassPlanes(model: BrushModel, entity: ClientEdict, vieworg: Float32Array | number[], out: EntityGlassPlane[]): void {
+    const worldmodel = clientRuntimeState.worldmodel;
+
+    if (worldmodel === null || entity.alpha <= 0.0 || model.chainPlanes.length === 0) {
+      return;
+    }
+
+    const reach = BrushModelRenderer.#reachOf(worldmodel, model, entity);
+    const first = out.length;
+
+    for (const chain of model.chains) {
+      if (!BrushModelRenderer.#isPlaneGlass(model, chain, entity) || BrushModelRenderer.#listsPlane(out, first, chain[3])) {
+        continue;
+      }
+
+      const placed = reach.planes[chain[3]];
+      const { normal, dist } = placed.plane;
+
+      // its faces are culled from behind or edge on, so they draw nothing, and would only cost a copy of the scene
+      if (normal[0] * vieworg[0] + normal[1] * vieworg[1] + normal[2] * vieworg[2] - dist <= 0.0) {
+        continue;
+      }
+
+      if (!Camera.CullBox(placed.mins, placed.maxs)) {
+        out.push({
+          entity,
+          model,
+          plane: chain[3],
+          dist: this._getBoundsDistanceToView(placed.mins, placed.maxs, vieworg),
+          worldPlane: placed.plane,
+          mins: placed.mins,
+          maxs: placed.maxs,
+        });
+      }
+    }
+  }
+
+  /**
+   * @returns Whether the planes listed from `first` on hold the plane with that index.
+   */
+  static #listsPlane(planes: readonly EntityGlassPlane[], first: number, plane: number): boolean {
+    for (let i = first; i < planes.length; i++) {
+      if (planes[i].plane === plane) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * How strongly the glass of a brush entity's plane refracts in this pass, at the distance set last (see
+   * {@link BrushModelRenderer.setRefractionDistance}). Above 0 it is drawn by `brush-refract` and the scene has to be
+   * copied before it.
+   * @returns The strength, 0 when it does not refract (beyond `r_refraction_distance`, `r_refraction 0`): `brush`
+   * draws it then.
+   */
+  refractionOfEntityGlassPlane(glass: EntityGlassPlane): number {
+    let strongest = 0.0;
+
+    for (const chain of glass.model.chains) {
+      if (chain[3] === glass.plane && BrushModelRenderer.#isPlaneGlass(glass.model, chain, glass.entity)) {
+        strongest = Math.max(strongest, this.#refractionOf(glass.model.textures[chain[0]] as BaseMaterial));
+      }
+    }
+
+    return strongest;
+  }
+
+  /**
+   * Whether the glass of a brush entity's plane marches what is on screen in this pass (`ssr.glsl`): it refracts, so
+   * `brush-refract` draws it, and its plane's planar reflection is not all of its reflection this frame. Reads the
+   * distance set last, as {@link BrushModelRenderer.refractionOfEntityGlassPlane} does.
+   * @returns True when it may march.
+   */
+  entityGlassPlaneMarchesScreen(glass: EntityGlassPlane): boolean {
+    if (this.refractionOfEntityGlassPlane(glass) <= 0.0) {
+      return false;
+    }
+
+    for (const chain of glass.model.chains) {
+      if (chain[3] === glass.plane && BrushModelRenderer.#isPlaneGlass(glass.model, chain, glass.entity)
+        && !BrushModelRenderer.#chainPictureCovers(glass.model, chain, glass.entity)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * The part of the view the glass of a brush entity's plane covers, for the copy of the scene it refracts: the box of
+   * its faces where the entity puts them.
+   * @param out Filled with the rectangle.
+   */
+  getEntityGlassPlaneScreenBounds(glass: EntityGlassPlane, out: ScreenRect): void {
+    const worldmodel = clientRuntimeState.worldmodel;
+
+    if (worldmodel === null) {
+      Camera.WholeScreen(out);
+      return;
+    }
+
+    const placed = BrushModelRenderer.#reachOf(worldmodel, glass.model, glass.entity).planes[glass.plane];
+
+    Camera.ScreenBounds(placed.mins, placed.maxs, out);
+  }
+
+  /**
+   * Draws the glass of a brush entity's plane, an item of the transparent pass: with `brush-refract` where it refracts
+   * in this pass, else (beyond `r_refraction_distance`) with `brush`.
+   */
+  renderEntityGlassPlane(glass: EntityGlassPlane): void {
+    const { model, entity } = glass;
+
+    GL.BindVAO(model.opaqueVAO!);
+    RenderStats.c_brush_vbos++;
+    this._renderTransparentSurfaces(model, entity, entity.lerp.rotationMatrix, this.refractionOfEntityGlassPlane(glass) > 0.0, glass.plane);
+    GL.UnbindVAO();
+  }
+
+  /**
    * Whether a chain of a brush entity lies on a plane whose planar reflection is all of its reflection this frame,
    * where the entity puts the plane.
-   * @returns True when the chain's draw reflects its picture alone.
+   * @returns True when the chain's draw reflects its picture alone; false for one whose material does not reflect the
+   * picture of its plane ({@link BrushModelRenderer.#reflectsPicture}).
    */
   static #chainPictureCovers(clmodel: BrushModel, chain: number[], entity: ClientEdict): boolean {
-    if (chain.length <= 3) {
+    if (chain.length <= 3 || !BrushModelRenderer.#reflectsPicture(clmodel.textures[chain[0]] as BaseMaterial)) {
       return false;
     }
 
@@ -878,17 +1039,61 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Whether a brush entity has glass that refracts in this pass.
+   * Whether a chain of a brush entity is glass the entity's own item draws and that refracts in this pass: refracting
+   * glass that is on no plane ({@link BrushModelRenderer.#isPlaneGlass}).
+   * @returns True when the entity's item draws it with `brush-refract`.
+   */
+  #refractsOwnGlass(clmodel: BrushModel, chain: number[], entity: ClientEdict): boolean {
+    return this.#refractsGlassChain(clmodel.textures[chain[0]] as BaseMaterial, entity) && !BrushModelRenderer.#isPlaneGlass(clmodel, chain, entity);
+  }
+
+  /**
+   * Whether a brush entity's own item has glass that refracts in this pass.
    * @returns True when one of its chains does.
    */
   #hasRefractingGlass(clmodel: BrushModel, entity: ClientEdict): boolean {
     for (let i = 0; i < clmodel.chains.length; i++) {
-      if (this.#refractsGlassChain(clmodel.textures[clmodel.chains[i][0]] as BaseMaterial, entity)) {
+      if (this.#refractsOwnGlass(clmodel, clmodel.chains[i], entity)) {
         return true;
       }
     }
 
     return false;
+  }
+
+  /**
+   * Whether a material refracts what is behind it where it is drawn translucent: its own `refraction` above 0, or
+   * `MF_REFRACT` without one. Liquids, which refract by the map, are not counted.
+   * @returns True for glass that refracts while `r_refraction` is on and it is near enough.
+   */
+  static #isRefractingMaterial(material: BaseMaterial): boolean {
+    if ((material.flags & (MaterialFlags.MF_TURBULENT | MaterialFlags.MF_SKIP)) !== 0) {
+      return false;
+    }
+
+    return material.refraction !== null ? material.refraction > 0.0 : (material.flags & MaterialFlags.MF_REFRACT) !== 0;
+  }
+
+  /**
+   * Whether a chain of a brush entity is glass that the transparent pass draws per plane, as an item of its own
+   * ({@link EntityGlassPlane}): a refracting material on a plane, drawn translucent because the material or the entity
+   * is. Whether it refracts in a pass depends on its distance ({@link BrushModelRenderer.refractionOfEntityGlassPlane}).
+   * @returns True when the item of its plane draws it.
+   */
+  static #isPlaneGlass(clmodel: BrushModel, chain: number[], entity: ClientEdict): boolean {
+    const material = clmodel.textures[chain[0]] as BaseMaterial;
+
+    return chain.length > 3 && BrushModelRenderer.#isRefractingMaterial(material)
+      && ((material.flags & MaterialFlags.MF_TRANSPARENT) !== 0 || entity.alpha < 1.0);
+  }
+
+  /**
+   * Whether a material reflects the picture of its plane where its chain has one: a liquid (when it reflects at all),
+   * or a material with the `reflect` key. Refracting glass without the key is on a plane only to be drawn per plane.
+   * @returns True when the draw binds the picture of the chain's plane.
+   */
+  static #reflectsPicture(material: BaseMaterial): boolean {
+    return material.reflect !== null || (material.flags & MaterialFlags.MF_TURBULENT) !== 0;
   }
 
   /**
@@ -916,8 +1121,9 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Sets the uniforms of one draw of a translucent brush surface that depend on its material: the alpha, and the
-   * strength of the refraction when the program refracts (`brush-refract`).
+   * Sets the uniforms of one draw of a translucent brush surface that depend on its material: the alpha, and when the
+   * program refracts (`brush-refract`) the strength of the refraction and how much of it and of the screen reflection
+   * is left at the draw's distance (`uRefractionFade`, {@link BrushModelRenderer.RefractionFade}).
    * @param program The program in use.
    * @param material The material about to be drawn, after `MaterialBinder.Emit`.
    * @param entityAlpha The alpha of the entity it is drawn for, 1 for the world.
@@ -927,6 +1133,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
     if (program.uRefraction !== undefined) {
       gl.uniform1f(program.uRefraction, this.#refractionOf(material));
+      gl.uniform1f(program.uRefractionFade!, this.#refractionFade);
     }
   }
 
@@ -1314,7 +1521,8 @@ export class BrushModelRenderer extends ModelRenderer {
     for (const chain of clmodel.chains) {
       const material = clmodel.textures[chain[0]] as BaseMaterial;
 
-      if (chain.length <= 3 || (material.flags & MaterialFlags.MF_SKIP) !== 0) {
+      // refracting glass without the reflect key is on a plane only to be drawn per plane
+      if (chain.length <= 3 || (material.flags & MaterialFlags.MF_SKIP) !== 0 || !BrushModelRenderer.#reflectsPicture(material)) {
         continue;
       }
 
@@ -1372,7 +1580,7 @@ export class BrushModelRenderer extends ModelRenderer {
       generation: EnvProbes.generation,
       origin: [...origin],
       rotation: [...rotation],
-      planes: clmodel.chainPlaneBounds.map((bounds) => BrushModelRenderer.#placeEntityBox(worldmodel, bounds, origin, rotation)),
+      planes: clmodel.chainPlaneBounds.map((bounds, index) => BrushModelRenderer.#placeEntityBox(worldmodel, bounds, clmodel.chainPlanes[index], origin, rotation)),
     };
 
     BrushModelRenderer.#entityReach.set(entity, reach);
@@ -1399,11 +1607,12 @@ export class BrushModelRenderer extends ModelRenderer {
    * sides of a surface on its face count, and the probes of those leafs.
    * @param worldmodel The map.
    * @param bounds The box, in the model's space.
+   * @param plane The plane of the faces the box holds, in the model's space.
    * @param origin The entity's origin.
    * @param rotation Its rotation (`ClientEdict.lerp.rotationMatrix`).
    * @returns Where the box is.
    */
-  static #placeEntityBox(worldmodel: BrushModel, bounds: ChainPlaneBounds, origin: ArrayLike<number>, rotation: ArrayLike<number>): EntityPlaneReach {
+  static #placeEntityBox(worldmodel: BrushModel, bounds: ChainPlaneBounds, plane: Plane, origin: ArrayLike<number>, rotation: ArrayLike<number>): EntityPlaneReach {
     const mins = new Vector(Infinity, Infinity, Infinity);
     const maxs = new Vector(-Infinity, -Infinity, -Infinity);
     const leafs: number[] = [];
@@ -1424,7 +1633,11 @@ export class BrushModelRenderer extends ModelRenderer {
 
     worldmodel.collectLeafsOfBox(mins.copy().subtract(BrushModelRenderer.#unitBox), maxs.copy().add(BrushModelRenderer.#unitBox), leafs);
 
-    return { mins, maxs, leafs, probes, fallback: EnvProbes.probesOfLeafs(leafs, probes) };
+    const placed = new Plane(new Vector(), 0.0);
+
+    BrushModelRenderer.EntityPlane(plane, origin, rotation, placed);
+
+    return { mins, maxs, plane: placed, leafs, probes, fallback: EnvProbes.probesOfLeafs(leafs, probes) };
   }
 
   /**
@@ -1958,43 +2171,51 @@ export class BrushModelRenderer extends ModelRenderer {
       RenderStats.c_brush_draws++;
     }
 
-    if (boundPlane !== null) {
+    // the last chain's plane may have left its picture bound
+    if (boundPlane > 0 && boundPlane % 2 === 1) {
       PlanarReflections.unbind(program);
     }
   }
 
   /**
    * Gives the draw of a brush entity's chain what it reflects, when that differs from what is bound: for a chain on a
-   * plane, the picture of the plane moved with the entity and the probes of the leafs the plane's faces lie in (so a
-   * pane whose plane has no picture this frame falls back to them, wherever the entity's middle is); for the rest, no
-   * picture and the probes of the entity's middle (`EnvProbes.leafOfBrushEntity`).
+   * plane, the probes of the leafs the plane's faces lie in (so a pane whose plane has no picture this frame falls back
+   * to them, wherever the entity's middle is) and, where its material reflects one ({@link BrushModelRenderer.#reflectsPicture}),
+   * the picture of the plane moved with the entity; for the rest, no picture and the probes of the entity's middle
+   * (`EnvProbes.leafOfBrushEntity`).
    * @param chain The chain, `null` for none (to start a run of draws).
-   * @param bound The plane bound for the run so far (in the model's space), `undefined` before the first.
-   * @returns The plane bound now, in the model's space, `null` for none.
+   * @param bound What is bound for the run so far, as this returned it, `undefined` before the first.
+   * @returns What is bound now: -1 for no plane, else twice the plane's index in `chainPlanes`, plus 1 with its picture.
    */
-  static #bindEntityChainPlane(program: GLProgramInfo, clmodel: BrushModel, chain: number[] | null, entity: ClientEdict, bound: Plane | null | undefined): Plane | null {
-    const plane = chain !== null && chain.length > 3 ? clmodel.chainPlanes[chain[3]] : null;
+  static #bindEntityChainPlane(program: GLProgramInfo, clmodel: BrushModel, chain: number[] | null, entity: ClientEdict, bound: number | undefined): number {
+    const worldmodel = clientRuntimeState.worldmodel;
+    const onPlane = chain !== null && chain.length > 3 && worldmodel !== null;
+    const binding = onPlane ? chain[3] * 2 + (BrushModelRenderer.#reflectsPicture(clmodel.textures[chain[0]] as BaseMaterial) ? 1 : 0) : -1;
 
-    if (plane === bound) {
-      return plane;
+    if (binding === bound) {
+      return binding;
     }
 
-    const worldmodel = clientRuntimeState.worldmodel;
-
-    if (plane === null || worldmodel === null) {
+    if (!onPlane) {
       PlanarReflections.bind(program, null);
       EnvProbes.bindLeaf(program, EnvProbes.leafOfBrushEntity(clmodel, entity));
-      return null;
+      return binding;
     }
 
-    const moved = BrushModelRenderer.#movedPlane;
-    const placed = BrushModelRenderer.#reachOf(worldmodel, clmodel, entity).planes[chain![3]];
+    const placed = BrushModelRenderer.#reachOf(worldmodel, clmodel, entity).planes[chain[3]];
 
-    BrushModelRenderer.EntityPlane(plane, entity.lerp.origin, entity.lerp.rotationMatrix, moved);
-    PlanarReflections.bind(program, moved);
+    if ((binding & 1) !== 0) {
+      const moved = BrushModelRenderer.#movedPlane;
+
+      BrushModelRenderer.EntityPlane(clmodel.chainPlanes[chain[3]], entity.lerp.origin, entity.lerp.rotationMatrix, moved);
+      PlanarReflections.bind(program, moved);
+    } else {
+      PlanarReflections.bind(program, null);
+    }
+
     EnvProbes.bind(program, placed.probes, placed.fallback);
 
-    return plane;
+    return binding;
   }
 
   /**
@@ -2016,10 +2237,13 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Draws the translucent surfaces of a brush entity that are not liquids.
-   * @param refractive True for the glass that refracts in this pass (drawn by `brush-refract`), false for the rest.
+   * Draws the translucent surfaces of a brush entity that are not liquids: the entity's own, or the glass of one of
+   * its planes, which the transparent pass draws as an item of its own ({@link EntityGlassPlane}).
+   * @param refractive True to draw with `brush-refract` (glass that refracts in this pass), false with `brush`.
+   * @param plane -1 for the entity's own surfaces, those of `refractive`'s kind that are not glass on a plane; else the
+   * index of a plane in the model's `chainPlanes`, whose glass is drawn, all of it with `refractive`'s program.
    */
-  _renderTransparentSurfaces(clmodel: BrushModel, e: ClientEdict, viewMatrix: number[], refractive: boolean): void {
+  _renderTransparentSurfaces(clmodel: BrushModel, e: ClientEdict, viewMatrix: number[], refractive: boolean, plane: number): void {
     const program = GL.UseProgram(refractive ? 'brush-refract' : 'brush')!;
     this._applyEntityLighting(program, clmodel, e);
 
@@ -2060,8 +2284,11 @@ export class BrushModelRenderer extends ModelRenderer {
         continue;
       }
 
-      // refracting glass is drawn by the second call, with its own program
-      if (this.#refractsGlassChain(material, e) !== refractive) {
+      // glass on a plane is drawn by the item of its plane; of the rest, refracting glass by the second call, with its
+      // own program
+      const planeGlass = BrushModelRenderer.#isPlaneGlass(clmodel, chain, e);
+
+      if (plane < 0 ? planeGlass || this.#refractsGlassChain(material, e) !== refractive : !planeGlass || chain[3] !== plane) {
         continue;
       }
 
@@ -2456,14 +2683,16 @@ export class BrushModelRenderer extends ModelRenderer {
     m.chainPlaneBounds.length = 0;
 
     // Build opaque surfaces (non-sky, non-turbulent). A material with the reflect key gets a chain per plane, so a draw
-    // binds the picture of its plane (PlanarReflections).
+    // binds the picture of its plane (PlanarReflections), and so does one that refracts: its glass is drawn per plane in
+    // the transparent pass, back to front, so a pane behind another is in the copy of the scene the nearer one refracts.
     for (let i = 0; i < m.textures.length; i++) {
       const texture = m.textures[i] as BaseMaterial;
       if ((texture.flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT | MaterialFlags.MF_SKIP)) !== 0) {
         continue;
       }
       const faces = BrushModelRenderer.#facesOfTexture(m, i);
-      for (const group of BrushModelRenderer.#groupFacesByPlane(faces, texture.reflect !== null ? facingPlanes : null)) {
+      const perPlane = texture.reflect !== null || BrushModelRenderer.#isRefractingMaterial(texture);
+      for (const group of BrushModelRenderer.#groupFacesByPlane(faces, perPlane ? facingPlanes : null)) {
         const chain = [i, verts, 0];
         for (const surf of group.faces) {
           chain[2] += BrushModelRenderer.#pushOpaqueVertices(cmds, surf, styles, precomputedVertices);
