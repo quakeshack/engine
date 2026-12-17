@@ -1,10 +1,9 @@
 import type Vector from '../../../../shared/Vector.ts';
-import { content, effect } from '../../../../shared/Defs.ts';
+import { content } from '../../../../shared/Defs.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import Host from '../../../common/Host.ts';
 import { BrushModel, Visibility as VisibilityData } from '../../../common/model/BSP.ts';
 import type { Plane } from '../../../common/model/BaseModel.ts';
-import Chase from '../../Chase.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
@@ -800,8 +799,8 @@ export default class PlanarReflections {
   }
 
   /**
-   * Collects what the mirrored views draw besides the world: what the view draws, and the player's own body, which the
-   * view leaves out in first person and a mirror shows.
+   * Collects what the mirrored views draw besides the world: what the view draws, and the player's own body with what
+   * hangs on it (a held weapon), which the view leaves out in first person and a mirror shows.
    */
   static #collectEntities(): void {
     const entities = PlanarReflections.#entities;
@@ -813,15 +812,8 @@ export default class PlanarReflections {
       entities.push(entity);
     }
 
-    // in the chase view the body is drawn, and listed, already
-    if (Chase.active.value !== 0) {
-      return;
-    }
-
-    const body = clientRuntimeState.playerentity;
-
-    if (body !== null && !body.free && body.model !== null && body.updatecount > 0 && (body.effects & effect.EF_NODRAW) === 0) {
-      entities.push(body);
+    for (const entity of clientEntities.getHiddenBodyEntities()) {
+      entities.push(entity);
     }
   }
 

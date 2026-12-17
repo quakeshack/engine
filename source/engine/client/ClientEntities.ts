@@ -182,6 +182,24 @@ function findAttachmentRoot(entity: ClientEdict): ClientEdict {
 }
 
 /**
+ * Tells whether an entity hangs on another, directly or through a chain of at most `MAX_ATTACHMENT_DEPTH` parents.
+ * @returns `false` for the entity itself.
+ */
+function hangsOn(entity: ClientEdict, ancestor: ClientEdict): boolean {
+  let parent = entity.attachmentParent;
+
+  for (let depth = 0; parent !== null && depth < MAX_ATTACHMENT_DEPTH; depth++) {
+    if (parent === ancestor) {
+      return true;
+    }
+
+    parent = parent.attachmentParent;
+  }
+
+  return false;
+}
+
+/**
  * The engine-side record of one entity on the client, the counterpart of `ServerEdict`. "Edict"
  * is the engine's word for that record (number, model, origin, links); what a game thinks of as
  * the entity is its handler.
@@ -317,7 +335,10 @@ export class ClientEdict { // TODO: extends Protocol.EntityState
    * (its parent is not) keeps what it had, and is not read.
    */
   attachmentResolved = false;
-  /** The emit pass that last put this entity on screen, so an attached entity can tell whether its parent was. */
+  /**
+   * The emit pass that last placed this entity, so an attached entity can tell whether its parent was: put it on screen,
+   * or, for the player's own body in first person, readied it for the views that show the body (`getHiddenBodyEntities`).
+   */
   emitSerial = 0;
 
   /**
@@ -869,7 +890,7 @@ export default class ClientEntities {
    */
   #viewVisibility: Visibility | null = null;
 
-  /** Counts the `emit()` passes, so an entity can tell whether its parent was put on screen in this one. */
+  /** Counts the `emit()` passes, so an entity can tell whether its parent was placed in this one. */
   #emitSerial = 0;
 
   /** The attached entities of the current `emit()` pass, waiting for their parents (`#emitAttachedEntities`). */
@@ -880,6 +901,12 @@ export default class ClientEntities {
    * with it and not with the world (`resolveViewmodelAttachments`).
    */
   readonly #viewmodelAttachments: ClientEdict[] = [];
+
+  /**
+   * The player's own body, which the view leaves out in first person, followed by what hangs on it (directly or through
+   * a chain), resolved by the current `emit()` pass for the views that show the body (`getHiddenBodyEntities`).
+   */
+  readonly #hiddenBodyEntities: ClientEdict[] = [];
 
   tempEntitySounds: TempEntitySounds = {
     wizhit: null,
@@ -1420,6 +1447,7 @@ export default class ClientEntities {
 
       // do not render the player entity, unless we are in chase cam mode
       if (i === clientRuntimeState.viewentity && !Chase.active.value) {
+        this.#hideBody(clent);
         continue;
       }
 
@@ -1477,9 +1505,36 @@ export default class ClientEntities {
   }
 
   /**
+   * Places the player's own body without putting it on screen: the view in first person leaves it out, a mirror shows
+   * it, and what hangs on it is resolved with it (`getHiddenBodyEntities`). Its handler does not run.
+   * @param body The view entity, already checked for having a model and not being hidden.
+   */
+  #hideBody(body: ClientEdict): void {
+    body.emitSerial = this.#emitSerial;
+    this.#hiddenBodyEntities.push(body);
+  }
+
+  /**
+   * Gives a resolved attached entity to the view, or to the views that show the hidden body when it hangs on that.
+   * @param clent The entity, resolved in this pass.
+   */
+  #stageAttached(clent: ClientEdict): void {
+    const hiddenBodyEntities = this.#hiddenBodyEntities;
+
+    if (hiddenBodyEntities.length > 0 && hangsOn(clent, hiddenBodyEntities[0])) {
+      clent.emitSerial = this.#emitSerial;
+      hiddenBodyEntities.push(clent);
+      return;
+    }
+
+    this.#stage(clent);
+  }
+
+  /**
    * Resolves the entities attached to others and puts those whose parent is on screen on screen too, parents first so
-   * a chain (a flash on a weapon on a player) works whatever order the entities are numbered in. An entity whose
-   * parent is not drawn, or cannot be placed, or is in a loop, stays out.
+   * a chain (a flash on a weapon on a player) works whatever order the entities are numbered in. What hangs on the
+   * player's body in first person is resolved the same way, for the views that show the body (`#stageAttached`). An
+   * entity whose parent is not drawn, or cannot be placed, or is in a loop, stays out.
    */
   #emitAttachedEntities(): void {
     const pending = this.#attachedCandidates;
@@ -1499,7 +1554,7 @@ export default class ClientEntities {
         clent.emit();
 
         if (EntityAttachments.resolve(clent)) {
-          this.#stage(clent);
+          this.#stageAttached(clent);
         }
       }
 
@@ -1558,6 +1613,16 @@ export default class ClientEntities {
   }
 
   /**
+   * What the view leaves out in first person and a view that shows the player's body draws (a mirror): the body, then
+   * what hangs on it at any depth (a held weapon, a flash on that weapon), placed by the last `emit()` pass. Empty in
+   * the chase view, where the view draws them all already, and when the body is not drawn at all.
+   * @returns The body first, then its attachments, parents before what hangs on them. Reused: valid until the next `emit()`.
+   */
+  getHiddenBodyEntities(): readonly ClientEdict[] {
+    return this.#hiddenBodyEntities;
+  }
+
+  /**
    * Tells whether an entity sits in the PVS of the current view, i.e. whether the player could see
    * it from where they are. Unlike the emit pass this also answers for entities that are not drawn
    * (`EF_NODRAW`), which lets an invisible effect source skip its work while nobody can see it.
@@ -1594,6 +1659,7 @@ export default class ClientEntities {
     this.#emitSerial++;
     this.#attachedCandidates.length = 0;
     this.#viewmodelAttachments.length = 0;
+    this.#hiddenBodyEntities.length = 0;
 
     this.#emitEntities();
     this.#emitProjectiles();

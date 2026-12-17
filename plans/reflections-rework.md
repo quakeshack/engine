@@ -122,8 +122,11 @@ their lighting point (`EnvProbeEntityChoices`, `EnvProbePlacement.NearestVisible
 question 7 stays open for reflections).
 **A bug found by the developer (2026-12-17, decisions "The reflected player's weapon"):** in first person the
 player's reflection has no weapon. Goes into R9d as its first step, committed on its own.
-**Next: Phase R9d (the reflected player's weapon, then the flicker walking toward a window, measured first; decisions
-"After R9c" 1) in a fresh session, then the PR from `reflections` to `main`** (offered at the end of R9d; pushing
+**Phase R9d, step 1 (the reflected player's weapon): done (2026-12-18), confirmed and verified on the GPU, committed on
+`reflections`** (R9d's step 1 log): in first person the emit pass now resolves what hangs on the hidden body
+(`ClientEntities.getHiddenBodyEntities`), and the mirrored views draw it with the body.
+**Next: R9d's flicker walking toward a window (measured first; decisions "After R9c" 1), then the PR from `reflections`
+to `main`** (offered at the end of R9d; pushing
 and opening it need the developer's go). Still for the developer: the panes and the water in motion, the fades and the
 distance in motion (R9b2 "Left open" 4), R9b's query latency in a real browser (R9b "Left open" 2), and R8 "Left
 open" 3 (entities without leafs are never PVS-culled).
@@ -3173,3 +3176,48 @@ browser checked gone by exact PID. Scripts, logs, cubes and shots in `/home/cr/.
   3. The light of a model next to a colored glow takes no color from the probe; it has the grid's, which is what the
      light compiler made of the surface lights there.
   4. Scratch builds (`dist-head`, `dist-r9e`), scripts, cubes, logs and shots in `/home/cr/.cache/claude-scratch/r9e/`.
+
+### Phase R9d, step 1: the reflected player's weapon (2026-12-18)
+
+- **The cause, confirmed on the GPU before any change** (HEAD 3a52ce7f built for hellwave; hw_doom, the eye at
+  300 −1000 70, yaw 180, head-on to pane A at `glass-pane`; `R.RenderMirroredScene` wrapped in the page,
+  `weapon.mjs`): in first person every mirrored view got the body (`#1 progs/player.iqm`) and not the axe hanging on
+  it (`#149 progs/p_axe.iqm` on `#1`), and the view staged neither; in the chase view the view and every mirrored view
+  got both. As the decision guessed: `#emitEntities` skipped the view entity before `#stageOrDefer`, so the body never
+  got the pass's `emitSerial` and `#emitAttachedEntities` kept out everything hanging on it.
+- **Shipped, committed on `reflections`** (the developer's standing go for R9d: commit each verified step):
+  - `ClientEntities`: in first person the body is placed without being staged (`#hideBody`: this pass's
+    `emitSerial`, first entry of `#hiddenBodyEntities`), so the attachment rounds resolve what hangs on it at any
+    depth, parents first; a resolved entity whose chain passes through the hidden body (`hangsOn`, not the chain's
+    root: a body that rides on something keeps its weapon out of the view) goes to that list instead of the view
+    (`#stageAttached`). `getHiddenBodyEntities()`: the body, then what hangs on it, placed by the last `emit()`;
+    empty in the chase view and when the body is not drawn. `emitSerial`'s JSDoc says "placed", not "on screen".
+  - `PlanarReflections.#collectEntities` appends `getHiddenBodyEntities()` to the view's entities; its own copy of the
+    body's checks (free, model, `updatecount`, `EF_NODRAW`, the chase view) is gone, `emit()` already made them.
+- **The body's own handler still does not run in first person** (looked at, as the phase asked; not changed): id1's
+  `PlayerClientEdictHandler.emit` bends the spine with the look pitch, lights the quad and pentagram glow and the
+  muzzle flash's light, and hellwave's adds a flash sprite on the held gun. Running it in first person would bend the
+  reflected body with the look pitch (now it tilts whole by a third of the pitch, as an alias model) and show the flash
+  sprite in a mirror, but also add a second muzzle-flash light beside id1's first-person one (20 units ahead of the eye)
+  and a quad glow the first-person view has not had: a change of what a player sees beyond this bug, so for the
+  developer to decide (R9d's "Left open").
+- **Tests:** `entity-attachments.test.ts`, "the player's own body" (replaces "hides a child of the view entity in first
+  person and draws it with the chase camera"): in first person the view gets neither body nor weapon nor the flash on
+  the weapon, the hidden list holds all three resolved (the flash allocated first); in the chase view the view holds
+  all three and the hidden list nothing; a body with `EF_NODRAW`, and the chase view after first person, give nothing;
+  the weapon of a body that rides on a drawn entity stays out of the view. Each fails with its rule broken (in a
+  worktree): `#hideBody` left out (3 fail), the chain's root instead of `hangsOn` (1), the list not cleared (1),
+  attached entities always staged (3), the body hidden in the chase view too (2). `npm test` 3855/3855 (one earlier run
+  had `navigation.test.ts` leak a timer after a test ended under load; it passes alone, twice, and in the rerun),
+  `npm run typecheck` clean, ESLint clean on every changed file.
+- **Verification (GPU):** the same view, HEAD then the fix, one run at a time, every browser checked gone by exact PID
+  (a dedicated server of the Dec 11 build on port 3000 serves the game files only; started for R9d's runs, to be
+  stopped by its PID at their end). First person: every mirrored view gets `#1` and `#149`, the view stages neither; chase view: unchanged
+  (both, in the view and the mirrors). Stills without the view model (`r_drawviewmodel 0`, paused): HEAD against the
+  fix differs by more than 8 on 913 pixels, mostly where the reflected axe now is (its red head beside the reflected
+  body); two captures of one build 1.5 s apart differ on 255 (HEAD) and 265 (fix). Scripts, builds and shots
+  (`weapon-sheet-noviewmodel.png`) in `/home/cr/.cache/claude-scratch/r9d/`.
+- **Docs:** `docs/reflections.md` (the mirrored view draws the body with what hangs on it), `docs/skeletal-models.md`
+  and `docs/client-entities.md` (an attachment of the view entity is hidden in first person, a mirror still shows it).
+- **Found on the way, not changed:** `ClientEntities.emit` stages temp entities after the attachment rounds, so a temp
+  entity given a parent (`AllocTempEntity`, then `setAttachment`) would be dropped silently. Nothing does that today.

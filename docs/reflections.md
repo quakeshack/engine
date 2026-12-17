@@ -360,7 +360,8 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   fifth culling plane, so nothing behind the mirror is drawn (`Camera.BeginMirror`). It sees what the leafs the plane's
   visible surfaces lie in see (the union of their PVS; for a brush entity the leafs around its faces on the plane, found
   down the map's tree, since the client links no static brush entity into it), and draws the sky, the opaque world, the
-  entities the view draws and the player's own body (left out of a first-person view), with this frame's shadows and
+  entities the view draws and the player's own body with what hangs on it, a held weapon (left out of a first-person
+  view, `ClientEntities.getHiddenBodyEntities`), with this frame's shadows and
   dynamic lights, in the probes' units: gamma 1, no fog, the glow added again at `r_envprobe_emissive`
   (`planar-compose.frag`). No liquids, glass, sprites, particles or view model, and no picture in it: a mirror seen in a
   mirror shows its probe. The picture is `r_refractreflect_scale` of the scene's size.

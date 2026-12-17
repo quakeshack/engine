@@ -492,25 +492,87 @@ void describe('ClientEntities.emit with attachments', () => {
     }
   });
 
-  void test('hides a child of the view entity in first person and draws it with the chase camera', () => {
-    const clientEntities = new ClientEntities();
-    const player = clientEntities.getEntity(1);
+  void describe('the player\'s own body', () => {
+    /**
+     * @param clientEntities The registry.
+     * @returns The server entity 1, with a model, at 100 200 300: the view entity of these tests.
+     */
+    function createBody(clientEntities: ClientEntities): ClientEdict {
+      const player = clientEntities.getEntity(1);
 
-    player.model = createFlashModel();
-    player.updatecount = 1;
-    player.origin.setTo(100, 200, 300);
-    player.angles.setTo(0, 0, 0);
-    player.msg_origins[0].set(player.origin);
-    player.msg_angles[0].set(player.angles);
+      player.model = createFlashModel();
+      player.updatecount = 1;
+      player.origin.setTo(100, 200, 300);
+      player.angles.setTo(0, 0, 0);
+      player.msg_origins[0].set(player.origin);
+      player.msg_angles[0].set(player.angles);
 
-    const weapon = allocate(clientEntities);
+      return player;
+    }
 
-    weapon.setAttachment(player, 'tag_flash');
+    // A mirror shows the body in first person. The emit pass skipped the body before staging it, so nothing attached to
+    // it was ever resolved, and the mirrored views drew the body without the weapon in its hand.
+    void test('in first person, keeps the body and what hangs on it at any depth out of the view and resolves them for a mirror', () => {
+      const clientEntities = new ClientEntities();
+      // allocated before what it hangs on: the chain is resolved parents first whatever the order
+      const flash = allocate(clientEntities);
+      const player = createBody(clientEntities);
+      const weapon = allocate(clientEntities);
 
-    assert.deepEqual(emit(clientEntities, 1), []);
+      weapon.setAttachment(player, 'tag_flash');
+      flash.setAttachment(weapon, 'tag_flash');
 
-    Chase.active = { value: 1 } as Cvar;
-    assert.deepEqual(emit(clientEntities, 1), [player, weapon]);
+      assert.deepEqual(emit(clientEntities, 1), []);
+      assert.deepEqual(clientEntities.getHiddenBodyEntities(), [player, weapon, flash]);
+      assertAllNear(weapon.lerp.origin, [110, 200, 300]);
+      assertAllNear(flash.lerp.origin, [120, 200, 300]);
+    });
+
+    void test('in the chase view, draws the body and what hangs on it and gives a mirror nothing more', () => {
+      const clientEntities = new ClientEntities();
+      const player = createBody(clientEntities);
+      const weapon = allocate(clientEntities);
+      const flash = allocate(clientEntities);
+
+      weapon.setAttachment(player, 'tag_flash');
+      flash.setAttachment(weapon, 'tag_flash');
+      Chase.active = { value: 1 } as Cvar;
+
+      assert.deepEqual(emit(clientEntities, 1), [player, weapon, flash]);
+      assert.deepEqual(clientEntities.getHiddenBodyEntities(), []);
+    });
+
+    void test('gives a mirror nothing for a body that is not drawn, and forgets the body when the view goes to the chase camera', () => {
+      const clientEntities = new ClientEntities();
+      const player = createBody(clientEntities);
+      const weapon = allocate(clientEntities);
+
+      weapon.setAttachment(player, 'tag_flash');
+      emit(clientEntities, 1);
+      assert.deepEqual(clientEntities.getHiddenBodyEntities(), [player, weapon]);
+
+      player.effects |= effect.EF_NODRAW;
+      assert.deepEqual(emit(clientEntities, 1), []);
+      assert.deepEqual(clientEntities.getHiddenBodyEntities(), []);
+
+      player.effects &= ~effect.EF_NODRAW;
+      Chase.active = { value: 1 } as Cvar;
+      emit(clientEntities, 1);
+      assert.deepEqual(clientEntities.getHiddenBodyEntities(), []);
+    });
+
+    void test('keeps what hangs on a body that rides on something else out of the view, though the root of its chain is drawn', () => {
+      const clientEntities = new ClientEntities();
+      const vehicle = allocate(clientEntities);
+      const player = createBody(clientEntities);
+      const weapon = allocate(clientEntities);
+
+      player.setAttachment(vehicle, 'tag_flash');
+      weapon.setAttachment(player, 'tag_flash');
+
+      assert.deepEqual(emit(clientEntities, 1), [vehicle]);
+      assert.deepEqual(clientEntities.getHiddenBodyEntities(), [player, weapon]);
+    });
   });
 
   void test('draws a server entity attached to another by what the wire said: the parent\'s number and tag index', () => {

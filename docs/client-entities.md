@@ -134,7 +134,7 @@ override think(): void {
 
 ### Following another entity: `setAttachment`
 
-`clientEdict.setAttachment(parent, 'tag_flash')` makes a client-only entity follow a tag of another entity (a server entity or another client-only one), or its origin with `null`, with no network traffic: a flash sprite on a barrel, a spark on a hand. Its `origin` and `angles` are then its offset in the tag's space (set both before attaching, they start out non-finite), it is drawn exactly when its parent is (no PVS check of its own, hidden with the view entity in first person), and it stops being drawn when the parent is freed: free it or attach it elsewhere. `clearAttachment()` lets go; the origin and angles are world values again. Attachments of client-only entities are not saved. See [Skeletal models](skeletal-models.md#attachments).
+`clientEdict.setAttachment(parent, 'tag_flash')` makes a client-only entity follow a tag of another entity (a server entity or another client-only one), or its origin with `null`, with no network traffic: a flash sprite on a barrel, a spark on a hand. Its `origin` and `angles` are then its offset in the tag's space (set both before attaching, they start out non-finite), it is drawn exactly when its parent is (no PVS check of its own, hidden with the view entity in first person, where a mirror still shows both), and it stops being drawn when the parent is freed: free it or attach it elsewhere. `clearAttachment()` lets go; the origin and angles are world values again. Attachments of client-only entities are not saved. See [Skeletal models](skeletal-models.md#attachments).
 
 ### Counting shots: `muzzleFlashCount`
 
