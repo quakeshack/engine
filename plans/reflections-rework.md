@@ -125,8 +125,13 @@ player's reflection has no weapon. Goes into R9d as its first step, committed on
 **Phase R9d, step 1 (the reflected player's weapon): done (2026-12-18), confirmed and verified on the GPU, committed on
 `reflections`** (R9d's step 1 log): in first person the emit pass now resolves what hangs on the hidden body
 (`ClientEntities.getHiddenBodyEntities`), and the mirrored views draw it with the body.
-**Next: R9d's flicker walking toward a window (measured first; decisions "After R9c" 1), then the PR from `reflections`
-to `main`** (offered at the end of R9d; pushing
+**R9d, step 2 (the flicker walking toward a window): measured, cause found, stopped at a fork (2026-12-18)**, decisions
+"R9d's flicker: the fork", open question 14: the window is `*39`'s `DEV_GLASS` pane; its normal map at `reflect` 1.0
+folds the planar picture, so the lamps behind the camera become caustic lines that re-form with every step. Nothing of
+step 2 is built (a footprint guard was measured without effect and not kept).
+**Next: the developer's answer to the fork, then step 2's fix measured on the same walk, then R9d's step 3 (its
+"What actually shipped", Status, Testing, Documentation, and the PR description from `reflections` to `main`)**
+(the PR offered at the end of R9d; pushing
 and opening it need the developer's go). Still for the developer: the panes and the water in motion, the fades and the
 distance in motion (R9b2 "Left open" 4), R9b's query latency in a real browser (R9b "Left open" 2), and R8 "Left
 open" 3 (entities without leafs are never PVS-culled).
@@ -480,6 +485,37 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   game's held weapon is such an entity (for example hellwave's `HeldWeaponEntity`, attached by the server to the
   player on `tag_weapon`), and so is anything attached to it in turn. In the chase view both are staged as usual, so
   the bug is first person only.
+- **R9d's flicker: the fork (2026-12-18, measured, for the developer; R9d's step 2 log).** The window is `*39`'s
+  `DEV_GLASS` pane at y −852, 180 units ahead of the developer's spot, not `*31`'s far window. The flicker is the
+  pane's normal map shifting the planar picture: `reflect` 1.0 reads the picture 64 units along the normal-mapped ray,
+  and this normal map's detail (1 texel per unit on hw_doom, its tilt changing about 0.009 per unit) makes that warp
+  fold the picture over itself on 19 to 29% of the glass (offline, head-on, 72 to 170 units away). Where it folds,
+  the wall lamps behind the camera (bright, their glow ×3 in the picture) become thin caustic lines that split, appear
+  and vanish with every step. The probe has none of it; the blur turns the lines into a swimming glow, which the
+  developer saw as more flicker (the metric scores the soft glow lower, so it says the opposite: R9d's log). Only
+  `DEV_GLASS` has the key (the developer's uncommitted `test.qsmat.json`; 1.0 was R8's suggestion, "1 as R7's liquid
+  waves", which holds for the waves' smooth tilt and not for a normal map's). Options, measured on the same walk
+  (planar mask, flicker over the probe alone; frames at 4 units a frame in R9d's log):
+  1. **Recommended: `DEV_GLASS`'s `reflect` 1.0 → 0.25, in the developer's file** (their edit, or their go for that
+     one value; never committed from here), and the engine's docs say how far a normal map may shift the picture
+     (`docs/qsmat-format.md`: the `reflect` row and "Tuning reflections"; the folding, a start around 0.25 for a
+     detailed normal map). Measured: the excess +0.98 → +0.41 with the blur off, +0.09 with it on (0 reads +0.08 and
+     −0.02); the lamps' reflections stay nearly straight lines that keep their shape; folds on under 1% of the glass.
+     The glass still bends the mirror image, a quarter as far. The engine is unchanged.
+  2. **The engine shifts a material's picture 16 units per unit of `reflect` instead of 64** (liquids keep their 64):
+     the same pixels as 1 for `DEV_GLASS`, its value stays 1.0, and `reflect` 1 becomes "about what a detailed normal
+     map takes without folding". Changes the meaning of the key for every material (only `DEV_GLASS` has it today) and
+     puts it further from DarkPlaces' `dp_reflect` numbers, which R8 already said do not carry over one for one.
+  3. **An engine guard, not built:** per pixel, from the lookup's derivatives, scale the shift down where it would
+     fold, so an author's value holds wherever it does not. Derivatives come per 2 × 2 block, so the shift would step
+     in blocks, and it costs every reflecting pixel; it would need its own measurement first. Not recommended.
+  4. **Leave it:** strongly rippled glass at `reflect` 1 does this; only the docs say so.
+  **The blur:** in none of the options is the blur the cure, so its default stays 0 by "R9's scope" 4; with option 1
+  the blur's excess is +0.09 against +0.41 without it, which the developer's look would have to confirm before the rule
+  lets it go back to 1. **Also measured and not shipped:** reading the picture at least at the level a pixel's lookups
+  cover (`planarReflectionFootprint`, as `ssrPixelSpread` guards the march; the picture's levels then made with the
+  blur off too): 4.31 against 4.33, frames unchanged, since folding bunches the lookups instead of scattering them.
+  Saved as `/home/cr/.cache/claude-scratch/r9d/footprint.patch`.
 
 ## Goals
 
@@ -1016,6 +1052,10 @@ flicker is gone with it. Ends with the PR offered.
     **Fixed in R9e (2026-12-16, "R9e's forks" 1 and 2), checked on the GPU at all five spots:** the cause was both, the
     ratio more than the probe. Models take the brightness of the ambient cube only (the color is the grid's) from the
     3 nearest probes that see their lighting point. The axe at the three spots goes from green to its own color.
+14. **R9d, for the developer (2026-12-18):** the flicker walking toward hw_doom's window is `DEV_GLASS`'s normal map
+    folding the planar picture at `reflect` 1.0. Lower the value in the developer's file (recommended, 0.25), shift
+    the picture less per unit of `reflect` in the engine, a guard per pixel, or leave it: decisions "R9d's flicker:
+    the fork".
 
 ## Phase log
 
@@ -3221,3 +3261,61 @@ browser checked gone by exact PID. Scripts, logs, cubes and shots in `/home/cr/.
   and `docs/client-entities.md` (an attachment of the view entity is hidden in first person, a mirror still shows it).
 - **Found on the way, not changed:** `ClientEntities.emit` stages temp entities after the attachment rounds, so a temp
   entity given a parent (`AllocTempEntity`, then `setAttachment`) would be dropped silently. Nothing does that today.
+
+### Phase R9d, step 2: the flicker walking toward a window (measured 2026-12-18, stopped at a fork)
+
+HEAD 31d86804 (step 1; nothing of the flicker's code changed since R9e) built for hellwave; the GPU runs one at a time,
+every browser checked gone by exact PID, a dedicated server (the Dec 11 build, files only) started for them and stopped
+by its PID at the end. `motion-walk.mjs` is R9c's `motion-blur.mjs` with the settings below, the planes that get a
+mirrored view recorded per frame (`Camera.BeginMirror` wrapped), every frame dumped for per-pixel maps
+(`flickermap.py`), and variants that change `DEV_GLASS`'s `reflect` in the page's memory only. 960 × 600, MSAA 4, read
+at full size, paused with the clock pinned. Scripts, frames and sheets in `/home/cr/.cache/claude-scratch/r9d/`.
+
+- **The window.** A first walk straight on from the developer's spot (the eye 610 −670.6 46, yaw 269.9) to y −1450 at
+  4 units a frame showed the window is `*39`'s pane at y −852 (two `DEV_GLASS` panes, z 16 to 56 and 96 to 136, back
+  faces at −860), 180 units ahead, not `*31`'s far window; its worst frames were the camera crossing that pane. The
+  measured walk (`path-walk-near.json`) goes from the spot to y −836 (16 units before the pane, where the player's box
+  stops) at 1 unit a frame: 167 frames. Every frame has one mirrored view, `*39`'s front plane (a second entry for the
+  same plane every 21 frames is the script's batch boundary).
+- **The layers (planar mask: where the picture changes the still, 26% of the screen; the mean second difference
+  there):** planar off 3.35, blur 0 4.33, blur 1 3.66; the debug view (the picture alone) 4.90, with the blur 3.92.
+  The picture adds the flicker; per pixel (blur 0 against planar off) 7261 pixels more than 5 levels, all over the
+  pane, in fine wavy stripes; with the blur 25. Repeated in three runs to within 0.03.
+- **The cause, by variants of one run each (planar mask; the excess over planar off):**
+
+  | Variant | blur 0 | blur 1 |
+  |---|---|---|
+  | as the developer has it (`reflect` 1.0) | 4.33 (+0.98) | 3.65 (+0.31) |
+  | `reflect` 0.5 (in memory) | 4.01 (+0.67) | 3.53 (+0.19) |
+  | `reflect` 0.25 (in memory) | 3.76 (+0.41) | 3.44 (+0.09) |
+  | `reflect` 0, a flat mirror (in memory) | 3.43 (+0.08) | 3.33 (−0.02) |
+  | the picture at full size (`r_refractreflect_scale 1`) | 4.60 | 3.61 |
+  | the glow at 1 in the picture (`r_envprobe_emissive 1`) | 4.00 | 3.48 |
+
+  The distortion is the cause; the lamps' brightness makes it show (the glow at 1 takes a third off), a sharper
+  picture makes it worse. In the frames (`sheet-frames-100.png`, the picture alone and the scene, 4 consecutive
+  frames), the wall lamps behind the camera are thin bright lines bent by the glass's normal map. At 1 unit a frame a
+  line moves about a pixel a frame, smoothly; at 4 units a frame (every fourth frame, `sheet-4u.png`,
+  `sheet-content-4u.png`) the lines split, appear and vanish from one frame to the next with the blur off, and swim as
+  a soft glow with it on. At `reflect` 0.25 they stay nearly straight and keep their shape, with or without the blur.
+- **Why a smooth normal map does this.** `DEV_GLASS` is 1 texel per unit on hw_doom; its normal map's tilt has a
+  standard deviation of 0.024 and changes about 0.009 per texel. The picture is read 64 × `reflect` units along the
+  tilted ray, so the lookup moves about 2 × 64 × 0.009 ≈ 1.15 units per unit of glass, about 0.6 to 0.85 of a pixel
+  per pixel at 72 to 170 units, and more at its steep spots: offline (`fold.py`'s numbers, head-on), the warp folds
+  (its Jacobian's determinant ≤ 0) on 18.9% of the glass at 72 units and 29.4% at 170 with `reflect` 1.0, 3.0% and
+  8.3% at 0.5, 0.1% and 0.7% at 0.25. Where it folds, a bright line of the picture becomes a caustic whose place
+  depends steeply on the camera. A liquid's waves (`WAVE_NORMAL_TILT`, smooth and slow) do not fold at the same 64
+  units, which is where R8's "1 as R7's liquid waves" came from.
+- **Tried and not kept: the lookup's footprint.** The picture read at least at the level the pixel's lookups cover
+  (their screen derivatives, taken outside the reflection mask's branch; the picture's levels made with the blur off
+  too), as `ssrPixelSpread` guards the screen march: planar mask 4.31 against 4.33, the frames unchanged. Folding
+  bunches neighboring lookups instead of scattering them, so the footprint stays under a texel. Reverted; the patch is
+  `footprint.patch` in the scratch folder.
+- **The game running** (lightstyles, monsters): blur 0 4.35 and blur 1 4.20 in the planar mask, as paused; from the
+  third setting on a monster woke and attacked the player, so the rest of that run does not count.
+- **What the metric gets wrong here.** The second difference scores a soft glow that swims lower than a thin line that
+  moves, so it says the blur helps (3.65 against 4.33) where the developer saw more flicker with it: both show the same
+  caustics, the blur's as larger, softer blobs. The frames, not the numbers, say which looks worse.
+- **Stopped here: a fork for the developer** (decisions "R9d's flicker: the fork", open question 14): every fix
+  changes how the glass bends its reflection. Nothing of step 2 is in the tree; the blur's default stays 0.
+
