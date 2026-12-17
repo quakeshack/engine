@@ -120,11 +120,13 @@ the grid's brightness; over the whole map the ratio is the larger part (hw_e1m2:
 Models now take the brightness of the ambient cube only, the color the grid's, from the 3 nearest probes that see
 their lighting point (`EnvProbeEntityChoices`, `EnvProbePlacement.NearestVisible`). Surfaces keep their lists (open
 question 7 stays open for reflections).
-**Next: Phase R9d (the flicker walking toward a window, measured first; decisions "After R9c" 1) in a fresh session,
-then the PR from `reflections` to `main`** (offered at the end of R9d; pushing and opening
-it need the developer's go). Still for the developer: the panes and the water in motion, the fades and the distance in
-motion (R9b2 "Left open" 4), R9b's query latency in a real browser (R9b "Left open" 2), and R8 "Left open" 3 (entities
-without leafs are never PVS-culled).
+**A bug found by the developer (2026-12-17, decisions "The reflected player's weapon"):** in first person the
+player's reflection has no weapon. Goes into R9d as its first step, committed on its own.
+**Next: Phase R9d (the reflected player's weapon, then the flicker walking toward a window, measured first; decisions
+"After R9c" 1) in a fresh session, then the PR from `reflections` to `main`** (offered at the end of R9d; pushing
+and opening it need the developer's go). Still for the developer: the panes and the water in motion, the fades and the
+distance in motion (R9b2 "Left open" 4), R9b's query latency in a real browser (R9b "Left open" 2), and R8 "Left
+open" 3 (entities without leafs are never PVS-culled).
 R2's unexplained debug-view difference (open question 6) is still open. Supersedes `plans/reflections.md` from its Phase 15 on (its S, T, U and W);
 that file stays as the history of Phases 0 to 14b and the source of the atlas design (its section S), which R2
 carries over.
@@ -466,6 +468,15 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
      that share a face, so a face's reflection would switch with the camera. Seam-safe it gives 25.9% (only up to the
      first box that holds the point) or 20.4% (every entry, the fallback filling what no box covers; pops 3.5% → 2.6%).
      Lists without the cut overflow 8 entries in 826 of hw_doom's leafs. Not built.
+- **The reflected player's weapon (2026-12-17, the developer, after R9e):** "The reflected player model is not
+  having their weapon model attached." A bug, to fix before the PR, as R9d's first step. The likely cause, found by
+  reading the code only (not yet seen on the GPU): in first person, `ClientEntities`' emit pass skips the view entity
+  before `#stageOrDefer`, so the body never gets this pass's `emitSerial`, and `#emitAttachedEntities` keeps out
+  every entity attached to it (an attached entity is drawn exactly when its parent is).
+  `PlanarReflections.#collectEntities` then adds the body back for the mirrored views, but not what hangs on it. A
+  game's held weapon is such an entity (for example hellwave's `HeldWeaponEntity`, attached by the server to the
+  player on `tag_weapon`), and so is anything attached to it in turn. In the chase view both are staged as usual, so
+  the bug is first person only.
 
 ## Goals
 
@@ -797,15 +808,33 @@ look at R9c" 2; hw_doom, the player's origin, the eye 22 units higher): −670.8
    all five spots (the three, and open question 13's two) and on hw_e1m2's water. Logged as "What actually shipped in
    Phase R9e"; committed with the developer's go.
 
-#### Phase R9d: the flicker walking toward a window (decided 2026-12-16, after R9c)
-The developer's look at R9c (decisions "The developer's look at R9c" 1, "After R9c" 1): walking toward hw_doom's
-window from origin 610 −670.6 24 (the eye 22 higher), yaw 269.9, shows a strong flicker with
-`r_planar_reflections_blur 1`, and less of it at 0. Measure first, on the GPU, HEAD (R9c) only unless a comparison
-needs another build: a camera path that walks toward that window (R9c's runs strafed sideways; its scripts,
-`motion-blur.mjs` and `path-window.json`, are in `/home/cr/.cache/claude-scratch/r9c/scripts/`), R0's flicker metric
-per cell, with the blur at 0 and 1 and `r_planar_reflections` at 0 and 1, and the planar debug view to tell the
-picture's share from the probe's and the screen's. Then the cause, then the fix, measured on the same path. The blur's
-default goes back to 1 only if the flicker is gone with it. Ends with the PR offered.
+#### Phase R9d: the reflected player's weapon, and the flicker walking toward a window (decided 2026-12-16, after R9c; the weapon added 2026-12-17)
+**First, the reflected player's weapon** (decisions "The reflected player's weapon", 2026-12-17), committed on its
+own before the flicker is measured:
+1. **Confirm the cause on the GPU before changing anything.** In first person in front of a planar mirror or pane
+   (hw_doom), with a held weapon: the body is among the mirrored views' entities and the weapon is not, and in the
+   chase view the weapon is drawn.
+2. **The fix, inside `ClientEntities`** (the boundary rule: `PlanarReflections` does not reach into its staging): the
+   emit pass also resolves what is attached to the hidden first-person body, at any depth, without staging it for the
+   view, and a method that states this (the body's own attached entities, for views that show the body) gives them to
+   `#collectEntities` with the body. Whether the body's own `emit()` (its handler) should run in first person too
+   is looked at on the way; it does not run now. Nothing changes in the chase view (no entity listed twice) or for
+   entities attached to the view model.
+3. **A test that would catch it:** a first-person emit pass with a body and a weapon attached to it (and a flash
+   attached to the weapon): the view's entities hold neither, the body's attached entities hold both, resolved; in the
+   chase view the view's entities hold both and the method gives nothing more. Checked to fail with the fix taken out.
+4. **Verified on the GPU** at the same view (the weapon in the mirror, nothing else changed), committed with the
+   developer's go.
+
+**Then the flicker.** The developer's look at R9c (decisions "The developer's look at R9c" 1, "After R9c" 1):
+walking toward hw_doom's window from origin 610 −670.6 24 (the eye 22 higher), yaw 269.9, shows a strong flicker with
+`r_planar_reflections_blur 1`, and less of it at 0. Measure first, on the GPU, HEAD only (R9c's look was taken on R9c;
+R9e changed only models since) unless a comparison needs another build: a camera path that walks toward that window
+(R9c's runs strafed sideways; its scripts, `motion-blur.mjs` and `path-window.json`, are in
+`/home/cr/.cache/claude-scratch/r9c/scripts/`), R0's flicker metric per cell, with the blur at 0 and 1 and
+`r_planar_reflections` at 0 and 1, and the planar debug view to tell the picture's share from the probe's and the
+screen's. Then the cause, then the fix, measured on the same path. The blur's default goes back to 1 only if the
+flicker is gone with it. Ends with the PR offered.
 
 ## Documentation
 
