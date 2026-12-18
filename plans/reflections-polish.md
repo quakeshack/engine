@@ -1143,3 +1143,13 @@ The tree matched this plan: no drift since P6, id1 at `b6cf81b` on its local `re
 those named above. Gates: `npm run typecheck` 0 errors, ESLint clean on every changed and new script file,
 `npm test` 3856 passing. The `wad-texture-materials` skill's stale key fixed (see "For the developer"). Nothing else
 was left for a session without a GPU run, a commit or a push.
+
+Committed with the developer's yes as `46005e38` on `reflections` (not pushed).
+
+**Console-only browser pass** (the developer's yes; `browser-ui-verification`, headless Chromium on software GL,
+build of `46005e38`, hellwave over librequake): `hw_doom` loaded and ran 15 s; `r_ssr`, `r_envprobe` and
+`r_planar_reflections` each 0 and back to 1; a map change to `hw_aitest` and back; `Host.Shutdown()` once (it
+publishes `gl.shutdown`). No console error, no page error, no GL error, no "Unknown variable" warning; only 404s of
+optional assets (music, model skins, sounds) and a software-GL driver performance notice. This covers A2 (no
+`gl.shutdown` handler throws) and that the toggles of A3/A5 run without errors. **The look was not checked** (no
+pixel comparison, no real GPU): every item of "Needs eyes on a screen" stays open.
