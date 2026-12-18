@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { assertNear } from '../support/assertions.ts';
+import { projectToDevice } from '../support/projection.ts';
 
 // A square 90 degree view from the origin looking along +X, 400x400 pixels: the frustum planes sit at 45 degrees.
 const FOV = 90.0;
@@ -373,26 +374,6 @@ void describe('Camera', () => {
     const WATER = { normal: new Vector(0.0, 0.0, 1.0), dist: 0.0 };
     const previousAngles = Camera.refdef.viewangles.copy();
 
-    /**
-     * Projects a point as the vertex shaders do, `uPerspective * vec4(v.x, v.z, -v.y, 1.0)` with `v = uViewAngles * (point - uViewOrigin)`.
-     * @param point A point in world space.
-     * @returns Its normalized device coordinates.
-     */
-    function project(point: Vector): [number, number, number] {
-      const r = Camera.rotation;
-      const p = Camera.perspective;
-      const [dx, dy, dz] = [point[0] - Camera.refdef.vieworg[0], point[1] - Camera.refdef.vieworg[1], point[2] - Camera.refdef.vieworg[2]];
-      const [right, forward, up] = [
-        r[0] * dx + r[3] * dy + r[6] * dz,
-        r[1] * dx + r[4] * dy + r[7] * dz,
-        r[2] * dx + r[5] * dy + r[8] * dz,
-      ];
-      const eye = [right, up, -forward];
-      const clip = [0, 1, 2, 3].map((row) => p[row] * eye[0] + p[row + 4] * eye[1] + p[row + 8] * eye[2] + p[row + 12]);
-
-      return [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]];
-    }
-
     beforeEach(() => {
       Camera.refdef.vieworg.setTo(0.0, 0.0, 64.0);
       Camera.refdef.viewangles.setTo(10.0, 30.0, 0.0);
@@ -413,11 +394,11 @@ void describe('Camera', () => {
     void test('shows a point of the mirror on the pixel the view shows it on, on the near plane', () => {
       // the picture of the mirror is looked up where the liquid is on the screen
       const onWater = new Vector(300.0, 120.0, 0.0);
-      const [x, y] = project(onWater);
+      const [x, y] = projectToDevice(onWater);
 
       Camera.BeginMirror(WATER.normal, WATER.dist);
 
-      const [mirroredX, mirroredY, mirroredZ] = project(onWater);
+      const [mirroredX, mirroredY, mirroredZ] = projectToDevice(onWater);
 
       // the reflected axes pass through a float32 Vector
       assertNear(mirroredX, x, 1e-6);
@@ -429,10 +410,10 @@ void describe('Camera', () => {
       // a mirrored eye is under the water: without the oblique near plane the pool's floor would cover the reflection
       Camera.BeginMirror(WATER.normal, WATER.dist);
 
-      const [, , below] = project(new Vector(300.0, 120.0, -8.0));
-      const [, , above] = project(new Vector(300.0, 120.0, 8.0));
+      const [, , below] = projectToDevice(new Vector(300.0, 120.0, -8.0));
+      const [, , above] = projectToDevice(new Vector(300.0, 120.0, 8.0));
       // the oblique projection tilts the far plane as well; the sky dome is drawn this far out
-      const [, , sky] = project(new Vector(32768.0, 16384.0, 4096.0));
+      const [, , sky] = projectToDevice(new Vector(32768.0, 16384.0, 4096.0));
 
       assert.ok(below < -1.0, `below the water at ${below}`);
       assert.ok(above > -1.0 && above < 1.0, `above the water at ${above}`);

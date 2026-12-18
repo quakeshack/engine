@@ -168,8 +168,8 @@ export interface PlanarFade {
  * keeps it while it fades, if it stays in view. For each, the camera is mirrored about the plane
  * (`Camera.BeginMirror`: the plane is the near plane, so nothing behind the mirror shows), the leafs the surfaces' own
  * leafs see are marked, and what a probe bake draws is drawn (`R.RenderMirroredScene`: the sky, the opaque world and
- * entities, the player's own body) at `r_refractreflect_scale` of the scene's size, then joined with its glow into one
- * picture (`planar-compose.frag`), mipmapped while `r_planar_reflections_blur` is on (each level from the one below
+ * entities, the player's own body), then the sprites, blended, at `r_refractreflect_scale` of the scene's size, then
+ * joined with its glow into one picture (`planar-compose.frag`), mipmapped while `r_planar_reflections_blur` is on (each level from the one below
  * with the bloom's 13-tap downsample, level 1 weighted by brightness): a surface then reads it at the level of its roughness, the
  * cone the screen march blurs what it hits with, and level 0 otherwise. A draw finds the picture of its plane by the
  * plane's equation ({@link PlanarReflections.bind}).

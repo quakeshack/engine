@@ -134,7 +134,10 @@ log). The fork (open question 14) settled with option 1: `DEV_GLASS` at `reflect
 the docs say how far a detailed normal map may shift the picture. The blur's levels are made with the bloom's
 13-tap downsample, which the developer found "MUCH better", and the blur is on by default again; 0.31 to 0.33 ms a
 plane.
-**Next: R9d's step 3 (its
+**R9d, step 3 (sprites in the mirrored view): done (2026-12-18), verified on the GPU, committed on `reflections`** (decisions
+"Sprites in the mirrored view", R9d's step 3 log): sprites were missing from every planar reflection (planar fork 3);
+the mirrored view now draws them, blended, each facing the mirrored eye. Its cost is not measured yet.
+**Next: R9d's step 4 (its
 "What actually shipped", Status, Testing, Documentation, and the PR description from `reflections` to `main`)**
 (the PR offered at the end of R9d; pushing
 and opening it need the developer's go). Still for the developer: the panes and the water in motion, the fades and the
@@ -259,7 +262,8 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   2. **Budget:** one plane a frame by default, the one that covers most of the screen times its reflectance; a cvar
      raises it. The others keep the probe. FTE has no cap.
   3. **What the mirrored view draws:** what the probe bake draws (`R.RenderProbeScene`: sky, opaque world, opaque
-     entities). No liquids, glass, sprites, particles or view model.
+     entities). No liquids, glass, sprites, particles or view model. *Changed in R9d step 3* (decisions "Sprites in
+     the mirrored view"): the sprites are drawn in it too.
   4. **Where:** in this plan before tuning, same branch and PR: R7 liquids, R8 glass and mirrors, R9 tuning (was R7).
      Tuning SSR and the picture's cost before the base under them changes would be done twice.
   5. **Layering:** probe, then planar on its plane, then SSR on top where it is confident (the developer's words: "as
@@ -521,6 +525,12 @@ occlusion, the ambient cube, the material keys, Phase 14's "the cube map is the 
   cover (`planarReflectionFootprint`, as `ssrPixelSpread` guards the march; the picture's levels then made with the
   blur off too): 4.31 against 4.33, frames unchanged, since folding bunches the lookups instead of scattering them.
   Saved as `/home/cr/.cache/claude-scratch/r9d/footprint.patch`.
+- **Sprites in the mirrored view (2026-12-18, the developer, testing the branch after R9d's step 2b):** sprites were
+  missing from every planar reflection. That was planar fork 3 ("What the mirrored view draws", the probe bake's
+  scene), and since R9a (no screen-space reflection over a planar picture) nothing else puts them back on a surface
+  with a picture. The developer: "Yeah, sprites should be mirrored, they contribute to the scene quite a lot." Sprites
+  are drawn in the mirrored view, blended back to front after the opaque scene, as R9d's step 3. Particles,
+  translucent models, decals, liquids and glass stay out (not asked for; R9d step 3 "Left open").
 
 ## Goals
 
@@ -878,7 +888,12 @@ R9e changed only models since) unless a comparison needs another build: a camera
 `/home/cr/.cache/claude-scratch/r9c/scripts/`), R0's flicker metric per cell, with the blur at 0 and 1 and
 `r_planar_reflections` at 0 and 1, and the planar debug view to tell the picture's share from the probe's and the
 screen's. Then the cause, then the fix, measured on the same path. The blur's default goes back to 1 only if the
-flicker is gone with it. Ends with the PR offered.
+flicker is gone with it.
+
+**Then sprites in the mirrored view** (step 3, decisions "Sprites in the mirrored view", 2026-12-18): the mirrored
+view draws the sprites among its entities after the opaque scene, blended as the transparent pass blends them, each
+built so it faces the mirrored eye and is not culled. A test that fails without it; verified on the GPU at hw_e1m2's
+water under its flames. **Last, step 4:** the wrap-up (Status, Testing, Documentation) and the PR offered.
 
 ## Documentation
 
@@ -922,6 +937,8 @@ flicker is gone with it. Ends with the PR offered.
   Done in R9e: `docs/reflections.md` ("Reflections on models": the nearest probes that see the model; "Light from the
   surroundings": brightness only, and why; the leaf-list paragraph, the glint sources and the cvar table),
   `r_envprobe_ambient`'s description.
+- **R9d step 3:** `docs/reflections.md` ("The mirrored view": the sprites and how they are built; "Known
+  limitations": sprites only where a plane has a picture). Done.
 - JSDoc on every changed public API (`EnvProbes`, `EnvProbeAtlas`, `PostProcess` targets) in its phase.
 
 ## Testing
@@ -986,6 +1003,11 @@ flicker is gone with it. Ends with the PR offered.
   sees the entity with all the weight and no fallback; its rock blocks sight now). The test world of
   `env-probe-placement.test.ts` moved to `test/support/envProbeWorld.ts`. Each new test was checked to fail with its
   rule broken (in a worktree); glslang compile and link of every program; the GPU check: R9e's log.
+- **R9d step 3:** done: `sprite-model-renderer.test.ts` ("in a mirrored view": a parallel and an upright sprite, in
+  water and in a window, wind the other way on the mirrored screen than in the view; a sprite stands in the world as
+  in the view, so it hangs upside down in water; it faces the mirrored eye), `transparent-collect.test.ts`
+  (`CollectSprites`: only sprites, none while entities are not drawn). Checked to fail at HEAD (in a worktree); the
+  GPU check: R9d step 3's log.
 - Browser: every phase from R2 on, frozen views and the paths, with the developer's go.
 
 ## Open questions
@@ -3392,3 +3414,50 @@ the blurred caustic pulses; the bloom shrinks with the 13-tap filter of Call of 
 - Tests: `qsmat-surface-parameters.test.ts` (the former names read and reported, the current name wins). `npm test`
   3857/3857, typecheck and ESLint clean. Docs: `docs/qsmat-format.md` (the three rows, the former names, the example,
   "Tuning reflections" shortened), `docs/reflections.md`.
+
+### Phase R9d, step 3: sprites in the mirrored view (2026-12-18)
+
+Decisions "Sprites in the mirrored view". Committed on `reflections` with the developer's go.
+
+- **Shipped:**
+  - `TransparentPass.CollectSprites(entities)` (the sprites among a set of entities, ranked from the camera as it is
+    set, none while `r_drawentities` is 0) and `TransparentPass.RenderSprites(entities)` (sorted with `Compare`, drawn
+    with the pass's own sprite state, `#beginKind`/`#endActiveKind`, so premultiplied blending, no depth writes, culling
+    on; leaves blending off and depth writes on). `r_speeds 2` shows it as `sprites` under the mirrored view.
+  - `R.RenderMirroredScene` calls `TransparentPass.RenderSprites` after the opaque world and entities. The probe bake
+    (`R.RenderProbeScene`) is unchanged: no sprites in a probe.
+  - `SpriteModelRenderer.#viewFromCamera`: while `Camera.mirrored`, the quad is built on a roll-free basis from the
+    mirrored forward (`#viewAlong`, split out of `#viewFromLight`, which builds the light's view the same way). The
+    mirrored camera's own `vright`/`vup` are a left-handed basis: a quad on them winds as in the view, and the
+    mirrored view (`frontFace` CW, the engine culls `FRONT`) culls it, and it stands the wrong way up (a flame over
+    water would not hang upside down). The rotation views of a sequence and the facing-upright sprites already took
+    the mirrored eye's position. The view's roll is not carried into the mirror (a dead player's roll: the reflected
+    sprites stay level).
+  - Nothing changes outside a mirrored view; the sprite shader's color and glow go to the mirrored target's two
+    outputs as to the scene's, gamma and fog from `PLANAR_REFLECTION_UNIFORMS`.
+- **Deviations:** none from the decision. On the way: the tests' projection as the vertex shaders do it moved from
+  `camera.test.ts` into `test/support/projection.ts` (`projectToDevice`), used by both.
+- **Tests:** `sprite-model-renderer.test.ts` ("in a mirrored view", 6) and `transparent-collect.test.ts`
+  (`CollectSprites`, 2). At HEAD's renderer (a worktree) 4 of the 6 fail: the parallel sprite in water and in a
+  window, the upright one in a window, and the upside-down one; the upright sprite in water was right before too (the
+  reflected right of a level view is still horizontal there). `npm test` 3865/3865, `npm run typecheck` clean, ESLint
+  clean on every touched file.
+- **Verification (GPU, ANGLE Vulkan, Radeon 890M, `capture.mjs` with `CAPTURE_GPU=1`; a Sonnet subagent):** hw_e1m2,
+  under the flames at 1360 936 310 and 1616 936 310 over the water (the surface at z 148 reaches only y ≥ about 992
+  there, so a flame's reflection shows between the eye and its mirrored point). With `r_planar_reflections_debug 1` and
+  the blur off (origin 1616 1180 230, angles 44 270 0) a flame hangs in the water, wide at the waterline and its tip
+  pointing down, and it changes shape between two pinned clock times (it animates); with the blur on it is a blurred
+  orange glow at the same place. With `r_planar_reflections 0` there is none, and the `sprites` section under the
+  mirrored view is gone from `r_speeds 2`. No GL errors or new warnings. **At the default settings the flame does
+  not show in the composite** at those views: hw_e1m2's water is dark, and its own color with the Fresnel weight hides
+  it (a material question, not looked into). Not checked: a sprite in a window or mirror (hw_doom has no sprites in
+  front of its panes), motion.
+- **Docs:** `docs/reflections.md` ("The mirrored view", "Known limitations"), JSDoc of `R.RenderMirroredScene` and
+  `PlanarReflections`.
+- **Left open:**
+  1. **The cost is not measured** (one sort and one stream of quads per mirrored view; `gpu-bench.mjs` at hw_e1m2's
+     flames with `r_planar_reflections` 1, for the wrap-up or the developer's call).
+  2. Particles, translucent models (alpha below 1), decals, liquids and glass are still not in a mirrored view.
+     Particles would be the next by the same path (a second kind in `RenderSprites`'s loop).
+  3. A sprite that only the reflection would show is not in it: the mirrored view takes the view's entity list (as
+     for every entity, "Known limitations" in `docs/reflections.md`).

@@ -161,6 +161,22 @@ void describe('TransparentPass.Collect', () => {
     assert.deepEqual(items.map((item) => item.data), [farWindow, sprite, nearWindow]);
   });
 
+  void describe('CollectSprites, for a mirrored view', () => {
+    void test('takes only the sprites, so no translucent model is handed to the sprite renderer', () => {
+      const window = createEntity(createSubmodel(new Vector(100, -64, -64), new Vector(108, 64, 64)), new Vector(0, 0, 0));
+      const sprite = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0));
+      const faded = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(200, 0, 0), 0.0);
+
+      assert.deepEqual(TransparentPass.CollectSprites([window, sprite, faded]).map((item) => item.data), [sprite]);
+    });
+
+    void test('takes nothing while entities are not drawn', () => {
+      restores.push(patchMembers(rendererCvars, { drawentities: { value: 0 } }));
+
+      assert.equal(TransparentPass.CollectSprites([createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0))]).length, 0);
+    });
+  });
+
   void describe('with a view looking along +x', () => {
     const previous = { vpn: Camera.vpn, vup: Camera.vup, vright: Camera.vright, fovX: Camera.refdef.fov_x, fovY: Camera.refdef.fov_y };
 

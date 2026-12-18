@@ -212,13 +212,22 @@ export class SpriteModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Makes the camera the viewer the sprite is built for.
+   * Makes the camera the viewer the sprite is built for. A mirrored camera (`Camera.BeginMirror`) has reflected right
+   * and up vectors, a left-handed basis: a quad on them would wind away from the mirrored view, which culls with the
+   * winding turned around, and would stand the wrong way up in the reflection (a flame over water would not hang
+   * upside down). There the sprite is built for a viewer at the mirrored eye that looks along the mirrored forward
+   * without roll.
    */
   static #viewFromCamera(entity: ClientEdict): void {
     const vieworg = Camera.refdef.vieworg;
 
-    SpriteModelRenderer.#viewRight.set(Camera.vright);
-    SpriteModelRenderer.#viewUp.set(Camera.vup);
+    if (Camera.mirrored) {
+      SpriteModelRenderer.#viewAlong(Camera.vpn[0], Camera.vpn[1], Camera.vpn[2]);
+    } else {
+      SpriteModelRenderer.#viewRight.set(Camera.vright);
+      SpriteModelRenderer.#viewUp.set(Camera.vup);
+    }
+
     SpriteModelRenderer.#toSprite.setTo(entity.worldOrigin[0] - vieworg[0], entity.worldOrigin[1] - vieworg[1], entity.worldOrigin[2] - vieworg[2]);
   }
 
@@ -248,6 +257,17 @@ export class SpriteModelRenderer extends ModelRenderer {
     forwardY /= length;
     forwardZ /= length;
 
+    SpriteModelRenderer.#viewAlong(forwardX, forwardY, forwardZ);
+    SpriteModelRenderer.#toSprite.setTo(forwardX, forwardY, forwardZ);
+
+    return true;
+  }
+
+  /**
+   * Sets the right and up vectors of a viewer looking along a unit forward with no roll, the way the camera's basis is
+   * built from its angles.
+   */
+  static #viewAlong(forwardX: number, forwardY: number, forwardZ: number): void {
     // Quake's right for this forward; straight up or down has no horizontal part, so take the right of yaw 0
     const horizontal = Math.hypot(forwardX, forwardY);
     const rightX = horizontal < 0.0001 ? 0.0 : forwardY / horizontal;
@@ -256,9 +276,6 @@ export class SpriteModelRenderer extends ModelRenderer {
     SpriteModelRenderer.#viewRight.setTo(rightX, rightY, 0.0);
     // up = right × forward
     SpriteModelRenderer.#viewUp.setTo(rightY * forwardZ, -rightX * forwardZ, rightX * forwardY - rightY * forwardX);
-    SpriteModelRenderer.#toSprite.setTo(forwardX, forwardY, forwardZ);
-
-    return true;
   }
 
   /**

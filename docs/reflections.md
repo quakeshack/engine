@@ -363,8 +363,11 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   entities the view draws and the player's own body with what hangs on it, a held weapon (left out of a first-person
   view, `ClientEntities.getHiddenBodyEntities`), with this frame's shadows and
   dynamic lights, in the probes' units: gamma 1, no fog, the glow added again at `r_envprobe_emissive`
-  (`planar-compose.frag`). No liquids, glass, sprites, particles or view model, and no picture in it: a mirror seen in a
-  mirror shows its probe. The picture is `r_refractreflect_scale` of the scene's size.
+  (`planar-compose.frag`). Then the sprites among those entities, blended back to front from the mirrored eye
+  (`TransparentPass.RenderSprites`); each is built for a viewer at the mirrored eye looking along the mirrored forward
+  without roll, so it faces the mirrored eye and stands in the world as it does in the view (a flame hangs upside down
+  in the water below it). No liquids, glass, translucent models, decals, particles or view model, and no picture in it:
+  a mirror seen in a mirror shows its probe. The picture is `r_refractreflect_scale` of the scene's size.
 - **The lookup.** A flat surface reads the picture at its own pixel. A liquid's waves tilt the reflected ray, and the
   picture is read where the tilted ray is 64 units from the surface (`PLANAR_REFLECTION_LOOKUP_DISTANCE`): the picture
   has no distances. A brush surface's normal map does the same, that distance scaled by the material's `mirrorDistort` value
@@ -724,7 +727,9 @@ for the placement and assignment before them (the browser has not been measured 
   there). With `r_bloom 1` highlights, reflections and dynamically lit surfaces over-brighten in them, because the
   emissive output they add back as glow holds those too (see "Glow and bloom"). No SSR in a context without float render
   targets.
-- Liquids and glass reflect only the opaque scene: no other liquid or glass, no sprites or particles. Translucent
+- Liquids and glass reflect the opaque scene, and sprites only where their plane has a planar picture (the probes and
+  the screen march's picture have none): no other liquid or glass, no translucent models, decals or particles in any
+  layer. Translucent
   surfaces that do not refract, and refracting glass beyond `r_refraction_distance`, are drawn without a march; a glass
   pane's march fades out with its refraction over the last quarter of that distance.
 - Liquids are not in a probe, so a probe shows no water; the water surface itself reflects the room.

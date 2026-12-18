@@ -123,6 +123,9 @@ class TransparentPass {
   /** The planes of brush entities' glass `Collect()` found for the frame. Reused. */
   static readonly #glassPlanes: EntityGlassPlane[] = [];
 
+  /** The sprites of the mirrored view being drawn, see `CollectSprites()`; truncated after every view. */
+  static readonly #spriteItems: TransparentItem[] = [];
+
   /**
    * Resolves deterministic tie-break priority for the kinds.
    * @returns Higher values are sorted earlier on near-equal depth.
@@ -597,6 +600,79 @@ class TransparentPass {
     TransparentPass.#brushRenderer = null;
     TransparentPass.#spriteRenderer = null;
     TransparentPass.#currentDecalTexture = null;
+  }
+
+  /**
+   * Gathers the sprites among a set of entities, unsorted, ranked as `Collect()` ranks them: by the distance of their
+   * origin from the camera as it is set. Only the sprites: what a mirrored view draws of the blended pass
+   * (`RenderSprites()`).
+   * @param entities The entities the view draws.
+   * @returns The sprites. The array is reused by the next call.
+   */
+  static CollectSprites(entities: Iterable<ClientEdict>): TransparentItem[] {
+    const items = TransparentPass.#spriteItems;
+    const vieworg = Camera.refdef.vieworg;
+
+    items.length = 0;
+
+    const spriteRenderer = modelRendererRegistry.getRendererForModelClass(SpriteModel);
+
+    if (rendererCvars.drawentities.value === 0 || spriteRenderer === null) {
+      return items;
+    }
+
+    for (const entity of entities) {
+      if (entity.model === null || entity.alpha === 0.0 || modelRendererRegistry.getRendererForModel(entity.model) !== spriteRenderer) {
+        continue;
+      }
+
+      items.push({
+        dist: TransparentPass.#getEntityDistance(entity, vieworg),
+        kind: TransparentKind.Sprite,
+        data: entity,
+      });
+    }
+
+    return items;
+  }
+
+  /**
+   * Draws the sprites among a set of entities back to front from the camera as it is set, blended as the pass blends
+   * them, into whatever target is bound: the blended part of a mirrored view (`R.RenderMirroredScene`). Liquids, glass,
+   * translucent models, decals and particles are not in it. Leaves blending off and depth writes on, as `Render()` does.
+   * @param entities The entities the view draws.
+   */
+  static RenderSprites(entities: Iterable<ClientEdict>): void {
+    const items = TransparentPass.CollectSprites(entities);
+
+    if (items.length === 0) {
+      return;
+    }
+
+    items.sort(TransparentPass.Compare);
+
+    TransparentPass.#spriteRenderer = modelRendererRegistry.getRendererForModelClass(SpriteModel);
+
+    if (TransparentPass.#beginKind(TransparentKind.Sprite)) {
+      TransparentPass.#activeKind = TransparentKind.Sprite;
+      // closed by #endActiveKind
+      FrameProfiler.begin(KIND_SECTION_NAMES[TransparentKind.Sprite]);
+
+      for (const item of items) {
+        const entity = item.data as ClientEdict;
+
+        TransparentPass.#spriteRenderer!.render(entity.model!, entity, 1);
+      }
+
+      TransparentPass.#endActiveKind();
+    }
+
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+
+    // do not keep the frame's entities alive
+    items.length = 0;
+    TransparentPass.#spriteRenderer = null;
   }
 
   /**

@@ -584,14 +584,16 @@ class R {
 
   /**
    * Draws what a mirror shows of the scene (see `PlanarReflections`): what a probe sees, the sky, the opaque world and
-   * the opaque entities, with the sky drawn as the frame draws it. The caller has mirrored the camera, marked the leafs,
-   * bound the target and written the frame uniforms.
+   * the opaque entities, with the sky drawn as the frame draws it, and then the sprites among the entities, blended
+   * (`TransparentPass.RenderSprites`). The caller has mirrored the camera, marked the leafs, bound the target and
+   * written the frame uniforms.
    * @param entities The entities to draw.
    */
   static RenderMirroredScene(entities: Iterable<ClientEdict>): void {
     gl.enable(gl.CULL_FACE);
     SkyBox.Draw();
     R.#drawOpaqueWorldAndEntities(entities);
+    TransparentPass.RenderSprites(entities);
   }
 
   /**
