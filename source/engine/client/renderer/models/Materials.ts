@@ -1,5 +1,11 @@
 import type { GLTexture } from '../../GL.ts';
 
+/**
+ * GGX roughness whose highlight peaks like the old Blinn-Phong exponent 16 (α² = 2 / (n + 2), roughness = √α), the
+ * roughness of a material without its own `roughness` key.
+ */
+export const DEFAULT_ROUGHNESS = 0.577;
+
 export enum MaterialFlags {
   MF_NONE = 0,
   MF_TRANSPARENT = 1,
@@ -40,6 +46,38 @@ export class BaseMaterial {
    * 1 for a material with `MF_REFRACT`, none for the rest. 0 turns refraction off for a liquid the map makes refract.
    */
   refraction: number | null = null;
+
+  /**
+   * GGX roughness of the surface, 0.05 (sharp) to 1 (matte), `null` for the default ({@link DEFAULT_ROUGHNESS}). Shapes the reflection (how sharp a picture it shows) and the highlights of lights.
+   */
+  roughness: number | null = null;
+
+  /**
+   * Reflectance at normal incidence (Fresnel F0), 0 to 1, `null` for none (the surface does not reflect). Only a
+   * surface with a reflectivity above 0 reflects its surroundings, so reflections are opt-in per material.
+   */
+  reflectivity: number | null = null;
+
+  /**
+   * Whether the surface reflects a picture of the scene mirrored about its plane, rendered this frame, instead of its
+   * probe (planar reflections; DarkPlaces' `dp_reflect`), and how far its normal map shifts that picture: 0 for a flat
+   * mirror, 1 as far as a liquid's waves shift theirs. `null` for no picture. How much it reflects stays
+   * {@link BaseMaterial.reflectivity}, which has to be above 0.
+   */
+  mirrorDistort: number | null = null;
+
+  /**
+   * How much of the light around the surface (the ambient cube of the reflection probe) is added to a world surface,
+   * 0 to 1, `null` for the `r_envprobe_probelight` cvar. The lightmap already has this light, so it is opt-in.
+   */
+  probeLight: number | null = null;
+
+  /**
+   * How much the highlights of lights contribute to a brush surface, 0 to 1, `null` for 1: the highlight of dynamic
+   * lights, and the highlight of the baked lightstyles where no reflection probe is bound (with a probe, the probe's
+   * reflection is the surface's specular). Unrelated to the probe reflection.
+   */
+  specularFactor: number | null = null;
 
   /** Current alpha value resolved per-draw. */
   currentAlpha = 1.0;
@@ -202,8 +240,18 @@ export class PBRMaterial extends BrushMaterial {
   /** Diffuse (albedo) texture. */
   diffuse: GLTexture | null = null;
 
-  /** Specular texture. */
+  /**
+   * Specular texture: its red channel scales the highlights of lights (see {@link BaseMaterial.specularFactor}) on a
+   * material that does not reflect. Never a mask of the reflection, that is {@link PBRMaterial.reflectMask}.
+   */
   specular: GLTexture | null = null;
+
+  /**
+   * Reflection mask (qsmat `reflectmask`, FTE's name; Source's `$envmapmask`): where and how much the surface reflects
+   * its surroundings, counted by its luminance. It takes the specular map's sampler (the brush program has no spare
+   * one), so a material that has both masks its remaining highlights with it too.
+   */
+  reflectMask: GLTexture | null = null;
 
   /** Normal map texture. */
   normal: GLTexture | null = null;
@@ -212,6 +260,7 @@ export class PBRMaterial extends BrushMaterial {
     this.diffuse?.free();
     this.luminance?.free();
     this.specular?.free();
+    this.reflectMask?.free();
     this.normal?.free();
   }
 }

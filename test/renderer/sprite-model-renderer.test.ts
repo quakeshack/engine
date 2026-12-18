@@ -15,6 +15,8 @@ import { SpriteModel } from '../../source/engine/common/model/SpriteModel.ts';
 import { SpriteAsset } from '../../source/engine/common/model/sprite/SpriteAsset.ts';
 import { SpriteDirection, SpriteOrientation, SpritePhase, type SpriteImage, type SpriteSequence } from '../../source/engine/common/model/sprite/SpriteTypes.ts';
 import { patchMembers } from '../support/clientState.ts';
+import { assertNear } from '../support/assertions.ts';
+import { projectToDevice } from '../support/projection.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
 
@@ -218,6 +220,95 @@ void describe('SpriteModelRenderer', () => {
       Camera.refdef.vieworg.setTo(-100, 0, 0);
 
       assert.equal(draw(rotatedSequence(1, 2), new Vector(0, 0, 0), 0), 0);
+    });
+  });
+
+  void describe('in a mirrored view', () => {
+    // water at z = 0 seen from 64 units above it, looking down at a sprite standing over the water ahead, and a window
+    // at x = 400 behind the sprite, facing the eye
+    const WATER = { name: 'water', normal: new Vector(0, 0, 1), dist: 0 };
+    const WINDOW = { name: 'a window', normal: new Vector(-1, 0, 0), dist: -400 };
+    const previousAngles = new Vector();
+
+    /**
+     * Draws a 16 unit sprite centered on its origin, 200 units ahead and 32 above the water.
+     * @returns The corners of the quad streamed: the first is its bottom left, the second its top left, the third its
+     * bottom right.
+     */
+    function drawCorners(orientation: SpriteOrientation): Vector[] {
+      const picture: SpriteImage = { layer: 0, origin: [-8, -8], width: 16, height: 16, pixelWidth: 16, pixelHeight: 16, uvScale: [1, 1] };
+
+      GL.streamArrayPosition = 0;
+      GL.streamArrayVertexCount = 0;
+      renderer.setupRenderState(1);
+      renderer.render(spriteModel(picture, orientation), entityAt(new Vector(200, 0, 32), 0), 1);
+
+      const floats = new Float32Array(GL.streamArray, 0, FLOATS_PER_VERTEX * 6);
+
+      return Array.from({ length: 6 }, (_value, vertex) => new Vector(...floats.subarray(vertex * FLOATS_PER_VERTEX, vertex * FLOATS_PER_VERTEX + 3)));
+    }
+
+    /**
+     * @returns Twice the signed area of the quad's first triangle on the screen, positive when it runs counterclockwise.
+     */
+    function windingOnScreen(corners: Vector[]): number {
+      const [a, b, c] = corners.slice(0, 3).map(projectToDevice);
+
+      return (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    }
+
+    beforeEach(() => {
+      previousAngles.set(Camera.refdef.viewangles);
+      Camera.refdef.vieworg.setTo(0, 0, 64);
+      Camera.refdef.viewangles.setTo(20, 0, 0);
+      Camera.UpdateProjection(90, 1);
+      Camera.UpdateView();
+      Camera.SetFrustum();
+    });
+
+    afterEach(() => {
+      if (Camera.mirrored) {
+        Camera.EndMirror();
+      }
+
+      Camera.refdef.viewangles.set(previousAngles);
+      Camera.UpdateView();
+    });
+
+    for (const mirror of [WATER, WINDOW]) {
+      for (const orientation of [SpriteOrientation.parallel, SpriteOrientation.parallelUpright]) {
+        void test(`a ${SpriteOrientation[orientation]} sprite in ${mirror.name} winds the other way on the screen, as the mirrored view culls`, () => {
+          // on the mirrored camera's own vectors the quad would wind as in the view, and the mirrored view (frontFace CW)
+          // culls it: a parallel sprite in both mirrors, an upright one (up along Z) in the window
+          const inView = windingOnScreen(drawCorners(orientation));
+
+          Camera.BeginMirror(mirror.normal, mirror.dist);
+
+          const inMirror = windingOnScreen(drawCorners(orientation));
+
+          assert.notEqual(inView, 0);
+          assert.equal(Math.sign(inMirror), -Math.sign(inView));
+        });
+      }
+    }
+
+    void test('stands in the world as it does in the view, so that it hangs upside down in the water', () => {
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+
+      const [bottom, top] = drawCorners(SpriteOrientation.parallel);
+
+      assert.ok(top[2] > bottom[2], `the top at ${top[2]}, the bottom at ${bottom[2]}`);
+    });
+
+    void test('faces the mirrored eye, under the water', () => {
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+
+      const [bottomLeft, topLeft, bottomRight] = drawCorners(SpriteOrientation.parallel);
+      const normal = topLeft.copy().subtract(bottomLeft).cross(bottomRight.copy().subtract(bottomLeft));
+
+      normal.normalize();
+      // a parallel sprite lies in the plane of the screen: its normal is along the mirrored forward, which looks up
+      assertNear(Math.abs(normal.dot(Camera.vpn)), 1, 1e-5);
     });
   });
 

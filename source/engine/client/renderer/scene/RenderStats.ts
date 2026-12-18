@@ -5,7 +5,9 @@ import FrameProfiler, { SpeedsMode } from '../../FrameProfiler.ts';
 /**
  * Counters of what the renderer drew this frame and the `r_speeds` text built from them. The model renderers
  * add to the counters while they draw, `R.RenderView` resets them in front of the scene and summarizes them after.
- * The times below the counters come from {@link FrameProfiler}.
+ * The draws of the frame's mirrored views (`PlanarReflections`) count, they are work of the frame; the entities are the
+ * view's own. A probe bake runs before the reset and does not count. The times below the counters come from
+ * {@link FrameProfiler}.
  */
 class RenderStats {
   static c_brush_verts = 0;
@@ -15,7 +17,7 @@ class RenderStats {
   static c_brush_texture_binds = 0;
   static c_alias_polys = 0;
 
-  /** Entities drawn in the opaque pass, the world left out. */
+  /** Entities drawn in the opaque pass of the view, the world and the mirrored views left out. */
   static c_entities = 0;
 
   /** Items of the transparent pass: translucent and turbulent surfaces, sprites, decals, particles. */

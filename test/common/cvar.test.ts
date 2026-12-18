@@ -188,4 +188,98 @@ void describe('Cvar', () => {
       assert.equal(value, '1');
     });
   });
+
+  void describe('reset command', () => {
+    void test('restores defaults for globbed names and skips blocked variables', () => {
+      const consoleCapture = createConsoleCapture();
+
+      withMockEngine({
+        ...defaultMockEngine({ server: { active: false } }, null),
+        Con: consoleCapture,
+      }, () => {
+        resetCvarState();
+
+        try {
+          const ssr = new Cvar('r_ssr', '1');
+          const bloom = new Cvar('r_bloom', '0.5');
+          const other = new Cvar('rate', '100');
+          const locked = new Cvar('r_locked', '3', Cvar.FLAG.READONLY);
+
+          ssr.set('0');
+          bloom.set('9');
+          other.set('5');
+
+          Cvar.Reset_f('r_*');
+
+          assert.equal(ssr.string, '1');
+          assert.equal(bloom.string, '0.5');
+          assert.equal(other.string, '5', 'rate does not match r_*');
+          assert.equal(locked.string, '3');
+          assert.equal(consoleCapture.warnings.length, 1, 'read-only variable is reported');
+
+          Cvar.Reset_f('r_s?r', 'RATE');
+          assert.equal(other.string, '100', 'names match case-insensitively');
+
+          Cvar.Reset_f('nothing_*');
+          assert.equal(consoleCapture.warnings.length, 2);
+        } finally {
+          resetCvarState();
+        }
+      });
+    });
+
+    void test('glob characters are not treated as regular expressions', () => {
+      assert.ok(Cvar.GlobToRegExp('a.b').test('a.b'));
+      assert.ok(!Cvar.GlobToRegExp('a.b').test('axb'));
+      assert.ok(!Cvar.GlobToRegExp('r_*').test('xr_ssr'));
+    });
+  });
+
+  void describe('cvarlist command', () => {
+    /**
+     * Runs cvarlist on a fixed set of variables.
+     * @returns The names of the listed variables in printed order, and the warnings.
+     */
+    function listNames(...patterns: string[]): { names: string[], warnings: string[] } {
+      const consoleCapture = createConsoleCapture();
+
+      withMockEngine({
+        ...defaultMockEngine({ server: { active: false } }, null),
+        Con: consoleCapture,
+      }, () => {
+        resetCvarState();
+
+        try {
+          for (const name of ['r_ssr', 'r_bloom', 'sv_gravity', 'cl_bloomscale', 'rate']) {
+            new Cvar(name, '1');
+          }
+
+          Cvar.Cvarlist_f(...patterns);
+        } finally {
+          resetCvarState();
+        }
+      });
+
+      return { names: consoleCapture.prints.map((line) => line.split(' ')[0]), warnings: consoleCapture.warnings };
+    }
+
+    void test('lists every variable in name order without a pattern', () => {
+      assert.deepEqual(listNames().names, ['cl_bloomscale', 'r_bloom', 'r_ssr', 'rate', 'sv_gravity']);
+    });
+
+    void test('treats a pattern without glob characters as a prefix', () => {
+      assert.deepEqual(listNames('r_').names, ['r_bloom', 'r_ssr']);
+    });
+
+    void test('lists the union of several globs once each, in name order', () => {
+      assert.deepEqual(listNames('*BLOOM*', 'r_?sr', 'r_*').names, ['cl_bloomscale', 'r_bloom', 'r_ssr']);
+    });
+
+    void test('warns when nothing matches', () => {
+      const { names, warnings } = listNames('nothing_*');
+
+      assert.deepEqual(names, []);
+      assert.equal(warnings.length, 1);
+    });
+  });
 });

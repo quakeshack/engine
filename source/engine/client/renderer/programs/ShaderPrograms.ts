@@ -23,28 +23,28 @@ class ShaderPrograms {
     // rendering alias models
     await Promise.all([
       Promise.resolve(GL.CreateProgram('alias',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uEnvProbeAmbient', 'uEntityProbeWeights', 'uStaticHighlight'],
         [
           ['aPositionA', gl.FLOAT, 3],
           ['aPositionB', gl.FLOAT, 3],
           ['aNormal', gl.FLOAT, 3],
           ['aTexCoord', gl.FLOAT, 2],
         ],
-        ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap'])),
+        ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', null, null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData'])),
 
       // rendering mesh models (OBJ, IQM, GLTF)
       Promise.resolve(GL.CreateProgram('mesh',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uEnvProbeAmbient', 'uEntityProbeWeights', 'uStaticHighlight'],
         [
           ['aPosition', gl.FLOAT, 3],
           ['aTexCoord', gl.FLOAT, 2],
           ['aNormal', gl.FLOAT, 3],
         ],
-        ['tTexture', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap'])),
+        ['tTexture', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', null, null, null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData'])),
 
       // rendering skeletal models (IQM): vertices skinned on the CPU, lit like mesh models, with a glow layer and player color masks
       Promise.resolve(GL.CreateProgram('skeletal',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uEnvProbeAmbient', 'uEntityProbeWeights', 'uStaticHighlight'],
         [
           ['aPosition', gl.FLOAT, 3],
           ['aTexCoord', gl.FLOAT, 2],
@@ -53,11 +53,11 @@ class ShaderPrograms {
         // The shadow samplers sit on the units `brush` gives its own (10 to 14), not right behind the material layers.
         // A shadow texture has a compare mode a plain sampler2D rejects, and `brush` binds its tSpecular (7) and tNormal (8)
         // only for a world with a deluxemap, so a shadow texture left on one of them fails the world's draw in the next frame.
-        ['tTexture', 'tGlow', 'tShirt', 'tPants', null, null, null, null, null, null, 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap'])),
+        ['tTexture', 'tGlow', 'tShirt', 'tPants', null, null, null, null, null, null, 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData'])),
 
       // rendering brush models (water is down below)
       Promise.resolve(GL.CreateProgram('brush',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale', 'uRoughness', 'uReflectivity', 'uProbeLight', 'uReflectMask', 'uStaticHighlight', 'uSpecularFactor', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uReflectDistort', 'uPlanarReflection', 'uPlanarReflectionDebug', 'uPlanarReflectionFade'],
           [
             ['aPosition', gl.FLOAT, 3],
             ['aTexCoord', gl.FLOAT, 4],
@@ -66,14 +66,14 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap'])),
+          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData', null, null, 'tPlanarReflection'])),
 
       // Translucent brush surfaces that refract what is behind them (MF_REFRACT); no shadow maps, see brush-refract.frag.
       // A sampler gets the unit of its index. tShadowMap is not sampled here and only keeps unit 10 as `brush` has it:
       // WebGL rejects a draw whose 2D shadow sampler finds a texture without compare mode, and the scene copies bound
       // to 11 to 13 meet only the cube shadow samplers of the other programs there, which read another target.
       Promise.resolve(GL.CreateProgram('brush-refract',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale', 'uRefraction', 'uScreenSize'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uLightstyleInterpolation', 'uAlpha', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uHaveDeluxemap', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMapSize', 'uShadowMaxDepthNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightColor0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightColor1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointLightColor2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uBloomSpecularScale', 'uRoughness', 'uReflectivity', 'uProbeLight', 'uReflectMask', 'uStaticHighlight', 'uSpecularFactor', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uRefraction', 'uRefractionFade', 'uScreenSize', 'uHiZLevels', 'uScreenReflectionMaxLod', 'uSSR', 'uReflectDistort', 'uPlanarReflection', 'uPlanarReflectionDebug', 'uPlanarReflectionFade'],
           [
             ['aPosition', gl.FLOAT, 3],
             ['aTexCoord', gl.FLOAT, 4],
@@ -82,7 +82,33 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tDepth', 'tSceneColor'])),
+          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tDepth', 'tSceneColor', null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ', 'tPlanarReflection'])),
+
+      // the two passes that turn a baked reflection probe face into the prefiltered cube map, see EnvProbeBaker
+      Promise.resolve(GL.CreateProgram('envprobe-compose', ['uEmissiveScale', 'uPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
+      // joins a mirrored view of the scene into the picture a liquid reflects, see PlanarReflections
+      Promise.resolve(GL.CreateProgram('planar-compose', ['uEmissiveScale', 'uMirrorPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
+      // the picture's levels for the blur, each from the one below, see PlanarReflections
+      Promise.resolve(GL.CreateProgram('planar-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
+      // screen-space reflections, the passes of ScreenSpaceReflections in their order
+      Promise.resolve(GL.CreateProgram('ssr-hiz', ['uHalve'], [], ['tSource'])),
+      Promise.resolve(GL.CreateProgram('ssr-march',
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uFogColor', 'uEmissiveScale', 'uHiZLevels', 'uFrame'],
+        [],
+        ['tDepth', 'tHiZ', 'tColor', 'tEmissive', 'tReflection', 'tSurface'])),
+      Promise.resolve(GL.CreateProgram('ssr-resolve',
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uHistoryWeight', 'uPreviousViewOrigin', 'uPreviousViewAngles', 'uPreviousPerspective'],
+        [],
+        ['tHit', 'tRay', 'tHistory'])),
+      Promise.resolve(GL.CreateProgram('ssr-composite', ['uPerspective', 'uGamma', 'uFogColor', 'uDebug'], [], ['tColor', 'tDepth', 'tReflection', 'tSurface', 'tResolved', 'tRay'])),
+      Promise.resolve(GL.CreateProgram('ssr-writeback', [], [], ['tComposite'])),
+      // the picture liquids and glass reflect, made when the transparent pass asks for it, and its levels, made as the
+      // planar picture's are (downsample-13tap.glsl)
+      Promise.resolve(GL.CreateProgram('ssr-source', ['uGamma', 'uFogColor', 'uEmissiveScale', 'uCompositeInColor'], [], ['tColor', 'tComposite', 'tEmissive', 'tSurface', 'tDepth'])),
+      Promise.resolve(GL.CreateProgram('ssr-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
+      Promise.resolve(GL.CreateProgram('envprobe-filter', ['uRoughness', 'uSourceSize'], [], ['tSource'])),
+      // the light around a probe from six sides, see EnvProbeAmbient
+      Promise.resolve(GL.CreateProgram('envprobe-ambient', ['uSourceLod'], [], ['tSource'])),
 
       // rendering dynamic lights
       Promise.resolve(GL.CreateProgram('dlight',
@@ -92,7 +118,7 @@ class ShaderPrograms {
 
       // rendering the player model (similar to alias model but with custom colors)
       Promise.resolve(GL.CreateProgram('player',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uTop', 'uBottom', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uInterpolation', 'uAlpha', 'uTop', 'uBottom', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uEnvProbeAmbient', 'uEntityProbeWeights', 'uStaticHighlight'],
           [
             ['aPositionA', gl.FLOAT, 3],
             ['aPositionB', gl.FLOAT, 3],
@@ -101,7 +127,7 @@ class ShaderPrograms {
           ],
           // tPlayer comes last, which gives the shadow samplers the units of the alias program. The blocker used to sit on
           // unit 7, brush's tSpecular, and a colored player turned the world black (see the skeletal program below).
-          ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tPlayer'])),
+          ['tTexture', 'tLuminance', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tPlayer', null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData'])),
 
       // for rendering sprites (usually effects)
       Promise.resolve(GL.CreateProgram('sprite',
@@ -123,16 +149,16 @@ class ShaderPrograms {
 
       // rendering water brushes
       Promise.resolve(GL.CreateProgram('turbulent',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uTime', 'uInterpolation', 'uLightstyleInterpolation', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uAlpha', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uScreenSize', 'uWaterFogDensity', 'uCameraInside', 'uRefraction'],
+        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uTime', 'uInterpolation', 'uLightstyleInterpolation', 'uFogColor', 'uFogParams', 'uPerformDotLighting', 'uAlpha', 'uBloomEmissiveScale', 'uBloomDlightScale', 'uScreenSize', 'uWaterFogDensity', 'uCameraInside', 'uRefraction', 'uBloomSpecularScale', 'uReflection', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uHiZLevels', 'uScreenReflectionMaxLod', 'uSSR', 'uPlanarReflection', 'uPlanarReflectionDebug', 'uPlanarReflectionFade'],
           [
             ['aPosition', gl.FLOAT, 3],
             ['aTexCoord', gl.FLOAT, 4],
             ['aLightStyle', gl.FLOAT, 4],
             ['aNormal', gl.FLOAT, 3],
-            // ['aTangent', gl.FLOAT, 3],
-            // ['aBitangent', gl.FLOAT, 3],
+            ['aTangent', gl.FLOAT, 3],
+            ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tDeluxemap', 'tDepth', 'tSceneColor'])),
+          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tDeluxemap', 'tDepth', 'tSceneColor', null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ', 'tPlanarReflection'])),
 
       // depth-only pre-pass for turbulent surface boundary (underwater fog)
       Promise.resolve(GL.CreateProgram('turbulent-depth',
@@ -194,6 +220,12 @@ class ShaderPrograms {
 
       Promise.resolve(GL.CreateProgram('sky-chain',
         ['uViewOrigin', 'uViewAngles', 'uPerspective'],
+        [['aPosition', gl.FLOAT, 3]],
+        [])),
+
+      // the boxes of the planes that may reflect a picture, drawn in occlusion queries (PlanarOcclusion)
+      Promise.resolve(GL.CreateProgram('occlusion-box',
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uBoxMins', 'uBoxMaxs'],
         [['aPosition', gl.FLOAT, 3]],
         [])),
 

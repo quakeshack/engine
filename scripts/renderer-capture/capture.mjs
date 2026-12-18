@@ -10,7 +10,14 @@
  * - It is served on `[port]` (default 3101) with `/qfs/*` proxied to a running dedicated server, which is left
  *   alone. `DEDICATED_PORT` overrides its port (default 3000). Both must run the same game (`id1` unless
  *   `CAPTURE_GAME` says otherwise). `CAPTURE_MAP` loads that map with the `map` command instead of the new-game menu
- *   path, and `CAPTURE_MSAA` sets `gl_msaa` before the first view.
+ *   path, and `CAPTURE_MSAA` sets `gl_msaa` before the first view. `CAPTURE_VIEWS` names a file of `views/` whose
+ *   views (`origin`, `angles`) are captured after the fixed ones, as `10-<name>.png`, and for every value of the
+ *   comma-separated `CAPTURE_DEBUG` once more with `r_envprobe_debug` at it (`10-<name>-debug<value>.png`).
+ *   `CAPTURE_COMMANDS` holds console commands for the whole capture, separated by `;` (a feature switched off to
+ *   compare a build with the one before it, `r_planar_reflections 0`); `sv_cheats 1` comes first.
+ * - `CAPTURE_GPU=1` renders on the real GPU (`--use-angle=vulkan`) instead of software GL: much faster, and the
+ *   pictures differ a little between the two, so compare only captures of one kind (`views.json` names the
+ *   renderer). The GPU runs flat out: one run at a time.
  * - `playwright` is not a dependency of this repo, see section 1 of the doc for how to make it importable.
  *
  * The scene is the map the new-game menu path starts (`start`), paused, with the client clock pinned and the particle generator seeded, so that two
@@ -28,22 +35,22 @@ import process from 'node:process';
 
 import { chromium } from 'playwright';
 
-import { createConsole, startServer } from './harness.mjs';
+import { chromiumArguments, collectConsoleLog, createConsole, openClient, parseArguments, startServer } from './harness.mjs';
 
-const [distDir, outDir, portArgument = '3101'] = process.argv.slice(2);
-
-if (distDir === undefined || outDir === undefined) {
-  console.error('usage: node scripts/renderer-capture/capture.mjs <distDir> <outDir> [port]');
-  process.exit(2);
-}
+const { values: [distDir, outDir], port } = parseArguments('capture.mjs', ['<distDir>', '<outDir>'], 3101);
 
 const VIEWPORT = { width: 960, height: 600 };
 
-// `CAPTURE_MAP` loads another map than the new-game menu path does (`CAPTURE_GAME` is the mod the build and the
-// dedicated server run, `id1` when left out), `CAPTURE_MSAA` sets `gl_msaa` before the first view
+// `CAPTURE_MAP` loads another map than the new-game menu path does, `CAPTURE_MSAA` sets `gl_msaa` before the first view
 const MAP = process.env.CAPTURE_MAP ?? null;
-const GAME = process.env.CAPTURE_GAME ?? 'id1';
 const MSAA = process.env.CAPTURE_MSAA ?? null;
+const USE_GPU = process.env.CAPTURE_GPU === '1';
+
+// views of a map to capture after the fixed ones (a file of `views/`, its settings are not used) and the
+// `r_envprobe_debug` values to capture each of them with as well
+const EXTRA_VIEWS = process.env.CAPTURE_VIEWS === undefined ? [] : JSON.parse(fs.readFileSync(process.env.CAPTURE_VIEWS, 'utf8')).views;
+const DEBUG_VALUES = (process.env.CAPTURE_DEBUG ?? '').split(',').filter((value) => value !== '');
+const COMMANDS = (process.env.CAPTURE_COMMANDS ?? '').split(';').map((command) => command.trim()).filter((command) => command !== '');
 
 // a fixed point in time: where lightstyles and entity animation are read from while the game is paused
 const PINNED_CLIENT_TIME = 5000.25;
@@ -193,20 +200,12 @@ function findFace(wanted) {
 
 fs.mkdirSync(outDir, { recursive: true });
 
-const server = await startServer(distDir, Number(portArgument));
-const browser = await chromium.launch({ args: ['--no-sandbox', '--use-gl=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'] });
+const server = await startServer(distDir, port);
+const browser = await chromium.launch({ args: chromiumArguments(USE_GPU) });
 const page = await browser.newPage({ viewport: VIEWPORT });
-const consoleLog = [];
+const consoleLog = collectConsoleLog(page);
 
-page.on('console', (message) => {
-  // a failing assert is how the frame's checks (`Frame`) report in a development build
-  if (message.type() === 'error' || message.type() === 'warning' || message.type() === 'assert') {
-    consoleLog.push(`[${message.type()}] ${message.text()}`);
-  }
-});
-page.on('pageerror', (error) => consoleLog.push(`[pageerror] ${error.message}`));
-
-const enter = createConsole(page);
+const { enter, setCvar } = createConsole(page);
 
 const views = {};
 
@@ -247,9 +246,7 @@ async function setCamera(view) {
   }, view);
 }
 
-await page.goto(`http://127.0.0.1:${portArgument}/${GAME === 'id1' ? '' : `?game=${GAME}`}`, { waitUntil: 'load' });
-await page.waitForFunction(() => window.engine?.CL?.cls?.serverController, null, { timeout: 60000 });
-await page.waitForTimeout(3000);
+await openClient(page, port, { serverThread: false });
 
 if (MAP === null) {
   // main menu: Single Player, New Game
@@ -264,7 +261,7 @@ await page.waitForFunction(() => window.engine.CL.cls.signon === 4 && window.eng
 await page.waitForTimeout(3000);
 
 if (MSAA !== null) {
-  await enter(`gl_msaa ${MSAA}`);
+  await setCvar('gl_msaa', MSAA);
 
   // the scene target only takes the sample count up when its size changes
   await page.setViewportSize({ width: VIEWPORT.width + 1, height: VIEWPORT.height });
@@ -273,7 +270,16 @@ if (MSAA !== null) {
   await page.waitForTimeout(1000);
 }
 
-await enter('r_speeds 2');
+// r_envprobe_debug is a cheat, and so may be what CAPTURE_COMMANDS sets
+if (DEBUG_VALUES.length > 0 || COMMANDS.length > 0) {
+  await enter('sv_cheats 1');
+}
+
+for (const command of COMMANDS) {
+  await enter(command);
+}
+
+await setCvar('r_speeds', 2);
 await enter('pause');
 await page.waitForTimeout(1000);
 
@@ -306,21 +312,21 @@ await page.evaluate(() => {
 });
 
 // 3. the player model in chase view: alias renderer, entity lighting, shadows
-await enter('chase_active 1');
-await enter('chase_back 80');
-await enter('chase_up 20');
+await setCvar('chase_active', 1);
+await setCvar('chase_back', 80);
+await setCvar('chase_up', 20);
 await capture('03-chase');
-await enter('chase_active 0');
+await setCvar('chase_active', 0);
 
 // 4. bloom, then fog, on the spawn view
-await enter('r_bloom 1');
+await setCvar('r_bloom', 1);
 await capture('04-bloom');
-await enter('r_bloom 0');
-await enter('r_fog_mode 1');
-await enter('r_fog_density 0.004');
-await enter('r_fog_color "40 60 90"');
+await setCvar('r_bloom', 0);
+await setCvar('r_fog_mode', 1);
+await setCvar('r_fog_density', 0.004);
+await setCvar('r_fog_color', '40 60 90');
 await capture('05-fog');
-await enter('r_fog_mode -1');
+await setCvar('r_fog_mode', -1);
 
 // e1m1 has no _qs_waterfog volume; with CAPTURE_WATERFOG=1 the key is set on the worldspawn at run time, so the
 // underwater fog effect and its tint selection are part of the "inside the liquid" view
@@ -351,12 +357,37 @@ if (water !== null) {
 await setCamera(spawn);
 await capture('09-spawn-again');
 
-const setup = await page.evaluate(() => ({
-  map: window.engine.CL.state.worldmodel?.name ?? null,
-  gl_msaa: window.engine.PostProcess.msaa.value,
-  msaaSamples: window.engine.PostProcess.msaaSamples,
-  fogVolumes: window.engine.CL.state.worldmodel?.fogVolumes?.length ?? 0,
-}));
+// 6. the views of CAPTURE_VIEWS, plain and with every r_envprobe_debug value of CAPTURE_DEBUG
+for (const view of EXTRA_VIEWS) {
+  await setCamera({ origin: view.origin, angles: view.angles });
+  await capture(`10-${view.name}`);
+
+  for (const value of DEBUG_VALUES) {
+    await setCvar('r_envprobe_debug', value);
+    await capture(`10-${view.name}-debug${value}`);
+  }
+
+  if (DEBUG_VALUES.length > 0) {
+    await setCvar('r_envprobe_debug', 0);
+  }
+}
+
+const setup = await page.evaluate(() => {
+  const gl = document.getElementById('mainwindow').getContext('webgl2');
+  const debug = gl.getExtension('WEBGL_debug_renderer_info');
+
+  return {
+    renderer: debug !== null ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : 'unknown',
+    map: window.engine.CL.state.worldmodel?.name ?? null,
+    gl_msaa: window.engine.PostProcess.msaa.value,
+    msaaSamples: window.engine.PostProcess.msaaSamples,
+    fogVolumes: window.engine.CL.state.worldmodel?.fogVolumes?.length ?? 0,
+  };
+});
+
+if (USE_GPU && /swiftshader|llvmpipe/i.test(setup.renderer)) {
+  console.warn(`CAPTURE_GPU=1 but the page ran on software GL (${setup.renderer})`);
+}
 
 fs.writeFileSync(path.join(outDir, 'views.json'), JSON.stringify({ setup, views, found: { sky: sky !== null, water: water !== null }, log: consoleLog.slice(0, 40) }, null, 2));
 console.log(`${Object.keys(views).length} views written to ${outDir}`);

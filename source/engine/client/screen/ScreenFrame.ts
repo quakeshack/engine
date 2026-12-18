@@ -45,6 +45,13 @@ export default class ScreenFrame {
   static pendingFrames = 0;
 
   /**
+   * Whether `Prepare` derived the view of the frame waiting to be drawn. A frame asked for while the console was
+   * forced up has none, even when the connection is ready by the time it is drawn: an `Update` in between only clears
+   * `forcedup` and returns, because that frame is pending.
+   */
+  static #viewPrepared = false;
+
+  /**
    * Creates the variables and registers the commands of everything the screen draws, in the order `cvarlist`
    * shows them.
    */
@@ -93,6 +100,7 @@ export default class ScreenFrame {
    * each step needs it. Nothing while the console is forced up, there is no 3D view then.
    */
   static Prepare(): void {
+    ScreenFrame.#viewPrepared = false;
     if (ConsoleOverlay.forcedup) {
       return;
     }
@@ -108,16 +116,18 @@ export default class ScreenFrame {
     }
 
     // The refdef is final from here on. Derive what the frame reads from it, in the order each step needs.
-    Camera.UpdateViewVectors();
+    Camera.UpdateView();
     Visibility.UpdateViewLeaf();
     R.PreRenderScene();
+    ScreenFrame.#viewPrepared = true;
   }
 
   /**
-   * Renders the 3D view of the frame, when there is a map to render and the connection is ready for it.
+   * Renders the 3D view of the frame, when `Prepare` derived it, there is a map to render and the connection is ready
+   * for it.
    */
   static RenderScene(): void {
-    if (ConsoleOverlay.forcedup) {
+    if (ConsoleOverlay.forcedup || !ScreenFrame.#viewPrepared) {
       return;
     }
     if (!clientRuntimeState.worldmodel) {
@@ -167,8 +177,8 @@ export default class ScreenFrame {
     ScreenFrame.#resolve();
     FrameProfiler.end();
 
-    if (ConsoleOverlay.forcedup) {
-      // ScreenFrame.RenderScene() (above) skips the 3D scene render entirely while forcedup — and with
+    if (ConsoleOverlay.forcedup || !ScreenFrame.#viewPrepared) {
+      // ScreenFrame.RenderScene() (above) skips the 3D scene render entirely without a prepared view — and with
       // it, the gl.clear() that normally happens inside R.RenderView(). Without this, a
       // half-open console drawer or the menu's own semi-transparent fade would blend against
       // whatever 3D frame is still sitting in the framebuffer from the last time a game was

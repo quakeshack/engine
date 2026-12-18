@@ -7,14 +7,17 @@ import { clientRuntimeState } from '../../ClientState.ts';
 import GL, { type GLTexture } from '../../GL.ts';
 import Decals, { type Decal } from '../effects/Decals.ts';
 import Particles, { type Particle } from '../effects/Particles.ts';
-import type { BrushModelRenderer } from '../models/BrushModelRenderer.ts';
+import type { BrushModelRenderer, EntityGlassPlane } from '../models/BrushModelRenderer.ts';
 import type { ModelRenderer } from '../models/ModelRenderer.ts';
 import { modelRendererRegistry } from '../models/ModelRendererRegistry.ts';
 import PostProcess from '../postprocess/PostProcess.ts';
+import ScreenSpaceReflections from '../postprocess/ScreenSpaceReflections.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera, { type ScreenRect } from './Camera.ts';
+import PlanarReflections from './PlanarReflections.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
 import RenderStats from './RenderStats.ts';
+import SceneCopyPlan from './SceneCopyPlan.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -38,6 +41,8 @@ export enum TransparentKind {
   Decal = 5,
   Particle = 6,
   RefractiveWorldSurface = 7,
+  /** The glass of one plane of a brush entity ({@link EntityGlassPlane}), drawn apart from the rest of the entity. */
+  EntityGlass = 8,
 }
 
 /** What the `r_speeds` section of each kind is called, by {@link TransparentKind}. */
@@ -50,6 +55,7 @@ const KIND_SECTION_NAMES: readonly string[] = [
   'decals',
   'particles',
   'refracting surfaces',
+  'entity glass',
 ];
 
 /**
@@ -64,17 +70,11 @@ export interface SortKindDistance {
  * One blended thing of a frame, with what it takes to draw it.
  */
 export interface TransparentItem extends SortKindDistance {
-  readonly data: WorldSurfaceBatch | FogVolumeInfo | ClientEdict | Particle | Decal;
+  readonly data: WorldSurfaceBatch | FogVolumeInfo | ClientEdict | Particle | Decal | EntityGlassPlane;
 }
 
 /** Depths closer than this count as equal, so fog and the water that shares its boundary rank by kind. */
 const SORT_EPSILON = 0.0001;
-
-/**
- * Largest shift of a refracting surface per axis and unit of strength, as a share of the screen. Must match
- * `REFRACTION_MAX_SHIFT` in `include/refraction.glsl`: the copy of the scene has to reach as far as the shader samples.
- */
-export const REFRACTION_MAX_SHIFT = 0.02;
 
 /**
  * Everything blended in a frame, drawn in one back-to-front pass: translucent world surfaces, turbulent surfaces,
@@ -96,14 +96,20 @@ class TransparentPass {
   /** The decal texture bound right now, so a run of decals with one texture flushes once. */
   static #currentDecalTexture: GLTexture | null = null;
 
-  /** Where the scene is copied for the refracting items of the frame being drawn, see `PlanSceneCopies()`. */
+  /** Where the scene is copied for the refracting items of the frame being drawn, see `SceneCopyPlan.PlanSceneCopies()`. */
   static readonly #copyBefore: boolean[] = [];
 
-  /** What each copy of the frame being drawn has to cover, see `PlanCopyRects()`. Reused, it only holds numbers. */
+  /** What each copy of the frame being drawn has to cover, see `SceneCopyPlan.PlanCopyRects()`. Reused, it only holds numbers. */
   static readonly #copyRects: ScreenRect[] = [];
 
-  /** The screen bounds of the item `PlanCopyRects()` is looking at. */
-  static readonly #itemBounds: ScreenRect = { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 };
+  /** What each item of the frame being drawn reads of a copy, see `SceneCopyPlan.PlanItemRects()`. */
+  static readonly #itemRects: (ScreenRect | null)[] = [];
+
+  /** The planes of brush entities' glass `Collect()` found for the frame. Reused. */
+  static readonly #glassPlanes: EntityGlassPlane[] = [];
+
+  /** The sprites of the mirrored view being drawn, see `RenderSprites()`; truncated after every view. */
+  static readonly #spriteItems: TransparentItem[] = [];
 
   /**
    * Resolves deterministic tie-break priority for the kinds.
@@ -119,6 +125,7 @@ class TransparentPass {
       case TransparentKind.RefractiveWorldSurface:
         return 5;
       case TransparentKind.Entity:
+      case TransparentKind.EntityGlass:
         return 4;
       case TransparentKind.Sprite:
         return 3;
@@ -147,100 +154,14 @@ class TransparentPass {
   }
 
   /**
-   * Decides before which items of a sorted pass the scene color is copied for the items that refract what is behind
-   * them. A refracting item replaces its pixels with the copy, so everything drawn before it has to be in the copy,
-   * or it vanishes behind it. A copy is made before the first item of every run of refracting items, and again within
-   * a run where the owner changes (`sharesCopy`), such as a glass wall in front of a pool. Within one owner the copy
-   * is shared: a full-screen blit per refracting item would be too much on maps full of liquid, and the price is that
-   * a refracting item does not see another one of its owner behind it.
-   * @param items The items in drawing order.
-   * @param isRefractive Whether an item refracts.
-   * @param copyBefore Filled with one entry per item, true where the copy is made before drawing it.
-   * @param sharesCopy Whether a refracting item can do with the copy made for the refracting item drawn right before it.
-   * @returns `copyBefore`.
+   * {@link SceneCopyPlan.SharesCopy} for two items of the frame being drawn, by index.
+   * @returns True when the later item does not need what the earlier one drew.
    */
-  static PlanSceneCopies<T extends SortKindDistance>(
-    items: readonly T[],
-    isRefractive: (item: T) => boolean,
-    copyBefore: boolean[],
-    sharesCopy: (previous: T, item: T) => boolean = () => true,
-  ): boolean[] {
-    let previousRefractive = false;
+  static #sharesCopyOf(this: void, earlier: number, later: number): boolean {
+    const items = TransparentPass.#items;
+    const rects = TransparentPass.#itemRects;
 
-    copyBefore.length = items.length;
-
-    for (let i = 0; i < items.length; i++) {
-      const refractive = isRefractive(items[i]);
-
-      copyBefore[i] = refractive && (!previousRefractive || !sharesCopy(items[i - 1], items[i]));
-      previousRefractive = refractive;
-    }
-
-    return copyBefore;
-  }
-
-  /**
-   * Works out what each copy of a plan from `PlanSceneCopies` has to cover: the screen bounds of the refracting items
-   * that use it, each grown by how far it can shift. Strength has no upper limit, it comes from the map, the material
-   * and `r_refraction`, so the shift is taken from the strength of the item.
-   * @param items The items in drawing order.
-   * @param copyBefore The plan.
-   * @param strengthOf How strongly an item refracts, 0 when it does not.
-   * @param boundsOf Fills in the screen bounds of an item.
-   * @param rects Receives one rectangle per copy, in drawing order. Reused, and only as long as it has to be.
-   */
-  static PlanCopyRects<T>(
-    items: readonly T[],
-    copyBefore: readonly boolean[],
-    strengthOf: (item: T) => number,
-    boundsOf: (item: T, out: ScreenRect) => void,
-    rects: ScreenRect[],
-  ): void {
-    const bounds = TransparentPass.#itemBounds;
-    let copies = 0;
-    let rect: ScreenRect | null = null;
-
-    for (let i = 0; i < items.length; i++) {
-      if (copyBefore[i]) {
-        if (copies === rects.length) {
-          rects.push({ x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 });
-        }
-
-        rect = rects[copies++];
-        rect.x0 = Infinity;
-        rect.y0 = Infinity;
-        rect.x1 = -Infinity;
-        rect.y1 = -Infinity;
-      }
-
-      if (rect === null) {
-        continue;
-      }
-
-      const strength = strengthOf(items[i]);
-
-      if (strength <= 0.0) {
-        continue;
-      }
-
-      const shift = strength * REFRACTION_MAX_SHIFT;
-
-      boundsOf(items[i], bounds);
-      rect.x0 = Math.min(rect.x0, bounds.x0 - shift);
-      rect.y0 = Math.min(rect.y0, bounds.y0 - shift);
-      rect.x1 = Math.max(rect.x1, bounds.x1 + shift);
-      rect.y1 = Math.max(rect.y1, bounds.y1 + shift);
-    }
-  }
-
-  /**
-   * Whether two refracting items drawn one after the other can use one copy of the scene: the liquids of the world
-   * and its glass among themselves can, but not a brush entity, which can stand in front of what the world drew
-   * before it, nor the world liquids and the world glass, which cover each other.
-   * @returns True when the second item does not need what the first one drew.
-   */
-  static SharesCopy(this: void, previous: TransparentItem, item: TransparentItem): boolean {
-    return previous.kind === item.kind && (item.kind !== TransparentKind.Entity || previous.data === item.data);
+    return SceneCopyPlan.SharesCopy(items[earlier], rects[earlier]!, items[later], rects[later]!);
   }
 
   /**
@@ -359,6 +280,11 @@ class TransparentPass {
           continue;
         }
 
+        // a brush entity's glass is drawn per plane, so a pane behind another is in the copy the nearer one refracts
+        if (entity.model instanceof BrushModel && brushRenderer !== null) {
+          TransparentPass.#collectGlassPlanes(brushRenderer, entity.model, entity, vieworg);
+        }
+
         if (!renderer!.rendersTransparentPass(entity.model, entity)) {
           continue;
         }
@@ -375,6 +301,23 @@ class TransparentPass {
   }
 
   /**
+   * Adds the planes of a brush entity's glass to the items of the frame, see
+   * {@link BrushModelRenderer.collectEntityGlassPlanes}.
+   */
+  static #collectGlassPlanes(brushRenderer: BrushModelRenderer, model: BrushModel, entity: ClientEdict, vieworg: Vector): void {
+    const planes = TransparentPass.#glassPlanes;
+
+    planes.length = 0;
+    brushRenderer.collectEntityGlassPlanes(model, entity, vieworg, planes);
+
+    for (const glass of planes) {
+      TransparentPass.#items.push({ dist: glass.dist, kind: TransparentKind.EntityGlass, data: glass });
+    }
+
+    planes.length = 0;
+  }
+
+  /**
    * Draws everything blended in a single back-to-front sorted pass.
    * @param worldEntity The world entity, as for `Collect()`.
    */
@@ -386,6 +329,7 @@ class TransparentPass {
     RenderStats.c_transparent_items = items.length;
 
     if (items.length === 0) {
+      TransparentPass.#brushRenderer?.prepareRefraction(null);
       return;
     }
 
@@ -394,11 +338,20 @@ class TransparentPass {
     // the opaque geometry was drawn since any copy of the depth that may have been made
     PostProcess.invalidateSceneDepthCopy();
 
-    const copyBefore = TransparentPass.PlanSceneCopies(items, TransparentPass.#isRefractive, TransparentPass.#copyBefore, TransparentPass.SharesCopy);
+    SceneCopyPlan.PlanItemRects(items, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, TransparentPass.#itemRects);
+
+    const copyBefore = SceneCopyPlan.PlanSceneCopies(items, TransparentPass.#isRefractive, TransparentPass.#copyBefore, TransparentPass.#sharesCopyOf);
     const copyRects = TransparentPass.#copyRects;
     let copies = 0;
 
-    TransparentPass.PlanCopyRects(items, copyBefore, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, copyRects);
+    SceneCopyPlan.PlanCopyRects(copyBefore, TransparentPass.#itemRects, copyRects);
+
+    // the picture liquids and glass reflect is of the opaque scene, made before anything blended is drawn over it
+    if (TransparentPass.#anyMayMarchScreen(items)) {
+      FrameProfiler.begin('reflected picture');
+      ScreenSpaceReflections.PrepareForwardMarch();
+      FrameProfiler.end();
+    }
 
     gl.depthMask(false);
 
@@ -448,10 +401,143 @@ class TransparentPass {
     // do not keep the frame's entities and particles alive
     items.length = 0;
     copyBefore.length = 0;
+    TransparentPass.#itemRects.length = 0;
     TransparentPass.#worldmodel = null;
     TransparentPass.#brushRenderer = null;
     TransparentPass.#spriteRenderer = null;
     TransparentPass.#currentDecalTexture = null;
+  }
+
+  /**
+   * Gathers the sprites among a set of entities, unsorted, ranked as `Collect()` ranks them: by the distance of their
+   * origin from the camera as it is set. Only the sprites: what a mirrored view draws of the blended pass
+   * (`RenderSprites()`).
+   * @param entities The entities the view draws.
+   * @returns The sprites. The array is reused by the next call.
+   */
+  static #collectSprites(entities: Iterable<ClientEdict>): TransparentItem[] {
+    const items = TransparentPass.#spriteItems;
+    const vieworg = Camera.refdef.vieworg;
+
+    items.length = 0;
+
+    const spriteRenderer = modelRendererRegistry.getRendererForModelClass(SpriteModel);
+
+    if (rendererCvars.drawentities.value === 0 || spriteRenderer === null) {
+      return items;
+    }
+
+    for (const entity of entities) {
+      if (entity.model === null || entity.alpha === 0.0 || modelRendererRegistry.getRendererForModel(entity.model) !== spriteRenderer) {
+        continue;
+      }
+
+      items.push({
+        dist: TransparentPass.#getEntityDistance(entity, vieworg),
+        kind: TransparentKind.Sprite,
+        data: entity,
+      });
+    }
+
+    return items;
+  }
+
+  /**
+   * Draws the sprites among a set of entities back to front from the camera as it is set, blended as the pass blends
+   * them, into whatever target is bound: the blended part of a mirrored view (`R.RenderMirroredScene`). Liquids, glass,
+   * translucent models, decals and particles are not in it. Leaves blending off and depth writes on, as `Render()` does.
+   * @param entities The entities the view draws.
+   */
+  static RenderSprites(entities: Iterable<ClientEdict>): void {
+    const items = TransparentPass.#collectSprites(entities);
+
+    if (items.length === 0) {
+      return;
+    }
+
+    items.sort(TransparentPass.Compare);
+
+    TransparentPass.#spriteRenderer = modelRendererRegistry.getRendererForModelClass(SpriteModel);
+
+    if (TransparentPass.#beginKind(TransparentKind.Sprite)) {
+      TransparentPass.#activeKind = TransparentKind.Sprite;
+      // closed by #endActiveKind
+      FrameProfiler.begin(KIND_SECTION_NAMES[TransparentKind.Sprite]);
+
+      for (const item of items) {
+        const entity = item.data as ClientEdict;
+
+        TransparentPass.#spriteRenderer!.render(entity.model!, entity, 1);
+      }
+
+      TransparentPass.#endActiveKind();
+    }
+
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+
+    // do not keep the frame's entities alive
+    items.length = 0;
+    TransparentPass.#spriteRenderer = null;
+  }
+
+  /**
+   * Whether an item may reflect what is on screen through the forward march (`ssr.glsl`), so the picture it reads has
+   * to be made (`ScreenSpaceReflections.PrepareForwardMarch`): a liquid of the world that reflects, glass of the world
+   * that refracts, a brush entity with a liquid that reflects or the glass of a plane of one, unless the plane it lies on
+   * has a planar reflection that is all of its reflection this frame (`PlanarReflections.pictureCovers`). A liquid that does not reflect (the map did
+   * not opt in, its material has no `reflectivity`) and glass that does not refract (drawn by `brush`, or beyond
+   * `r_refraction_distance`) do not march; sprites, particles, decals, fog volumes and models do not either.
+   * @param item An item of the pass.
+   * @param brushRenderer The renderer that draws the liquids and glass, `null` for none.
+   * @param worldmodel The world of the pass, `null` for none.
+   * @returns True when the item may march.
+   */
+  static MayMarchScreen(item: TransparentItem, brushRenderer: BrushModelRenderer | null, worldmodel: BrushModel | null): boolean {
+    if (brushRenderer === null) {
+      return false;
+    }
+
+    switch (item.kind) {
+      case TransparentKind.Turbulent: {
+        const batch = item.data as WorldSurfaceBatch;
+
+        return worldmodel !== null && brushRenderer.reflectionOfWorldTurbulentChain(worldmodel, batch) > 0.0 && !TransparentPass.#pictureCovers(batch);
+      }
+      case TransparentKind.RefractiveWorldSurface:
+        return !TransparentPass.#pictureCovers(item.data as WorldSurfaceBatch);
+      case TransparentKind.Entity: {
+        const entity = item.data as ClientEdict;
+
+        return entity.model instanceof BrushModel && brushRenderer.entityMarchesScreen(entity.model, entity);
+      }
+      case TransparentKind.EntityGlass:
+        // whether its glass refracts, and so is drawn by brush-refract, depends on its distance
+        return brushRenderer.entityGlassPlaneMarchesScreen(item.data as EntityGlassPlane, item.dist);
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * @returns Whether a batch of the world lies on a plane whose planar reflection is all of its reflection this frame,
+   * which it reflects instead of marching the screen.
+   */
+  static #pictureCovers(batch: WorldSurfaceBatch): boolean {
+    return batch.plane !== null && PlanarReflections.pictureCovers(batch.plane);
+  }
+
+  /**
+   * @returns Whether an item of the pass may march what is on screen ({@link TransparentPass.MayMarchScreen}).
+   */
+  static #anyMayMarchScreen(items: readonly TransparentItem[]): boolean {
+    for (const item of items) {
+      if (TransparentPass.MayMarchScreen(item, TransparentPass.#brushRenderer, TransparentPass.#worldmodel)) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -485,6 +571,8 @@ class TransparentPass {
         const entity = item.data as ClientEdict;
         return entity.model !== null ? brushRenderer.refractionOfEntity(entity.model, entity) : 0.0;
       }
+      case TransparentKind.EntityGlass:
+        return brushRenderer.refractionOfEntityGlassPlane(item.data as EntityGlassPlane);
       default:
         return 0.0;
     }
@@ -507,6 +595,9 @@ class TransparentPass {
         TransparentPass.#brushRenderer!.getEntityScreenBounds(entity.model as BrushModel, entity, out);
         break;
       }
+      case TransparentKind.EntityGlass:
+        TransparentPass.#brushRenderer!.getEntityGlassPlaneScreenBounds(item.data as EntityGlassPlane, out);
+        break;
       default:
         Camera.WholeScreen(out);
         break;
@@ -533,6 +624,7 @@ class TransparentPass {
         brushRenderer?.endFogVolumePass();
         break;
       case TransparentKind.Entity:
+      case TransparentKind.EntityGlass:
         GL.StreamFlush();
         break;
       case TransparentKind.Sprite:
@@ -606,6 +698,13 @@ class TransparentPass {
         }
         return true;
       case TransparentKind.Entity:
+        gl.enable(gl.CULL_FACE);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        return true;
+      case TransparentKind.EntityGlass:
+        if (brushRenderer === null) {
+          return false;
+        }
         gl.enable(gl.CULL_FACE);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         return true;
@@ -683,6 +782,9 @@ class TransparentPass {
         GL.StreamFlush();
         break;
       }
+      case TransparentKind.EntityGlass:
+        brushRenderer?.renderEntityGlassPlane(item.data as EntityGlassPlane);
+        break;
       case TransparentKind.Sprite: {
         const entity = item.data as ClientEdict;
         if (entity.model === null || spriteRenderer === null) {

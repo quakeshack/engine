@@ -644,6 +644,7 @@ export const ATTRIB_LOCATIONS = {
   aNormal: 3,
   aTangent: 4,
   aColor: 5,
+  aBitangent: 5, // brush surfaces; on turbulent vertices the face normal
   aPositionA: 6,
   aPositionB: 7,
   aNormalA: 8,
@@ -751,6 +752,19 @@ export class GLRenderTexture {
 
   bind(target = 0, flushStream = false): this {
     bindTexture2D(target, this.#texnum, flushStream);
+    return this;
+  }
+
+  /**
+   * Binds the texture to a unit and makes that unit the active one, for the calls that act on the active unit's
+   * texture (`texImage2D`, `texParameteri`, `generateMipmap`): {@link GLRenderTexture.bind} skips both when the
+   * texture is on the unit already, and the active unit may then be another, whose texture those calls would change.
+   * @param target The texture unit.
+   * @returns This texture.
+   */
+  bindForUpdate(target = 0): this {
+    bindTexture2D(target, this.#texnum, false);
+    activateTextureUnit(target);
     return this;
   }
 

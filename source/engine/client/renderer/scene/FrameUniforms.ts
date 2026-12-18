@@ -17,6 +17,31 @@ eventBus.subscribe('gl.shutdown', () => {
 const DEFAULT_FOG_COLOR = '128 128 128';
 
 /**
+ * What a pass that is not the frame's own view overrides in {@link FrameUniforms.Upload}: a probe bake
+ * (`EnvProbeBaker`) and a mirrored view (`PlanarReflections`) each keep theirs.
+ */
+export interface FrameUniformOverrides {
+  /** The gamma to write instead of `gamma`. */
+  readonly gamma: number;
+
+  /** `false` writes fog mode -1 (off). */
+  readonly fog: boolean;
+
+  /** `false` turns the top-down and the point light shadows off. */
+  readonly shadows: boolean;
+
+  /** `false` writes a radius of 0 for the three point lights. */
+  readonly pointLights: boolean;
+
+  /**
+   * `false` turns the highlights of static light off (`uStaticHighlight` 0): the world's lightstyle highlight and a
+   * model's highlight of its nearest light. A highlight depends on where it is seen from, so one baked into a probe
+   * would show from the probe's origin to every viewer.
+   */
+  readonly staticHighlight: boolean;
+}
+
+/**
  * The uniforms that have one value per frame and are the same for every draw: the view, the gamma, the global
  * fog and the shadow and point-light state. They are written to every program that declares them, so a draw only
  * has to set what is specific to itself.
@@ -40,10 +65,11 @@ class FrameUniforms {
   }
 
   /**
-   * Writes the frame's uniforms to every program that declares them. Run after `Camera.UpdateMatrices()` and after
+   * Writes the frame's uniforms to every program that declares them. Run after `Camera.UpdateView()` and after
    * the shadow passes of the frame have chosen their lights.
+   * @param overrides What a pass of its own (a probe bake) changes; the cvars and the frame's lights when left out.
    */
-  static Upload(): void {
+  static Upload(overrides: FrameUniformOverrides | null = null): void {
     if (rendererCvars.gamma.value < 0.5) {
       rendererCvars.gamma.set(0.5);
     } else if (rendererCvars.gamma.value > 1.0) {
@@ -66,8 +92,11 @@ class FrameUniforms {
       if (program.uPerspective !== undefined) {
         gl.uniformMatrix4fv(program.uPerspective, false, Camera.perspective);
       }
+      if (program.uStaticHighlight !== undefined) {
+        gl.uniform1f(program.uStaticHighlight, overrides?.staticHighlight === false ? 0.0 : 1.0);
+      }
       if (program.uGamma !== undefined) {
-        gl.uniform1f(program.uGamma, rendererCvars.gamma.value);
+        gl.uniform1f(program.uGamma, overrides?.gamma ?? rendererCvars.gamma.value);
       }
       // global fog uniforms (only set when shader declares them)
       if (program.uFogColor !== undefined) {
@@ -75,14 +104,14 @@ class FrameUniforms {
       }
       if (program.uFogParams !== undefined) {
         // uFogParams = vec4(start, end, density, mode)
-        gl.uniform4f(program.uFogParams, rendererCvars.fog_start.value, rendererCvars.fog_end.value, rendererCvars.fog_density.value, rendererCvars.fog_mode.value);
+        gl.uniform4f(program.uFogParams, rendererCvars.fog_start.value, rendererCvars.fog_end.value, rendererCvars.fog_density.value, overrides?.fog === false ? -1 : rendererCvars.fog_mode.value);
       }
       // shadow mapping uniforms (set on all programs that declare them)
       if (program.uLightSpaceMatrix !== undefined) {
         gl.uniformMatrix4fv(program.uLightSpaceMatrix, false, ShadowMap.topdownMatrix);
       }
       if (program.uShadowEnabled !== undefined) {
-        gl.uniform1f(program.uShadowEnabled, ShadowMap.enabled!.value ? 1.0 : 0.0);
+        gl.uniform1f(program.uShadowEnabled, ShadowMap.enabled!.value && overrides?.shadows !== false ? 1.0 : 0.0);
       }
       if (program.uShadowDarkness !== undefined) {
         gl.uniform1f(program.uShadowDarkness, ShadowMap.darkness!.value);
@@ -104,13 +133,13 @@ class FrameUniforms {
       }
       // Point light shadow uniforms
       if (program.uPointShadowEnabled !== undefined) {
-        gl.uniform1f(program.uPointShadowEnabled, ShadowMap.pointLightActiveCount > 0 ? 1.0 : 0.0);
+        gl.uniform1f(program.uPointShadowEnabled, ShadowMap.pointLightActiveCount > 0 && overrides?.shadows !== false ? 1.0 : 0.0);
       }
       if (program.uPointLightPos0 !== undefined) {
         gl.uniform3fv(program.uPointLightPos0, ShadowMap.pointLightOrigins[0]);
       }
       if (program.uPointLightRadius0 !== undefined) {
-        gl.uniform1f(program.uPointLightRadius0, ShadowMap.pointLightRadii[0]);
+        gl.uniform1f(program.uPointLightRadius0, overrides?.pointLights === false ? 0.0 : ShadowMap.pointLightRadii[0]);
       }
       if (program.uPointLightColor0 !== undefined) {
         gl.uniform3fv(program.uPointLightColor0, ShadowMap.pointLightColors[0]);
@@ -119,7 +148,7 @@ class FrameUniforms {
         gl.uniform3fv(program.uPointLightPos1, ShadowMap.pointLightOrigins[1]);
       }
       if (program.uPointLightRadius1 !== undefined) {
-        gl.uniform1f(program.uPointLightRadius1, ShadowMap.pointLightRadii[1]);
+        gl.uniform1f(program.uPointLightRadius1, overrides?.pointLights === false ? 0.0 : ShadowMap.pointLightRadii[1]);
       }
       if (program.uPointLightColor1 !== undefined) {
         gl.uniform3fv(program.uPointLightColor1, ShadowMap.pointLightColors[1]);
@@ -128,7 +157,7 @@ class FrameUniforms {
         gl.uniform3fv(program.uPointLightPos2, ShadowMap.pointLightOrigins[2]);
       }
       if (program.uPointLightRadius2 !== undefined) {
-        gl.uniform1f(program.uPointLightRadius2, ShadowMap.pointLightRadii[2]);
+        gl.uniform1f(program.uPointLightRadius2, overrides?.pointLights === false ? 0.0 : ShadowMap.pointLightRadii[2]);
       }
       if (program.uPointLightColor2 !== undefined) {
         gl.uniform3fv(program.uPointLightColor2, ShadowMap.pointLightColors[2]);

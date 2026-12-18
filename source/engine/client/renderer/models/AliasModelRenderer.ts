@@ -10,6 +10,7 @@ import type { BaseModel } from '../../../common/model/BaseModel.ts';
 import Con from '../../../common/Console.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import EntityLighting from '../lighting/EntityLighting.ts';
+import EnvProbes from '../lighting/EnvProbes.ts';
 import ShadowMap from '../lighting/ShadowMap.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera from '../scene/Camera.ts';
@@ -152,6 +153,7 @@ export class AliasModelRenderer extends ModelRenderer {
     gl.uniform1f(program!.uInterpolation!, rendererCvars.interpolation.value && (e.effects & effect.EF_MUZZLEFLASH) === 0 ? Math.min(1, Math.max(0, targettime)) : 0);
     gl.uniform1f(program!.uAlpha!, e.alpha);
     gl.uniform1f(program!.uBloomEmissiveScale!, getEntityBloomEmissiveScale(e.effects));
+    EnvProbes.bindEntity(program!, e);
 
     // Bind vertex buffer and setup attributes
     gl.bindBuffer(gl.ARRAY_BUFFER, clmodel.cmds);

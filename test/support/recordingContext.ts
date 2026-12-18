@@ -1,3 +1,5 @@
+import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
+
 /** The WebGL constants the tests of the render targets and the display lists need, by name. */
 const CONSTANTS: Readonly<Record<string, number>> = {
   NONE: 0,
@@ -26,6 +28,8 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   CLAMP_TO_EDGE: 0x812F,
   RGBA: 0x1908,
   RGBA8: 0x8058,
+  RGBA16F: 0x881a,
+  HALF_FLOAT: 0x140b,
   DEPTH_COMPONENT: 0x1902,
   DEPTH_COMPONENT24: 0x81A6,
   UNSIGNED_BYTE: 0x1401,
@@ -48,6 +52,21 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   ELEMENT_ARRAY_BUFFER: 0x8893,
   UNSIGNED_SHORT: 0x1403,
   FLOAT: 0x1406,
+  R11F_G11F_B10F: 0x8C3A,
+  DEPTH: 0x1801,
+  DEPTH_WRITEMASK: 0x0B72,
+  CW: 0x0900,
+  CCW: 0x0901,
+  LINEAR_MIPMAP_LINEAR: 0x2703,
+  TEXTURE_MAX_LEVEL: 0x813D,
+  TEXTURE_BASE_LEVEL: 0x813C,
+  NEAREST_MIPMAP_NEAREST: 0x2700,
+  TEXTURE_2D_ARRAY: 0x8C1A,
+  RGBA32F: 0x8814,
+  R32F: 0x822E,
+  ANY_SAMPLES_PASSED_CONSERVATIVE: 0x8D6A,
+  QUERY_RESULT: 0x8866,
+  QUERY_RESULT_AVAILABLE: 0x8867,
 };
 
 /** What `createRecordingContext` returns. */
@@ -72,13 +91,19 @@ export interface RecordingContext {
    * @returns One list of arguments per call.
    */
   invocations(method: string): unknown[][];
+
+  /**
+   * The answers of the occlusion queries, by label (`query 1`): `getQueryParameter` finds a query's result available
+   * once the test puts it here, and `beginQuery` takes it out again, as a query asked anew has no answer yet.
+   */
+  readonly queryResults: Map<string, number>;
 }
 
 /**
  * A stand-in for a WebGL context that records the calls made on it and hands out numbered objects (`texture 1`,
  * `framebuffer 2`, ...) for the `create*` methods. It answers `getParameter` for the three capability limits (8
- * attachments, 8 draw buffers, 4 samples) and for the viewport (0, 0, 640, 480), and throws on a constant that is not in its table, so a test that needs one
- * has to add it.
+ * attachments, 8 draw buffers, 4 samples) and for the viewport (0, 0, 640, 480), `getQueryParameter` from
+ * `queryResults`, and throws on a constant that is not in its table, so a test that needs one has to add it.
  * @returns The context and its record.
  */
 export function createRecordingContext(): RecordingContext {
@@ -86,6 +111,7 @@ export function createRecordingContext(): RecordingContext {
   const invocations: { method: string; args: unknown[] }[] = [];
   const counters = new Map<string, number>();
   const names = new Map<number, string>();
+  const queryResults = new Map<string, number>();
 
   for (const [name, value] of Object.entries(CONSTANTS)) {
     // NONE is 0, ONE is 1 and TRIANGLES is 4, which are sizes or indices nearly everywhere; see `noneMethods`
@@ -134,6 +160,7 @@ export function createRecordingContext(): RecordingContext {
     createTexture: create('texture'),
     createBuffer: create('buffer'),
     createVertexArray: create('vertex array'),
+    createQuery: create('query'),
   };
 
   const gl = new Proxy({}, {
@@ -154,6 +181,14 @@ export function createRecordingContext(): RecordingContext {
         return creators[property];
       }
 
+      if (property === 'getQueryParameter') {
+        return (query: { label: string }, parameter: number) => {
+          log.push(`getQueryParameter(${query.label}, ${describeValue(parameter)})`);
+
+          return parameter === CONSTANTS.QUERY_RESULT_AVAILABLE ? queryResults.has(query.label) : queryResults.get(query.label);
+        };
+      }
+
       if (property === 'getParameter') {
         return (parameter: number) => {
           log.push(`getParameter(${describeValue(parameter)})`);
@@ -163,6 +198,10 @@ export function createRecordingContext(): RecordingContext {
       }
 
       return (...args: unknown[]) => {
+        if (property === 'beginQuery') {
+          queryResults.delete((args[1] as { label: string }).label);
+        }
+
         invocations.push({ method: property, args: args.map((argument) => (ArrayBuffer.isView(argument) && !(argument instanceof DataView) ? (argument as Float32Array).slice() : argument)) });
         log.push(`${property}(${args.map((argument) => describeValue(argument, noneMethods.has(property))).join(', ')})`);
       };
@@ -174,5 +213,16 @@ export function createRecordingContext(): RecordingContext {
     log,
     calls: (method: string) => log.filter((line) => line.startsWith(`${method}(`)),
     invocations: (method: string) => invocations.filter((call) => call.method === method).map((call) => call.args),
+    queryResults,
   };
+}
+
+/**
+ * A program whose every uniform location and sampler unit is the member's own name (`program.uAlpha` is `'uAlpha'`), so
+ * the recording context's log shows which uniform or sampler a call set.
+ * @param identifier What `program.identifier` answers.
+ * @returns The program.
+ */
+export function createNamingProgram(identifier: string = 'fake'): GLProgramInfo {
+  return new Proxy({}, { get: (_target, property) => (property === 'identifier' ? identifier : String(property)) }) as unknown as GLProgramInfo;
 }

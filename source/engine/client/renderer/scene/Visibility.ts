@@ -8,6 +8,18 @@ import rendererCvars from '../resources/RendererCvars.ts';
 import Camera from './Camera.ts';
 import { WorldRenderState } from '../../../common/model/WorldRenderState.ts';
 
+/** A marking of the view kept aside while a view of its own marks what it sees ({@link Visibility.SaveMarking}). */
+export interface VisibilityMarking {
+  /** The leafs it lists, front to back. */
+  readonly leafs: number[];
+
+  /** Whether one of them has sky surfaces. */
+  skyVisible: boolean;
+
+  /** The view leaf it was made for; `null` when it was not to be kept, so the next `MarkLeafs` marks again. */
+  viewleaf: number | null;
+}
+
 /**
  * What of the map the view can see: the leaf the view origin is in, and which leafs and nodes the PVS reveals
  * from there. The model renderers compare a leaf's `visframe` with `visframecount` to know whether to draw it.
@@ -17,7 +29,10 @@ import { WorldRenderState } from '../../../common/model/WorldRenderState.ts';
  * makes the PVS go stale silently.
  */
 class Visibility {
-  /** Counter that marks nodes and leafs as revealed in the current marking; bumped by every `MarkLeafs`. */
+  /**
+   * Counter that marks nodes and leafs as revealed in the current marking; bumped by every new marking (`MarkLeafs`,
+   * `MarkRevealed`, `RestoreMarking`).
+   */
   static visframecount = 0;
 
   /** Index of the leaf the view origin is in. `null` before the first frame and after a map change. */
@@ -118,16 +133,67 @@ class Visibility {
     Visibility.skyVisible = false;
     state.visibleLeafs.length = 0;
     Visibility.#walkMarkedNodes(worldmodel, state, 0);
-    // the passes draw in leaf order, as they did when they scanned every leaf
-    state.visibleLeafs.sort(Visibility.#byIndex);
   }
 
   /**
-   * Orders leaf indices ascending.
-   * @returns Sort comparator result.
+   * Marks what a view of its own sees, when that is not what the view leaf's PVS says: a mirrored view
+   * (`PlanarReflections`) sees what the mirror's surface sees. The leafs are listed front to back from the eye as it
+   * is now (`Camera.refdef.vieworg`, the mirrored one); area portals are checked against the view leaf, the real eye's.
+   * The marking of the view leaf is gone afterwards: the next {@link Visibility.MarkLeafs} marks it again, unless
+   * {@link Visibility.RestoreMarking} gives it back.
+   * @param vis What the view reveals; with `r_novis` every leaf.
    */
-  static #byIndex(this: void, leafA: number, leafB: number): number {
-    return leafA - leafB;
+  static MarkRevealed(vis: VisibilityData): void {
+    const worldmodel = clientRuntimeState.worldmodel!;
+    console.assert(worldmodel !== null, 'worldmodel required');
+
+    const state = WorldRenderState.of(worldmodel);
+
+    Visibility.visframecount++;
+    Visibility.oldviewleaf = null;
+    Visibility.#markRevealed(worldmodel, state, rendererCvars.novis.value !== 0 ? revealedVisibility : vis, Visibility.viewleaf);
+    Visibility.skyVisible = false;
+    state.visibleLeafs.length = 0;
+    Visibility.#walkMarkedNodes(worldmodel, state, 0);
+  }
+
+  /**
+   * Keeps the current marking aside, for {@link Visibility.RestoreMarking} to give back after the markings of views of
+   * their own ({@link Visibility.MarkRevealed}).
+   * @param marking Receives the marking; its list is reused.
+   */
+  static SaveMarking(marking: VisibilityMarking): void {
+    const state = WorldRenderState.of(clientRuntimeState.worldmodel!);
+
+    marking.leafs.length = 0;
+
+    for (const leaf of state.visibleLeafs) {
+      marking.leafs.push(leaf);
+    }
+
+    marking.skyVisible = Visibility.skyVisible;
+    marking.viewleaf = Visibility.oldviewleaf;
+  }
+
+  /**
+   * Makes a marking kept aside by {@link Visibility.SaveMarking} the current one again, without marking the map anew:
+   * marking it again after the mirrored views took about half a millisecond a frame on a large map.
+   * @param marking The marking.
+   */
+  static RestoreMarking(marking: VisibilityMarking): void {
+    const state = WorldRenderState.of(clientRuntimeState.worldmodel!);
+    const count = ++Visibility.visframecount;
+
+    // the leafs listed are those stamped with the current marking (WorldRenderState.visibleLeafs)
+    state.visibleLeafs.length = 0;
+
+    for (const leaf of marking.leafs) {
+      state.visframes[leaf] = count;
+      state.visibleLeafs.push(leaf);
+    }
+
+    Visibility.skyVisible = marking.skyVisible;
+    Visibility.oldviewleaf = marking.viewleaf;
   }
 
   /**
@@ -173,9 +239,17 @@ class Visibility {
 
   /**
    * Stamps the leafs that were marked in this marking with the current frame count, lists them in `visibleLeafs`
-   * and notes whether one of them has sky surfaces.
+   * and notes whether one of them has sky surfaces. The child on the side of the view origin comes first, so the list
+   * runs front to back and the depth test rejects most of what is hidden before its fragments shade (the screen-space
+   * march of a reflecting surface is the expensive part). The order is that of the origin at marking time, which is
+   * all the depth rejection needs. A node this marking left alone holds no marked leaf and is not entered: the whole
+   * tree took 0.6 to 1.4 ms on large maps, once more for every mirrored view.
    */
   static #walkMarkedNodes(worldmodel: BrushModel, state: WorldRenderState, reference: number): void {
+    if (reference >= 0 && state.markframes[reference] !== Visibility.visframecount) {
+      return;
+    }
+
     if (reference < 0) {
       const leaf = ~reference;
 
@@ -197,8 +271,11 @@ class Visibility {
       return;
     }
 
-    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2]);
-    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2 + 1]);
+    const plane = worldmodel.planes[worldmodel.nodeTable.planeNums[reference]];
+    const near = Camera.refdef.vieworg.dot(plane.normal) - plane.dist > 0 ? 0 : 1;
+
+    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2 + near]);
+    Visibility.#walkMarkedNodes(worldmodel, state, worldmodel.nodeTable.children[reference * 2 + 1 - near]);
   }
 }
 

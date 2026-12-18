@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 
 import { BrushModel, Visibility } from '../../source/engine/common/model/BSP.ts';
 import Vector from '../../source/shared/Vector.ts';
-import { setBspTree } from '../support/bspTree.ts';
+import { createTreeModel, setBspTree } from '../support/bspTree.ts';
+import { content } from '../../source/shared/Defs.ts';
 
 void describe('Visibility.mergeFrom', () => {
   /**
@@ -140,5 +141,49 @@ void describe('BrushModel.getFatPhsByPoint', () => {
     const merged = model.getFatPhsByPoint(new Vector(20, 0, 0));
 
     assert.equal(merged.isRevealed(0), false);
+  });
+});
+
+void describe('BrushModel.collectLeafsOfBox', () => {
+  /**
+   * Builds a map split at x = 0 (behind it one open leaf) and, in front, at y = 0: open in front, solid behind.
+   * @returns The model: leaf 0 solid, 1 the open leaf at x < 0, 2 the one at x > 0, y > 0.
+   */
+  function createSplitMap(): BrushModel {
+    return createTreeModel(
+      [{ normal: [1, 0, 0], dist: 0, type: 0 }, { normal: [0, 1, 0], dist: 0, type: 1 }],
+      [{ planeNum: 0, children: [1, ~1] }, { planeNum: 1, children: [~2, ~0] }],
+      [{ contents: content.CONTENT_SOLID }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }],
+    );
+  }
+
+  /**
+   * The leafs a box reaches into.
+   * @returns Their indices, in the order of the walk.
+   */
+  function leafsOf(model: BrushModel, mins: number[], maxs: number[]): number[] {
+    const leafs: number[] = [];
+
+    model.collectLeafsOfBox(new Vector(...mins), new Vector(...maxs), leafs);
+
+    return leafs;
+  }
+
+  void test('goes down both sides of a plane the box lies across, and down one side of a plane it is on one side of', () => {
+    const model = createSplitMap();
+
+    assert.deepEqual(leafsOf(model, [-8, 8, 0], [8, 16, 0]), [2, 1]);
+    assert.deepEqual(leafsOf(model, [8, 8, 0], [16, 16, 0]), [2]);
+  });
+
+  // Found on the GPU: the client renders a scoped view of the map (createScopedView), which a private method rejects
+  // ("Receiver must be an instance of class").
+  void test('walks a scoped view of the map as well', () => {
+    assert.deepEqual(leafsOf(createSplitMap().createScopedView(), [-8, 8, 0], [8, 16, 0]), [2, 1]);
+  });
+
+  void test('leaves the solid leafs out', () => {
+    // a pane against a wall: the wall's side has nothing a mirror could see from
+    assert.deepEqual(leafsOf(createSplitMap(), [8, -8, 0], [16, 8, 0]), [2]);
   });
 });

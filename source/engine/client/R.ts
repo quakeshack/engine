@@ -15,6 +15,7 @@ import { MeshModel } from '../common/model/MeshModel.ts';
 import { SpriteModel } from '../common/model/SpriteModel.ts';
 import { IQMModel } from '../common/model/IQMModel.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
+import ScreenSpaceReflections from './renderer/postprocess/ScreenSpaceReflections.ts';
 import BloomEffect from './renderer/postprocess/BloomEffect.ts';
 import ColorGradeEffect from './renderer/postprocess/ColorGradeEffect.ts';
 import BlurEffect from './renderer/postprocess/BlurEffect.ts';
@@ -31,9 +32,12 @@ import FrameProfiler, { SpeedsMode } from './FrameProfiler.ts';
 import RenderStats from './renderer/scene/RenderStats.ts';
 import SkyBox from './renderer/scene/SkyBox.ts';
 import TransparentPass from './renderer/scene/TransparentPass.ts';
+import PlanarReflections from './renderer/scene/PlanarReflections.ts';
 import LightStyles from './renderer/lighting/LightStyles.ts';
 import Lightmaps from './renderer/lighting/Lightmaps.ts';
 import DynamicLights from './renderer/lighting/DynamicLights.ts';
+import EnvProbes from './renderer/lighting/EnvProbes.ts';
+import EnvProbeBaker from './renderer/lighting/EnvProbeBaker.ts';
 import rendererCvars from './renderer/resources/RendererCvars.ts';
 import Camera from './renderer/scene/Camera.ts';
 import Frame from './renderer/frame/Frame.ts';
@@ -55,15 +59,31 @@ eventBus.subscribe('gl.shutdown', () => {
 });
 
 /**
+ * The alpha a probe bake marks a texel with that only the sky or nothing covers: no opaque program writes a negative
+ * alpha, and `envprobe-compose.frag` gives such a texel the infinite distance. An HDR bake keeps it; an LDR one clamps
+ * it to 0, and keeps no distances anyway.
+ */
+const PROBE_FAR_MARK = new Float32Array([0.0, 0.0, 0.0, -1.0]);
+
+/**
  * The renderer of the page: creates and tears down the renderer's subsystems and runs the frame's passes in
  * order. What a pass draws, and the state it needs, lives in the classes under `renderer/`.
  */
 class R {
   /**
-   * Draws the opaque entities, batched by the model renderer that handles their model. Blended entities are
-   * left to `TransparentPass`.
+   * Draws the opaque entities of the view, batched by the model renderer that handles their model. Blended entities
+   * are left to `TransparentPass`.
    */
   static DrawEntitiesOnList() {
+    R.DrawEntities(clientRuntimeState.clientEntities.getVisibleEntities());
+  }
+
+  /**
+   * Draws the opaque pass of a set of entities, batched by the model renderer that handles their model, into whatever
+   * target is bound with the camera as it is set.
+   * @param entities The entities to draw, entities without a model or fully transparent are skipped.
+   */
+  static DrawEntities(entities: Iterable<ClientEdict>): void {
     if (rendererCvars.drawentities.value === 0) {
       return;
     }
@@ -71,7 +91,7 @@ class R {
     // Group entities by renderer for batched rendering without numeric type dispatch.
     const entitiesByRenderer = new Map<ModelRenderer, ClientEdict[]>();
 
-    for (const entity of clientRuntimeState.clientEntities.getVisibleEntities()) {
+    for (const entity of entities) {
       if (entity.model === null || entity.alpha === 0.0) {
         continue;
       }
@@ -100,7 +120,11 @@ class R {
         }
 
         renderer.render(model, entity, 0);
-        RenderStats.c_entities++;
+
+        // the view's entities: a mirrored view draws them again
+        if (!PlanarReflections.rendering) {
+          RenderStats.c_entities++;
+        }
       }
       renderer.cleanupRenderState(0);
       FrameProfiler.end();
@@ -278,8 +302,8 @@ class R {
   static SetupGL() {
     const vrect = Camera.refdef.vrect;
     const pixelRatio = VID.pixelRatio;
-    const w = (vrect.width * pixelRatio) >> 0;
-    const h = (vrect.height * pixelRatio) >> 0;
+    const w = R.#sceneWidth();
+    const h = R.#sceneHeight();
 
     if (PostProcess.needsSceneCapture()) {
       // Render the scene to the shared post-process capture FBO whenever a
@@ -291,14 +315,27 @@ class R {
     } else {
       gl.viewport((vrect.x * pixelRatio) >> 0, ((VID.height - vrect.height - vrect.y) * pixelRatio) >> 0, w, h);
     }
-    Camera.UpdateMatrices();
     FrameUniforms.Upload();
     gl.enable(gl.DEPTH_TEST);
   }
 
   /**
+   * @returns The width of the 3D view in pixels, what the scene is drawn at.
+   */
+  static #sceneWidth(): number {
+    return (Camera.refdef.vrect.width * VID.pixelRatio) >> 0;
+  }
+
+  /**
+   * @returns The height of the 3D view in pixels.
+   */
+  static #sceneHeight(): number {
+    return (Camera.refdef.vrect.height * VID.pixelRatio) >> 0;
+  }
+
+  /**
    * Sets up what the frame's passes read: lightstyles, the effects that depend on where the camera is, the fog
-   * tint, and whether the scene needs to be captured. `ScreenFrame.Prepare` runs it after `Camera.UpdateViewVectors()`
+   * tint, and whether the scene needs to be captured. `ScreenFrame.Prepare` runs it after `Camera.UpdateView()`
    * and `Visibility.UpdateViewLeaf()`, because it reads the view leaf.
    */
   static PreRenderScene() {
@@ -339,14 +376,17 @@ class R {
     // volumes, underwater fog or refracting materials are active so shaders can sample scene depth and color.
     PostProcess.requestSceneCapture(rendererCvars.drawturbulents.value !== 0 || worldmodel.fogVolumes.length > 0
       || (waterfogEnabled && isUnderwater && rendererCvars.drawturbulents.value !== 0)
-      || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel)));
+      || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel))
+      || ScreenSpaceReflections.wanted);
+
+    // what screen-space reflections will read of the opaque pass: its reflection and the surfaces it came from
+    PostProcess.requestSurfaceOutputs(ScreenSpaceReflections.wanted);
   }
 
   /**
-   * Draws the world, the entities and everything blended, in the order the passes need: opaque world surfaces,
-   * opaque entities, coronas, then the single sorted pass of everything transparent.
+   * Draws the opaque world surfaces, then the opaque entities.
    */
-  static RenderWorld() {
+  static RenderOpaque() {
     // Render world and entities using the renderer registry
     const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
     if (worldEntity && worldEntity.model) {
@@ -362,6 +402,13 @@ class R {
     FrameProfiler.begin('entities');
     R.DrawEntitiesOnList();
     FrameProfiler.end();
+  }
+
+  /**
+   * Draws what is blended over the opaque scene: the coronas, then the single sorted pass of everything transparent.
+   */
+  static RenderBlended() {
+    const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
 
     gl.disable(gl.CULL_FACE);
     FrameProfiler.begin('coronas');
@@ -438,11 +485,12 @@ class R {
 
   /**
    * Renders the 3D scene of the frame into the current target, in pass order: visibility, shadow maps, the dynamic
-   * lightmap, the frame's GL and uniform setup, the turbulent boundary depth, sky, view model, then world and
-   * entities, and last what hangs on the view model and is blended.
+   * lightmap, the planar reflections, the frame's GL and uniform setup, the turbulent boundary depth, sky, then the
+   * opaque pass (view model, world, entities), what is blended, and last what hangs on the view model and is blended.
    */
   static RenderScene() {
     Camera.SetFrustum();
+    EnvProbes.resetBinds();
 
     // The top-down shadow's blocker pass draws the leafs revealed from this frame's view leaf.
     FrameProfiler.begin('mark leafs');
@@ -460,6 +508,12 @@ class R {
     DynamicLights.Push();
     FrameProfiler.end();
 
+    // the mirrored views draw with the shadow maps and the dynamic lightmap of the frame, and before SetupGL writes the
+    // frame's uniforms and binds its target
+    FrameProfiler.begin('planar reflections');
+    PlanarReflections.Render(R.#sceneWidth(), R.#sceneHeight());
+    FrameProfiler.end();
+
     // The point-light state that FrameUniforms uploads is only final once selectPointLights has run, so the
     // uniforms are written here and not in PreRenderScene.
     FrameProfiler.begin('setup');
@@ -472,6 +526,10 @@ class R {
 
     gl.enable(gl.CULL_FACE);
 
+    // the sky and the opaque pass write the reflection and surface outputs as well, when the frame has them; nothing
+    // clears them, and everything blended after does not touch them (PostProcess.beginSurfaceOutputs)
+    PostProcess.beginSurfaceOutputs();
+
     FrameProfiler.begin('sky');
     SkyBox.Draw();
     FrameProfiler.end();
@@ -480,7 +538,22 @@ class R {
     R.DrawViewModel();
     FrameProfiler.end();
 
-    R.RenderWorld();
+    R.RenderOpaque();
+
+    PostProcess.endSurfaceOutputs();
+
+    // which planes the opaque scene hides, for the next frames' planar pictures: against its depth, before anything
+    // blended (the liquid or the glass itself) is drawn
+    FrameProfiler.begin('planar occlusion');
+    PlanarReflections.TestOcclusion();
+    FrameProfiler.end();
+
+    // what reflects shows what is on screen instead of its probe, before anything blended is drawn over it
+    FrameProfiler.begin('screen-space reflections');
+    ScreenSpaceReflections.Run();
+    FrameProfiler.end();
+
+    R.RenderBlended();
 
     FrameProfiler.begin('view model blended');
     R.DrawViewModelBlended();
@@ -488,9 +561,64 @@ class R {
   }
 
   /**
+   * Draws what a reflection probe sees from the camera it is given: the sky, the opaque world and the opaque entities
+   * that are part of the map (see `EnvProbeBaker`). No liquids, translucent surfaces, sprites, particles, coronas or
+   * view model. The caller has set the camera, the visibility, the target (its first color attachment holds the color)
+   * and the frame uniforms. The texels that show only the sky or nothing keep {@link PROBE_FAR_MARK} in the alpha of the
+   * color: the bake gives them the infinite distance (`envprobe-compose.frag`).
+   * @param entities The entities to draw.
+   */
+  static RenderProbeScene(entities: Iterable<ClientEdict>): void {
+    gl.enable(gl.CULL_FACE);
+
+    // As the frame draws it: the sky's surfaces write their depth, which the dome needs to show and which hides the
+    // world behind them. Then every texel is marked as far in alpha alone (a clear obeys the color mask), so what the
+    // world and the entities do not draw over keeps the mark: the sky, at any depth, and the void.
+    SkyBox.Draw();
+    gl.colorMask(false, false, false, true);
+    gl.clearBufferfv(gl.COLOR, 0, PROBE_FAR_MARK);
+    gl.colorMask(true, true, true, true);
+
+    R.#drawOpaqueWorldAndEntities(entities);
+  }
+
+  /**
+   * Draws what a mirror shows of the scene (see `PlanarReflections`): what a probe sees, the sky, the opaque world and
+   * the opaque entities, with the sky drawn as the frame draws it, and then the sprites among the entities, blended
+   * (`TransparentPass.RenderSprites`). The caller has mirrored the camera, marked the leafs, bound the target and
+   * written the frame uniforms.
+   * @param entities The entities to draw.
+   */
+  static RenderMirroredScene(entities: Iterable<ClientEdict>): void {
+    gl.enable(gl.CULL_FACE);
+    SkyBox.Draw();
+    R.#drawOpaqueWorldAndEntities(entities);
+    TransparentPass.RenderSprites(entities);
+  }
+
+  /**
+   * Draws the opaque world and then the opaque pass of a set of entities, with what is set up.
+   * @param entities The entities to draw.
+   */
+  static #drawOpaqueWorldAndEntities(entities: Iterable<ClientEdict>): void {
+    const worldEntity = clientRuntimeState.clientEntities.getEntity(0);
+
+    if (worldEntity && worldEntity.model) {
+      modelRendererRegistry.getRendererForModelClass(BrushModel)!.render(worldEntity.model, worldEntity, 0);
+    }
+
+    R.DrawEntities(entities);
+  }
+
+  /**
    * Renders one frame of the 3D view, with the `r_speeds` bookkeeping around it.
    */
   static RenderView() {
+    // before anything of the frame is set up: the bake sets the camera and the target of its own and puts them back
+    FrameProfiler.begin('env probes');
+    EnvProbeBaker.Step();
+    FrameProfiler.end();
+
     FrameProfiler.begin('scene');
     RenderStats.Reset();
     gl.clear(gl.COLOR_BUFFER_BIT + gl.DEPTH_BUFFER_BIT);
@@ -538,6 +666,7 @@ class R {
     ShadowMap.init();
 
     DynamicLights.Init();
+    EnvProbes.Init();
 
     R.ClearAll();
   }
@@ -553,7 +682,10 @@ class R {
     Visibility.Reset();
 
     Fog.NewMap();
+    ScreenSpaceReflections.invalidate();
+    PlanarReflections.invalidate();
     SkyBox.Make();
+    EnvProbes.NewMap(clientRuntimeState.worldmodel!); // after PrepareModels: batches are assigned from the display lists
   }
 
   /**
@@ -569,6 +701,10 @@ class R {
     Particles.Clear();
     Decals.Clear();
     SkyBox.Clear();
+    EnvProbeBaker.Clear();
+    EnvProbes.Clear();
+    ScreenSpaceReflections.invalidate();
+    PlanarReflections.invalidate();
   }
 
   /**

@@ -3,6 +3,7 @@ import { describe, mock, test } from 'node:test';
 
 import type { BuildConfig } from '../../source/engine/build-config';
 import COM from '../../source/engine/common/Com.ts';
+import { productVersion } from '../../source/engine/common/Def.ts';
 import { BackendUserStore, MemoryBackend, type UserStore } from '../../source/engine/common/UserStore.ts';
 import { GeneratedFileStore } from '../../source/engine/common/GeneratedFileStore.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
@@ -57,7 +58,7 @@ async function withStorage({ assets = {}, userStore, gameVersion = null, buildCo
 }
 
 /** The asset cache name, and with it the namespace of the generated files, of a build `abc123` running game version 1.0.0. */
-const RUNNING = 'quakeshack/1.3.0+abc123/id1/1.0.0';
+const RUNNING = `quakeshack/${productVersion}+abc123/id1/1.0.0`;
 
 /** The build config of {@link RUNNING}. */
 const RUNNING_BUILD: Partial<BuildConfig> = { commitHash: 'abc123', timestamp: 'T' };
@@ -215,19 +216,19 @@ void describe('COM storage', () => {
   void describe('asset cache name', () => {
     void test('uses the commit of the build when there is one', async () => {
       await withStorage({ buildConfig: { commitHash: 'abc123', timestamp: 'T' } }, () => {
-        assert.equal(com.GetEngineBuildVersion(), '1.3.0+abc123');
+        assert.equal(com.GetEngineBuildVersion(), `${productVersion}+abc123`);
       });
     });
 
     void test('falls back to the build time, so local rebuilds never serve stale files', async () => {
       await withStorage({ buildConfig: { commitHash: null, timestamp: '2026-10-05T00:00:00.000Z' } }, () => {
-        assert.equal(com.GetEngineBuildVersion(), '1.3.0@2026-10-05T00:00:00.000Z');
+        assert.equal(com.GetEngineBuildVersion(), `${productVersion}@2026-10-05T00:00:00.000Z`);
       });
     });
 
     void test('is in the boot namespace until the game version is set', async () => {
       await withStorage({ buildConfig: { commitHash: 'abc123', timestamp: 'T' } }, () => {
-        assert.equal(com.GetAssetCacheName(), 'quakeshack/1.3.0+abc123/id1/boot');
+        assert.equal(com.GetAssetCacheName(), `quakeshack/${productVersion}+abc123/id1/boot`);
       });
     });
 
@@ -235,8 +236,8 @@ void describe('COM storage', () => {
       const previousCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
       const names = new Set([
         'quakeshack/1.2.1+old/id1/1.0.0',
-        'quakeshack/1.3.0+abc123/id1/boot',
-        'quakeshack/1.3.0+abc123/id1/0.9.0',
+        `quakeshack/${productVersion}+abc123/id1/boot`,
+        `quakeshack/${productVersion}+abc123/id1/0.9.0`,
         'unrelated',
       ]);
 
@@ -252,8 +253,8 @@ void describe('COM storage', () => {
         await withStorage({ buildConfig: { commitHash: 'abc123', timestamp: 'T' } }, async () => {
           await com.SetGameVersion('1.0.0');
 
-          assert.equal(com.GetAssetCacheName(), 'quakeshack/1.3.0+abc123/id1/1.0.0');
-          assert.deepEqual([...names].sort(), ['quakeshack/1.3.0+abc123/id1/boot', 'unrelated']);
+          assert.equal(com.GetAssetCacheName(), `quakeshack/${productVersion}+abc123/id1/1.0.0`);
+          assert.deepEqual([...names].sort(), [`quakeshack/${productVersion}+abc123/id1/boot`, 'unrelated']);
         });
       } finally {
         if (previousCaches === undefined) {
@@ -279,7 +280,7 @@ void describe('COM storage', () => {
         com.assetSource = null;
         await generated.write(RUNNING, 'maps/e1m1.nav', new Uint8Array([1]));
         await generated.write('quakeshack/1.2.0+old/id1/1.0.0', 'maps/e1m1.nav', new Uint8Array([1]));
-        await generated.write('quakeshack/1.3.0+abc123/id1/0.9.0', 'maps/e1m2.nav', new Uint8Array([1]));
+        await generated.write(`quakeshack/${productVersion}+abc123/id1/0.9.0`, 'maps/e1m2.nav', new Uint8Array([1]));
         await store.write('id1/config.cfg', new Uint8Array([1]));
         await store.write('id1/s0.json', new Uint8Array([1]));
 

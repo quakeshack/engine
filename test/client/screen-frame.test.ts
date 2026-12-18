@@ -21,7 +21,11 @@ import viewCvars from '../../source/engine/client/view/ViewCvars.ts';
 import VID from '../../source/engine/client/VID.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
+import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import RenderStats from '../../source/engine/client/renderer/scene/RenderStats.ts';
+import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
+import R from '../../source/engine/client/R.ts';
+import FirstPersonView from '../../source/engine/client/view/FirstPersonView.ts';
 import { patchMembers } from '../support/clientState.ts';
 
 type AnimationCallback = (animationTime: number) => void;
@@ -43,6 +47,8 @@ void describe('ScreenFrame', () => {
   const previousConspeed = ConsoleOverlay.conspeed;
   const previousFov = viewCvars.fov;
   const previousViewsize = viewCvars.viewsize;
+  const prepare = ScreenFrame.Prepare.bind(ScreenFrame);
+  const renderScene = ScreenFrame.RenderScene.bind(ScreenFrame);
 
   let restores: Array<() => void> = [];
   let calls: string[] = [];
@@ -118,7 +124,16 @@ void describe('ScreenFrame', () => {
     ];
 
     record(PostProcess, 'advance', 'PostProcess.advance');
-    record(ScreenFrame, 'Prepare', 'ScreenFrame.Prepare');
+    // the real Prepare, without the steps it runs: RenderScene draws only a view it prepared
+    mock.method(ScreenFrame, 'Prepare', () => {
+      calls.push('ScreenFrame.Prepare');
+      prepare();
+    });
+    mock.method(FirstPersonView, 'CalcRefdef', () => {});
+    mock.method(FirstPersonView, 'CalcIntermissionRefdef', () => {});
+    mock.method(Camera, 'UpdateView', () => {});
+    mock.method(Visibility, 'UpdateViewLeaf', () => ({ contents: -1 }) as never);
+    mock.method(R, 'PreRenderScene', () => {});
     record(ScreenFrame, 'RenderScene', 'ScreenFrame.RenderScene');
     record(GL, 'Set2D', 'GL.Set2D');
     record(GL, 'StreamFlush', 'GL.StreamFlush');
@@ -285,6 +300,42 @@ void describe('ScreenFrame', () => {
       runFrame();
 
       assert.equal(frameCalls().includes('ConsoleOverlay.Draw'), true);
+    });
+  });
+
+  void describe('a frame asked for while loading', () => {
+    // the bug this pins: a frame asked for while the console was forced up was drawn with a view never derived
+    // (uniformMatrix3fv: no array) when the map finished loading before the browser ran it, since the Update in
+    // between clears forcedup but returns without preparing, a frame being pending
+    void test('is not drawn as a scene when the map is ready by the time the browser runs it', () => {
+      const views: string[] = [];
+      mock.method(ScreenFrame, 'RenderScene', renderScene);
+      mock.method(R, 'RenderView', () => { views.push('R.RenderView'); });
+      clientStaticState.signon = 3;
+
+      ScreenFrame.Update();
+      clientStaticState.signon = 4;
+      ScreenFrame.Update();
+      runFrame();
+
+      assert.equal(ConsoleOverlay.forcedup, false);
+      assert.deepEqual(views, []);
+      assert.equal(calls.includes('Draw.BlackScreen'), true);
+    });
+
+    void test('draws the scene from the next frame on', () => {
+      const views: string[] = [];
+      mock.method(ScreenFrame, 'RenderScene', renderScene);
+      mock.method(R, 'RenderView', () => { views.push('R.RenderView'); });
+      clientStaticState.signon = 3;
+
+      ScreenFrame.Update();
+      clientStaticState.signon = 4;
+      runFrame();
+      ScreenFrame.Update();
+      runFrame();
+
+      assert.deepEqual(views, ['R.RenderView']);
     });
   });
 

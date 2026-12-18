@@ -3,6 +3,7 @@ precision highp float;
 precision highp sampler2D;
 precision highp sampler2DShadow;
 precision highp samplerCubeShadow;
+precision highp sampler2DArray;
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fragEmissive;
@@ -17,6 +18,7 @@ uniform float uAlpha;
 uniform float uBloomEmissiveScale;
 
 #include "entity-lighting.glsl"
+#include "reflection-outputs.glsl"
 #include "fog-fragment.glsl"
 
 // Specular highlight for the player model — no per-texel specular map exists
@@ -24,8 +26,8 @@ uniform float uBloomEmissiveScale;
 // highlight rather than a per-material property. Ambient light is
 // intentionally excluded since it is non-directional and produces no
 // highlight.
-const float kPlayerSpecularShininess = 24.0;
-const float kPlayerSpecularIntensity = 0.25;
+const float kPlayerSpecularRoughness = 0.527;
+const float kPlayerSpecularIntensity = 0.173;
 
 void main(void) {
   vec4 texel = texture(tTexture, vTexCoord);
@@ -34,7 +36,8 @@ void main(void) {
 
   vec3 lighting;
   vec3 specular;
-  computeEntityLighting(kPlayerSpecularShininess, kPlayerSpecularIntensity, lighting, specular);
+  vec4 reflection;
+  computeEntityLighting(kPlayerSpecularRoughness, kPlayerSpecularIntensity, lighting, specular, reflection);
 
   vec3 baseColor = mix(mix(texel.rgb, uTop * ((1.0 / 191.25) * player.x), player.y), uBottom * ((1.0 / 191.25) * player.z), player.w);
 
@@ -47,5 +50,7 @@ void main(void) {
   emissiveColor = pow(emissiveColor, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   fragEmissive = vec4(emissiveColor, fragColor.a);
+  // the reflection is part of specular, which is scaled by the texel's alpha
+  writeReflectionOutputs(reflection.rgb * texel.a, reflection.a * texel.a, normalize(vNormal), kPlayerSpecularRoughness, vFog);
 }
 

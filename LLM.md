@@ -4,6 +4,38 @@ Since this project is also a playground for me to experiment with the latest and
 
 However, none of these tools are being used purely in a “vibe code” way where I’m not reading the code. I usually end up adjusting it to my liking or sometimes even completely rewriting it.
 
+## Update as of 2026-11-19
+
+In the past couple of months I’ve had barely any time to work on the code myself, yet I wanted to have some progress.
+
+I discovered that the following loop with Claude Code works best:
+
+1. Use Opus 5.5 to draft a plan split into phases.
+2. Use Sonnet 5.5 to work on each phase separately in a new session. Use one branch for the whole plan.
+3. Review all code changes after each phase before committing.
+4. Allow Sonnet to run end-to-end tests by itself using the `browser-ui-verification` skill as well as the unit tests.
+5. Give reproducible feedback whenever possible, e.g. “On map E1M1 at position _origin_ walking _angles_ the player is getting stuck instead of stepping up.”
+
+I’m surprised how well Claude can work with a proper harness provided; CLAUDE.md and instructions, project skills, the headless-browser verification agent and test helpers. I didn’t need to touch code myself, I simply pointed out what could be improved and suggested developer experience ergonomics from time to time.
+
+Because of that I revisited a bunch of improvements with Claude Code. Here is an overview of what has been polished:
+
+| Component | Reason and experience |
+|-|-|
+| Shaders | A bunch of shaders were sub-optimal, since I’m not an expert in GPU/GLSL programming. I started hitting the limits of what WebGL guarantees as baseline support. I also wanted to reduce the amount of code, so Claude re-wrote shaders to not only perform better but also use a preprocessor to include shared functions from a few files. |
+| Point Shadows | Some prior LLM, I believe it was Sonnet 4.x or GPT Codex 5.x, worked on the first version of point shadows. They were so-so: shadow acne, leaking light, bad performance. Claude Opus 5.5 traced the root cause to incorrect math in the shaders. That’s clearly stuff I’m bad at, because I also lack the experience and knowledge in that field. |
+| Lightstyle Deluxe Mapping | Mixing different lightstyle deluxe maps providing the light direction caused normal mapping to look weird, like the light moving around. Claude Opus 5.5 found a good way to mix the lightstyles properly. Now light effects no longer cause visual wobble effects. Again, an area I lack in-depth experience in. I can point out what to fix, but not how. |
+| Glass effects | I learned about how glass effects are implemented on the GPU and discovered that the rendering graph already provided an infrastructure to do post processing of all kinds. Claude Opus 5.5 came up with a plan on extending the infrastructure to also sample color values to then apply distortion effects. Sonnet did the actual implementation and I did another run with Opus to iron out some performance issues by oversampling from those buffers and reduce multiple render passes to only one. |
+| Nav Mesh, optimizing paths for larger hulls | The first nav mesh simply would sample possible paths for the largest entities. Now the paths do account properly for different hull sizes, allowing regular enemies to use the small corridors while the larger enemies prefer the larger corridors. I’m not sure whether I used Sonnet or Opus exclusively or together. |
+| Proper profiling | r_speeds supports a tight profiling of the rendering pipeline. I wrote so many profilers in my life, thanks to Claude Sonnet 5.5 I didn’t have to write one more of them. |
+| Sprites | Together with Claude Opus 5.5 I drafted a plan for supporting more formats that can be used as sprites. Again, Claude Sonnet 5.5 did the grunt work. The outcome is impressive. I only had to provide input on the developer ergonomics. |
+| Unit Tests | Some of the previously created unit tests were of no use. The instructions are updated to no longer create trivial unit tests for the sake of having unit tests. That was a job for Claude Sonnet 5.5. |
+| Client-side prediction | Some of the client-side prediction was already in place, however, it was a bit janky and incomplete. I let Claude Sonnet 5.5 improve it without a proper plan. It found the bug I introduced a long time ago, causing jittering due to using the wrong timestamp to interpolate animations. Also it found the mismatch between some move types causing out-of-sync issues between client and server. |
+
+There are many more things that Claude Sonnet/Opus 5.5 were able to iron out and they were much better at the job than I ever could be.
+
+Still, I’m committed to reading the source code before signing it off and publishing it.
+
 ## Components implemented with the support of LLMs
 
 Where’s what these tools have worked on in big chunks and my experience:
@@ -35,6 +67,6 @@ Where’s what these tools have worked on in big chunks and my experience:
 
 ## Conclusion
 
-The concepts of 90s and 2000s rendering are well-known enough for LLMs to be trained on well, but the Quake engine clearly is not. LLMs know of certain idiosyncrasis, but they clearly lack the in-depth domain knowledge and writing code for this project is nowhere as convenient as compared to a straightforward React.js/node.js project.
+~~The concepts of 90s and 2000s rendering are well-known enough for LLMs to be trained on well, but the Quake engine clearly is not. LLMs know of certain idiosyncrasis, but they clearly lack the in-depth domain knowledge and writing code for this project is nowhere as convenient as compared to a straightforward React.js/node.js project.~~ _As of the end of 2026 I can no longer say that LLMs are not well-versed in Quake-like engines, it’s pretty good. Also the general knowledge of computer graphics has gotten so much better than a year ago._
 
 In general it’s highly advised to provide clear instructions to LLMs, otherwise the output will be a hit or miss erring on the side of miss.

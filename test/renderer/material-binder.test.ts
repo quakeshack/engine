@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import GL, { type GLProgramInfo, type GLTexture } from '../../source/engine/client/GL.ts';
 import MaterialBinder, { resolveMaterialLuminanceTexture } from '../../source/engine/client/renderer/models/MaterialBinder.ts';
-import { MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial } from '../../source/engine/client/renderer/models/Materials.ts';
+import { DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial } from '../../source/engine/client/renderer/models/Materials.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import RenderStats from '../../source/engine/client/renderer/scene/RenderStats.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { patchMembers, useClientStateOf } from '../support/clientState.ts';
+import { createCvarStub } from '../support/cvarStub.ts';
 
 type Binding = [name: string, unit: number];
 
@@ -72,7 +73,9 @@ void describe('MaterialBinder', () => {
     blacktexture = createTexture('black', log);
     flatnormalmap = createTexture('flatnormal', log);
     restoreTextures = patchMembers(DefaultTextures, { notexture, blacktexture, flatnormalmap });
-    restoreCvars = patchMembers(rendererCvars, { interpolation: { value: 0 } });
+    restoreCvars = patchMembers(rendererCvars, {
+      interpolation: { value: 0 },
+    });
     GL.gl = {
       uniform1i: (location: string, value: number) => { uniformCalls.push([location, value]); },
       uniform1f: (location: string, value: number) => { uniformCalls.push([location, value]); },
@@ -113,6 +116,91 @@ void describe('MaterialBinder', () => {
       assert.deepEqual(uniformCalls.filter(([location]) => location === 'uPerformDotLighting'), [['uPerformDotLighting', 1]]);
       assert.deepEqual(log.filter(([name]) => name === 'flatnormal'), [['flatnormal', 3]]);
       assert.deepEqual(log.filter(([name]) => name === 'black'), [['black', 2], ['black', 4]]);
+    });
+
+    void test('a material without the keys does not reflect and takes the default roughness, stock textures included', () => {
+      // r_envprobe_reflectivity used to make every surface without the key reflect; reflections are opt-in per material now
+      const surfaceProgram = createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity', uPerformDotLighting: 'uPerformDotLighting' });
+
+      for (const material of [new QuakeMaterial('wall1', 64, 64), new PBRMaterial('brick', 64, 64)]) {
+        uniformCalls.length = 0;
+        MaterialBinder.Bind(material, surfaceProgram);
+
+        assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), [['uRoughness', DEFAULT_ROUGHNESS], ['uReflectivity', 0]], material.constructor.name);
+      }
+    });
+
+    void test('writes a material\'s own roughness and reflectivity, a reflectivity of 0 included', () => {
+      const material = new PBRMaterial('brick', 64, 64);
+
+      material.roughness = 0.2;
+      material.reflectivity = 0;
+      MaterialBinder.Bind(material, createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity' }));
+      material.reflectivity = 0.6;
+      MaterialBinder.Bind(material, createProgram({ uRoughness: 'uRoughness', uReflectivity: 'uReflectivity' }));
+
+      assert.deepEqual(uniformCalls, [['uRoughness', 0.2], ['uReflectivity', 0], ['uRoughness', 0.2], ['uReflectivity', 0.6]]);
+    });
+
+    void test('writes the distortion of a material with the mirrorDistort key, and 0 for the next one without it', () => {
+      // the uniform is per program: a mirror's distortion left behind would shift the picture of the next surface
+      const program = createProgram({ uReflectDistort: 'uReflectDistort' });
+      const mirror = new PBRMaterial('mirror', 64, 64);
+
+      mirror.mirrorDistort = 1.5;
+      MaterialBinder.Bind(mirror, program);
+      MaterialBinder.Bind(new PBRMaterial('brick', 64, 64), program);
+      MaterialBinder.Bind(new QuakeMaterial('wall1', 64, 64), program);
+
+      assert.deepEqual(uniformCalls.filter(([location]) => location === 'uReflectDistort'), [['uReflectDistort', 1.5], ['uReflectDistort', 0], ['uReflectDistort', 0]]);
+    });
+
+    void test('takes probeLight from the material, also 0 against a cvar above it', () => {
+      const restore = patchMembers(rendererCvars, { envProbeProbeLight: createCvarStub(0.5) });
+
+      try {
+        const material = new PBRMaterial('brick', 64, 64);
+
+        material.probeLight = 0;
+        MaterialBinder.Bind(material, createProgram({ uProbeLight: 'uProbeLight' }));
+
+        assert.deepEqual(uniformCalls, [['uProbeLight', 0]]);
+      } finally {
+        restore();
+      }
+    });
+
+    void test('takes probeLight of a material without the key from the cvar, clamped to 0..1', () => {
+      for (const [cvarValue, expected] of [[0.5, 0.5], [7, 1]]) {
+        const restore = patchMembers(rendererCvars, { envProbeProbeLight: createCvarStub(cvarValue) });
+
+        try {
+          for (const material of [new PBRMaterial('brick', 64, 64), new QuakeMaterial('wall1', 64, 64)]) {
+            uniformCalls.length = 0;
+            MaterialBinder.Bind(material, createProgram({ uProbeLight: 'uProbeLight', uPerformDotLighting: 'uPerformDotLighting' }));
+
+            assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), [['uProbeLight', expected]], material.constructor.name);
+          }
+        } finally {
+          restore();
+        }
+      }
+    });
+
+    void test('binds specularFactor, 1 without the key and 0 when the material turns the highlights off', () => {
+      const material = new PBRMaterial('brick', 64, 64);
+
+      MaterialBinder.Bind(material, createProgram({ uSpecularFactor: 'uSpecularFactor' }));
+      material.specularFactor = 0;
+      MaterialBinder.Bind(material, createProgram({ uSpecularFactor: 'uSpecularFactor' }));
+
+      assert.deepEqual(uniformCalls, [['uSpecularFactor', 1], ['uSpecularFactor', 0]]);
+    });
+
+    void test('writes no environment uniform to a program that does not have them', () => {
+      MaterialBinder.Bind(new PBRMaterial('brick', 64, 64), createProgram({ uRoughness: 'uRoughness' }));
+
+      assert.deepEqual(uniformCalls, [['uRoughness', DEFAULT_ROUGHNESS]]);
     });
 
     void test('defaults to dot lighting disabled when no deluxemap flag is passed', () => {
@@ -191,6 +279,50 @@ void describe('MaterialBinder', () => {
       MaterialBinder.Bind(material, program);
 
       assert.deepEqual(log, [['diffuse', 0], ['specular', 4], ['normal', 3], ['luma', 2]]);
+    });
+  });
+
+  void describe('Bind the reflection mask', () => {
+    const pbrProgram = createProgram({ uPerformDotLighting: 'uPerformDotLighting', uReflectMask: 'uReflectMask', tTexture: 0, tLuminance: 2, tNormal: 3, tSpecular: 4 });
+    const quakeProgram = createProgram({ uPerformDotLighting: 'uPerformDotLighting', uReflectMask: 'uReflectMask', tTextureA: 0, tTextureB: 1, tLuminance: 2, tNormal: 3, tSpecular: 4 });
+
+    /**
+     * Creates a PBR material with a specular map, and a reflection mask when asked.
+     * @param withMask Whether it has a reflection mask.
+     * @returns The material.
+     */
+    function createMetal(withMask: boolean): PBRMaterial {
+      const material = new PBRMaterial('metal', 64, 64);
+
+      material.specular = createTexture('specular', log);
+      material.reflectMask = withMask ? createTexture('mask', log) : null;
+
+      return material;
+    }
+
+    void test('a material with a mask binds it on the specular unit, in place of its specular map, and says so', () => {
+      MaterialBinder.Bind(createMetal(true), pbrProgram);
+
+      assert.deepEqual(log.filter(([, unit]) => unit === 4), [['mask', 4]]);
+      assert.deepEqual(uniformCalls.find(([location]) => location === 'uReflectMask'), ['uReflectMask', 1]);
+    });
+
+    void test('a material without a mask binds its specular map and says it is no mask', () => {
+      MaterialBinder.Bind(createMetal(false), pbrProgram);
+
+      assert.deepEqual(log.filter(([, unit]) => unit === 4), [['specular', 4]]);
+      assert.deepEqual(uniformCalls.find(([location]) => location === 'uReflectMask'), ['uReflectMask', 0]);
+    });
+
+    void test('a Quake material after a masked one says it is no mask, with and without a deluxemap', () => {
+      // a 1 left over would make the black specular map of the stock texture its reflection mask: no reflection at all
+      for (const hasDeluxemap of [true, false]) {
+        MaterialBinder.Bind(createMetal(true), pbrProgram);
+        uniformCalls.length = 0;
+        MaterialBinder.Bind(new QuakeMaterial('wall1', 64, 64), quakeProgram, hasDeluxemap);
+
+        assert.deepEqual(uniformCalls.filter(([location]) => location === 'uReflectMask'), [['uReflectMask', 0]], `deluxemap ${hasDeluxemap}`);
+      }
     });
   });
 

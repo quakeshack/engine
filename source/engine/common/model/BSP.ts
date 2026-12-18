@@ -1,5 +1,5 @@
 import type { BaseMaterial } from '../../client/renderer/models/Materials.ts';
-import type Vector from '../../../shared/Vector.ts';
+import Vector from '../../../shared/Vector.ts';
 
 import { content } from '../../../shared/Defs.ts';
 import { BaseModel, type Face, type Plane } from './BaseModel.ts';
@@ -68,6 +68,36 @@ export interface BrushRange {
 }
 
 /**
+ * See {@link BrushModel.collectLeafsOfBox}.
+ * @param reference A node (its index), or a leaf (`~index`).
+ */
+function collectLeafsOfBoxFrom(model: BrushModel, reference: number, mins: Vector, maxs: Vector, out: number[]): void {
+  if (reference < 0) {
+    if (model.leafTable.contents[~reference] !== content.CONTENT_SOLID) {
+      out.push(~reference);
+    }
+
+    return;
+  }
+
+  const sides = Vector.boxOnPlaneSide(mins, maxs, model.planes[model.nodeTable.planeNums[reference]]);
+
+  if ((sides & 1) !== 0) {
+    collectLeafsOfBoxFrom(model, model.nodeTable.children[reference * 2], mins, maxs, out);
+  }
+
+  if ((sides & 2) !== 0) {
+    collectLeafsOfBoxFrom(model, model.nodeTable.children[reference * 2 + 1], mins, maxs, out);
+  }
+}
+
+/** The box around the faces a model has on one of its `chainPlanes`, in the model's own space. */
+export interface ChainPlaneBounds {
+  readonly mins: Vector;
+  readonly maxs: Vector;
+}
+
+/**
  * Surfaces of one texture in the world that the same leafs list, drawn together: the liquids and the translucent
  * surfaces, which must be drawn once however many of their leafs are visible.
  */
@@ -86,6 +116,16 @@ export interface WorldSurfaceBatch {
 
   /** Tight world-space bounds maximum. */
   readonly maxs: Vector;
+
+  /**
+   * The plane every surface of the batch lies on, facing the way they face, for a liquid or a material with the
+   * `mirrorDistort` key; one object per side of a BSP plane, so the batches on one plane share it. `null` for batches whose
+   * surfaces need not share a plane (other glass).
+   */
+  readonly plane: Plane | null;
+
+  /** The leafs that list the batch's surfaces, in leaf order. */
+  readonly leafs: readonly number[];
 }
 
 export type BSPXLumps = Record<string, { readonly fileofs: number; readonly filelen: number }>;
@@ -502,8 +542,24 @@ export class BrushModel extends BaseModel {
   /** True when this is an inline submodel rather than the main world. */
   submodel = false;
 
-  /** Rendering chains for optimized texture batching. */
+  /**
+   * Rendering chains for optimized texture batching, `[texture, first vertex, count]`. A chain whose surfaces may
+   * reflect a picture of their plane (a liquid, or a material with the `mirrorDistort` key) holds the faces of one plane only
+   * and has a fourth entry, the index of that plane in {@link BrushModel.chainPlanes}.
+   */
   chains: number[][] = [];
+
+  /**
+   * The planes of the chains that have one: of `chains` for a brush entity, of `WorldRenderState.cmds` for the world.
+   * Facing the way the chain's faces face, in the model's own space; one object per side of a BSP plane.
+   */
+  chainPlanes: Plane[] = [];
+
+  /**
+   * The box around the faces of each of `chainPlanes` (same index), in the model's own space: how much of the screen
+   * the plane's surfaces cover, which decides which planes get a picture (`PlanarReflections`).
+   */
+  chainPlaneBounds: ChainPlaneBounds[] = [];
 
   /** Offset into the vertex buffer for turbulent surfaces. */
   waterchain = 0;
@@ -655,6 +711,20 @@ export class BrushModel extends BaseModel {
   }
 
   /**
+   * Collects the leafs of the tree a box reaches into that are not solid: down every side of a node's plane the box
+   * touches.
+   * @param mins The box's low corner, in the model's space.
+   * @param maxs Its high corner.
+   * @param out Receives the leaf indices.
+   */
+  collectLeafsOfBox(mins: Vector, maxs: Vector, out: number[]): void {
+    // not a private method: a scoped view (createScopedView) is not an instance of the class to the private brand check
+    if (this.nodeTable.count > 0) {
+      collectLeafsOfBoxFrom(this, 0, mins, maxs, out);
+    }
+  }
+
+  /**
    * Merge visibility from all leafs near the given starting point.
    * @param point Point in world space.
    * @returns Visibility data for the leaf containing the point.
@@ -754,6 +824,8 @@ export class BrushModel extends BaseModel {
 
     scopedView.cmds = null;
     scopedView.chains = [];
+    scopedView.chainPlanes = [];
+    scopedView.chainPlaneBounds = [];
     scopedView.waterchain = 0;
     scopedView.skychain = 0;
     scopedView.renderState = null;

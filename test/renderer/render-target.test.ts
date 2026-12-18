@@ -200,7 +200,190 @@ void describe('RenderTarget', () => {
     });
   });
 
+  void describe('color formats', () => {
+    void test('a half float texture is allocated as RGBA16F and a renderbuffer as RGBA16F storage', () => {
+      const target = new RenderTarget({
+        name: 'bake',
+        color: [{ storage: 'texture', format: 'rgba16f' }, { storage: 'texture' }],
+        depth: { storage: 'renderbuffer' },
+      });
+      const multisampled = new RenderTarget({ name: 'ms', color: [{ storage: 'renderbuffer', format: 'rgba16f' }], depth: null });
+
+      target.resize(64, 64);
+      multisampled.resize(64, 64, 4);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 64, 64, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 0, RGBA, 64, 64, 0, RGBA, UNSIGNED_BYTE, null)',
+      ]);
+      assert.deepEqual(recording.calls('renderbufferStorageMultisample'), ['renderbufferStorageMultisample(RENDERBUFFER, 4, RGBA16F, 64, 64)']);
+    });
+  });
+
+  void describe('optional attachments', () => {
+    /**
+     * A scene-like target: two color textures always there, a half-float and an 8-bit one only while asked for.
+     * @returns The target.
+     */
+    function createTarget(): RenderTarget {
+      return new RenderTarget({
+        name: 'scene',
+        color: [
+          { storage: 'texture' },
+          { storage: 'texture' },
+          { storage: 'texture', format: 'rgba16f', optional: true },
+          { storage: 'texture', filter: 'nearest', optional: true },
+        ],
+        depth: { storage: 'texture' },
+      });
+    }
+
+    void test('are neither attached nor drawn into nor given storage until asked for', () => {
+      const target = createTarget();
+
+      target.resize(640, 480);
+
+      assert.deepEqual(recording.calls('framebufferTexture2D').map((call) => call.split(',')[1].trim()), ['COLOR_ATTACHMENT0', 'COLOR_ATTACHMENT1', 'DEPTH_ATTACHMENT']);
+      assert.deepEqual(recording.calls('drawBuffers'), ['drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
+      // color, emissive and depth: the half-float texture has no storage, and no 0 by 0 call either
+      assert.equal(recording.calls('texImage2D').length, 3);
+      assert.equal(target.isAttached(target.colorTexture(2)), false);
+    });
+
+    void test('are attached with storage at the size of the target, and the binding the renderer knows is kept', () => {
+      const target = createTarget();
+      const other = new RenderTarget({ name: 'other', color: [{ storage: 'texture' }], depth: null });
+
+      target.resize(640, 480);
+      other.bind();
+      recording.log.length = 0;
+
+      target.attachOptional(true);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 640, 480, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 0, RGBA, 640, 480, 0, RGBA, UNSIGNED_BYTE, null)',
+      ]);
+      assert.deepEqual(recording.calls('framebufferTexture2D'), [
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT2, TEXTURE_2D, texture 3, 0)',
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT3, TEXTURE_2D, texture 4, 0)',
+      ]);
+      assert.equal(recording.calls('bindFramebuffer').at(-1), 'bindFramebuffer(FRAMEBUFFER, framebuffer 2)');
+      assert.equal(RenderTarget.bound, other);
+      assert.equal(target.isAttached(target.colorTexture(3)), true);
+    });
+
+    void test('follow a resize while attached', () => {
+      const target = createTarget();
+
+      target.attachOptional(true);
+      recording.log.length = 0;
+
+      target.resize(320, 200);
+
+      assert.equal(recording.calls('texImage2D').filter((call) => call.includes('320, 200')).length, 5);
+    });
+
+    void test('taken off, they release their storage and are no longer drawn into', () => {
+      const target = createTarget();
+
+      target.resize(640, 480);
+      target.attachOptional(true);
+      target.bind();
+      target.drawToOptional(true);
+      recording.log.length = 0;
+
+      target.attachOptional(false);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 0, 0, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 0, RGBA, 0, 0, 0, RGBA, UNSIGNED_BYTE, null)',
+      ]);
+      assert.deepEqual(recording.calls('framebufferTexture2D'), [
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT2, TEXTURE_2D, null, 0)',
+        'framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT3, TEXTURE_2D, null, 0)',
+      ]);
+      // drawing into an attachment point that holds nothing makes the framebuffer incomplete
+      assert.deepEqual(recording.calls('drawBuffers'), ['drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
+      assert.equal(target.optionalAttached, false);
+    });
+
+    void test('multisampled renderbuffers get the sample count of the target', () => {
+      const target = new RenderTarget({
+        name: 'scene-msaa',
+        color: [{ storage: 'renderbuffer' }, { storage: 'renderbuffer', format: 'rgba16f', optional: true }],
+        depth: { storage: 'renderbuffer' },
+      });
+
+      target.resize(640, 480, 4);
+      recording.log.length = 0;
+
+      target.attachOptional(true);
+
+      assert.deepEqual(recording.calls('renderbufferStorageMultisample'), ['renderbufferStorageMultisample(RENDERBUFFER, 4, RGBA16F, 640, 480)']);
+      assert.deepEqual(recording.calls('framebufferRenderbuffer'), ['framebufferRenderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT1, RENDERBUFFER, renderbuffer 2)']);
+    });
+
+    void test('are drawn into only while asked for', () => {
+      const target = createTarget();
+
+      target.attachOptional(true);
+      target.bind();
+      recording.log.length = 0;
+
+      target.drawToOptional(true);
+      target.drawToOptional(false);
+
+      assert.deepEqual(recording.calls('drawBuffers'), [
+        'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1, COLOR_ATTACHMENT2, COLOR_ATTACHMENT3])',
+        'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])',
+      ]);
+    });
+
+    void test('are put back with the others after a pass attached other images, and only while attached', () => {
+      const target = createTarget();
+
+      target.bind();
+      recording.log.length = 0;
+      target.reattach();
+
+      assert.equal(recording.calls('framebufferTexture2D').length, 2);
+
+      target.attachOptional(true);
+      recording.log.length = 0;
+      target.reattach();
+
+      assert.deepEqual(recording.calls('framebufferTexture2D').map((call) => call.split(',')[1].trim()), ['COLOR_ATTACHMENT0', 'COLOR_ATTACHMENT1', 'COLOR_ATTACHMENT2', 'COLOR_ATTACHMENT3']);
+      assert.deepEqual(recording.calls('drawBuffers'), ['drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
+    });
+  });
+
   void describe('cube faces', () => {
+    void test('attaches a face and level of a cube texture as the only color attachment', () => {
+      const target = new RenderTarget({ name: 'cube', color: [], depth: null });
+      const cube = { label: 'cube' } as unknown as WebGLTexture;
+
+      recording.log.length = 0;
+      target.attachColorCubeFace(cube, 5, 2);
+
+      // NEGATIVE_Z is 34074
+      assert.deepEqual(recording.log, ['framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, 34074, cube, 2)', 'drawBuffers([COLOR_ATTACHMENT0])', 'readBuffer(COLOR_ATTACHMENT0)']);
+    });
+
+    void test('a target made without colors reads the layer or texture attached to it, so a blit copies from it', () => {
+      // the probe atlas copies bakes between two such targets; reading NONE, WebGL 2 failed every copy with
+      // "Attempt to read from a missing color attachment" and nothing was copied
+      const target = new RenderTarget({ name: 'copy-source', color: [], depth: null });
+      const texture = { label: 'bake' } as unknown as WebGLTexture;
+
+      target.attachColorLayer(texture, 3, 1);
+      assert.equal(recording.calls('readBuffer').at(-1), 'readBuffer(COLOR_ATTACHMENT0)');
+
+      recording.log.length = 0;
+      target.attachColorTexture(texture, 2);
+      assert.deepEqual(recording.calls('readBuffer'), ['readBuffer(COLOR_ATTACHMENT0)']);
+    });
+
     void test('attaches the face of a cube texture as the depth attachment', () => {
       const target = new RenderTarget({ name: 'shadow-point', color: [], depth: null });
       const cube = { label: 'cube' } as unknown as WebGLTexture;
@@ -210,6 +393,114 @@ void describe('RenderTarget', () => {
 
       // TEXTURE_CUBE_MAP_POSITIVE_X is 34069, face 3 is NEGATIVE_Y
       assert.deepEqual(recording.log, ['framebufferTexture2D(FRAMEBUFFER, DEPTH_ATTACHMENT, 34072, cube, 0)']);
+    });
+  });
+
+  void describe('mip levels', () => {
+    // a mipmapped filter on MAG_FILTER is INVALID_ENUM, and a plain one on MIN_FILTER never reads the levels
+    void test('a mipmapped texture is minified between its levels and magnified from level 0', () => {
+      new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }, { storage: 'texture', filter: 'nearest', mipmapped: true }], depth: null });
+
+      assert.deepEqual(recording.calls('texParameteri').filter((call) => call.includes('_FILTER')), [
+        'texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR_MIPMAP_LINEAR)',
+        'texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, LINEAR)',
+        'texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST_MIPMAP_NEAREST)',
+        'texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)',
+      ]);
+    });
+
+    void test('are made from the texture of the attachment asked for', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }, { storage: 'texture' }], depth: null });
+
+      // the resize leaves the second texture bound
+      target.resize(64, 32);
+      target.generateMipmaps(0);
+
+      const generated = recording.log.indexOf('generateMipmap(TEXTURE_2D)');
+
+      assert.equal(recording.log.slice(0, generated).findLast((line) => line.startsWith('bindTexture(')), 'bindTexture(TEXTURE_2D, texture 1)');
+      assert.equal(recording.calls('generateMipmap').length, 1);
+    });
+
+    // R9a stopped filling the planar pictures' levels while their blur is off: with only level 0 allocated and a
+    // mipmapped filter, the texture was incomplete and sampled black until the cvar was toggled
+    void test('are not read before they are filled at the size of the target, so level 0 alone samples', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+      const maxLevels = (): string[] => recording.calls('texParameteri').filter((call) => call.includes('TEXTURE_MAX_LEVEL'));
+
+      target.resize(64, 32);
+      assert.deepEqual(maxLevels(), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 0)']);
+
+      // generateMipmap stops at TEXTURE_MAX_LEVEL, so it has to be raised first: 2^6 = 64
+      target.generateMipmaps();
+      assert.deepEqual(maxLevels().slice(1), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 6)']);
+      assert.ok(recording.log.indexOf('texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 6)') < recording.log.indexOf('generateMipmap(TEXTURE_2D)'));
+
+      // the levels filled at 64 by 32 do not fit 128 by 64
+      target.resize(128, 64);
+      assert.deepEqual(maxLevels().slice(2), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 0)']);
+    });
+
+    // The planar blur copies each level of its picture in (R9c drew level 1 there): a mutable texture's level above its
+    // base can be attached only while the texture is mipmap complete, and with level 0 alone the framebuffer was incomplete
+    void test('get their storage with level 0, each at its size down to one texel', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', format: 'rgba16f', mipmapped: true }], depth: null });
+
+      target.resize(5, 3);
+
+      assert.deepEqual(recording.calls('texImage2D'), [
+        'texImage2D(TEXTURE_2D, 0, RGBA16F, 5, 3, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 1, RGBA16F, 2, 1, 0, RGBA, HALF_FLOAT, null)',
+        'texImage2D(TEXTURE_2D, 2, RGBA16F, 1, 1, 0, RGBA, HALF_FLOAT, null)',
+      ]);
+    });
+
+    // the planar blur copies each level into its picture: with the top level a resize left at 0, the target the level
+    // is attached to is incomplete and the copy fails
+    void test('are opened to be copied into up to the top level, which a resize took back to 0', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+
+      target.resize(64, 32);
+      target.openMipLevels();
+
+      assert.equal(recording.calls('texParameteri').at(-1), 'texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 6)');
+    });
+
+    // texParameteri and generateMipmap act on the active unit's texture, and the bind cache skips activeTexture when
+    // the texture is on its unit already: they changed whatever texture was bound where another bind had left the unit
+    void test('are made on the unit of the texture, though another unit was made active since it was bound there', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+
+      target.resize(64, 32);
+      new GLRenderTexture().bind(3);
+
+      const start = recording.log.length;
+
+      target.generateMipmaps();
+
+      const calls = recording.log.slice(start);
+
+      assert.equal(calls.slice(0, calls.indexOf('generateMipmap(TEXTURE_2D)')).findLast((line) => line.startsWith('activeTexture(')), 'activeTexture(TEXTURE0)');
+    });
+
+    void test('a texture without levels keeps the default range', () => {
+      const target = new RenderTarget({ name: 'scene', color: [{ storage: 'texture' }], depth: { storage: 'texture' } });
+
+      target.resize(64, 32);
+      assert.equal(recording.calls('texParameteri').filter((call) => call.includes('TEXTURE_MAX_LEVEL')).length, 0);
+    });
+
+    void test('go up to the level of one texel along the longer side, none before the target has a size', () => {
+      const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
+
+      assert.equal(target.maxMipLevel, 0);
+
+      // 2^8 = 256 <= 321 < 512
+      target.resize(321, 241);
+      assert.equal(target.maxMipLevel, 8);
+
+      target.resize(1, 1);
+      assert.equal(target.maxMipLevel, 0);
     });
   });
 

@@ -560,6 +560,38 @@ void describe('QSMatLoader (used by BSP38Loader, BSP29Loader and BSP2Loader alik
     assert.equal(model.textures[0].alpha, 0.33);
     assert.ok(model.textures[0].flags & MaterialFlags.MF_TRANSPARENT);
   });
+
+  void test('loads the reflectmask image into the mask layer, next to the specular map, and ignores a dropped key', async (t) => {
+    // a texture per path, so a mask loaded into the specular layer (or the other way around) shows
+    t.mock.method(GLTexture, 'FromImageFile', (path: string) => Promise.resolve({ path } as unknown as GLTexture));
+
+    const context = createModelLoadContext({
+      loadRenderData: true,
+      files: {
+        LoadFile: () => Promise.resolve(null),
+        LoadOptionalTextFile: () => Promise.resolve(null),
+        LoadTextFile: () => Promise.resolve(JSON.stringify({
+          version: 1,
+          materials: {
+            'e1u1/metal': { specular: 'textures/metal_s.png', reflectmask: 'textures/metal_r.png', roughness: 0.2 },
+          },
+        })),
+      },
+    });
+    const model = new BrushModel('qsmat-test-reflectmask');
+
+    model.worldspawnInfo = { _qs_mat: 'textures/test.qsmat.json' };
+    model.textures = [new QuakeMaterial('e1u1/metal', 64, 64)];
+
+    await QSMatLoader.load(model, context);
+
+    const material = model.textures[0];
+
+    assert.ok(material instanceof PBRMaterial);
+    assert.deepEqual(material.reflectMask, { path: 'textures/metal_r.png' });
+    assert.deepEqual(material.specular, { path: 'textures/metal_s.png' });
+    assert.equal(material.roughness, 0.2);
+  });
 });
 
 void describe('QSMatLoader.applySurfaceParameters', () => {

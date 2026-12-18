@@ -1,0 +1,12 @@
+{
+  "name": "ssr-walk",
+  "map": "hw_doom",
+  "description": "An example for the hellwave game (its map hw_doom): a slow walk with the view held that shows a flickering SSR reflection. Positions are the eye's, as in views/*.json: the player's origin is at z 24.9, the eye 22 units above it (view_ofs).",
+  "unitsPerFrame": 1,
+  "degreesPerFrame": 2,
+  "warmupFrames": 40,
+  "points": [
+    { "origin": [15.3, -144.9, 46.9], "angles": [5.3, 208.4, 0] },
+    { "origin": [52.1, -213.4, 46.9], "angles": [5.3, 208.4, 0] }
+  ]
+}

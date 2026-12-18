@@ -134,6 +134,64 @@ void describe('ShaderLibrary', () => {
       }
     });
 
+    // WebGL 2 guarantees 16 samplers to a stage (MAX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_TEXTURE_IMAGE_UNITS); a program past
+    // that links on one GPU and not on another, and glslang's default limits would not catch a 17th. Brush is at 16
+    // since it reads the planar picture (the `mirrorDistort` key), so a new sampler there has to free one.
+    void test('no stage samples more than 16 textures, arrays counted by their length', () => {
+      const offenders: string[] = [];
+
+      for (const identifier of realLibrary.programIdentifiers) {
+        const { vertex, fragment } = realLibrary.build(identifier);
+
+        for (const [stage, source] of [['vertex', vertex.source], ['fragment', fragment.source]]) {
+          let count = 0;
+
+          for (const match of source.matchAll(/^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?[iu]?sampler\w*\s+\w+(?:\[(\d+)\])?\s*;/gm)) {
+            count += match[1] !== undefined ? Number(match[1]) : 1;
+          }
+
+          if (count > 16) {
+            offenders.push(`${identifier} ${stage}: ${count}`);
+          }
+        }
+      }
+
+      assert.deepEqual(offenders, []);
+    });
+
+    // WebGL2 guarantees 224 fragment uniform vectors; glslang's default limits would not catch more. Without the
+    // packing a driver does this overcounts, which is the safe side.
+    void test('no fragment shader declares more than 224 uniform vectors', () => {
+      const widths: Record<string, number> = { mat2: 2, mat3: 3, mat4: 4 };
+
+      for (const identifier of realLibrary.programIdentifiers) {
+        const source = realLibrary.build(identifier).fragment.source;
+        const constants = new Map<string, number>();
+
+        for (const [, name, value] of source.matchAll(/^\s*const\s+int\s+(\w+)\s*=\s*(\d+)\s*;/gm)) {
+          constants.set(name, Number(value));
+        }
+
+        let vectors = 0;
+
+        for (const [, type, names] of source.matchAll(/^\s*uniform\s+(?:(?:highp|mediump|lowp)\s+)?(\w+)\s+([^;]+);/gm)) {
+          if (type.startsWith('sampler')) {
+            continue;
+          }
+
+          for (const declaration of names.split(',')) {
+            const length = /\[\s*(\w+)\s*\]/.exec(declaration)?.[1];
+            const count = length === undefined ? 1 : (constants.get(length) ?? Number(length));
+
+            assert.ok(Number.isInteger(count), `${identifier}: unknown array length in "${declaration.trim()}"`);
+            vectors += (widths[type] ?? 1) * count;
+          }
+        }
+
+        assert.ok(vectors <= 224, `${identifier} declares ${vectors} uniform vectors`);
+      }
+    });
+
     void test('no function is defined in more than one shader file, a shared routine belongs in a chunk', () => {
       const sources = {
         ...readSources(SHADER_DIRECTORY, ['.vert', '.frag']),
@@ -149,8 +207,7 @@ void describe('ShaderLibrary', () => {
         }
       }
 
-      // Functions that are deliberately different per program would be listed here, with the reason.
-      const duplicated = [...definitions].filter(([, files]) => files.length > 1).map(([name, files]) => `${name}: ${files.join(', ')}`);
+      const duplicated = [...definitions].filter(([_name, files]) => files.length > 1).map(([name, files]) => `${name}: ${files.join(', ')}`);
 
       assert.deepEqual(duplicated, []);
     });
@@ -201,6 +258,26 @@ void describe('ShaderLibrary', () => {
 
       assert.deepEqual(withBlend, []);
       assert.ok(readSources(new URL('include/', SHADER_DIRECTORY), ['.glsl'])['fog-vertex.glsl'].includes('isNoFog'));
+    });
+
+    // Unit vectors interpolated across a face weigh every corner alike, however far it is from the eye: on a floor
+    // face of hw_doom 200 units across the fragment's view direction came out 2.26° off, the reflected rays bent
+    // behind a pillar and screen-space reflections drew a dark crack under it. The vector from the surface to the eye
+    // is linear in the position and interpolates exactly; the fragment normalizes it.
+    void test('no vertex stage normalizes the view vector it hands to the fragment', () => {
+      const failures: string[] = [];
+
+      for (const identifier of realLibrary.programIdentifiers) {
+        const { vertex } = realLibrary.build(identifier);
+
+        for (const [assignment] of vertex.source.matchAll(/\bvViewVec\s*=[^;]*;/g)) {
+          if (/\bnormalize\s*\(/.test(assignment)) {
+            failures.push(`${identifier}: ${assignment}`);
+          }
+        }
+      }
+
+      assert.deepEqual(failures, []);
     });
   });
 });

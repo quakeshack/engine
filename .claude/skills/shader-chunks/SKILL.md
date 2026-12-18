@@ -25,6 +25,10 @@ WebGL 2 (GLSL ES 3.00) shaders live in `source/engine/client/shaders/*.frag` and
 2. **Vectorize.** `color.rgb = pow(color.rgb, vec3(uGamma));` and `color.rgb = base.rgb * mix(vec3(1.0), light.rgb, a);`, never one statement per channel.
 3. **Safe normalization without a guard.** Clamp the denominator: `worldNormal /= max(normalLen, 0.0001);` and scale a dependent term with `step(0.0001, normalLen)`.
 4. **Unroll small kernels** (a 3x3 blur is nine `texture()` calls with constant offsets) so the result does not depend on the driver unrolling a loop.
+   The exception: a kernel whose tap is more than a read and a weight (several reads, a selection, a test per tap) stays
+   a loop with constant bounds, as the 2×2 and 3×3 gathers of the `ssr-*` passes do: unrolled, each would be four or nine
+   copies of the body or a helper with a pile of `inout` parameters, and a constant-bound loop that small is unrolled
+   by every driver the engine runs on.
 
 ## Shared routines live in chunks
 

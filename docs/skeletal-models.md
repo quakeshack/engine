@@ -188,7 +188,8 @@ flashSprite.setAttachment(weaponEntity, 'tag_flash');
   pose the parent's `frame`, or `sequence` from the `animtime` the game set, was in), so a dropped weapon lies where it was held. Saves
   keep attachments (in the edict's record), so a held weapon is still held after a load.
 - **Client rules.** An attached entity is drawn **exactly when its parent is**, with no PVS check of its own: hidden in first person when
-  the parent is the view entity, shown with the chase camera, hidden when the parent has `EF_NODRAW` or no model, is freed, or is in a
+  the parent is the view entity (and drawn with it where a mirror shows the body: planar reflections), shown with the chase camera,
+  hidden when the parent has `EF_NODRAW` or no model, is freed, or is in a
   loop. Chains work (a flash on a weapon on a player), up to eight deep, in whatever order the entities are numbered.
   The child follows the pose its parent is drawn in, blended the same way, so it is on the hand that is on the screen.
 - **Client-only entities** can attach to server entities and to each other. Their `origin` and `angles` start out non-finite, so

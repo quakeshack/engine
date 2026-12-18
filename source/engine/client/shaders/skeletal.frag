@@ -3,6 +3,7 @@ precision highp float;
 precision highp sampler2D;
 precision highp sampler2DShadow;
 precision highp samplerCubeShadow;
+precision highp sampler2DArray;
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fragEmissive;
@@ -19,12 +20,13 @@ uniform float uAlpha;
 uniform float uBloomEmissiveScale;
 
 #include "entity-lighting.glsl"
+#include "reflection-outputs.glsl"
 #include "fog-fragment.glsl"
 
 // Specular highlight, fixed like the other entity programs: a skeletal model carries no specular map. Ambient light is
 // excluded since it is non-directional and produces no highlight.
-const float kSkeletalSpecularShininess = 24.0;
-const float kSkeletalSpecularIntensity = 0.25;
+const float kSkeletalSpecularRoughness = 0.527;
+const float kSkeletalSpecularIntensity = 0.173;
 
 void main(void) {
   // Player colors the way DarkPlaces does them: the shirt and pants masks are greyscale companions of the base image
@@ -37,7 +39,8 @@ void main(void) {
 
   vec3 lighting;
   vec3 specular;
-  computeEntityLighting(kSkeletalSpecularShininess, kSkeletalSpecularIntensity, lighting, specular);
+  vec4 reflection;
+  computeEntityLighting(kSkeletalSpecularRoughness, kSkeletalSpecularIntensity, lighting, specular, reflection);
 
   // The glow is added after lighting, so it stays visible in the dark.
   vec3 litColor = baseColor * lighting + specular + glow;
@@ -51,4 +54,5 @@ void main(void) {
   vec3 emissiveColor = pow(glow + baseColor * uBloomEmissiveScale, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   fragEmissive = vec4(emissiveColor, fragColor.a);
+  writeReflectionOutputs(reflection.rgb, reflection.a, normalize(vNormal), kSkeletalSpecularRoughness, vFog);
 }

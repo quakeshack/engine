@@ -6,8 +6,8 @@ out vec4 fragColor;
 
 uniform sampler2D tTexture;
 uniform float uCoverageThreshold;
+#include "luminance.glsl"
 
-const vec3 LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
 const int SAMPLE_COLUMNS = 8;
 const int SAMPLE_ROWS = 6;
 const float SAMPLE_COUNT = 48.0;
@@ -22,7 +22,7 @@ void main(void) {
         (float(column) + 0.5) / float(SAMPLE_COLUMNS),
         (float(row) + 0.5) / float(SAMPLE_ROWS)
       );
-      float luminance = dot(texture(tTexture, sampleCoord).rgb, LUMINANCE);
+      float luminance = dot(texture(tTexture, sampleCoord).rgb, LUMINANCE_WEIGHTS);
 
       averageLuminance += luminance;
       coverage += smoothstep(uCoverageThreshold * 0.5, uCoverageThreshold * 1.5, luminance);

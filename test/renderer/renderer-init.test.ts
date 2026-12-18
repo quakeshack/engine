@@ -120,6 +120,27 @@ void describe('R.Init', () => {
       'r_underwater_fog_density',
       'r_refraction',
       'r_refraction_distance',
+      'r_ssr',
+      'r_ssr_debug',
+      'r_planar_reflections',
+      'r_refractreflect_scale',
+      'r_planar_reflections_debug',
+      'r_planar_reflections_distance',
+      'r_envprobe',
+      'r_envprobe_max',
+      'r_envprobe_spacing',
+      'r_envprobe_size',
+      'r_envprobe_strength',
+      'r_envprobe_emissive',
+      'r_envprobe_entities',
+      'r_envprobe_faces',
+      'r_envprobe_variants',
+      'r_envprobe_blend_distance',
+      'r_envprobe_occlusion',
+      'r_envprobe_ambient',
+      'r_envprobe_probelight',
+      'r_envprobe_parallax',
+      'r_envprobe_debug',
     ]);
   });
 
@@ -192,7 +213,8 @@ void describe('R.RenderScene', () => {
     mock.method(SkyBox, 'Draw', () => {});
     mock.method(R, 'DrawViewModel', () => {});
     mock.method(R, 'DrawViewModelBlended', () => {});
-    mock.method(R, 'RenderWorld', () => {});
+    mock.method(R, 'RenderOpaque', () => {});
+    mock.method(R, 'RenderBlended', () => {});
 
     R.RenderScene();
 

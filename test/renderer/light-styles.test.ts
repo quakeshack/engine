@@ -130,6 +130,46 @@ void describe('LightStyles', () => {
       assert.ok(LightStyles.lightstylevalue_b.every((value) => value === 12));
     });
   });
+  void describe('baking', () => {
+    void test('BakedValue is the rounded average of the string, normal for an empty one', () => {
+      assert.equal(LightStyles.BakedValue(''), 12);
+      assert.equal(LightStyles.BakedValue('m'), 12);
+      assert.equal(LightStyles.BakedValue('a'), 0);
+      // a flicker between dark and bright is baked at its mean: (0 + 25 + 0 + 0) / 4 = 6.25
+      assert.equal(LightStyles.BakedValue('azaa'), 6);
+      assert.equal(LightStyles.BakedValue('az'), 13);
+    });
+
+    void test('BeginBake sets both steps to the baked value and EndBake brings the step of the frame back', () => {
+      setup(0.35, ['azm', 'az']);
+      LightStyles.Animate();
+      uploads.length = 0;
+
+      LightStyles.BeginBake(['azm', 'az']);
+
+      assert.equal(LightStyles.lightstylevalue_a[0], 12);
+      assert.equal(LightStyles.lightstylevalue_b[0], 12);
+      assert.equal(LightStyles.lightstylevalue_a[1], 13);
+      assert.equal(LightStyles.lightstylevalue_b[1], 13);
+      assert.equal(LightStyles.lightstylevalue_a[2], 12, 'a slot without a string is normal');
+      assert.equal(uploads.length, 2);
+
+      LightStyles.EndBake();
+
+      assert.equal(LightStyles.lightstylevalue_a[0], 0);
+      assert.equal(LightStyles.lightstylevalue_b[0], 25);
+      assert.equal(uploads.length, 4);
+    });
+
+    void test('BeginBake makes every style normal with r_fullbright, as a frame does', () => {
+      setup(0.35, ['azm'], 1);
+
+      LightStyles.BeginBake(['azzzz']);
+
+      assert.equal(LightStyles.lightstylevalue_a[0], 12);
+      LightStyles.EndBake();
+    });
+  });
 });
 
 void describe('Interpolation', () => {
@@ -181,4 +221,5 @@ void describe('Interpolation', () => {
     assertNear(Interpolation.Texture(), 0);
     assertNear(Interpolation.Lightstyle(), 0);
   });
+
 });

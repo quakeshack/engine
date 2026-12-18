@@ -5,7 +5,9 @@ import GL, { type GLProgramInfo, type GLTexture } from '../../GL.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import Interpolation from '../scene/Interpolation.ts';
 import RenderStats from '../scene/RenderStats.ts';
-import { MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
+import { DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
+import rendererCvars from '../resources/RendererCvars.ts';
+import type Cvar from '../../../common/Cvar.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -121,9 +123,12 @@ class MaterialBinder {
     const luminanceTexture = resolveMaterialLuminanceTexture(material.flags, material.currentLuminanceTexture, currentTexture, DefaultTextures.blacktexture);
 
     gl.uniform1i(program.uPerformDotLighting!, hasDeluxemap ? 1 : 0);
+    MaterialBinder.#bindSurfaceParameters(material, program);
     MaterialBinder.#bindInterpolation(program);
     MaterialBinder.#bindPrimaryTextures(program, currentTexture, nextTexture);
     MaterialBinder.#bindLuminance(program, luminanceTexture);
+    // also without a deluxemap: a 1 left by a masked PBR material would make the next black map a reflection mask
+    MaterialBinder.#bindReflectMaskFlag(program, false);
 
     if (!hasDeluxemap) {
       return;
@@ -148,13 +153,17 @@ class MaterialBinder {
       gl.uniform1i(program.uPerformDotLighting!, 1);
     }
 
+    MaterialBinder.#bindSurfaceParameters(material, program);
     MaterialBinder.#bindInterpolation(program);
     MaterialBinder.#bindPrimaryTextures(program, currentTexture, currentTexture);
 
+    // the reflection mask takes the specular map's sampler: the brush program has no spare one
     if (program.tSpecular !== undefined) {
-      (material.specular ?? DefaultTextures.blacktexture).bind(program.tSpecular!);
+      (material.reflectMask ?? material.specular ?? DefaultTextures.blacktexture).bind(program.tSpecular!);
       RenderStats.c_brush_texture_binds++;
     }
+
+    MaterialBinder.#bindReflectMaskFlag(program, material.reflectMask !== null);
 
     if (program.tNormal !== undefined) {
       (material.normal ?? DefaultTextures.flatnormalmap).bind(program.tNormal!);
@@ -162,6 +171,44 @@ class MaterialBinder {
     }
 
     MaterialBinder.#bindLuminance(program, luminanceTexture);
+  }
+
+  /**
+   * Writes the material's keys, and for a key the material does not have its default: `DEFAULT_ROUGHNESS`, no
+   * reflection (`reflectivity` 0), a planar picture unshifted (`mirrorDistort` 0, only read where the draw binds one, see
+   * `PlanarReflections.bind`), and the `r_envprobe_probelight` cvar for `probeLight`.
+   */
+  static #bindSurfaceParameters(material: BaseMaterial, program: GLProgramInfo): void {
+    if (program.uRoughness !== undefined) {
+      gl.uniform1f(program.uRoughness!, material.roughness ?? DEFAULT_ROUGHNESS);
+    }
+
+    if (program.uReflectivity !== undefined) {
+      gl.uniform1f(program.uReflectivity!, material.reflectivity ?? 0.0);
+    }
+
+    if (program.uReflectDistort !== undefined) {
+      gl.uniform1f(program.uReflectDistort!, material.mirrorDistort ?? 0.0);
+    }
+
+    if (program.uProbeLight !== undefined) {
+      gl.uniform1f(program.uProbeLight!, material.probeLight ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeProbeLight, 0.0, 1.0));
+    }
+
+    if (program.uSpecularFactor !== undefined) {
+      gl.uniform1f(program.uSpecularFactor!, material.specularFactor ?? 1.0);
+    }
+  }
+
+  /** Tells the shader whether the texture on the `tSpecular` unit is a reflection mask (1) or a specular map (0). */
+  static #bindReflectMaskFlag(program: GLProgramInfo, isReflectMask: boolean): void {
+    if (program.uReflectMask !== undefined) {
+      gl.uniform1i(program.uReflectMask!, isReflectMask ? 1 : 0);
+    }
+  }
+
+  static #cvarInRange(cvar: Cvar, min: number, max: number): number {
+    return Math.max(min, Math.min(cvar.value, max));
   }
 
   static #bindInterpolation(program: GLProgramInfo): void {

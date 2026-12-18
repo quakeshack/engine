@@ -16,6 +16,7 @@ interface ProgramEntry {
   readonly identifier: string;
   readonly uniforms: readonly string[];
   readonly textures: ReadonlyArray<string | null>;
+  readonly attributes: ReadonlyArray<readonly [string, number, number]>;
 }
 
 /**
@@ -65,8 +66,8 @@ void describe('ShaderPrograms.Init', () => {
     // Init reads only the attribute type constants of the context.
     GL.gl = { FLOAT: 0x1406, UNSIGNED_BYTE: 0x1401 } as unknown as WebGL2RenderingContext;
     publishGlReady(GL.gl);
-    mock.method(GL, 'CreateProgram', (identifier: string, uniforms: string[], _attribs: unknown, textures: Array<string | null>) => {
-      entries.push({ identifier, uniforms, textures });
+    mock.method(GL, 'CreateProgram', (identifier: string, uniforms: string[], attributes: Array<[string, number, number]>, textures: Array<string | null>) => {
+      entries.push({ identifier, uniforms, textures, attributes });
 
       return {} as GLProgramInfo;
     });
@@ -78,10 +79,6 @@ void describe('ShaderPrograms.Init', () => {
     mock.restoreAll();
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;
-  });
-
-  void test('creates programs', () => {
-    assert.ok(entries.length > 0);
   });
 
   // A uniform that is not listed has no location on the program, so FrameUniforms and the renderers silently skip
@@ -139,5 +136,54 @@ void describe('ShaderPrograms.Init', () => {
     }
 
     assert.deepEqual(offenders, []);
+  });
+
+  // The probe atlas (a sampler2DArray) and its data (an RGBA32F sampler2D) sit on the same units in every program that
+  // reflects, so EnvProbeAtlas.bind can bind them by the program's own locations and never meets another sampler type
+  // there; the draw names its probes by index in uProbeList and uProbeFallback.
+  void test('every program that reflects has the probe atlas on unit 15, its data on 16 and the probe list', () => {
+    const withProbes = entries.filter((entry) => entry.textures.includes('tEnvProbes'));
+
+    assert.deepEqual(withProbes.map((entry) => entry.identifier).sort(), ['alias', 'brush', 'brush-refract', 'mesh', 'player', 'skeletal', 'turbulent']);
+
+    for (const entry of withProbes) {
+      assert.equal(entry.textures.indexOf('tEnvProbes'), 15, entry.identifier);
+      assert.equal(entry.textures.indexOf('tEnvProbeData'), 16, entry.identifier);
+      assert.ok(entry.uniforms.includes('uProbeList[0]'), entry.identifier);
+      assert.ok(entry.uniforms.includes('uProbeFallback'), entry.identifier);
+    }
+  });
+
+  // The opaque pass is reflected by the screen pass after it (ScreenSpaceReflections), which swaps the probe's
+  // reflection for the screen's; what is drawn after it, liquids and glass, marches the same pyramid itself (ssr.glsl).
+  // An opaque program that marched as well would have its reflection swapped twice, and `brush` would declare more
+  // samplers than WebGL 2 guarantees.
+  void test('only the programs drawn after the screen pass march what is on screen', () => {
+    const marching = entries
+      .filter((entry) => !entry.identifier.startsWith('ssr-'))
+      .filter((entry) => /\buniform\s+sampler2D\s+tHiZ\b/.test(library.build(entry.identifier).fragment.source))
+      .map((entry) => entry.identifier)
+      .sort();
+
+    assert.deepEqual(marching, ['brush-refract', 'turbulent']);
+  });
+
+  // While screen-space reflections are on, the sky and the opaque pass (the view model, the world, brush entities and
+  // models) draw into four buffers (PostProcess.beginSurfaceOutputs), which nothing clears. A program drawn there that
+  // leaves an output unwritten leaves an earlier frame's values where it drew: stale reflections under it in the
+  // screen pass. One drawn later that writes them would draw into buffers that are off.
+  void test('the programs of the sky and the opaque pass, and no other, write the reflection and surface outputs', () => {
+    const writers = entries
+      .filter((entry) => /\bfragSurface\b/.test(library.build(entry.identifier).fragment.source))
+      .map((entry) => entry.identifier)
+      .sort();
+
+    assert.deepEqual(writers, ['alias', 'brush', 'mesh', 'player', 'skeletal', 'sky']);
+
+    for (const identifier of writers) {
+      const main = library.build(identifier).fragment.source.split(/\bvoid main\s*\(/)[1];
+
+      assert.match(main, /\n {2}writeReflectionOutputs\(/, `${identifier} writes them in main, unconditionally`);
+    }
   });
 });

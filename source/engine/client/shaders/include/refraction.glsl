@@ -5,6 +5,9 @@
 #include "depth.glsl"
 
 uniform sampler2D tSceneColor;
+// The depth of the scene, copied with the color, and the size of the scene in pixels.
+uniform sampler2D tDepth;
+uniform vec2 uScreenSize;
 
 // Strength of the shift, 0 = the surface does not refract and is blended as it always was.
 uniform float uRefraction;

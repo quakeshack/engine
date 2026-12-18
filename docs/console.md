@@ -87,6 +87,10 @@ For all flags, check out `Cvar.FLAG`.
 The old `string` and `value` properties remain for now.
 
 
+`reset <name or glob> [...]` restores variables to the value they were registered with: `reset r_ssr` or `reset r_*` (`*` any run of characters, `?` one character, case-insensitive). Read-only and currently blocked cheat variables are skipped with a warning.
+
+`cvarlist [prefix or glob] [...]` lists variables with their flags (`A`rchive, `G`ame, `S`erver, `R`ead-only, `C`heat), values and descriptions: all of them, or those matching any pattern, same globs as `reset`. A pattern without `*` or `?` is a prefix, so `cvarlist r_` equals `cvarlist r_*`.
+
 ## Console Commands
 
 The command interface has changed significantly.

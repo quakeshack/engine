@@ -13,6 +13,9 @@ import rendererCvars from '../../source/engine/client/renderer/resources/Rendere
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import TransparentPass, { TransparentKind } from '../../source/engine/client/renderer/scene/TransparentPass.ts';
 import { patchMembers } from '../support/clientState.ts';
+import { installGlContext } from '../support/glEvents.ts';
+import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
+import GL from '../../source/engine/client/GL.ts';
 
 /**
  * Builds the part of a client entity the pass reads.
@@ -26,7 +29,8 @@ function createEntity(model: BrushModel | SpriteModel, origin: Vector, alpha = 0
 }
 
 /**
- * Builds an inline brush model whose geometry sits at the given world bounds.
+ * Builds an inline brush model whose geometry sits at the given world bounds, with one draw: a model without any
+ * draws nothing, and the pass leaves it out.
  * @param mins Lower corner, in world units.
  * @param maxs Upper corner, in world units.
  * @returns The model.
@@ -37,6 +41,7 @@ function createSubmodel(mins: Vector, maxs: Vector): BrushModel {
   model.submodel = true;
   model.mins = mins;
   model.maxs = maxs;
+  model.chains = [[0, 0, 6]];
 
   return model;
 }
@@ -121,6 +126,7 @@ void describe('TransparentPass.Collect', () => {
     // A pickup like b_batt0.bsp is its own file: the vertices are centered on the origin.
     const model = new BrushModel('maps/b_batt0.bsp');
     model.radius = 16;
+    model.chains = [[0, 0, 6]];
     visibleEntities.push(createEntity(model, new Vector(0, 200, 0)));
 
     const items = TransparentPass.Collect(worldEntity);
@@ -156,6 +162,64 @@ void describe('TransparentPass.Collect', () => {
     const items = [...TransparentPass.Collect(worldEntity)].sort(TransparentPass.Compare);
 
     assert.deepEqual(items.map((item) => item.data), [farWindow, sprite, nearWindow]);
+  });
+
+  void describe('RenderSprites, for a mirrored view', () => {
+    let drawn: ClientEdict[] = [];
+    let recording: RecordingContext = null!;
+
+    beforeEach(() => {
+      const sprites = modelRendererRegistry.getRendererForModelClass(SpriteModel)!;
+
+      drawn = [];
+      recording = createRecordingContext();
+      restores.push(
+        installGlContext(recording.gl),
+        patchMembers(GL, { StreamFlush: () => undefined }),
+        patchMembers(sprites, {
+          setupRenderState: () => undefined,
+          cleanupRenderState: () => undefined,
+          render: (_model: unknown, entity: ClientEdict) => {
+            drawn.push(entity);
+          },
+        }),
+      );
+    });
+
+    /**
+     * @returns The last switch of blending and the last depth mask the calls left: what the next pass inherits.
+     */
+    function stateLeft(): string[] {
+      const blending = recording.log.filter((line) => line === 'enable(BLEND)' || line === 'disable(BLEND)').at(-1);
+
+      return [blending ?? 'blending untouched', recording.calls('depthMask').at(-1) ?? 'depth mask untouched'];
+    }
+
+    void test('draws only the sprites that show, the farthest first, so no translucent model reaches the sprite renderer', () => {
+      const window = createEntity(createSubmodel(new Vector(100, -64, -64), new Vector(108, 64, 64)), new Vector(0, 0, 0));
+      const near = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(150, 0, 0));
+      const far = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0));
+      const faded = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(200, 0, 0), 0.0);
+
+      TransparentPass.RenderSprites([window, near, far, faded]);
+
+      assert.deepEqual(drawn, [far, near]);
+    });
+
+    // the mirrored view's opaque part, drawn before the sprites of the next plane's view, writes depth and does not blend
+    void test('leaves blending off and depth writes on', () => {
+      const sprite = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0));
+
+      TransparentPass.RenderSprites([sprite]);
+      assert.deepEqual(stateLeft(), ['disable(BLEND)', 'depthMask(true)']);
+    });
+
+    void test('draws nothing while entities are not drawn', () => {
+      restores.push(patchMembers(rendererCvars, { drawentities: { value: 0 } }));
+      TransparentPass.RenderSprites([createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0))]);
+
+      assert.deepEqual(drawn, []);
+    });
   });
 
   void describe('with a view looking along +x', () => {
@@ -224,6 +288,7 @@ void describe('TransparentPass.Collect', () => {
       const model = new BrushModel('maps/b_batt0.bsp');
 
       model.radius = 16;
+      model.chains = [[0, 0, 6]];
       visibleEntities.push(createEntity(model, new Vector(-200, 0, 0)));
 
       assert.equal(TransparentPass.Collect(worldEntity).length, 0);
