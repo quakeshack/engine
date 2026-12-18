@@ -9,7 +9,7 @@ G1 bugs are still open. Two line references had moved and are corrected. No code
 
 Decided with the developer (2026-12-12):
 
-1. `.plan` is retired, and [deprecated-todo-triage.md](deprecated-todo-triage.md) with it: every part
+1. `.plan` is retired, and `deprecated-todo-triage.md` with it: every part
    of both has a home now (section H).
 2. The engine structure is broken out first (section G1), in the shape proposed there: the bugs as
    single commits, one cleanup plan for the mechanical items, a plan for each design item.
@@ -179,14 +179,14 @@ hand. Nothing was run and nothing was checked in a browser.
 
 | `.plan` item | Notes |
 | :-- | :-- |
-| Replace `Sys.Print`/`Con.Print` with `console.*` | 182 `Con.Print*` call sites. Warnings and errors still go out as `console.info`; TODOs at [Console.ts:167](../source/engine/common/Console.ts#L167) and [:177](../source/engine/common/Console.ts#L177), [deprecated-todo-triage.md](deprecated-todo-triage.md) Tier 5e |
+| Replace `Sys.Print`/`Con.Print` with `console.*` | 182 `Con.Print*` call sites. Warnings and errors still go out as `console.info`; TODOs at [Console.ts:167](../source/engine/common/Console.ts#L167) and [:177](../source/engine/common/Console.ts#L177), `deprecated-todo-triage.md` Tier 5e |
 | Clean up `charCodeAt` | 37 in engine and shared, the same as on 2026-08-01; some compare to bare numbers (`=== 125`, `!== 32`, `=== 10`), some are legitimate byte encoding |
 | Password-required dialog | No join password at all, only rcon; `sv_public` gives unlisted sessions |
 | Touch-first menu navigation and escape | No touch handlers anywhere; only the mobile detection and the external-input warning |
 | Gameplay touch controls, virtual joystick and keyboard | Nothing, and no plan |
 | Runtime fog changes from game code | [id1 Misc.ts:22](../source/game/id1/entity/props/Misc.ts#L22) still has the TODO; `func_fog` volumes are read once at map load, global fog once from worldspawn. Client game code can only set `r_fog_*` cvars |
 | LOD considering fog | No LOD or culling by fog distance |
-| Entity cache for `target`/`targetname`/`classname` | [EntityIndex.ts](../source/game/id1/helper/EntityIndex.ts) is an empty stub with an unused `EntityIndexWIP` next to it; lookups scan every edict ([ServerEngineAPI.ts:407](../source/engine/server/ServerEngineAPI.ts#L407)). [deprecated-todo-triage.md](deprecated-todo-triage.md) Tier 2a |
+| Entity cache for `target`/`targetname`/`classname` | [EntityIndex.ts](../source/game/id1/helper/EntityIndex.ts) is an empty stub with an unused `EntityIndexWIP` next to it; lookups scan every edict ([ServerEngineAPI.ts:407](../source/engine/server/ServerEngineAPI.ts#L407)). `deprecated-todo-triage.md` Tier 2a |
 | LibreQuake: missing or broken brush models | No trace of an investigation |
 | Quake 2: PCX, `colormap.pcx`, MD2, game port | None. `.wal` uses Quake's palette; `README.md` Roadmap lists MD2 and `baseq2` |
 | VitePress docs site | `docs/` is plain markdown with `docs/README.md` as the index |
@@ -237,7 +237,7 @@ hand. Nothing was run and nothing was checked in a browser.
    [client-entity-architecture.md](client-entity-architecture.md) names `source/shared/PhysicsMath.ts`
    and `source/shared/ClientEntityPhysics.ts`, which are at `source/engine/common/PhysicsMath.ts`
    and `source/engine/client/ClientEntityPhysics.ts`.
-7. **Two bugs from [deprecated-todo-triage.md](deprecated-todo-triage.md) Tier 5a are still open.**
+7. **Two bugs from `deprecated-todo-triage.md` Tier 5a are still open.**
    The dedicated server's `COM.WriteFile` ignores `len` ([server/Com.ts:153](../source/engine/server/Com.ts#L153)),
    so a demo recorded there carries up to 16 KiB of zeros at its end. `eb_topics` and `eb_publish`
    have no cheat gate ([Host.ts:319-345](../source/engine/common/Host.ts#L319-L345)).
@@ -250,7 +250,7 @@ hand. Nothing was run and nothing was checked in a browser.
 ### G1. Engine structure first (agreed 2026-12-12)
 
 Pulled together from sections C, D and F and the open items of
-[deprecated-todo-triage.md](deprecated-todo-triage.md), re-checked 2026-12-12 (that plan's own line
+`deprecated-todo-triage.md`, re-checked 2026-12-12 (that plan's own line
 references are stale since the 1.3.0 split: `SCR.ts` and `V.ts` are gone, `Host.ts` was split).
 Three groups, smallest first, all on one branch of their own. Not in scope: the static client classes (a Phase 4 decision, see
 section C) and `null` vs `undefined` (the rule exists; fix it where code is touched anyway).
@@ -348,8 +348,8 @@ What each part of `.plan` becomes before the file is deleted:
 | Resources (links to specs, tools, references) | Dropped (decided 2026-12-12) |
 | Log (2024-12-23 to 2026-08-02) | Stays in git history (`git show b2a29fb4:.plan`); commits and the phase logs in `plans/` took over |
 
-[deprecated-todo-triage.md](deprecated-todo-triage.md), a second backlog of the same kind, is retired
-with it:
+`deprecated-todo-triage.md`, a second backlog of the same kind, is retired with it (in git history:
+`git show 1f5e778a:plans/deprecated-todo-triage.md`):
 
 - Its open items (Tier 2a, the Tier 4 Cvar and keycode items, Tier 5a, 5b, 5c and 5e) are in G1.
 - Tier 5d is covered by [client-entity-architecture.md](client-entity-architecture.md) and
@@ -358,7 +358,8 @@ with it:
 - [gl-bind-render-texture-refactor.md](gl-bind-render-texture-refactor.md) names it as history;
   git keeps the file for that.
 
-Both files are deleted in one commit on the G1 branch, together with this file.
+Both files are deleted in one commit on the G1 branch. This file stays until G1 is broken out: the
+sessions after that commit work from it, and the last of them deletes it.
 
 ## Open questions
 
