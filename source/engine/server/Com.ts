@@ -150,11 +150,20 @@ export default class NodeCOM extends COM {
     }
   }
 
-  override async WriteFile(filename: string, data: ArrayLike<number>, _len: number): Promise<boolean> { // FIXME: len is actually required, needs to be async
+  /**
+   * Writes the first `len` bytes of `data` into the game directory searched last.
+   * @returns whether the file was written
+   */
+  override async WriteFile(filename: string, data: ArrayLike<number>, len: number): Promise<boolean> {
     const filepath = `data/${this.searchpaths[this.searchpaths.length - 1].filename}/${filename.toLowerCase()}`;
+    const bytes = new Uint8Array(len);
+
+    for (let i = 0; i < len; i++) {
+      bytes[i] = data[i];
+    }
 
     try {
-      await fsPromises.writeFile(filepath, Uint8Array.from(data));
+      await fsPromises.writeFile(filepath, bytes);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.sys.Print(`COM.WriteFile: failed on ${filename}, ${message}\n`);
