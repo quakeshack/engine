@@ -694,6 +694,26 @@ export default class RenderTarget {
   }
 
   /**
+   * Attaches the first layers of an array texture at one mip level as the color attachments in order, layer n on
+   * `COLOR_ATTACHMENTn`, for a pass that writes several layers at once (a planar reflection's picture and its depth).
+   * The framebuffer has to be bound.
+   * @param texture The array texture.
+   * @param level The mip level.
+   * @param count How many layers, at most the context's draw buffers.
+   */
+  attachColorLayers(texture: WebGLTexture, level: number, count: number): void {
+    const buffers: GLenum[] = [];
+
+    for (let layer = 0; layer < count; layer++) {
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + layer, texture, level, layer);
+      buffers.push(gl.COLOR_ATTACHMENT0 + layer);
+    }
+
+    gl.drawBuffers(buffers);
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  }
+
+  /**
    * Attaches one mip level of a 2D texture as the only color attachment, for a pass that fills the levels of a texture
    * in turn. The framebuffer has to be bound.
    * @param texture The texture.

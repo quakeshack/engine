@@ -127,9 +127,13 @@ void main(void) {
 
     // what is on screen replaces the probe where the ray meets it, all in lit units (the branch around this is on
     // uniforms, so the march's derivatives see the whole quad); not under the picture, which shows the mirror image
-    // the screen would only approximate: the march weighs the probe's share, none without a probe. A wave can mirror the
-    // view below the surface at a grazing angle; the ray is lifted above it as the other marches do
-    vec4 screen = marchScreenReflection(vWorldPos, liftAboveFace(reflectedDirection, faceNormal), LIQUID_ROUGHNESS, faceNormal, fresnel * (1.0 - planar.a) * float(probe));
+    // the screen would only approximate: the march weighs the probe's share, none without a probe. The flat mirror ray
+    // is traced and the waves move only where the picture is read, as far as they move the planar picture's lookup, so
+    // the reflection wobbles alike on both sides of the distance where the picture fades to the march
+    vec3 flatReflected = reflect(-viewDirection, faceNormal);
+    vec3 waveOffset = (reflectedDirection - flatReflected) * PLANAR_REFLECTION_LOOKUP_DISTANCE;
+    // at a grazing angle the flat ray is lifted just above the surface, as the other marches lift theirs
+    vec4 screen = marchScreenReflection(vWorldPos, liftAboveFace(flatReflected, faceNormal), LIQUID_ROUGHNESS, faceNormal, fresnel * (1.0 - planar.a) * float(probe), waveOffset);
     reflection = mix(reflection, screen.rgb, screen.a);
 
     // the picture replaces that where it drew something; without a probe the surface reflects only there

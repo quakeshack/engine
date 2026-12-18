@@ -6,9 +6,10 @@ import type { Plane } from '../../../common/model/BaseModel.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
-import GL, { type GLProgramInfo } from '../../GL.ts';
+import GL, { GLTextureArray, type GLProgramInfo } from '../../GL.ts';
 import R from '../../R.ts';
 import Frame from '../frame/Frame.ts';
+import MipDownsampler from '../frame/MipDownsampler.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
 import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
 import EnvProbes from '../lighting/EnvProbes.ts';
@@ -71,9 +72,26 @@ const PLANAR_REFLECTION_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: fal
  * (`R.RenderMirroredScene`: the sky, the opaque world and entities, the player's own body), then the sprites, blended,
  * at `r_refractreflect_scale` of the scene's size. That is joined with its glow into one picture
  * (`planar-compose.frag`) and mipmapped, each level from the one below with the bloom's 13-tap downsample (level 1
- * weighted by brightness): a surface reads it at the level of its roughness, the cone the screen march blurs what it
- * hits with. A draw finds the picture of its plane by the plane's equation ({@link PlanarReflections.bind}).
+ * weighted by brightness), and its linear depth kept beside it (`include/planar-depth.glsl`): a surface reads the level
+ * of the cone the screen march blurs what it hits with, by its roughness and the length of the reflected ray to what
+ * the picture shows there. A draw finds the picture of its plane by the plane's equation ({@link PlanarReflections.bind}).
  */
+/**
+ * A plane's picture: an array texture of two layers at the pictures' size, the picture in layer 0 with its mip levels
+ * for the blur, the linear depth of each of its texels in level 0 of layer 1 (`include/planar-depth.glsl`). One
+ * texture, so the programs that read it (`brush` is at the 16 samplers WebGL 2 guarantees a stage) take one sampler.
+ */
+interface PlanarPicture {
+  readonly texture: GLTextureArray;
+  readonly width: number;
+  readonly height: number;
+  /** The highest mip level. */
+  readonly maxMipLevel: number;
+}
+
+/** The layers of a picture. */
+const PICTURE_LAYERS = 2;
+
 export default class PlanarReflections {
   /** Whether a mirrored view is being drawn right now. */
   static #rendering = false;
@@ -84,23 +102,26 @@ export default class PlanarReflections {
   /** What the mirrors of the last frame saw, for this frame to take over. */
   static #visibilityBefore = new Map<string, VisibilityData>();
 
+  /**
+   * The projection the last mirrored view was drawn with (`Camera.BeginMirror` turns its near plane onto the mirror),
+   * for its compose to linearize the view's depth.
+   */
+  static readonly #mirrorPerspective = new Float32Array(16);
+
   /** What a mirrored view is drawn into: color, emissive and depth, at the pictures' size. */
   static #sceneTarget: RenderTarget | null = null;
 
   /** The pictures, one per plane the budget allows and one for a plane that fades out, kept across frames. */
-  static readonly #pictureTargets: RenderTarget[] = [];
+  static readonly #pictures: PlanarPicture[] = [];
 
-  /** Where a level of a picture is copied in: colorless, the level is attached to it. */
-  static #levelTarget: RenderTarget | null = null;
+  /** Where a picture and its depth are composed: colorless, the two layers of level 0 are attached to it. */
+  static #composeTarget: RenderTarget | null = null;
 
-  /**
-   * Where the blur draws each level of a picture before it is copied in, at level 1's size: drawing into the picture
-   * while sampling it is a feedback loop, and narrowing the levels it samples instead makes ANGLE rebuild its image.
-   */
-  static #downsampleTarget: RenderTarget | null = null;
+  /** Fills the levels of the pictures for the blur. */
+  static readonly #downsampler = new MipDownsampler('planar-picture', 'planar-downsample');
 
   /**
-   * The planes that have a picture this frame, the chosen ones first: each one's is in `#pictureTargets` at its index.
+   * The planes that have a picture this frame, the chosen ones first: each one's is in `#pictures` at its index.
    * Kept across frames for the fades.
    */
   static readonly #fades: PlanarFade[] = [];
@@ -178,14 +199,14 @@ export default class PlanarReflections {
     Visibility.SaveMarking(PlanarReflections.#viewMarking);
 
     for (let i = 0; i < fades.length; i++) {
-      const picture = PlanarReflections.#pictureTarget(i, width, height);
+      const picture = PlanarReflections.#picture(i, width, height);
 
       FrameProfiler.begin('mirrored view');
       PlanarReflections.#renderMirroredView(fades[i].candidate, width, height);
       FrameProfiler.end();
 
       FrameProfiler.begin('compose');
-      PlanarReflections.#compose(picture, width, height);
+      PlanarReflections.#compose(picture);
       FrameProfiler.end();
     }
 
@@ -223,20 +244,20 @@ export default class PlanarReflections {
 
     if (index < 0) {
       gl.uniform1f(program.uPlanarReflection!, 0.0);
-      DefaultTextures.null_texture.bind(program.tPlanarReflection!);
+      PlanarReflections.unbind(program);
       return;
     }
 
     gl.uniform1f(program.uPlanarReflection!, PlanarReflections.#fades[index].weight);
-    PlanarReflections.#pictureTargets[index].colorTexture(0).bind(program.tPlanarReflection!);
+    PlanarReflections.#pictures[index].texture.bind(program.tPlanarReflection!);
   }
 
   /**
-   * Puts an empty texture on the unit of {@link PlanarReflections.bind}, so a picture is not left bound.
+   * Puts an empty picture on the unit of {@link PlanarReflections.bind}, so a picture is not left bound.
    * @param program The program the unit belongs to.
    */
   static unbind(program: GLProgramInfo): void {
-    DefaultTextures.null_texture.bind(program.tPlanarReflection!);
+    DefaultTextures.emptyPlanarPicture.bind(program.tPlanarReflection!);
   }
 
   /**
@@ -274,7 +295,7 @@ export default class PlanarReflections {
    * The fade of the frame of a plane, the index of its picture: none in a view that is not the frame's own (a mirrored
    * view, a probe bake), which the pictures were not drawn for.
    * @param plane The plane, world space.
-   * @returns The index in `#fades` and `#pictureTargets`, -1 when the plane has no picture.
+   * @returns The index in `#fades` and `#pictures`, -1 when the plane has no picture.
    */
   static #fadeOf(plane: Plane): number {
     if (PlanarReflections.#rendering || EnvProbeBaker.baking) {
@@ -297,9 +318,9 @@ export default class PlanarReflections {
    */
   static Forget(): void {
     PlanarReflections.#sceneTarget = null;
-    PlanarReflections.#levelTarget = null;
-    PlanarReflections.#downsampleTarget = null;
-    PlanarReflections.#pictureTargets.length = 0;
+    PlanarReflections.#composeTarget = null;
+    PlanarReflections.#downsampler.forget();
+    PlanarReflections.#pictures.length = 0;
     PlanarReflections.invalidate();
   }
 
@@ -409,6 +430,7 @@ export default class PlanarReflections {
       R.RenderMirroredScene(PlanarReflections.#entities);
       GL.StreamFlush();
       Frame.endPass();
+      PlanarReflections.#mirrorPerspective.set(Camera.perspective);
     } finally {
       gl.frontFace(gl.CCW);
       PlanarReflections.#rendering = false;
@@ -417,14 +439,14 @@ export default class PlanarReflections {
   }
 
   /**
-   * Joins the scene target's color and glow into a picture (`planar-compose.frag`), and fills its mip levels: a rough
-   * surface reads a blurrier one (`include/planar-reflection.glsl`).
+   * Joins the scene target's color and glow into a picture (`planar-compose.frag`), with the linear depth of each texel
+   * beside it, and fills its mip levels: a rough surface reads a blurrier one, the more so the farther what it
+   * reflects is (`include/planar-reflection.glsl`).
    * @param picture The plane's picture.
-   * @param width Its width.
-   * @param height Its height.
    */
-  static #compose(picture: RenderTarget, width: number, height: number): void {
+  static #compose(picture: PlanarPicture): void {
     const scene = PlanarReflections.#sceneTarget!;
+    const target = PlanarReflections.#composeTarget ??= new RenderTarget({ name: 'planar-compose', color: [], depth: null });
     const color = scene.colorTexture(0);
     const emissive = scene.colorTexture(1);
     const depth = scene.depthTexture!;
@@ -434,9 +456,10 @@ export default class PlanarReflections {
       GL.UnbindVAO();
     }
 
-    Frame.beginPass('planar-compose', picture, color, [emissive, depth]);
-    picture.bind();
-    gl.viewport(0, 0, width, height);
+    Frame.beginPass('planar-compose', target, color, [emissive, depth]);
+    target.bind();
+    target.attachColorLayers(picture.texture.texture, 0, PICTURE_LAYERS);
+    gl.viewport(0, 0, picture.width, picture.height);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
@@ -447,6 +470,7 @@ export default class PlanarReflections {
     emissive.bind(program.tEmissive!);
     depth.bind(program.tDepth!);
     gl.uniform1f(program.uEmissiveScale!, EnvProbeBaker.isHDR ? rendererCvars.envProbeEmissive.value : 0.0);
+    gl.uniformMatrix4fv(program.uMirrorPerspective!, false, PlanarReflections.#mirrorPerspective);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
@@ -464,56 +488,28 @@ export default class PlanarReflections {
   }
 
   /**
-   * Makes every level of a picture from the one below with the bloom's 13-tap downsample (`planar-downsample.frag`),
-   * level 1 weighted by brightness so a speck of light does not own every level above it: a texel of a level shares
-   * most of its taps with its neighbors, so a line of light sliding across the grid brightens them gradually, where
-   * generateMipmap's 2 × 2 box hands it from one to the next in a step and the blurred reflection pulses.
-   *
-   * Each level is drawn into `#downsampleTarget`, reading the one below at its LOD, and copied into the picture:
-   * drawing into the picture while sampling it is a feedback loop, and narrowing the levels it samples instead
-   * (`TEXTURE_BASE_LEVEL`, `TEXTURE_MAX_LEVEL`) makes ANGLE's Vulkan backend rebuild the texture at every change, which
-   * cost several milliseconds a frame. Leaves every level sampled.
+   * Makes every level of a picture from the one below with the 13-tap downsample ({@link MipDownsampler}), level 1
+   * weighted by brightness so a speck of light does not own every level above it.
    * @param picture The plane's picture, with level 0 drawn.
    */
-  static #downsampleLevels(picture: RenderTarget): void {
-    const format = EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8';
-    const scratch = PlanarReflections.#downsampleTarget ??= new RenderTarget({
-      name: 'planar-picture-downsample',
-      color: [{ storage: 'texture', filter: 'nearest', format }],
-      depth: null,
-    });
-    const target = PlanarReflections.#levelTarget ??= new RenderTarget({ name: 'planar-picture-level', color: [], depth: null });
-    const program = GL.UseProgram('planar-downsample')!;
+  static #downsampleLevels(picture: PlanarPicture): void {
+    const { texture } = picture;
 
-    scratch.resize(Math.max(1, picture.width >> 1), Math.max(1, picture.height >> 1));
-
-    // Every level stays sampled throughout. A base and top level narrowed to the one read would also do, but each
-    // change of them makes ANGLE's Vulkan backend rebuild a texture whose levels come from texImage2D, copying all of
-    // them: 2.3 ms more in the mirrored views and 3.5 more in the scene, measured on a map full of glass panes.
-    const texture = picture.openMipLevels();
-
-    for (let level = 1; level <= picture.maxMipLevel; level++) {
-      const width = Math.max(1, picture.width >> level);
-      const height = Math.max(1, picture.height >> level);
-
-      Frame.beginPass('planar-picture-downsample', scratch, texture);
-      scratch.bind();
-      gl.viewport(0, 0, width, height);
-      texture.bind(program.tSource!);
-      gl.uniform1i(program.uSourceLevel!, level - 1);
-      gl.uniform1f(program.uKaris!, level === 1 ? 1.0 : 0.0);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      Frame.endPass();
-
-      Frame.beginPass('planar-picture-level', target, scratch.colorTexture(0));
-      target.bind();
-      target.attachColorTexture(texture.texture, level);
-      scratch.bindForRead();
-      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      Frame.endPass();
-    }
-
-    DefaultTextures.null_texture.bind(program.tSource!);
+    PlanarReflections.#downsampler.fill({
+      width: picture.width,
+      height: picture.height,
+      maxMipLevel: picture.maxMipLevel,
+      frameInput: null,
+      bind: (unit: number) => {
+        texture.bind(unit);
+      },
+      attachLevel: (target: RenderTarget, level: number) => {
+        target.attachColorLayer(texture.texture, 0, level);
+      },
+      release: (unit: number) => {
+        DefaultTextures.emptyPlanarPicture.bind(unit);
+      },
+    }, EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8', true);
   }
 
   /**
@@ -592,26 +588,48 @@ export default class PlanarReflections {
   }
 
   /**
-   * The picture of the plane at a rank, created on first use and sized.
+   * The picture of the plane at a rank, created on first use and made again at a new size: its storage is immutable.
    * @param index The rank of the plane's fade, below the budget plus the one plane that may be fading out.
    * @param width Its width.
    * @param height Its height.
-   * @returns The target.
+   * @returns The picture.
    */
-  static #pictureTarget(index: number, width: number, height: number): RenderTarget {
-    const targets = PlanarReflections.#pictureTargets;
+  static #picture(index: number, width: number, height: number): PlanarPicture {
+    const pictures = PlanarReflections.#pictures;
+    const existing = index < pictures.length ? pictures[index] : null;
 
-    while (targets.length <= index) {
-      targets.push(new RenderTarget({
-        name: `planar-picture-${targets.length}`,
-        color: [{ storage: 'texture', filter: 'linear', format: EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8', mipmapped: true }],
-        depth: null,
-      }));
+    if (existing !== null && existing.width === width && existing.height === height) {
+      return existing;
     }
 
-    targets[index].resize(width, height);
+    existing?.texture.free();
 
-    return targets[index];
+    const picture = PlanarReflections.#createPicture(width, height);
+
+    pictures[index] = picture;
+
+    return picture;
+  }
+
+  /**
+   * Allocates a picture: every level of both layers, sampled linearly between levels (the depth layer is read texel by
+   * texel, `texelFetch`). Every level is drawn before a draw reads it, so none is ever narrowed off.
+   * @param width Its width.
+   * @param height Its height.
+   * @returns The picture.
+   */
+  static #createPicture(width: number, height: number): PlanarPicture {
+    const texture = new GLTextureArray();
+    const maxMipLevel = Math.floor(Math.log2(Math.max(width, height, 1)));
+
+    texture.bind(0);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, maxMipLevel + 1, EnvProbeBaker.isHDR ? gl.RGBA16F : gl.RGBA8, width, height, PICTURE_LAYERS);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    return { texture, width, height, maxMipLevel };
   }
 
   /**
@@ -619,19 +637,18 @@ export default class PlanarReflections {
    * @param limit How many pictures the budget allows, the one of a plane that fades out included.
    */
   static #freeBeyond(limit: number): void {
-    const targets = PlanarReflections.#pictureTargets;
+    const pictures = PlanarReflections.#pictures;
 
-    while (targets.length > limit) {
-      targets.pop()!.free();
+    while (pictures.length > limit) {
+      pictures.pop()!.texture.free();
     }
 
     if (limit === 0 && PlanarReflections.#sceneTarget !== null) {
       PlanarReflections.#sceneTarget.free();
       PlanarReflections.#sceneTarget = null;
-      PlanarReflections.#levelTarget?.free();
-      PlanarReflections.#levelTarget = null;
-      PlanarReflections.#downsampleTarget?.free();
-      PlanarReflections.#downsampleTarget = null;
+      PlanarReflections.#composeTarget?.free();
+      PlanarReflections.#composeTarget = null;
+      PlanarReflections.#downsampler.free();
     }
   }
 }

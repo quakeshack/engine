@@ -391,18 +391,30 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   along the bumped and the face normal) makes streaks that follow what the probe saw, not the picture.
 - **The blur.** The picture is mipmapped after its compose, and a surface reads the level of its roughness (level 0,
   a sharp mirror, at roughness 0). Every level is made from the one below with the bloom's 13-tap downsample
-  (`planar-downsample.frag`, as `bloom-extract.frag`: five overlapping 2 × 2 boxes of bilinear taps, about 6 × 6
-  texels of the level below), level 1's boxes weighted by 1 / (1 + luminance) (Karis, as SSR's picture is made) so
+  (`include/downsample-13tap.glsl` in `planar-downsample.frag`, as `bloom-extract.frag`: five overlapping 2 × 2 boxes
+  of bilinear taps, about 6 × 6 texels of the level below), level 1's boxes weighted by 1 / (1 + luminance) (Karis, as SSR's picture is made) so
   one bright texel does not own a texel of every level above it. Neighboring texels share most of their taps, so a
   line of light sliding across the grid brightens them gradually; `generateMipmap`'s 2 × 2 box would hand it from one
   texel to the next in a step, and the blurred caustics of a pane whose normal map folds the picture
   (`docs/qsmat-format.md`, "Tuning reflections") would pulse as the eye walks toward it. Each level is drawn into a
-  scratch target and copied in (`PlanarReflections.#downsampleLevels`, whose JSDoc says why). The level is the cone
-  the forward march blurs what it hits with (`REFLECTION_CONE_SPREAD`, `include/reflection-cone.glsl`), so there is no
-  seam where the march fades. The picture has no distances: what it shows is taken to be as far behind the mirror as
-  the eye is in front, and then the level does not depend on the distance, `log2(roughness × 0.5 × P[1][1] × picture
-  height / 4)` (`planarReflectionLevel`). At 1080p and a field of view of 90 (a picture 540 high): level 0 below a
-  roughness of 0.01, about 3.6 for glass at 0.1, 4.6 for liquids at their fixed 0.2 (`LIQUID_ROUGHNESS`).
+  scratch target and copied in (`MipDownsampler`, whose JSDoc says why). The forward march's picture makes its levels
+  the same way (`ssr-downsample.frag`), so a level is the same blur in both: a level of the 13-tap chain spreads about
+  0.76 × 2^level texels (standard deviation), one of `generateMipmap`'s 0.29 × 2^level, and while the march's picture
+  had those, a liquid's reflection went sharp where its planar picture faded to the march. The level is the cone
+  the forward march blurs what it hits with (`REFLECTION_CONE_SPREAD`, `include/reflection-cone.glsl`), over the real
+  length of the reflected ray, so the two blur alike and there is no seam where the march fades. The compose keeps the
+  mirrored view's linear depth in the picture's second layer (the picture is a two-layer array texture, one sampler:
+  `brush` has none to spare; packed as log2 in 16 bits, `include/planar-depth.glsl`), linearized under the oblique
+  projection the view was drawn with. The mirrored camera sees a point at the view coordinates the frame's camera sees
+  its mirror image at, so `planarReflectionLevel` rebuilds the reflected point from the depth at the lookup with the
+  frame's camera and takes the ray from the surface to it: `log2(roughness × 0.5 × travel / texel)`, a texel of the
+  picture at the point's depth. A reflection of what stands on the mirror is sharp, one of the far end of a hall
+  blurred: until 2026-12, without the depth, the level took everything to be as far behind the mirror as the eye is in
+  front, the same blur everywhere, and a floor whose picture fades to the screen march with the distance went from
+  blurred near the eye to sharp far off. With that guess, at 1080p and a field of view of 90 (a picture 540 high), the
+  level is about 3.6 for glass at 0.1 and 4.6 for liquids at their fixed 0.2 (`LIQUID_ROUGHNESS`); the real ray reads up
+  to one level more far from the mirror, and less down to level 0 near it. The level follows the depth texel by texel,
+  as the march's follows its hits, so it steps at the outline of something near the mirror.
   The picture is premultiplied by what was drawn, so a level averages only that, and where it reaches past the edge of
   what was drawn the probe shows through in proportion.
 - **Who draws it.** Liquids (`turbulent`), glass within `r_refraction_distance` (`brush-refract`) and opaque mirrors
@@ -516,7 +528,8 @@ depth pyramid of this frame.
   either, unless the planar reflection of the plane it lies on is all of its reflection this frame), at most once a
   frame and only in a frame the
   screen pass ran. It is the opaque scene after the screen pass's composite (without MSAA the scene's color holds it
-  already; under MSAA the composite's own texture is read too), halved into an RGBA16F texture with every mip level,
+  already; under MSAA the composite's own texture is read too), halved into an RGBA16F texture with every mip level
+  (each made from the one below with the planar pictures' 13-tap downsample, `ssr-downsample.frag`, see "The blur"),
   in the units of the probes (gamma and fog taken out, the glow added again at `r_envprobe_emissive`, so a lamp reflects
   as bright as in a probe). The four pixels are averaged weighted by 1 / (1 + luminance) (Karis), so one bright speck (a
   lamp's texel, a highlight) cannot own its texel and every level above it, and its reflection does not blink with each
@@ -525,8 +538,13 @@ depth pyramid of this frame.
   averages only what can be trusted; a hit reads `rgb / a` and takes `a` into its confidence.
 - **The march** (`marchScreenReflection`): one ray per fragment and frame, traced as the screen pass traces it (min-Z
   through the pyramid, up to 64 steps and 2048 units, `SSR_THICKNESS`, and the plane test against the surface's own
-  face). Glass lifts its mirror direction above its face as its probe reflection does (`HORIZON_MARCH_LIFT`), liquids
-  reflect about their waves' normal. No temporal pass follows: what is drawn blended over the scene is in no target a
+  face). Glass lifts its mirror direction above its face as its probe reflection does (`HORIZON_MARCH_LIFT`). Liquids
+  trace the flat mirror ray, and their waves move only where the picture is read, by the tilted ray's difference over
+  the planar lookup's 64 units (`PLANAR_REFLECTION_LOOKUP_DISTANCE`), kept above the surface's plane: the reflection
+  wobbles as much where the planar picture fades to the march as before it. Traced along the tilted ray, the waves
+  moved the hit by the whole length of the ray (about 80 units for a ray of 260 across `hw_village`'s canal, whose bars
+  stand 32 apart), folded the reflection over itself and drew hard rings where the folds turn, which no blur of the
+  reads takes away. No temporal pass follows: what is drawn blended over the scene is in no target a
   later pass could blend. A ray toward the eye is not traced: its hit would have no confidence (below), and a pane seen
   head-on traced every fragment for nothing.
 - **Confidence:** as in the screen pass (`screenHitConfidence`: the screen's edges, the end of the ray, rays toward the
@@ -730,7 +748,10 @@ takes for the placement and assignment.
   `PlanarSelection.ts` (which planes get one, and their fades); `PlanarOcclusion.ts` and `shaders/occlusion-box.*` (the occlusion queries of the planes' boxes);
   `Camera.BeginMirror`/`EndMirror` (the mirrored camera and the oblique near plane), `Visibility.MarkRevealed`,
   `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup and its level),
-  `include/reflection-cone.glsl` (the cone it shares with the forward march), `planar-downsample.frag` (the picture's levels);
+  `include/planar-depth.glsl` (the depth layer's packing),
+  `include/reflection-cone.glsl` (the cone it shares with the forward march), `planar-downsample.frag` and
+  `renderer/frame/MipDownsampler.ts` (the picture's levels, `include/downsample-13tap.glsl` their filter, shared with
+  `ssr-downsample.frag`);
   `BrushModelRenderer.collectPlanarSurfaces` and `EntityPlane` (the surfaces that may have a picture, the planes of brush
   entities, the leafs and probes of their faces on each plane); the `mirrorDistort` key: `BaseMaterial.mirrorDistort`, `QSMatLoader`, `uReflectDistort` (`MaterialBinder`).
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and

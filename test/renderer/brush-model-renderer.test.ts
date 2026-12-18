@@ -83,7 +83,7 @@ void describe('brush bloom terms in the emissive output', () => {
       patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 } }),
       patchMembers(PostProcess, { active: false }),
       patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => createNamingProgram('identifier') }),
-      patchMembers(DefaultTextures, { fullbright_texture: texture, null_texture: texture }),
+      patchMembers(DefaultTextures, { fullbright_texture: texture, null_texture: texture, emptyPlanarPicture: texture }),
       patchMembers(LightStyles, { lightstyle_texture_a: texture, lightstyle_texture_b: texture }),
       patchMembers(ShadowMap, { getActiveTopDownTexture: () => null, getActiveTopDownBlockerTexture: () => null, getActivePointTextures: () => [] }),
     ];

@@ -87,7 +87,7 @@ class ShaderPrograms {
       // the two passes that turn a baked reflection probe face into the prefiltered cube map, see EnvProbeBaker
       Promise.resolve(GL.CreateProgram('envprobe-compose', ['uEmissiveScale', 'uPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
       // joins a mirrored view of the scene into the picture a liquid reflects, see PlanarReflections
-      Promise.resolve(GL.CreateProgram('planar-compose', ['uEmissiveScale'], [], ['tColor', 'tEmissive', 'tDepth'])),
+      Promise.resolve(GL.CreateProgram('planar-compose', ['uEmissiveScale', 'uMirrorPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
       // the picture's levels for the blur, each from the one below, see PlanarReflections
       Promise.resolve(GL.CreateProgram('planar-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
       // screen-space reflections, the passes of ScreenSpaceReflections in their order
@@ -102,8 +102,10 @@ class ShaderPrograms {
         ['tHit', 'tRay', 'tHistory'])),
       Promise.resolve(GL.CreateProgram('ssr-composite', ['uPerspective', 'uGamma', 'uFogColor', 'uDebug'], [], ['tColor', 'tDepth', 'tReflection', 'tSurface', 'tResolved', 'tRay'])),
       Promise.resolve(GL.CreateProgram('ssr-writeback', [], [], ['tComposite'])),
-      // the picture liquids and glass reflect, made when the transparent pass asks for it
+      // the picture liquids and glass reflect, made when the transparent pass asks for it, and its levels, made as the
+      // planar picture's are (downsample-13tap.glsl)
       Promise.resolve(GL.CreateProgram('ssr-source', ['uGamma', 'uFogColor', 'uEmissiveScale', 'uCompositeInColor'], [], ['tColor', 'tComposite', 'tEmissive', 'tSurface', 'tDepth'])),
+      Promise.resolve(GL.CreateProgram('ssr-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
       Promise.resolve(GL.CreateProgram('envprobe-filter', ['uRoughness', 'uSourceSize'], [], ['tSource'])),
       // the light around a probe from six sides, see EnvProbeAmbient
       Promise.resolve(GL.CreateProgram('envprobe-ambient', ['uSourceLod'], [], ['tSource'])),

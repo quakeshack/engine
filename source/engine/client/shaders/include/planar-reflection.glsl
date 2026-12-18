@@ -2,11 +2,16 @@
 // liquid's or a mirror's reflection under the screen-space march: in lit units like a probe sample (gamma 1, no fog,
 // glow added at r_envprobe_emissive), alpha 1 where the mirrored scene drew something and RGB 0 where it drew nothing
 // (premultiplied, so its mip levels average only what was drawn). It is drawn with the frame's projection, so a point
-// on the mirror is on the same pixel of it as of the screen.
+// on the mirror is on the same pixel of it as of the screen. Layer 0 holds the picture with its mip levels, level 0 of
+// layer 1 how far away what it shows is (planar-depth.glsl): one sampler, brush has none to spare.
 #include "screen-projection.glsl"
 #include "reflection-cone.glsl"
+#include "planar-depth.glsl"
 
-uniform sampler2D tPlanarReflection;
+uniform sampler2DArray tPlanarReflection;
+// The layers of tPlanarReflection.
+const float PLANAR_PICTURE_LAYER = 0.0;
+const int PLANAR_DEPTH_LAYER = 1;
 // How much of the reflection the picture of the draw's plane is this frame: 1, less while it fades in or out after
 // the plane gained or lost its picture, 0 for the probe alone.
 uniform float uPlanarReflection;
@@ -35,23 +40,30 @@ bool planarReflectionDebugView() {
 }
 
 /**
- * The level of the picture a reflection at a roughness reads: the screen march's cone (ssr.glsl), its ray taken to go
- * as far behind the mirror as the eye is in front of it, d. The picture has no distances, and with that guess they
- * cancel out: the cone's radius, roughness × REFLECTION_CONE_SPREAD × d, over the width of a texel at the reflected
- * point's depth 2d, 4d / (P[1][1] × height), is the same at every distance.
+ * The level of the picture a reflection at a roughness reads: the screen march's cone (ssr.glsl) over the ray's real
+ * length. The point the picture shows at a pixel is rebuilt from its depth with the frame's camera, where it lies
+ * mirrored behind the plane, and the ray runs to it from the surface: the cone's radius, roughness ×
+ * REFLECTION_CONE_SPREAD × that length, over the width of a texel of the picture at the point's depth. A reflection
+ * of something just above the mirror is sharp, one of something far away blurred, as the march's are.
+ * @param uv Where the picture is read, 0 to 1.
+ * @param origin Where the ray leaves the surface, world space.
  * @param roughness Perceptual roughness of the surface: 0 reads level 0, a sharp mirror.
  * @returns The level, 0 or more; the sampler clamps it to the last one.
  */
-float planarReflectionLevel(float roughness) {
-  float texels = roughness * REFLECTION_CONE_SPREAD * uPerspective[1][1] * float(textureSize(tPlanarReflection, 0).y) * 0.25;
+float planarReflectionLevel(vec2 uv, vec3 origin, float roughness) {
+  vec2 size = vec2(textureSize(tPlanarReflection, 0).xy);
+  ivec2 texel = ivec2(clamp(uv * size, vec2(0.0), size - 1.0));
+  float depth = decodePlanarDepth(texelFetch(tPlanarReflection, ivec3(texel, PLANAR_DEPTH_LAYER), 0));
+  float travel = distance(viewDepthToWorld(uv, depth, uViewOrigin, uViewAngles, uPerspective), origin);
+  float texelUnits = depth * pixelSizePerDepth(size.y);
 
-  return log2(max(texels, 1.0));
+  return log2(max(roughness * REFLECTION_CONE_SPREAD * travel / texelUnits, 1.0));
 }
 
 /**
  * What a normal map's bumps add to the picture, whose sharp read the material's
  * distortion moves only a short way: a coarse level of the picture read where the bent ray reaches as far behind the
- * mirror as the eye is in front (planarReflectionLevel's guess, half the probe's angle), less the same level at the
+ * mirror as the eye is in front (half the probe's angle), less the same level at the
  * fragment's own pixel. The sharp picture keeps its place, so only the coarse level can fold.
  * @param origin Where the ray leaves the surface, world space.
  * @param mirrored The bent ray's mirror image behind the surface, unit length.
@@ -63,8 +75,8 @@ vec3 planarReflectionBump(vec3 origin, vec3 mirrored, vec2 own, float level) {
   float reach = distance(origin, uViewOrigin);
   vec3 bent = viewToScreen(worldToView(origin + mirrored * reach, uViewOrigin, uViewAngles), vec2(1.0));
   float coarse = max(level, PLANAR_REFLECTION_BUMP_LEVEL);
-  vec4 bentPicture = textureLod(tPlanarReflection, bent.xy, coarse);
-  vec4 ownPicture = textureLod(tPlanarReflection, own, coarse);
+  vec4 bentPicture = textureLod(tPlanarReflection, vec3(bent.xy, PLANAR_PICTURE_LAYER), coarse);
+  vec4 ownPicture = textureLod(tPlanarReflection, vec3(own, PLANAR_PICTURE_LAYER), coarse);
   float drawn = min(bentPicture.a, ownPicture.a);
 
   return (bentPicture.rgb / max(bentPicture.a, 1e-4) - ownPicture.rgb / max(ownPicture.a, 1e-4)) * drawn;
@@ -77,7 +89,8 @@ vec3 planarReflectionBump(vec3 origin, vec3 mirrored, vec2 own, float level) {
  * @param planeNormal The normal of the mirror's plane.
  * @param lookupDistance How far along the tilted ray the picture is read, PLANAR_REFLECTION_LOOKUP_DISTANCE for a
  * liquid's waves; 0 reads it at the fragment's own pixel, a flat mirror whatever the normal.
- * @param roughness Perceptual roughness of the surface, for the level of the picture (planarReflectionLevel).
+ * @param roughness Perceptual roughness of the surface, for the level of the picture (planarReflectionLevel, at the
+ * tilted lookup).
  * @param bumped Whether the normal map's bumps are added (planarReflectionBump): true for a
  * pane or a mirror, false for a liquid, whose smooth waves the bend carries already.
  * @returns The reflection in lit units, and in alpha how much of the base it is: 0 where the plane has no picture or
@@ -89,9 +102,9 @@ vec4 samplePlanarReflection(vec3 origin, vec3 direction, vec3 planeNormal, float
   // the ray's mirror image goes on behind the surface; for a flat one it is the line of sight through the fragment
   vec3 mirrored = direction - 2.0 * dot(direction, planeNormal) * planeNormal;
   vec3 lookup = viewToScreen(worldToView(origin + mirrored * lookupDistance, uViewOrigin, uViewAngles), vec2(1.0));
-  float level = planarReflectionLevel(roughness);
+  float level = planarReflectionLevel(lookup.xy, origin, roughness);
   // the picture clamps at its edges, where the tilt would reach past it; explicit level: callers branch per fragment
-  vec4 picture = textureLod(tPlanarReflection, lookup.xy, level);
+  vec4 picture = textureLod(tPlanarReflection, vec3(lookup.xy, PLANAR_PICTURE_LAYER), level);
   vec3 own = viewToScreen(worldToView(origin, uViewOrigin, uViewAngles), vec2(1.0));
 
   // A tilt can carry the lookup above a waterline, where the mirrored view drew nothing: the probe showed through in
@@ -100,7 +113,7 @@ vec4 samplePlanarReflection(vec3 origin, vec3 direction, vec3 planeNormal, float
   // tilted one is covered, which is everywhere but along the edges of what the mirrored view drew: neighboring
   // fragments take the same side.
   if (picture.a < 1.0 && lookupDistance > 0.0) {
-    picture += (1.0 - picture.a) * textureLod(tPlanarReflection, own.xy, level);
+    picture += (1.0 - picture.a) * textureLod(tPlanarReflection, vec3(own.xy, PLANAR_PICTURE_LAYER), level);
   }
 
   // where a level averages drawn and undrawn texels, the color is the drawn ones' and alpha their share: the caller

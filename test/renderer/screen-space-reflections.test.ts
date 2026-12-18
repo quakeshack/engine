@@ -326,12 +326,17 @@ void describe('ScreenSpaceReflections', () => {
       // a second liquid in the same frame finds it made
       ScreenSpaceReflections.PrepareForwardMarch();
 
-      assert.equal(recording.calls('drawArrays').length, 1);
-      assert.equal(recording.calls('generateMipmap').length, 1);
+      // the picture, then each of its 8 levels drawn from the one below; generateMipmap's 2 × 2 box made a level less
+      // than half as blurred as the planar pictures' 13-tap one, and the march went sharp where a picture faded to it
+      assert.equal(recording.calls('drawArrays').length, 1 + 8);
+      assert.equal(recording.calls('generateMipmap').length, 0);
       assert.ok(recording.calls('viewport').includes('viewport(0, 0, 321, 241)'));
 
-      // the picture is the texture its target was made with in this frame
+      // the picture is the texture its target was made with in this frame, and every level is copied into it
       const picture = /texture \d+/.exec(recording.calls('framebufferTexture2D')[0])![0];
+      const levels = recording.calls('framebufferTexture2D').filter((call) => call.includes(`${picture}, `)).map((call) => Number(/(\d+)\)$/.exec(call)![1]));
+
+      assert.deepEqual(levels, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
 
       ScreenSpaceReflections.bindForwardMarch(liquid);
 

@@ -39,6 +39,12 @@ class DefaultTextures {
   /** One empty row of the probe data texture (`RGBA32F`), bound before a map has probes. */
   static emptyProbeData: GLRenderTexture = null!;
 
+  /**
+   * The picture of a planar reflection for a draw whose plane has none (`PlanarReflections.bind`): both layers, the
+   * picture and its depth, transparent black.
+   */
+  static emptyPlanarPicture: GLTextureArray = null!;
+
   /** One texel array with the normal pointing up. */
   static normal_up_texture: GLTextureArray = null!;
 
@@ -108,6 +114,13 @@ class DefaultTextures {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PROBE_DATA_TEXELS, 1, gl.RGBA, gl.FLOAT, new Float32Array(PROBE_DATA_TEXELS * 4));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+    DefaultTextures.emptyPlanarPicture = new GLTextureArray();
+    DefaultTextures.emptyPlanarPicture.bind(0);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 1, 1, 2);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 2, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(8));
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
     DefaultTextures.normal_up_texture = new GLTextureArray();
     DefaultTextures.normal_up_texture.bind(0);

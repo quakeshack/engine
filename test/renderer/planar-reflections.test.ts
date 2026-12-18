@@ -9,7 +9,7 @@ import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUnifor
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import { modelRendererRegistry } from '../../source/engine/client/renderer/models/ModelRendererRegistry.ts';
-import GL, { GLRenderTexture } from '../../source/engine/client/GL.ts';
+import GL, { GLRenderTexture, GLTextureArray } from '../../source/engine/client/GL.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import R from '../../source/engine/client/R.ts';
 import Host from '../../source/engine/common/Host.ts';
@@ -34,7 +34,7 @@ void describe('PlanarReflections.Render', () => {
   let restores: Array<() => void> = [];
   let captured = true;
   let realtime = 0.0;
-  let mirroredViews: { mirrored: boolean; rendering: boolean; pictureWhileDrawn: unknown[] }[] = [];
+  let mirroredViews: { mirrored: boolean; rendering: boolean; pictureWhileDrawn: unknown[]; perspective: Float32Array }[] = [];
   let pvsReads = 0;
   let markings: string[] = [];
 
@@ -90,12 +90,12 @@ void describe('PlanarReflections.Render', () => {
       }),
       patchMembers(FrameUniforms, { Upload: () => undefined }),
       patchMembers(GL, { UseProgram: () => program, StreamFlush: () => undefined }),
-      patchMembers(DefaultTextures, { null_texture: new GLRenderTexture() }),
+      patchMembers(DefaultTextures, { null_texture: new GLRenderTexture(), emptyPlanarPicture: new GLTextureArray() }),
       patchMembers(R, {
         RenderMirroredScene: () => {
           recording.log.length = 0;
           PlanarReflections.bind(program, water);
-          mirroredViews.push({ mirrored: Camera.mirrored, rendering: PlanarReflections.rendering, pictureWhileDrawn: lastUniform('uPlanarReflection') });
+          mirroredViews.push({ mirrored: Camera.mirrored, rendering: PlanarReflections.rendering, pictureWhileDrawn: lastUniform('uPlanarReflection'), perspective: Float32Array.from(Camera.perspective) });
         },
       }),
     ];
@@ -211,6 +211,27 @@ void describe('PlanarReflections.Render', () => {
       [true, true, 0.0], [true, true, 0.0], [true, true, 0.0], [true, true, 0.0],
     ]);
     assert.equal(PlanarReflections.rendering, false);
+  });
+
+  void test('composes each picture with its mirrored view\'s projection, into both layers of the picture the water reads', () => {
+    // the compose runs after Camera.EndMirror: with the frame's projection, whose near plane is not on the mirror, the
+    // depths it linearizes for the blur would be wrong everywhere but on the axis
+    fadeIn();
+
+    const { gl } = recording;
+    const composed = recording.invocations('uniformMatrix4fv').filter((args) => args[0] === 'uMirrorPerspective');
+
+    assert.deepEqual(composed.map((args) => args[2]), mirroredViews.map((view) => view.perspective));
+    assert.notDeepEqual(mirroredViews[0].perspective, Float32Array.from(Camera.perspective), 'the mirror is the near plane');
+
+    const layers = recording.invocations('framebufferTextureLayer').filter((args) => args[3] === 0).slice(-2);
+
+    assert.deepEqual(layers.map((args) => [args[1], args[4]]), [[gl.COLOR_ATTACHMENT0, 0], [gl.COLOR_ATTACHMENT1, 1]]);
+    assert.equal(layers[0][2], layers[1][2], 'the picture and its depth are layers of one texture');
+
+    PlanarReflections.bind(program, water);
+
+    assert.equal(recording.invocations('bindTexture').at(-1)![1], layers[0][2]);
   });
 
   void test('frees the pictures a lowered budget no longer allows, and draws none', () => {

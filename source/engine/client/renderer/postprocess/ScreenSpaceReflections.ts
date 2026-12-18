@@ -3,6 +3,7 @@ import { eventBus } from '../../../common/EventBus.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
 import GL, { GLRenderTexture, type GLProgramInfo } from '../../GL.ts';
 import Frame from '../frame/Frame.ts';
+import MipDownsampler from '../frame/MipDownsampler.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
 import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
@@ -46,7 +47,7 @@ const HISTORY_WEIGHT = 0.95;
  *
  * Liquids and glass are drawn after this, blended, and march in their own fragments (`ssr.glsl`): through the same
  * pyramid, reading what they hit in a picture of the opaque scene after the composite, at half resolution and
- * mipmapped (`ssr-source`), which the transparent pass asks for when it has a liquid or glass that may march
+ * mipmapped as the planar pictures are (`ssr-source`, `ssr-downsample`), which the transparent pass asks for when it has a liquid or glass that may march
  * ({@link ScreenSpaceReflections.PrepareForwardMarch}).
  * The view model keeps its probe's reflection: it is drawn with a projection of its own.
  */
@@ -84,6 +85,9 @@ export default class ScreenSpaceReflections {
 
   /** Whether the passes ran in this frame, so `#source` can be made from what they left. */
   static #ranThisFrame = false;
+
+  /** Fills the levels of `#source`, as the planar pictures' are filled, so a level is the same blur in both. */
+  static readonly #sourceDownsampler = new MipDownsampler('ssr-source', 'ssr-downsample');
 
   /** Whether `#source` holds this frame's picture. */
   static #sourceReady = false;
@@ -209,7 +213,8 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * Draws the picture of {@link ScreenSpaceReflections.PrepareForwardMarch} and its levels, leaving its target bound.
+   * Draws the picture of {@link ScreenSpaceReflections.PrepareForwardMarch} and its levels, leaving a target of its own
+   * bound.
    * Depth test, culling and blending are off, no vertex array is bound.
    */
   static #makePicture(): void {
@@ -246,8 +251,26 @@ export default class ScreenSpaceReflections {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
-    target.generateMipmaps();
     ScreenSpaceReflections.#releaseUnits(program.tColor!, program.tEmissive!, program.tSurface!, program.tDepth!);
+
+    // level 0 weighted its pixels by brightness already (ssr-source.frag)
+    const texture = target.openMipLevels();
+
+    ScreenSpaceReflections.#sourceDownsampler.fill({
+      width,
+      height,
+      maxMipLevel: target.maxMipLevel,
+      frameInput: texture,
+      bind: (unit: number) => {
+        texture.bind(unit);
+      },
+      attachLevel: (levelTarget: RenderTarget, level: number) => {
+        levelTarget.attachColorTexture(texture.texture, level);
+      },
+      release: (unit: number) => {
+        DefaultTextures.null_texture.bind(unit);
+      },
+    }, 'rgba16f', false);
     ScreenSpaceReflections.#sourceReady = true;
   }
 
@@ -303,6 +326,7 @@ export default class ScreenSpaceReflections {
     ScreenSpaceReflections.#resolved.fill(null);
     ScreenSpaceReflections.#composite = null;
     ScreenSpaceReflections.#source = null;
+    ScreenSpaceReflections.#sourceDownsampler.forget();
     ScreenSpaceReflections.#valid = false;
     ScreenSpaceReflections.#ranThisFrame = false;
     ScreenSpaceReflections.#sourceReady = false;
@@ -322,6 +346,7 @@ export default class ScreenSpaceReflections {
 
     ScreenSpaceReflections.#composite?.free();
     ScreenSpaceReflections.#source?.free();
+    ScreenSpaceReflections.#sourceDownsampler.free();
     ScreenSpaceReflections.Forget();
   }
 
