@@ -236,16 +236,25 @@ export default class Cvar {
       return null;
     }
 
+    return Cvar.CheatsAllowed() ? null : 'cheat';
+  }
+
+  /**
+   * The cheat rule of this realm, for cheat variables and for cheat commands that act on this realm alone (a command
+   * that acts on the server is forwarded and checked there).
+   * @returns False while a server without `sv_cheats 1` runs that this realm is part of or connected to, true otherwise.
+   */
+  static CheatsAllowed(): boolean {
     const serverState = Cvar.serverState;
 
     if (serverState === null || !serverState.isServerActive()) {
-      return null;
+      return true;
     }
 
     // A client knows the cheats of the server it is connected to, a server knows its own.
     const cheats = serverState.reportedCheats() ?? Cvar.FindVar('sv_cheats')?.string;
 
-    return cheats !== '1' ? 'cheat' : null;
+    return cheats === '1';
   }
 
   static WriteVariables(): string {

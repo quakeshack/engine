@@ -296,6 +296,20 @@ export default class Host {
   }
 
   /**
+   * Whether a cheat command that acts on this realm alone may run, by the rule cheat variables follow; tells the
+   * player when it may not.
+   * @returns True when the command may run.
+   */
+  static #allowCheatCommand(): boolean {
+    if (Cvar.CheatsAllowed()) {
+      return true;
+    }
+
+    Con.Print('Cheats are not enabled on this server.\n');
+    return false;
+  }
+
+  /**
    * Registers the commands every process has.
    */
   static InitCommands(): void {
@@ -318,7 +332,10 @@ export default class Host {
 
     Cmd.AddCommand('eb_topics', class HostEventBusTopicsCommand extends ConsoleCommand {
       override run(): void {
-        // TODO: do not allow this command when server is having cheats disabled.
+        if (!Host.#allowCheatCommand()) {
+          return;
+        }
+
         for (const topic of eventBus.topics.sort()) {
           Con.Print(`${topic}\n`);
         }
@@ -327,7 +344,10 @@ export default class Host {
 
     Cmd.AddCommand('eb_publish', class HostEventBusPublishCommand extends ConsoleCommand {
       override run(eventName?: string, ...args: string[]): void {
-        // TODO: do not allow this command when server is having cheats disabled.
+        if (!Host.#allowCheatCommand()) {
+          return;
+        }
+
         if (!eventName) {
           Con.Print(`Usage: ${this.command} <eventName> [args...]\n`);
           return;
