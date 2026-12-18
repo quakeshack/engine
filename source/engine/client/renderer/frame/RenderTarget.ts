@@ -571,13 +571,12 @@ export default class RenderTarget {
   }
 
   /**
-   * Fills the mip levels of a mipmapped color texture from its level 0, or from a level a pass drew itself (see
-   * {@link RenderTarget.openMipLevels}), after a pass drew into it: until then the levels above it hold an earlier
-   * draw, and after a resize the texture reads level 0 alone. Leaves the texture bound to unit 0.
+   * Fills the mip levels of a mipmapped color texture from its level 0 with generateMipmap's 2 × 2 box, after a pass
+   * drew into it: until then the levels above it hold an earlier draw, and after a resize the texture reads level 0
+   * alone. Leaves the texture bound to unit 0.
    * @param index The attachment, the first when left out.
-   * @param baseLevel The level the ones above it are made from, 0 when left out.
    */
-  generateMipmaps(index = 0, baseLevel = 0): void {
+  generateMipmaps(index = 0): void {
     const slot = this.#colors[index];
 
     console.assert(slot?.mipmapped && this.#isPresent(slot), `render target ${this.name} has a mipmapped color texture at ${index}`);
@@ -586,29 +585,17 @@ export default class RenderTarget {
     // generateMipmap fills the levels up to TEXTURE_MAX_LEVEL only, which a resize set to 0
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, this.maxMipLevel);
 
-    if (baseLevel >= this.maxMipLevel) {
-      return;
-    }
-
-    // and from TEXTURE_BASE_LEVEL, which the texture is sampled from again afterwards
-    if (baseLevel !== 0) {
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, baseLevel);
-    }
-
-    gl.generateMipmap(gl.TEXTURE_2D);
-
-    if (baseLevel !== 0) {
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+    if (this.maxMipLevel > 0) {
+      gl.generateMipmap(gl.TEXTURE_2D);
     }
   }
 
   /**
-   * Readies the levels above 0 of a mipmapped color texture to be drawn into through a colorless target's
-   * {@link RenderTarget.attachColorTexture}, by a pass that draws a level itself (with a filter generateMipmap does
-   * not have) before {@link RenderTarget.generateMipmaps} makes the ones above it from it. A level above 0 can be
-   * attached only while the texture's top level reaches it, which a resize set to 0. The pass must not sample this
-   * texture (a feedback loop), and nothing reads the levels above 0 before generateMipmaps has filled them. Leaves the
-   * texture bound to unit 0.
+   * Samples every level of a mipmapped color texture, and readies the levels above 0 to be drawn or copied into
+   * through a colorless target's {@link RenderTarget.attachColorTexture}: a level above 0 can be attached only while
+   * the texture's top level reaches it, which a resize set to 0. Nothing may sample this texture while a level of it is
+   * drawn into (a feedback loop), and the levels above 0 are read once they are filled. Leaves the texture bound to
+   * unit 0.
    * @param index The attachment, the first when left out.
    * @returns The texture.
    */

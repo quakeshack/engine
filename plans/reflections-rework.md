@@ -129,7 +129,12 @@ player's reflection has no weapon. Goes into R9d as its first step, committed on
 "R9d's flicker: the fork", open question 14: the window is `*39`'s `DEV_GLASS` pane; its normal map at `reflect` 1.0
 folds the planar picture, so the lamps behind the camera become caustic lines that re-form with every step. Nothing of
 step 2 is built (a footprint guard was measured without effect and not kept).
-**Next: the developer's answer to the fork, then step 2's fix measured on the same walk, then R9d's step 3 (its
+**R9d, step 2: done (2026-12-18), committed on `reflections`** with the developer's go (R9d's "the blur's levels"
+log). The fork (open question 14) settled with option 1: `DEV_GLASS` at `reflect` 0.1 in the developer's file, and
+the docs say how far a detailed normal map may shift the picture. The blur's levels are made with the bloom's
+13-tap downsample, which the developer found "MUCH better", and the blur is on by default again; 0.31 to 0.33 ms a
+plane.
+**Next: R9d's step 3 (its
 "What actually shipped", Status, Testing, Documentation, and the PR description from `reflections` to `main`)**
 (the PR offered at the end of R9d; pushing
 and opening it need the developer's go). Still for the developer: the panes and the water in motion, the fades and the
@@ -1056,6 +1061,8 @@ flicker is gone with it. Ends with the PR offered.
     folding the planar picture at `reflect` 1.0. Lower the value in the developer's file (recommended, 0.25), shift
     the picture less per unit of `reflect` in the engine, a guard per pixel, or leave it: decisions "R9d's flicker:
     the fork".
+    **Settled (2026-12-18, the developer):** option 1, `reflect` 0.1 in their file, and the docs' guidance; the blur's
+    levels made with the bloom's downsample and the blur on by default (R9d's "the blur's levels" log).
 
 ## Phase log
 
@@ -3319,3 +3326,54 @@ at full size, paused with the clock pinned. Scripts, frames and sheets in `/home
 - **Stopped here: a fork for the developer** (decisions "R9d's flicker: the fork", open question 14): every fix
   changes how the glass bends its reflection. Nothing of step 2 is in the tree; the blur's default stays 0.
 
+### Phase R9d, step 2: the blur's levels made as the bloom makes its own (2026-12-18, committed)
+
+The developer asked how the blur is made and whether it is the bloom's algorithm: it was not. The picture's level 1
+was weighted by brightness (R9c), the levels above it a plain 2 × 2 box (`generateMipmap`), read at one level per
+surface (2.6 at 960 × 600, about 3.6 at 1080p for `DEV_GLASS`'s roughness 0.1). A box level is the average of a block
+fixed to the grid (8 × 8 at level 3), so a bright line sliding across a block's border moves its light in a step and
+the blurred caustic pulses; the bloom shrinks with the 13-tap filter of Call of Duty: Advanced Warfare
+(`bloom-extract.frag`), whose texels share most of their taps.
+
+- **First built as `r_planar_reflections_blur 2`, to compare in the game.** The developer's look on the GPU: "it looks
+  MUCH better". **Their decisions (2026-12-18):** (1) the 13-tap levels replace the box (one way to blur), (2) the
+  blur on by default again, (3) `DEV_GLASS` at `reflect` 0.1 in their file (their edit) settles step 2's fork with
+  option 1, and `docs/qsmat-format.md` says how far a detailed normal map may shift the picture, (4) committed.
+- **Shipped:** every level from the one below with the 13-tap filter (`planar-downsample.frag`, its level 1 weighted
+  by brightness per box as R9c's level 1 was), drawn into a scratch target at level 1's size
+  (`planar-picture-downsample`) and blitted into the picture (`PlanarReflections.#downsampleLevels`).
+  `r_planar_reflections_blur` defaults to 1. Gone: `#composeLevel`, `planar-compose.frag`'s `uHalve` path,
+  `generateMipmaps`' base level (its only caller).
+- **Two WebGL 2 traps found on the way.** (a) The picture's levels come from `texImage2D`: a probe in headless
+  Chromium (SwiftShader; ANGLE's validation is the GPU's) showed a level is attached only inside the sampled range
+  (`TEXTURE_BASE_LEVEL` to `TEXTURE_MAX_LEVEL`), and then a draw that samples the texture is a feedback loop
+  (`INVALID_OPERATION`); the SSR depth pyramid narrows the range per level only because its texture is immutable
+  (`texStorage2D`). Hence the scratch target and the blit. (b) The first build still narrowed the range to the level
+  read, for each level: **ANGLE's Vulkan backend rebuilds a mutable texture's image at each change of its level
+  range**, and the GPU bench measured it at +2.3 ms in the mirrored views and +3.5 to 4 ms in the scene. Reading the
+  level below at its LOD with every level sampled (`uSourceLevel`) costs 0.31 to 0.33 ms a plane, the scene unchanged
+  (table below). R9c's level 1 (`generateMipmaps(0, 1)` set the base level and back every frame) probably paid the
+  same rebuild; not measured, that path is gone.
+- **GPU bench** (`gpu-bench.mjs`, MSAA 4, 1080p, Radeon 890M, 2 rounds; scene + mirrored views, ms;
+  `bench-blur.json`, builds and results in `/home/cr/.cache/claude-scratch/r9d/`, `dist-blur13` the first build,
+  `dist-blur13b` the shipped one):
+
+  | View | blur off | blur on, first build | blur on, shipped |
+  |---|---|---|---|
+  | window-walk (610 −780 24, yaw 269.9) | 26.0–26.2 + 1.03–1.05 | 29.7–30.4 + 3.31–3.32 | 25.97–26.02 + 1.35–1.36 |
+  | pane-fills-screen | 26.7–27.2 + 1.38–1.39 | 30.1–30.8 + 3.72–3.97 | 26.57–26.65 + 1.72 |
+  | two-panes | 21.5–21.6 + 1.02–1.03 | 25.2–25.9 + 2.90–3.23 | 21.34–21.53 + 1.34–1.37 |
+
+- **Verification:** the variant on SwiftShader at the window (0 sharp, 1 and 2 blurred alike, 2 smoother; no WebGL
+  error, no `console.assert`; 0 → 1 → 2 → 0 at runtime), the shipped build's bench stills on the GPU (the pane's
+  reflection soft, the lamps smooth streaks, nothing black). `r_planar_reflections_debug 1` changes nothing on glass
+  (liquids only). The walk's flicker metric not taken again: it scores a swimming glow low anyway (step 2's log); the
+  developer's look decides.
+- **Tests:** `render-target.test.ts`: the levels opened up to the top level a resize took back to 0 (replaces the
+  base-level test of `generateMipmaps(0, 1)`); a test of one level sampled alone, written for the first build, went
+  with it. Glslang compile and link of every program; `npm test` 3855/3855, `npm run typecheck` clean, ESLint clean
+  on every changed file. `planar-reflections.test.ts` has no harness for the GL passes: the chain is checked in the
+  browser.
+- **Docs:** `docs/reflections.md` (the blur paragraph, the cvar table), `docs/qsmat-format.md` ("Tuning reflections":
+  the blur on by default, `reflect` 0.1 to 0.25 on a detailed normal map and why), `docs/shader-chunks.md`
+  (`luminance.glsl`'s users).

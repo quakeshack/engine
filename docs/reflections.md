@@ -372,12 +372,19 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   lookup above a waterline, where the mirrored view drew nothing; the picture at the surface's own pixel fills in what
   the tilted lookup lacks there (the surface lies on the mirror, so the mirrored view drew something at its pixel), so
   the probe does not show through in spots.
-- **The blur** (`r_planar_reflections_blur`, off by default: the developer saw it make planar reflections flicker).
-  While it is on, the picture is mipmapped after its compose, and a surface reads the level of its roughness; off,
-  every surface reads level 0, a sharp mirror, and the picture has no mips. Level 1 is drawn from the mirrored view
-  itself, each texel from four weighted by 1 / (1 + luminance) (Karis, as SSR's picture is made, `planar-compose.frag`
-  with `uHalve` 1, `PlanarReflections.#composeLevel`), and `generateMipmap` makes the levels above it: a plain average
-  let one bright texel own a texel of every level above it, the likely cause of the flicker. The level is the cone
+- **The blur** (`r_planar_reflections_blur`, on by default). While it is on, the picture is mipmapped after its
+  compose, and a surface reads the level of its roughness; off, every surface reads level 0, a sharp mirror, and the
+  picture has no mips. Every level is made from the one below with the bloom's 13-tap downsample
+  (`planar-downsample.frag`, as `bloom-extract.frag`: five overlapping 2 × 2 boxes of bilinear taps, about 6 × 6
+  texels of the level below), level 1's boxes weighted by 1 / (1 + luminance) (Karis, as SSR's picture is made) so
+  one bright texel does not own a texel of every level above it. Neighboring texels share most of their taps, so a
+  line of light sliding across the grid brightens them gradually. `generateMipmap`'s 2 × 2 box, which made the levels
+  until 2026-12-18, handed it from one texel to the next in a step: walking toward a pane whose normal map folds the
+  picture (`docs/qsmat-format.md`, "Tuning reflections"), the blurred caustics pulsed, and the blur was off by default for that. Each level is drawn into a
+  scratch target, reading the one below at its LOD, and blitted in (`PlanarReflections.#downsampleLevels`): drawing
+  into the picture while sampling it is a feedback loop, and narrowing the levels it samples (`TEXTURE_BASE_LEVEL`,
+  `TEXTURE_MAX_LEVEL`) makes ANGLE's Vulkan backend rebuild the texture at every change, which cost several
+  milliseconds a frame. The level is the cone
   the forward march blurs what it hits with (`REFLECTION_CONE_SPREAD`, `include/reflection-cone.glsl`), so there is no
   seam where the march fades. The picture has no distances: what it shows is taken to be as far behind the mirror as
   the eye is in front, and then the level does not depend on the distance, `log2(roughness × 0.5 × P[1][1] × picture
@@ -681,7 +688,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `reflect` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
 | `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing (and dimmed by its fades: in time, and with the distance). |
-| `r_planar_reflections_blur` | `0` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels, the first weighted against bright specks); `0`: always the sharp picture. |
+| `r_planar_reflections_blur` | `1` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels, each from the one below with the bloom's 13-tap downsample, the first weighted against bright specks); `0`: always the sharp picture. |
 | `r_planar_reflections_distance` | `1024` | Units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. `0` = no limit. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |

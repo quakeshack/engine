@@ -131,10 +131,14 @@ other. The debug views below are cheats (`sv_cheats 1`).
   it until the reflection shows head-on as much as the material should. `r_envprobe_debug 1` makes every surface with
   a probe a mirror of it, to check that the room it reflects is the right one.
 - **How sharp** is `roughness`. At the default probe size only 0.25 and below show a recognizable room. The planar
-  picture of a surface with `reflect` is sharp whatever the roughness while `r_planar_reflections_blur` is 0 (the
-  default); with 1 it blurs by roughness like the probe.
+  picture of a surface with `reflect` blurs by roughness like the probe (`r_planar_reflections_blur`, on by default;
+  at 0 it is sharp whatever the roughness).
 - **A mirror image** needs `reflect`, and only the planes that cover the most screen get one (`r_planar_reflections`
-  sets how many). `r_planar_reflections_debug 1` shows the picture alone, to see which surfaces have one. Beyond
+  sets how many). **Keep `reflect` low on a detailed normal map:** start around 0.1 to 0.25. The picture is read
+  64 units × `reflect` along the bent ray, and where the normal map's tilt changes faster than that distance can
+  follow, the picture folds over itself: bright things behind the camera (lamps, glowing walls) become thin caustic
+  lines that re-form with every step. A detailed glass normal map at 1 texel per unit folded on a fifth to a third of
+  the pane at `reflect` 1, on under 1% at 0.25. Liquids' smooth waves stand 1; a normal map rarely does. `r_planar_reflections_debug 1` shows the picture alone, to see which surfaces have one. Beyond
   `r_planar_reflections_distance` they fall back to the probe.
 - **Glass**: `MF_TRANSPARENT` with `MF_REFRACT` (or a `refraction` value) makes a pane that shows what is behind it,
   shifted by its normal map. Panes behind panes show through each other, a `func_wall` holding several included.

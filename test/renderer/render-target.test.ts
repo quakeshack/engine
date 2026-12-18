@@ -441,8 +441,8 @@ void describe('RenderTarget', () => {
       assert.deepEqual(maxLevels().slice(2), ['texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 0)']);
     });
 
-    // A pass draws the planar picture's level 1 itself (R9c): a mutable texture's level above its base can be attached
-    // only while the texture is mipmap complete, and with level 0 alone the framebuffer was incomplete
+    // The planar blur copies each level of its picture in (R9c drew level 1 there): a mutable texture's level above its
+    // base can be attached only while the texture is mipmap complete, and with level 0 alone the framebuffer was incomplete
     void test('get their storage with level 0, each at its size down to one texel', () => {
       const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', format: 'rgba16f', mipmapped: true }], depth: null });
 
@@ -455,23 +455,15 @@ void describe('RenderTarget', () => {
       ]);
     });
 
-    void test('are made from the level a pass drew, which the texture is then sampled from no longer', () => {
+    // the planar blur copies each level into its picture: with the top level a resize left at 0, the target the level
+    // is attached to is incomplete and the copy fails
+    void test('are opened to be copied into up to the top level, which a resize took back to 0', () => {
       const target = new RenderTarget({ name: 'picture', color: [{ storage: 'texture', mipmapped: true }], depth: null });
 
       target.resize(64, 32);
       target.openMipLevels();
-      // level 1 can be attached only once the top level reaches it, before any generateMipmap
+
       assert.equal(recording.calls('texParameteri').at(-1), 'texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, 6)');
-
-      const start = recording.log.length;
-
-      target.generateMipmaps(0, 1);
-
-      assert.deepEqual(recording.log.slice(start).filter((line) => line.includes('BASE_LEVEL') || line.startsWith('generateMipmap')), [
-        'texParameteri(TEXTURE_2D, TEXTURE_BASE_LEVEL, 1)',
-        'generateMipmap(TEXTURE_2D)',
-        'texParameteri(TEXTURE_2D, TEXTURE_BASE_LEVEL, 0)',
-      ]);
     });
 
     // texParameteri and generateMipmap act on the active unit's texture, and the bind cache skips activeTexture when

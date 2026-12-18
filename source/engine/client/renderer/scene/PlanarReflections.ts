@@ -169,8 +169,8 @@ export interface PlanarFade {
  * (`Camera.BeginMirror`: the plane is the near plane, so nothing behind the mirror shows), the leafs the surfaces' own
  * leafs see are marked, and what a probe bake draws is drawn (`R.RenderMirroredScene`: the sky, the opaque world and
  * entities, the player's own body) at `r_refractreflect_scale` of the scene's size, then joined with its glow into one
- * picture (`planar-compose.frag`), mipmapped while `r_planar_reflections_blur` is on (level 1 weighted by brightness,
- * so a speck of light does not own every level above it): a surface then reads it at the level of its roughness, the
+ * picture (`planar-compose.frag`), mipmapped while `r_planar_reflections_blur` is on (each level from the one below
+ * with the bloom's 13-tap downsample, level 1 weighted by brightness): a surface then reads it at the level of its roughness, the
  * cone the screen march blurs what it hits with, and level 0 otherwise. A draw finds the picture of its plane by the
  * plane's equation ({@link PlanarReflections.bind}).
  */
@@ -184,8 +184,14 @@ export default class PlanarReflections {
   /** The pictures, one per plane the budget allows and one for a plane that fades out, kept across frames. */
   static readonly #pictureTargets: RenderTarget[] = [];
 
-  /** Draws a picture's level 1 while `r_planar_reflections_blur` is on: colorless, the level is attached to it. */
+  /** Where a level of a picture is copied in while `r_planar_reflections_blur` is on: colorless, the level is attached to it. */
   static #levelTarget: RenderTarget | null = null;
+
+  /**
+   * Where the blur draws each level of a picture before it is copied in, at level 1's size: drawing into the picture
+   * while sampling it is a feedback loop, and narrowing the levels it samples instead makes ANGLE rebuild its image.
+   */
+  static #downsampleTarget: RenderTarget | null = null;
 
   /**
    * The planes that have a picture this frame, the chosen ones first: each one's is in `#pictureTargets` at its index.
@@ -537,8 +543,8 @@ export default class PlanarReflections {
 
   /**
    * Whether surfaces read the pictures blurred by their roughness (`r_planar_reflections_blur`), which needs their mip
-   * levels. Off by default since 2026-12-15: the developer suspects the blurred levels of making planar reflections
-   * flicker (`plans/reflections-rework.md`, R9a).
+   * levels. On by default again since 2026-12-18, when the levels came to be made with the bloom's downsample: with
+   * generateMipmap's box they made planar reflections flicker (`plans/reflections-rework.md`, R9a to R9d).
    * @returns True when the pictures are mipmapped and read at the level of a surface's roughness.
    */
   static #blurred(): boolean {
@@ -573,6 +579,7 @@ export default class PlanarReflections {
   static Forget(): void {
     PlanarReflections.#sceneTarget = null;
     PlanarReflections.#levelTarget = null;
+    PlanarReflections.#downsampleTarget = null;
     PlanarReflections.#pictureTargets.length = 0;
     PlanarReflections.invalidate();
   }
@@ -583,6 +590,7 @@ export default class PlanarReflections {
   static Shutdown(): void {
     PlanarReflections.#sceneTarget?.free();
     PlanarReflections.#levelTarget?.free();
+    PlanarReflections.#downsampleTarget?.free();
 
     for (const target of PlanarReflections.#pictureTargets) {
       target.free();
@@ -736,14 +744,12 @@ export default class PlanarReflections {
     emissive.bind(program.tEmissive!);
     depth.bind(program.tDepth!);
     gl.uniform1f(program.uEmissiveScale!, EnvProbeBaker.isHDR ? rendererCvars.envProbeEmissive.value : 0.0);
-    gl.uniform1i(program.uHalve!, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
     // the levels are read only for the blur
     if (PlanarReflections.#blurred() && picture.maxMipLevel > 0) {
-      PlanarReflections.#composeLevel(picture, program);
-      picture.generateMipmaps(0, 1);
+      PlanarReflections.#downsampleLevels(picture);
     }
 
     // the pass leaves sampling to the liquids: the scene target is drawn into again for the next plane
@@ -755,29 +761,53 @@ export default class PlanarReflections {
   }
 
   /**
-   * Draws a picture's level 1 from the scene target, each texel from four, weighted by their brightness
-   * (`planar-compose.frag`): the levels above it are made from it. Not from level 0 by generateMipmap, whose plain
-   * average lets a speck of light own every level above it, and blink as the camera moves (`plans/reflections-rework.md`,
-   * R9c). The scene target's textures are still bound from the picture's level 0, and the program in use.
+   * Makes every level of a picture from the one below with the bloom's 13-tap downsample (`planar-downsample.frag`),
+   * level 1 weighted by brightness so a speck of light does not own every level above it: a texel of a level shares
+   * most of its taps with its neighbors, so a line of light sliding across the grid brightens them gradually, where
+   * generateMipmap's 2 × 2 box handed it from one to the next in a step and the blurred reflection pulsed
+   * (`plans/reflections-rework.md`, R9d). Each level is drawn into `#downsampleTarget`, reading the one below at its
+   * LOD, and copied into the picture. Leaves every level sampled.
    * @param picture The plane's picture, with level 0 drawn.
-   * @param program `planar-compose`.
    */
-  static #composeLevel(picture: RenderTarget, program: GLProgramInfo): void {
-    const scene = PlanarReflections.#sceneTarget!;
+  static #downsampleLevels(picture: RenderTarget): void {
+    const format = EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8';
+    const scratch = PlanarReflections.#downsampleTarget ??= new RenderTarget({
+      name: 'planar-picture-downsample',
+      color: [{ storage: 'texture', filter: 'nearest', format }],
+      depth: null,
+    });
     const target = PlanarReflections.#levelTarget ??= new RenderTarget({ name: 'planar-picture-level', color: [], depth: null });
-    // binds the picture to unit 0, which may be one of the scene target's: they are bound again below
+    const program = GL.UseProgram('planar-downsample')!;
+
+    scratch.resize(Math.max(1, picture.width >> 1), Math.max(1, picture.height >> 1));
+
+    // Every level stays sampled throughout. A base and top level narrowed to the one read would also do, but each
+    // change of them makes ANGLE's Vulkan backend rebuild a texture whose levels come from texImage2D, copying all of
+    // them: 2.3 ms more in the mirrored views and 3.5 more in the scene at hw_doom's panes (R9d).
     const texture = picture.openMipLevels();
 
-    Frame.beginPass('planar-picture-level', target, scene.colorTexture(0), [scene.colorTexture(1), scene.depthTexture!]);
-    target.bind();
-    target.attachColorTexture(texture.texture, 1);
-    gl.viewport(0, 0, Math.max(1, picture.width >> 1), Math.max(1, picture.height >> 1));
-    scene.colorTexture(0).bind(program.tColor!);
-    scene.colorTexture(1).bind(program.tEmissive!);
-    scene.depthTexture!.bind(program.tDepth!);
-    gl.uniform1i(program.uHalve!, 1);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    Frame.endPass();
+    for (let level = 1; level <= picture.maxMipLevel; level++) {
+      const width = Math.max(1, picture.width >> level);
+      const height = Math.max(1, picture.height >> level);
+
+      Frame.beginPass('planar-picture-downsample', scratch, texture);
+      scratch.bind();
+      gl.viewport(0, 0, width, height);
+      texture.bind(program.tSource!);
+      gl.uniform1i(program.uSourceLevel!, level - 1);
+      gl.uniform1f(program.uKaris!, level === 1 ? 1.0 : 0.0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      Frame.endPass();
+
+      Frame.beginPass('planar-picture-level', target, scratch.colorTexture(0));
+      target.bind();
+      target.attachColorTexture(texture.texture, level);
+      scratch.bindForRead();
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      Frame.endPass();
+    }
+
+    DefaultTextures.null_texture.bind(program.tSource!);
   }
 
   /**
@@ -872,6 +902,8 @@ export default class PlanarReflections {
       PlanarReflections.#sceneTarget = null;
       PlanarReflections.#levelTarget?.free();
       PlanarReflections.#levelTarget = null;
+      PlanarReflections.#downsampleTarget?.free();
+      PlanarReflections.#downsampleTarget = null;
     }
   }
 }

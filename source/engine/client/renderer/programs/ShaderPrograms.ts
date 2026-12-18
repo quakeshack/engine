@@ -87,7 +87,9 @@ class ShaderPrograms {
       // the two passes that turn a baked reflection probe face into the prefiltered cube map, see EnvProbeBaker
       Promise.resolve(GL.CreateProgram('envprobe-compose', ['uEmissiveScale', 'uPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
       // joins a mirrored view of the scene into the picture a liquid reflects, see PlanarReflections
-      Promise.resolve(GL.CreateProgram('planar-compose', ['uEmissiveScale', 'uHalve'], [], ['tColor', 'tEmissive', 'tDepth'])),
+      Promise.resolve(GL.CreateProgram('planar-compose', ['uEmissiveScale'], [], ['tColor', 'tEmissive', 'tDepth'])),
+      // the picture's levels for the blur, each from the one below, see PlanarReflections
+      Promise.resolve(GL.CreateProgram('planar-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
       // measures how much a texture glows, see EmissionMeter
       Promise.resolve(GL.CreateProgram('emission-measure', ['uLuminanceBias'], [], ['tDiffuse', 'tLuminance'])),
       // screen-space reflections, the passes of ScreenSpaceReflections in their order
