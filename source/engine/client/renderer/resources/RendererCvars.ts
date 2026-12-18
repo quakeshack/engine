@@ -148,7 +148,7 @@ export class RendererCvars {
   /** `r_envprobe_ambient`: how much the ambient cube shapes the brightness of each side of a model's ambient light. */
   envProbeAmbient: Cvar = null!;
 
-  /** `r_envprobe_environment`: `environmentLight` of world materials without the key. */
+  /** `r_envprobe_environment`: `probeLight` of world materials without the key. */
   envProbeEnvironment: Cvar = null!;
 
   /** `r_envprobe_parallax`: whether reflections are corrected for where the camera is against the probe, see `docs/reflections.md`. */
@@ -201,7 +201,7 @@ export class RendererCvars {
     this.refractReflectScale = new Cvar('r_refractreflect_scale', '0.5', Cvar.FLAG.ARCHIVE, 'Size of the picture of a planar reflection as a share of the scene\'s, 0.125 to 1.');
     this.planarReflectionsDebug = new Cvar('r_planar_reflections_debug', '0', Cvar.FLAG.CHEAT, 'Planar reflection debugging: 1 = liquids show the mirrored scene alone, without Fresnel or their own color, black where the picture has nothing.');
     this.planarReflectionsBlur = new Cvar('r_planar_reflections_blur', '1', Cvar.FLAG.ARCHIVE, 'Planar reflections: 1 = a surface reads the mirrored picture blurred by its roughness, as screen-space reflections blur; 0 = always sharp.');
-    this.planarReflectionsDistance = new Cvar('r_planar_reflections_distance', '1024', Cvar.FLAG.ARCHIVE, 'Planar reflections: units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. 0 = no limit.');
+    this.planarReflectionsDistance = new Cvar('r_planar_reflections_distance', '512', Cvar.FLAG.ARCHIVE, 'Planar reflections: units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. 0 = no limit.');
     this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
     this.envProbeMax = new Cvar('r_envprobe_max', '128', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
     this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
@@ -215,7 +215,7 @@ export class RendererCvars {
     this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
     this.envProbeGlints = new Cvar('r_envprobe_glints', '0', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights), 8 for a start. 0 = off.');
     this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probes) shapes how bright each side of it is, 0 to 1; the color stays the light grid\'s. 0 = flat, the same from every side.');
-    this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without an environmentLight key.');
+    this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without a probeLight key.');
     this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.ARCHIVE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
     this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right).');
   }

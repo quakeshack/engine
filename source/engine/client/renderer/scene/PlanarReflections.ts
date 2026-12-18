@@ -88,7 +88,7 @@ export const PLANAR_REFLECTION_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, f
 
 /**
  * A surface in view that may reflect a picture of its plane: a liquid, or a mirror or glass whose material has the
- * `reflect` key, of the world or of a brush entity (`BrushModelRenderer.collectPlanarSurfaces`).
+ * `mirrorDistort` key, of the world or of a brush entity (`BrushModelRenderer.collectPlanarSurfaces`).
  */
 export interface PlanarSurface {
   /** The plane it lies on, in world space, facing the way it faces. */
@@ -152,7 +152,7 @@ export interface PlanarFade {
 
 /**
  * Planar reflections (`plans/reflections-rework.md`, Design I): a liquid, and a mirror or glass whose material has the
- * `reflect` key, reflects a picture of the scene mirrored about its plane instead of its probe
+ * `mirrorDistort` key, reflects a picture of the scene mirrored about its plane instead of its probe
  * (`include/planar-reflection.glsl`). The probe stays where the picture has nothing, beyond
  * `r_planar_reflections_distance` (the picture fades to it over the last quarter before it), and on every plane the
  * budget leaves out; screen-space reflections refine the probe's share where they meet what is on screen, not the

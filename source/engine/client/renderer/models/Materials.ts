@@ -64,20 +64,20 @@ export class BaseMaterial {
    * mirror, 1 as far as a liquid's waves shift theirs. `null` for no picture. How much it reflects stays
    * {@link BaseMaterial.reflectivity}, which has to be above 0.
    */
-  reflect: number | null = null;
+  mirrorDistort: number | null = null;
 
   /**
    * How much of the light around the surface (the ambient cube of the reflection probe) is added to a world surface,
    * 0 to 1, `null` for the `r_envprobe_environment` cvar. The lightmap already has this light, so it is opt-in.
    */
-  environmentLight: number | null = null;
+  probeLight: number | null = null;
 
   /**
    * How much the highlights of lights contribute to a brush surface, 0 to 1, `null` for 1: the highlight of dynamic
    * lights, and the highlight of the baked lightstyles where no reflection probe is bound (with a probe, the probe's
    * reflection is the surface's specular). Unrelated to the probe reflection.
    */
-  lightSpecular: number | null = null;
+  specularFactor: number | null = null;
 
   /** Current alpha value resolved per-draw. */
   currentAlpha = 1.0;
@@ -241,7 +241,7 @@ export class PBRMaterial extends BrushMaterial {
   diffuse: GLTexture | null = null;
 
   /**
-   * Specular texture: its red channel scales the highlights of lights (see {@link BaseMaterial.lightSpecular}) on a
+   * Specular texture: its red channel scales the highlights of lights (see {@link BaseMaterial.specularFactor}) on a
    * material that does not reflect. Never a mask of the reflection, that is {@link PBRMaterial.reflectMask}.
    */
   specular: GLTexture | null = null;

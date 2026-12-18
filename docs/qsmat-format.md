@@ -41,11 +41,14 @@ Each entry in the `materials` object defines the properties for a specific textu
 | `refraction` | `number` | Optional, 0 or more. How strongly the surface refracts what is behind it (see [Refraction](refraction.md)); it implies `MF_REFRACT`. On a liquid it replaces the map's `_qs_waterrefraction`, `0` turns refraction off for it. |
 | `roughness` | `number` | Optional, 0.05 to 1 (clamped). GGX roughness: how sharp the reflection of the surroundings is and how wide the highlights of lights are. At the default probe size (`r_envprobe_size 64`) a reflection shows a recognizable picture only at 0.25 and below; above it the room becomes a soft wash of its colors. Without the key it is 0.577 (the highlight of the old Blinn-Phong exponent 16). |
 | `reflectivity` | `number` | Optional, 0 to 1 (clamped). Reflectance at normal incidence (Fresnel F0), how much of the surroundings the surface mirrors when looked at head-on; it grows towards grazing angles. A brush surface reflects only when this is above 0: reflections are opt-in per material, shaped by `reflectmask` and `roughness`. Without the key the surface does not reflect, stock Quake textures included; `0` turns reflections off as well. Guide: 0.02 to 0.05 for stone, plaster, plastic and paint, about 0.04 to 0.08 with a low roughness for wet or polished surfaces, 0.5 to 1 for metals. On a liquid material it is the F0 of the liquid's reflection and replaces the map's `_qs_waterreflection`, so a liquid reflects without the key (see [reflections.md](reflections.md)). Models are not affected (they reflect with a fixed F0 of 0.04). |
-| `reflect` | `number` | Optional, 0 or more. Makes a brush surface a planar mirror: instead of its reflection probe alone it reflects a picture of the scene mirrored about its plane, rendered each frame (see [reflections.md](reflections.md#planar-reflections)). For glass, mirrors and polished floors. The key is DarkPlaces' `dp_reflect` (FTE reads it as `reflect`), its first parameter only: having the key opts in, and the number is how far the normal map shifts the picture, `0` a flat mirror whatever the normal map, `1` as much as a liquid's waves shift theirs. DarkPlaces' numbers are a share of the screen and do not carry over one for one. How strong the reflection is stays `reflectivity` (it has to be above 0), with Fresnel and `reflectmask`: the key has no tint and no alpha of its own. Only a few planes get a picture each frame (`r_planar_reflections`, those that cover the most screen times their reflectance); the others keep the probe. World and brush entity surfaces, opaque or translucent; liquids reflect a picture without the key. |
-| `environmentLight` | `number` | Optional, 0 to 1 (clamped). Adds the light around the surface to it: the surface's color times what a white surface with its (bumped) normal would receive from the picture of its room's reflection probe (the "ambient cube", see [reflections.md](reflections.md#light-from-the-surroundings)), dimmed by specular occlusion. The lightmap already holds the light the level was compiled with, so this counts it a second time: it is opt-in, and 0 is nothing added. Without the key the cvar `r_envprobe_environment` (default 0) gives the value; a key of 0 always wins over the cvar. World surfaces only (models take it from `r_envprobe_ambient`). |
-| `lightSpecular` | `number` | Optional, 0 to 1 (clamped). How much the highlights of lights contribute on a brush surface: the highlight of dynamic lights, and the highlight of the baked lights where no reflection probe is bound (with a probe, the reflection is the surface's specular: the lamps show in it at their place). Default 1, `0` removes them. It does not touch the reflection of the surroundings. |
+| `mirrorDistort` | `number` | Optional, 0 or more. Makes a brush surface a live mirror: it reflects a picture of the scene mirrored about its plane, rendered each frame, instead of its probe alone (see [reflections.md](reflections.md#planar-reflections)). The number is how far the normal map bends the picture: `0` a flat mirror, `1` as much as a liquid's waves; keep it low on a detailed normal map ([Tuning reflections](#tuning-reflections)). The strength is `reflectivity`, which must be above 0. Only the planes that cover the most screen get a picture each frame (`r_planar_reflections`); the others keep the probe. Liquids get one without the key. From DarkPlaces' `dp_reflect` distortion, whose numbers do not carry over. Formerly `reflect`. |
+| `probeLight` | `number` | Optional, 0 to 1 (clamped). Adds the light of the room's reflection probe (its ambient cube, see [reflections.md](reflections.md#light-from-the-surroundings)) on top of the lightmap, which already holds the compiled light: opt-in, `0` adds nothing. Without the key the cvar `r_envprobe_environment` (default 0) gives the value. World surfaces only. Formerly `environmentLight`. |
+| `specularFactor` | `number` | Optional, 0 to 1 (clamped), default 1. Scales the highlights of lights on a brush surface: dynamic lights, and baked lights where no probe is bound (with a probe, the lamps show in its reflection instead). Not the reflection. FTE's `specularfactor`. Formerly `lightSpecular`. |
 | `width` | `number` | Optional. Overrides the texel-space tiling scale (see [Width and Height](#width-and-height) below). |
 | `height` | `number` | Optional. Overrides the texel-space tiling scale (see [Width and Height](#width-and-height) below). |
+
+Files written before 2026-12-18 may use the former names `reflect`, `environmentLight` and `lightSpecular`: they still
+load, with a console warning naming the new key.
 
 ### Material Flags
 
@@ -115,7 +118,7 @@ fail.
       "normal": "textures/windows/glass_n.png",
       "reflectivity": 0.6,
       "roughness": 0.1,
-      "reflect": 1.0,
+      "mirrorDistort": 0.1,
       "flags": ["MF_TRANSPARENT", "MF_REFRACT"]
     }
   }
@@ -131,15 +134,14 @@ other. The debug views below are cheats (`sv_cheats 1`).
   it until the reflection shows head-on as much as the material should. `r_envprobe_debug 1` makes every surface with
   a probe a mirror of it, to check that the room it reflects is the right one.
 - **How sharp** is `roughness`. At the default probe size only 0.25 and below show a recognizable room. The planar
-  picture of a surface with `reflect` blurs by roughness like the probe (`r_planar_reflections_blur`, on by default;
+  picture of a surface with `mirrorDistort` blurs by roughness like the probe (`r_planar_reflections_blur`, on by default;
   at 0 it is sharp whatever the roughness).
-- **A mirror image** needs `reflect`, and only the planes that cover the most screen get one (`r_planar_reflections`
-  sets how many). **Keep `reflect` low on a detailed normal map:** start around 0.1 to 0.25. The picture is read
-  64 units × `reflect` along the bent ray, and where the normal map's tilt changes faster than that distance can
-  follow, the picture folds over itself: bright things behind the camera (lamps, glowing walls) become thin caustic
-  lines that re-form with every step. A detailed glass normal map at 1 texel per unit folded on a fifth to a third of
-  the pane at `reflect` 1, on under 1% at 0.25. Liquids' smooth waves stand 1; a normal map rarely does. `r_planar_reflections_debug 1` shows the picture alone, to see which surfaces have one. Beyond
-  `r_planar_reflections_distance` they fall back to the probe.
+- **A mirror image** needs `mirrorDistort`; only the planes that cover the most screen get one (`r_planar_reflections`),
+  and beyond `r_planar_reflections_distance` they fall back to the probe. `r_planar_reflections_debug 1` shows the
+  picture alone. **Keep `mirrorDistort` low on a detailed normal map**, around 0.1 to 0.25: higher, the bent picture
+  folds over itself, and bright things behind the camera become caustic lines that shimmer as you move (a detailed
+  glass normal map folded on a fifth to a third of the pane at 1, under 1% at 0.25). Liquids' smooth waves are fine
+  at 1.
 - **Glass**: `MF_TRANSPARENT` with `MF_REFRACT` (or a `refraction` value) makes a pane that shows what is behind it,
   shifted by its normal map. Panes behind panes show through each other, a `func_wall` holding several included.
 - **Too much or too little everywhere** is the player's `r_envprobe_strength` (default 1), which scales every

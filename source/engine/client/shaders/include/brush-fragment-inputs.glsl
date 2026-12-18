@@ -9,12 +9,12 @@ uniform float uBloomSpecularScale;
 // The material's GGX roughness and its reflectance at normal incidence (F0, above 0 = it reflects), see MaterialBinder.
 uniform float uRoughness;
 uniform float uReflectivity;
-// The material's `reflect`: how far its normal map shifts the picture of its plane, see planar-reflection.glsl.
+// The material's `mirrorDistort`: how far its normal map shifts the picture of its plane, see planar-reflection.glsl.
 uniform float uReflectDistort;
-// The material's environmentLight (light from the probe's surroundings added), see MaterialBinder.
-uniform float uEnvironmentLight;
-// The material's lightSpecular: how much the highlights of lights contribute, 0 to 1.
-uniform float uLightSpecular;
+// The material's probeLight (light from the probe's surroundings added), see MaterialBinder.
+uniform float uProbeLight;
+// The material's specularFactor: how much the highlights of lights contribute, 0 to 1.
+uniform float uSpecularFactor;
 // Whether tSpecular holds the material's reflection mask (counted by its luminance) instead of its specular map.
 uniform bool uReflectMask;
 // 0 in a probe bake (FrameUniforms): no highlight of static light, which would show from the probe's origin.

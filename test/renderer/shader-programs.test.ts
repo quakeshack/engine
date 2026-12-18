@@ -143,7 +143,7 @@ void describe('ShaderPrograms.Init', () => {
   });
 
   // WebGL 2 guarantees 16 samplers to a fragment shader (MAX_TEXTURE_IMAGE_UNITS); a program past that links on one GPU
-  // and not on another. Brush is at 16 since it reads the planar picture (the `reflect` key), so a new sampler there has to
+  // and not on another. Brush is at 16 since it reads the planar picture (the `mirrorDistort` key), so a new sampler there has to
   // free one; brush-refract is at 15, the liquid program at 11.
   void test('no program declares more samplers in a stage than WebGL 2 guarantees', () => {
     const counts: string[] = [];
@@ -242,9 +242,9 @@ void describe('ShaderPrograms.Init', () => {
     for (const identifier of ['brush', 'brush-refract']) {
       const entry = entries.find((candidate) => candidate.identifier === identifier)!;
 
-      assert.ok(entry.uniforms.includes('uEnvironmentLight'), identifier);
+      assert.ok(entry.uniforms.includes('uProbeLight'), identifier);
       assert.ok(entry.uniforms.includes('uReflectMask'), identifier);
-      assert.ok(entry.uniforms.includes('uLightSpecular'), identifier);
+      assert.ok(entry.uniforms.includes('uSpecularFactor'), identifier);
     }
 
     // without it a program draws its highlight of static light into the probes, where it shows from the wrong place

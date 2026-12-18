@@ -1089,11 +1089,11 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * Whether a material reflects the picture of its plane where its chain has one: a liquid (when it reflects at all),
-   * or a material with the `reflect` key. Refracting glass without the key is on a plane only to be drawn per plane.
+   * or a material with the `mirrorDistort` key. Refracting glass without the key is on a plane only to be drawn per plane.
    * @returns True when the draw binds the picture of the chain's plane.
    */
   static #reflectsPicture(material: BaseMaterial): boolean {
-    return material.reflect !== null || (material.flags & MaterialFlags.MF_TURBULENT) !== 0;
+    return material.mirrorDistort !== null || (material.flags & MaterialFlags.MF_TURBULENT) !== 0;
   }
 
   /**
@@ -1467,7 +1467,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * The surfaces in view that may reflect a picture of their plane (PlanarReflections): the world's liquids, when asked
-   * and drawn, its mirrors and its glass whose material has the `reflect` key, and the same of the brush entities in
+   * and drawn, its mirrors and its glass whose material has the `mirrorDistort` key, and the same of the brush entities in
    * view, their planes moved with them. Each with its reflectance (F0, 0 for one that does not reflect), its leafs and
    * its rectangle of the screen.
    * @param worldmodel The map.
@@ -1521,7 +1521,7 @@ export class BrushModelRenderer extends ModelRenderer {
     for (const chain of clmodel.chains) {
       const material = clmodel.textures[chain[0]] as BaseMaterial;
 
-      // refracting glass without the reflect key is on a plane only to be drawn per plane
+      // refracting glass without the mirrorDistort key is on a plane only to be drawn per plane
       if (chain.length <= 3 || (material.flags & MaterialFlags.MF_SKIP) !== 0 || !BrushModelRenderer.#reflectsPicture(material)) {
         continue;
       }
@@ -1641,11 +1641,11 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
-   * How much a surface whose material has the `reflect` key reflects the picture of its plane.
+   * How much a surface whose material has the `mirrorDistort` key reflects the picture of its plane.
    * @returns Its F0, 0 without the key or a reflectivity.
    */
   static #mirrorReflectance(material: BaseMaterial): number {
-    return material.reflect !== null && (material.flags & MaterialFlags.MF_SKIP) === 0 ? material.reflectivity ?? 0.0 : 0.0;
+    return material.mirrorDistort !== null && (material.flags & MaterialFlags.MF_SKIP) === 0 ? material.reflectivity ?? 0.0 : 0.0;
   }
 
   /**
@@ -2682,7 +2682,7 @@ export class BrushModelRenderer extends ModelRenderer {
     m.chainPlanes.length = 0;
     m.chainPlaneBounds.length = 0;
 
-    // Build opaque surfaces (non-sky, non-turbulent). A material with the reflect key gets a chain per plane, so a draw
+    // Build opaque surfaces (non-sky, non-turbulent). A material with the mirrorDistort key gets a chain per plane, so a draw
     // binds the picture of its plane (PlanarReflections), and so does one that refracts: its glass is drawn per plane in
     // the transparent pass, back to front, so a pane behind another is in the copy of the scene the nearer one refracts.
     for (let i = 0; i < m.textures.length; i++) {
@@ -2691,7 +2691,7 @@ export class BrushModelRenderer extends ModelRenderer {
         continue;
       }
       const faces = BrushModelRenderer.#facesOfTexture(m, i);
-      const perPlane = texture.reflect !== null || BrushModelRenderer.#isRefractingMaterial(texture);
+      const perPlane = texture.mirrorDistort !== null || BrushModelRenderer.#isRefractingMaterial(texture);
       for (const group of BrushModelRenderer.#groupFacesByPlane(faces, perPlane ? facingPlanes : null)) {
         const chain = [i, verts, 0];
         for (const surf of group.faces) {
@@ -2809,14 +2809,14 @@ export class BrushModelRenderer extends ModelRenderer {
     let verts = 0;
     let cutoff = 0;
 
-    // The planes of mirrors, glass with the reflect key and liquids: one object per side of a BSP plane, shared by all
+    // The planes of mirrors, glass with the mirrorDistort key and liquids: one object per side of a BSP plane, shared by all
     // of them, so the batches and chains on one plane name the same object
     const facingPlanes = new Map<Plane, Plane[]>();
     const planeIndices = new Map<Plane, number>();
     m.chainPlanes.length = 0;
     m.chainPlaneBounds.length = 0;
 
-    // Build opaque surfaces (non-sky, non-turbulent, non-translucent) organized by leaf. A material with the reflect key
+    // Build opaque surfaces (non-sky, non-turbulent, non-translucent) organized by leaf. A material with the mirrorDistort key
     // (a mirror) gets a chain per plane, so a draw binds the picture of its plane (PlanarReflections), and a batch with
     // its bounds in mirrorBatches, for the planes in view to be found.
     for (let i = 0; i < m.textures.length; i++) {
@@ -2824,7 +2824,7 @@ export class BrushModelRenderer extends ModelRenderer {
       if (texture.flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT | MaterialFlags.MF_TRANSPARENT)) {
         continue;
       }
-      const planes = texture.reflect !== null ? facingPlanes : null;
+      const planes = texture.mirrorDistort !== null ? facingPlanes : null;
       for (let j = 0; j < leafs.count; j++) {
         const faces: Face[] = [];
         for (let k = 0; k < leafs.numMarkSurfaces[j]; k++) {
@@ -2866,8 +2866,8 @@ export class BrushModelRenderer extends ModelRenderer {
       if ((texture.flags & MaterialFlags.MF_TRANSPARENT) === 0 || (texture.flags & (MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT)) !== 0) {
         continue;
       }
-      // glass with the reflect key in batches of one plane, for the picture of its plane
-      for (const group of BrushModelRenderer.#groupFacesByLeafs(m, i, translucentFaceLeafs, texture.reflect !== null ? facingPlanes : null)) {
+      // glass with the mirrorDistort key in batches of one plane, for the picture of its plane
+      for (const group of BrushModelRenderer.#groupFacesByLeafs(m, i, translucentFaceLeafs, texture.mirrorDistort !== null ? facingPlanes : null)) {
         const firstVertex = verts;
         const batchMins = new Vector(Infinity, Infinity, Infinity);
         const batchMaxs = new Vector(-Infinity, -Infinity, -Infinity);

@@ -34,7 +34,7 @@ export class WorldRenderState {
   readonly waterchains: Int32Array;
 
   /**
-   * Draw chains of each leaf, `[texture, first vertex, count]`; an opaque chain of a material with the `reflect` key
+   * Draw chains of each leaf, `[texture, first vertex, count]`; an opaque chain of a material with the `mirrorDistort` key
    * (a mirror) holds the faces of one plane and has a fourth entry, that plane's index in `BrushModel.chainPlanes`.
    */
   readonly cmds: number[][][];

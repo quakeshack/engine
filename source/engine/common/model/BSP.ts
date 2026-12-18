@@ -119,7 +119,7 @@ export interface WorldSurfaceBatch {
 
   /**
    * The plane every surface of the batch lies on, facing the way they face, for a liquid or a material with the
-   * `reflect` key; one object per side of a BSP plane, so the batches on one plane share it. `null` for batches whose
+   * `mirrorDistort` key; one object per side of a BSP plane, so the batches on one plane share it. `null` for batches whose
    * surfaces need not share a plane (other glass).
    */
   readonly plane: Plane | null;
@@ -544,7 +544,7 @@ export class BrushModel extends BaseModel {
 
   /**
    * Rendering chains for optimized texture batching, `[texture, first vertex, count]`. A chain whose surfaces may
-   * reflect a picture of their plane (a liquid, or a material with the `reflect` key) holds the faces of one plane only
+   * reflect a picture of their plane (a liquid, or a material with the `mirrorDistort` key) holds the faces of one plane only
    * and has a fourth entry, the index of that plane in {@link BrushModel.chainPlanes}.
    */
   chains: number[][] = [];

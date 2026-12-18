@@ -36,7 +36,7 @@ vec3 brushDisplayColor(vec3 lit) {
  * Shades the surface. shadow is the top-down shadow factor (1 = lit), pointDlight the light of the point lights that
  * are not in the baked dlight texture. color and emissive come out lit, before gamma and fog (brushDisplayColor puts
  * them on), alpha is the texel's alpha times uAlpha. The color holds the reflection: the probe's, or where the draw
- * has a picture of its plane (a material with the `reflect` key, PlanarReflections) the mirrored scene's, and emissive
+ * has a picture of its plane (a material with the `mirrorDistort` key, PlanarReflections) the mirrored scene's, and emissive
  * holds it times uBloomSpecularScale. reflection is the part of it the screen may swap (RGB, weighted) and its weight
  * (A): the probe's share, none where nothing reflects, a debug view replaced the color or no probe is bound, and none
  * where the picture is all of it (it shows the mirror image the screen would only approximate,
@@ -186,7 +186,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   vec3 emissiveMask = clamp(luminance.rgb + vec3(uBloomEmissiveScale), 0.0, 1.0);
   // Static specular is attenuated by the shadow maps; dynamic specular is
   // attenuated via surfaceDlight, which already has the point shadows baked in.
-  vec3 specularColor = (specularLightmap * shadow + dynamicSpecular * surfaceDlight) * uLightSpecular;
+  vec3 specularColor = (specularLightmap * shadow + dynamicSpecular * surfaceDlight) * uSpecularFactor;
 
   // The surroundings the surface mirrors: the probe, weighted by Fresnel and by the reflection mask, on a material whose
   // F0 is above 0 (opt-in per material). In the probe's units, which are those of the lit
@@ -195,7 +195,7 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
   // debug views; a surface that needs none of them (a uniform test, no divergence) skips the reads of the data rows.
   EnvProbeBlend probeBlend = envProbeNoBlend();
 
-  if (uReflectivity > 0.0 || uEnvironmentLight > 0.0 || uEnvProbeDebug != 0) {
+  if (uReflectivity > 0.0 || uProbeLight > 0.0 || uEnvProbeDebug != 0) {
     probeBlend = envProbeBlend(vWorldPos);
   }
 
@@ -229,16 +229,16 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
 
   // The light of the surroundings, on top of the lightmap (which has it already, so this is opt-in per material); the
   // irradiance is black without a probe.
-  vec3 environmentLight = vec3(0.0);
+  vec3 probeLight = vec3(0.0);
 
-  if (uEnvironmentLight > 0.0) {
-    environmentLight = texel.rgb * envProbeIrradiance(probeBlend, reflectionNormal)
-      * envProbeOcclusion(probeBlend, surfaceLight) * uEnvironmentLight * uEnvProbeStrength;
+  if (uProbeLight > 0.0) {
+    probeLight = texel.rgb * envProbeIrradiance(probeBlend, reflectionNormal)
+      * envProbeOcclusion(probeBlend, surfaceLight) * uProbeLight * uEnvProbeStrength;
   }
 
   // Combine lighting in one operation per channel
   vec3 emissiveColor = texel.rgb * emissiveMask;
-  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection.rgb + environmentLight;
+  vec3 finalColor = texel.rgb * lightingFactor + specularColor + emissiveColor + reflection.rgb + probeLight;
 
   if (uEnvProbeDebug != 0 && hasEnvProbe()) {
 

@@ -142,12 +142,12 @@ void describe('MaterialBinder', () => {
       assert.deepEqual(uniformCalls, [['uRoughness', 0.2], ['uReflectivity', 0], ['uRoughness', 0.2], ['uReflectivity', 0.6]]);
     });
 
-    void test('writes the distortion of a material with the reflect key, and 0 for the next one without it', () => {
+    void test('writes the distortion of a material with the mirrorDistort key, and 0 for the next one without it', () => {
       // the uniform is per program: a mirror's distortion left behind would shift the picture of the next surface
       const program = createProgram({ uReflectDistort: 'uReflectDistort' });
       const mirror = new PBRMaterial('mirror', 64, 64);
 
-      mirror.reflect = 1.5;
+      mirror.mirrorDistort = 1.5;
       MaterialBinder.Bind(mirror, program);
       MaterialBinder.Bind(new PBRMaterial('brick', 64, 64), program);
       MaterialBinder.Bind(new QuakeMaterial('wall1', 64, 64), program);
@@ -155,31 +155,31 @@ void describe('MaterialBinder', () => {
       assert.deepEqual(uniformCalls.filter(([location]) => location === 'uReflectDistort'), [['uReflectDistort', 1.5], ['uReflectDistort', 0], ['uReflectDistort', 0]]);
     });
 
-    void test('takes environmentLight from the material, also 0 against a cvar above it', () => {
+    void test('takes probeLight from the material, also 0 against a cvar above it', () => {
       const restore = patchMembers(rendererCvars, { envProbeEnvironment: createCvarStub(0.5) });
 
       try {
         const material = new PBRMaterial('brick', 64, 64);
 
-        material.environmentLight = 0;
-        MaterialBinder.Bind(material, createProgram({ uEnvironmentLight: 'uEnvironmentLight' }));
+        material.probeLight = 0;
+        MaterialBinder.Bind(material, createProgram({ uProbeLight: 'uProbeLight' }));
 
-        assert.deepEqual(uniformCalls, [['uEnvironmentLight', 0]]);
+        assert.deepEqual(uniformCalls, [['uProbeLight', 0]]);
       } finally {
         restore();
       }
     });
 
-    void test('takes environmentLight of a material without the key from the cvar, clamped to 0..1', () => {
+    void test('takes probeLight of a material without the key from the cvar, clamped to 0..1', () => {
       for (const [cvarValue, expected] of [[0.5, 0.5], [7, 1]]) {
         const restore = patchMembers(rendererCvars, { envProbeEnvironment: createCvarStub(cvarValue) });
 
         try {
           for (const material of [new PBRMaterial('brick', 64, 64), new QuakeMaterial('wall1', 64, 64)]) {
             uniformCalls.length = 0;
-            MaterialBinder.Bind(material, createProgram({ uEnvironmentLight: 'uEnvironmentLight', uPerformDotLighting: 'uPerformDotLighting' }));
+            MaterialBinder.Bind(material, createProgram({ uProbeLight: 'uProbeLight', uPerformDotLighting: 'uPerformDotLighting' }));
 
-            assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), [['uEnvironmentLight', expected]], material.constructor.name);
+            assert.deepEqual(uniformCalls.filter(([location]) => location !== 'uPerformDotLighting'), [['uProbeLight', expected]], material.constructor.name);
           }
         } finally {
           restore();
@@ -187,14 +187,14 @@ void describe('MaterialBinder', () => {
       }
     });
 
-    void test('binds lightSpecular, 1 without the key and 0 when the material turns the highlights off', () => {
+    void test('binds specularFactor, 1 without the key and 0 when the material turns the highlights off', () => {
       const material = new PBRMaterial('brick', 64, 64);
 
-      MaterialBinder.Bind(material, createProgram({ uLightSpecular: 'uLightSpecular' }));
-      material.lightSpecular = 0;
-      MaterialBinder.Bind(material, createProgram({ uLightSpecular: 'uLightSpecular' }));
+      MaterialBinder.Bind(material, createProgram({ uSpecularFactor: 'uSpecularFactor' }));
+      material.specularFactor = 0;
+      MaterialBinder.Bind(material, createProgram({ uSpecularFactor: 'uSpecularFactor' }));
 
-      assert.deepEqual(uniformCalls, [['uLightSpecular', 1], ['uLightSpecular', 0]]);
+      assert.deepEqual(uniformCalls, [['uSpecularFactor', 1], ['uSpecularFactor', 0]]);
     });
 
     void test('writes no environment uniform to a program that does not have them', () => {

@@ -3377,3 +3377,18 @@ the blurred caustic pulses; the bloom shrinks with the 13-tap filter of Call of 
 - **Docs:** `docs/reflections.md` (the blur paragraph, the cvar table), `docs/qsmat-format.md` ("Tuning reflections":
   the blur on by default, `reflect` 0.1 to 0.25 on a detailed normal map and why), `docs/shader-chunks.md`
   (`luminance.glsl`'s users).
+
+### Phase R9d, step 2b: tuning and the material keys (2026-12-18, the developer's decisions, committed)
+
+- `r_planar_reflections_distance` defaults to 512 (was 1024): "perfectly fine" by the developer's look; the fade runs
+  from 384 to 512 units.
+- **Three material keys renamed** (option A of two; B, nested `reflection`/`lighting` blocks, declined):
+  `reflect` → `mirrorDistort` (its number is the normal map's distortion, not a strength: next to `reflectivity` it
+  read as one), `lightSpecular` → `specularFactor` (FTE's name for the same scale), `environmentLight` →
+  `probeLight` (light added from the probe, not a reflection). `reflectivity`, `reflectmask` and `roughness` stay.
+  The material properties and shader uniforms (`uProbeLight`, `uSpecularFactor`) follow the keys. Former names still
+  load (`QSMatLoader.renameFormerKeys`, the current name wins), with one console warning per file and key; Hellwave's
+  three files still use them, untouched (their repository).
+- Tests: `qsmat-surface-parameters.test.ts` (the former names read and reported, the current name wins). `npm test`
+  3857/3857, typecheck and ESLint clean. Docs: `docs/qsmat-format.md` (the three rows, the former names, the example,
+  "Tuning reflections" shortened), `docs/reflections.md`.

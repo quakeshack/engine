@@ -103,7 +103,7 @@ The lists are made when the map loads (`EnvProbePlacement.InfluenceLists`):
   of two leafs that list one face differ and the list leaves weight there, that part of the face can still switch.
 - A translucent or liquid batch takes the probes of all the leafs that list it and the fallback of the lowest; a model
   takes the probes that see it, not a leaf's list ("Reflections on models"). A brush entity's surfaces on a
-  plane of their own (its liquids, and those whose material has the `reflect` key: "Planar reflections" below) take the
+  plane of their own (its liquids, and those whose material has the `mirrorDistort` key: "Planar reflections" below) take the
   probes of the leafs their faces on that plane lie in, at most eight, the smallest boxes first, and the fallback of the
   lowest of those leafs that has one (`EnvProbes.probesOfLeafs`, found again when the entity moves or turns). Its other
   surfaces take those of the leaf at the middle of its bounds (`EnvProbes.leafOfBrushEntity`), not at its origin, which
@@ -216,9 +216,9 @@ place and shaped by roughness, and the lightmap draws no highlight of its own. I
 
 | Term | A probe is bound | No probe bound (`r_envprobe 0`, a leaf without one, before the first bake) | In a bake |
 | --- | --- | --- | --- |
-| Highlight of the baked lights (each lightstyle along the deluxemap) | none | `specular map × GGX lobe × lightSpecular` | none |
+| Highlight of the baked lights (each lightstyle along the deluxemap) | none | `specular map × GGX lobe × specularFactor` | none |
 | Reflection (probe and SSR) | when `reflectivity` > 0, below | none (a planar picture still shows, see "Planar reflections") | none |
-| Highlight of dynamic lights (brush entities; the world has none) | `mask × ggxSpecular(F0) × lightSpecular` | the same | none (no dynamic lights) |
+| Highlight of dynamic lights (brush entities; the world has none) | `mask × ggxSpecular(F0) × specularFactor` | the same | none (no dynamic lights) |
 
 ```
 reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod) × occlusion
@@ -289,7 +289,7 @@ everywhere else.
 
 ## Planar reflections
 
-Liquids, and brush surfaces whose material has the `reflect` key (glass, mirrors, polished floors:
+Liquids, and brush surfaces whose material has the `mirrorDistort` key (glass, mirrors, polished floors:
 [qsmat-format.md](qsmat-format.md)), reflect a picture of the scene mirrored about their plane, rendered each frame,
 instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled on FTE's portals and DarkPlaces'
 `dp_reflect`). Per pixel, in lit units before the Fresnel weight:
@@ -334,9 +334,9 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   (`PlanarReflections.GatherCandidates`, `SelectPlanes`), but none the opaque scene hides. A plane that has a picture
   keeps it until another outscores it 1.5 times (`PLANAR_HOLD_ADVANTAGE`), so two planes about as strong do not swap it
   back and forth as the eye moves.
-- **The distance** (`r_planar_reflections_distance`, 1024 units; 0 for no limit). A surface reflects its probe beyond
+- **The distance** (`r_planar_reflections_distance`, 512 units; 0 for no limit). A surface reflects its probe beyond
   it: the picture fades to the probe over the last quarter before it, per pixel by the distance from the eye
-  (`uPlanarReflectionFade`, from 768 to 1024 units at the default). A surface whose box lies entirely beyond it adds
+  (`uPlanarReflectionFade`, from 384 to 512 units at the default). A surface whose box lies entirely beyond it adds
   nothing to its plane (no area, no leafs for the mirrored view, no box for the occlusion query), and a plane all of
   whose surfaces do is no candidate: it leaves the budget to the planes nearby (`plans/reflections-rework.md`, R9b2).
 - **Fades** (`PlanarReflections.AdvanceFades`). A picture fades in over 0.3 s when its plane gets it
@@ -367,7 +367,7 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   mirror shows its probe. The picture is `r_refractreflect_scale` of the scene's size.
 - **The lookup.** A flat surface reads the picture at its own pixel. A liquid's waves tilt the reflected ray, and the
   picture is read where the tilted ray is 64 units from the surface (`PLANAR_REFLECTION_LOOKUP_DISTANCE`): the picture
-  has no distances. A brush surface's normal map does the same, that distance scaled by the material's `reflect` value
+  has no distances. A brush surface's normal map does the same, that distance scaled by the material's `mirrorDistort` value
   (0: its own pixel whatever the normal map). A lookup beyond the picture's edge reads the edge. A tilt can carry the
   lookup above a waterline, where the mirrored view drew nothing; the picture at the surface's own pixel fills in what
   the tilted lookup lacks there (the surface lies on the mirror, so the mirrored view drew something at its pixel), so
@@ -665,8 +665,8 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
   light of a model comes from the baked light, and a probe's picture gives its reflection and the shape.
   `r_envprobe_ambient` (0 to 1) blends it in; `0` is the flat ambient light. Their highlight, glints and roughness stay
   as they were (`plans/reflections-rework.md`, Phase R9e).
-- **World surfaces** add `texel color × cube(normal) × specular occlusion × environmentLight × r_envprobe_strength`, with
-  `environmentLight` a qsmat key ([qsmat-format.md](qsmat-format.md)) or `r_envprobe_environment`. It is opt-in because the
+- **World surfaces** add `texel color × cube(normal) × specular occlusion × probeLight × r_envprobe_strength`, with
+  `probeLight` a qsmat key ([qsmat-format.md](qsmat-format.md)) or `r_envprobe_environment`. It is opt-in because the
   lightmap already holds the light of the compiled level: the add-on is for materials that should pick up the
   colors of the room, such as a glossy floor under a colored lamp.
 - **`r_envprobe_debug 4`** shows the light a white surface would get at each pixel's normal, to check the cube: a floor shows
@@ -685,11 +685,11 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_strength` | `1` | Scales every reflection: the probe's, the planar picture's and the screen's, on surfaces and liquids. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
-| `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `reflect` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
+| `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `mirrorDistort` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
 | `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing (and dimmed by its fades: in time, and with the distance). |
 | `r_planar_reflections_blur` | `1` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels, each from the one below with the bloom's 13-tap downsample, the first weighted against bright specks); `0`: always the sharp picture. |
-| `r_planar_reflections_distance` | `1024` | Units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. `0` = no limit. |
+| `r_planar_reflections_distance` | `512` | Units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. `0` = no limit. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
 | `r_envprobe_faces` | `1` | Faces per frame of a bake that is not the first one of a probe. |
@@ -698,7 +698,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
 | `r_envprobe_glints` | `0` | Brightness scale of the glints of glowing things on models, `8` for a start. `0` = off (parked, see "Glints"). |
 | `r_envprobe_ambient` | `1` | How much the ambient cube shapes how bright each side of a model is, 0 to 1; the color stays the light grid's. `0` = flat, the same from every side. |
-| `r_envprobe_environment` | `0` | `environmentLight` of world materials without the key, 0 to 1. |
+| `r_envprobe_environment` | `0` | `probeLight` of world materials without the key, 0 to 1. |
 | `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by their weights (checks the lists and shows where probes blend). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the strongest probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
@@ -770,7 +770,7 @@ for the placement and assignment before them (the browser has not been measured 
   `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup and its level),
   `include/reflection-cone.glsl` (the cone it shares with the forward march), `RenderTarget.generateMipmaps`;
   `BrushModelRenderer.collectPlanarSurfaces` and `EntityPlane` (the surfaces that may have a picture, the planes of brush
-  entities, the leafs and probes of their faces on each plane); the `reflect` key: `BaseMaterial.reflect`, `QSMatLoader`, `uReflectDistort` (`MaterialBinder`).
+  entities, the leafs and probes of their faces on each plane); the `mirrorDistort` key: `BaseMaterial.mirrorDistort`, `QSMatLoader`, `uReflectDistort` (`MaterialBinder`).
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and
   its read-back without a stall; `shaders/include/cube-face.glsl`: the cube face table of the scratch cube.
 - `source/engine/client/shaders/envprobe-compose.*` and `envprobe-filter.*`: joining a face with its glow, and the GGX

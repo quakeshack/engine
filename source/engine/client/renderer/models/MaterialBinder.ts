@@ -175,8 +175,8 @@ class MaterialBinder {
 
   /**
    * Writes the material's keys, and for a key the material does not have its default: `DEFAULT_ROUGHNESS`, no
-   * reflection (`reflectivity` 0), a planar picture unshifted (`reflect` 0, only read where the draw binds one, see
-   * `PlanarReflections.bind`), and the `r_envprobe_environment` cvar for `environmentLight`.
+   * reflection (`reflectivity` 0), a planar picture unshifted (`mirrorDistort` 0, only read where the draw binds one, see
+   * `PlanarReflections.bind`), and the `r_envprobe_environment` cvar for `probeLight`.
    */
   static #bindSurfaceParameters(material: BaseMaterial, program: GLProgramInfo): void {
     if (program.uRoughness !== undefined) {
@@ -188,15 +188,15 @@ class MaterialBinder {
     }
 
     if (program.uReflectDistort !== undefined) {
-      gl.uniform1f(program.uReflectDistort!, material.reflect ?? 0.0);
+      gl.uniform1f(program.uReflectDistort!, material.mirrorDistort ?? 0.0);
     }
 
-    if (program.uEnvironmentLight !== undefined) {
-      gl.uniform1f(program.uEnvironmentLight!, material.environmentLight ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeEnvironment, 0.0, 1.0));
+    if (program.uProbeLight !== undefined) {
+      gl.uniform1f(program.uProbeLight!, material.probeLight ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeEnvironment, 0.0, 1.0));
     }
 
-    if (program.uLightSpecular !== undefined) {
-      gl.uniform1f(program.uLightSpecular!, material.lightSpecular ?? 1.0);
+    if (program.uSpecularFactor !== undefined) {
+      gl.uniform1f(program.uSpecularFactor!, material.specularFactor ?? 1.0);
     }
   }
 

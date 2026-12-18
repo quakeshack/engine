@@ -789,7 +789,7 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     let pictured = 108;
 
     // the glass chain lies on x = 8 in the model, x = 108 where the entity is, and reflects the picture of its plane
-    (glass.textures[1] as BaseMaterial).reflect = 1;
+    (glass.textures[1] as BaseMaterial).mirrorDistort = 1;
     glass.chains[1].push(0);
     glass.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
     restores.push(
@@ -808,7 +808,7 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     assert(renderer.entityGlassPlaneMarchesScreen(plane));
   });
 
-  void test('glass without the reflect key marches over a plane that has a picture: the picture is not its reflection', () => {
+  void test('glass without the mirrorDistort key marches over a plane that has a picture: the picture is not its reflection', () => {
     // refracting glass is on a plane only to be drawn per plane; a coplanar mirror's picture must not stop its march
     const renderer = new BrushModelRenderer();
     const glass = createEntityModel(MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
@@ -1613,7 +1613,7 @@ void describe('BrushModelRenderer._setTurbulentSurfaceState', () => {
   });
 });
 
-void describe('BrushModelRenderer planes of mirrors and glass with the reflect key', () => {
+void describe('BrushModelRenderer planes of mirrors and glass with the mirrorDistort key', () => {
   const previousContext = GL.gl;
   let recording = createRecordingContext();
 
@@ -1632,14 +1632,14 @@ void describe('BrushModelRenderer planes of mirrors and glass with the reflect k
    * Builds a material.
    * @param name Its name.
    * @param flags Its flags.
-   * @param reflect Its `reflect` key, `null` for none.
+   * @param mirrorDistort Its `mirrorDistort` key, `null` for none.
    * @returns The material.
    */
-  function createMaterial(name: string, flags: MaterialFlags, reflect: number | null): BaseMaterial {
+  function createMaterial(name: string, flags: MaterialFlags, mirrorDistort: number | null): BaseMaterial {
     const material = new BaseMaterial(name, 64, 64);
 
     material.flags = flags;
-    material.reflect = reflect;
+    material.mirrorDistort = mirrorDistort;
     material.reflectivity = 0.5;
 
     return material;
@@ -1833,7 +1833,7 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
     ] as unknown as Face[];
 
     glass.flags = MaterialFlags.MF_TRANSPARENT;
-    glass.reflect = 1;
+    glass.mirrorDistort = 1;
     glass.reflectivity = 0.6;
     water.flags = MaterialFlags.MF_TURBULENT;
     water.reflectivity = 0.02;
@@ -1975,7 +1975,7 @@ void describe('BrushModelRenderer glass of a brush entity, per plane', () => {
   });
 
   /**
-   * Builds an inline model as a map's would be: two panes of refracting glass without the reflect key, one behind the
+   * Builds an inline model as a map's would be: two panes of refracting glass without the mirrorDistort key, one behind the
    * other (on x = 8 and x = 72, 64 × 64, facing +x), and a frame of opaque stone on z = 0.
    * @returns The model.
    */
@@ -2055,7 +2055,7 @@ void describe('BrushModelRenderer glass of a brush entity, per plane', () => {
     assert.equal(collect(entity, [200, 32, 32]).length, 2);
   });
 
-  void test('makes no planar reflection candidate of glass without the reflect key', () => {
+  void test('makes no planar reflection candidate of glass without the mirrorDistort key', () => {
     const out: PlanarSurface[] = [];
     const world = clientRuntimeState.worldmodel!;
 
@@ -2144,7 +2144,7 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
     const entity = { model, alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
     const renderer = new BrushModelRenderer();
 
-    mirror.reflect = 0;
+    mirror.mirrorDistort = 0;
     mirror.reflectivity = 0.5;
     // the mirror on the plane x = 8 (behind the split, leaf 2 where the entity is), then the frame on none
     Object.assign(model, {
@@ -2181,7 +2181,7 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
     publishGlReady(recording.gl);
     glass.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
     mirror.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
-    mirror.reflect = 0;
+    mirror.mirrorDistort = 0;
     mirror.reflectivity = 0.5;
     // both on the plane x = 8, then the glass again on it
     Object.assign(model, {

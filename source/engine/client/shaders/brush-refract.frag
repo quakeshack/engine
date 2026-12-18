@@ -17,7 +17,7 @@ uniform float uRefractionFade;
 // A translucent brush surface that refracts what is behind it (glass, a material with MF_REFRACT). It is shaded like
 // `brush`, except that it receives no shadows: it lets the light through. The point lights still light it. It is drawn
 // after the screen pass (ScreenSpaceReflections), so it reflects what is on screen by marching itself (ssr.glsl), over
-// its probe or, with the `reflect` key, the picture of its plane (shadeBrushSurface).
+// its probe or, with the `mirrorDistort` key, the picture of its plane (shadeBrushSurface).
 void main(void) {
   vec3 pointDlight = pointLightAttenuation(uPointLightPos0, uPointLightRadius0, uPointLightColor0)
                     + pointLightAttenuation(uPointLightPos1, uPointLightRadius1, uPointLightColor1)
