@@ -16,7 +16,7 @@ import { withEngineMocks } from '../support/withEngineMocks.ts';
  * @param options registry overrides
  * @param callback test callback
  */
-function withMockHostAlertRegistry({ demonum = -1, serverActive = false }: { demonum?: number; serverActive?: boolean }, callback: (recorded: { prints: string[]; disconnected: () => boolean }) => void): void {
+function withMockHostAlertRegistry({ demonum = -1, demoplayback = false, serverActive = false }: { demonum?: number; demoplayback?: boolean; serverActive?: boolean }, callback: (recorded: { prints: string[]; disconnected: () => boolean }) => void): void {
   const previousServerHost = Host.serverHost;
   const previousRecovery = Host.recoverFromError;
 
@@ -32,7 +32,7 @@ function withMockHostAlertRegistry({ demonum = -1, serverActive = false }: { dem
   try {
     withEngineMocks({
       CL: {
-        cls: { demonum },
+        cls: { demonum, demoplayback },
         NextDemo() { throw new Error('NextDemo should not be reached in these tests'); },
         Disconnect() { disconnected = true; },
       },
@@ -70,6 +70,24 @@ void describe('ClientHost.EndGame', () => {
     withMockHostAlertRegistry({}, ({ prints }) => {
       assert.doesNotThrow(() => { ClientHost.EndGame('level complete'); });
       assert.deepEqual(prints, ['Host.EndGame: level complete\n']);
+    });
+  });
+
+  // Regression: the disconnect a demo recording ends with reached the player as an alert page, as if a server had
+  // dropped them.
+  void test('ends a demo quietly: disconnects and publishes no host.alert', () => {
+    withMockHostAlertRegistry({ demoplayback: true }, ({ disconnected }) => {
+      const events: HostAlertEvent[] = [];
+      const unsubscribe = eventBus.subscribe('host.alert', (event) => events.push(event));
+
+      try {
+        ClientHost.EndGame('Server disconnected: ClientDemos.stopRecording: stopping demo recording');
+
+        assert.deepEqual(events, []);
+        assert.equal(disconnected(), true);
+      } finally {
+        unsubscribe();
+      }
     });
   });
 });

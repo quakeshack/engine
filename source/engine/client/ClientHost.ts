@@ -317,7 +317,8 @@ export default class ClientHost {
   }
 
   /**
-   * Ends the game the player is in, with a notice, or goes on with the next demo.
+   * Ends the game the player is in: a demo loop goes on with the next demo, a demo ends quietly, and anything else
+   * ends with a notice (`host.alert`).
    * @param message Why it ended.
    */
   static EndGame(message: string): void {
@@ -328,7 +329,15 @@ export default class ClientHost {
       return;
     }
 
+    // A demo ends with whatever disconnect its recording ended with, which is no news to the player watching it.
+    const endedDemo = clientStaticState.demoplayback;
+
     CL.Disconnect();
+
+    if (endedDemo) {
+      return;
+    }
+
     eventBus.publish('host.alert', { title: 'Host.EndGame', message, severity: 'info' });
   }
 
@@ -893,7 +902,6 @@ export default class ClientHost {
     clientStaticState.demonum = -1;
 
     if (clientStaticState.demoplayback) {
-      CL.StopPlayback();
       CL.Disconnect();
     }
 

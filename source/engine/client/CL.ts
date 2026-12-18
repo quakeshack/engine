@@ -59,10 +59,6 @@ export default class CL {
     await CL.#clientDemos.startPlayback(demoname, timedemo);
   }
 
-  static StopPlayback(): void { // public, by Host.js
-    CL.#clientDemos.stopPlayback();
-  }
-
   static StartRecording(demoname: string, forcetrack = -1): void {
     CL.#clientDemos.startRecording(demoname, forcetrack);
   }
@@ -71,7 +67,7 @@ export default class CL {
     await CL.#clientDemos.stopRecording();
   }
 
-  static NextDemo(): void { // public, by Host.js, M.js
+  static NextDemo(): void {
     CL.#clientDemos.playNext();
   }
 
@@ -226,11 +222,12 @@ export default class CL {
         return;
       }
 
-      if (!CL.#clientDemos.demoplayback) {
+      if (!CL.cls.demoplayback) {
         return;
       }
 
-      CL.StopPlayback();
+      // Disconnecting stops the playback and shuts the client game of the demo down.
+      CL.Disconnect();
     }
   };
 

@@ -96,7 +96,7 @@ export default class ClientDemos {
     }
 
     if ((this.demoofs + 16) >= this.demosize) {
-      CL.StopPlayback();
+      this.#finishPlayback();
       return 0;
     }
 
@@ -117,7 +117,7 @@ export default class ClientDemos {
     this.demoofs += 16;
 
     if ((this.demoofs + net.message.cursize) > this.demosize) {
-      CL.StopPlayback();
+      this.#finishPlayback();
       return 0;
     }
 
@@ -291,6 +291,19 @@ export default class ClientDemos {
     this.startPlayback(this.demos[this.demonum++]).catch((error: unknown) => {
       Con.PrintError(`Failed to start playback: ${getErrorMessage(error)}\n`);
     });
+  }
+
+  /**
+   * Ends a demo whose file ran out before its disconnect message, as that message would have: a demo loop goes on with
+   * the next demo, otherwise the client disconnects, which shuts the client game down and brings the menu back.
+   */
+  #finishPlayback(): void {
+    if (this.demonum !== -1) {
+      this.playNext();
+      return;
+    }
+
+    CL.Disconnect();
   }
 
   #finishTimeDemo(): void {
