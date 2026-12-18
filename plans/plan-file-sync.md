@@ -1,0 +1,366 @@
+# Sync the old `.plan` with the code
+
+## Status
+
+Audit done 2026-12-12 at `58b2dd71` on the `reflections` branch. Reflections has been merged into
+`main` since (`8b8548d2`, version 1.4.0), and the audit was re-checked against `main` at `c831cc70`
+on 2026-12-19: every finding in sections C, D and F and every count in G1 still holds, and the three
+G1 bugs are still open. Two line references had moved and are corrected. No code changed.
+
+Decided with the developer (2026-12-12):
+
+1. `.plan` is retired, and [deprecated-todo-triage.md](deprecated-todo-triage.md) with it: every part
+   of both has a home now (section H).
+2. The engine structure is broken out first (section G1), in the shape proposed there: the bugs as
+   single commits, one cleanup plan for the mechanical items, a plan for each design item.
+3. All of G1 is done on one branch of its own, created from `main` when the work starts.
+4. The first design item is the game entity contract.
+5. The resource links in `.plan` are dropped.
+
+Next, on the new branch: commit this file, delete `.plan` and `deprecated-todo-triage.md`, fix the
+three bugs in G1, then write the game entity contract plan (the stub
+[game-entity-contract.md](game-entity-contract.md) grows into it) and `engine-structure-cleanup.md`.
+
+Line references are as of `c831cc70`. The ones in sections C, F and G1 were re-checked by hand; the
+rest come from the read-only audit and were not re-verified one by one.
+
+[reflections-structure.md](reflections-structure.md) (not started, moves renderer code only) is
+also waiting for a branch from `main`. It touches none of the files G1 does, so the order between
+the two is free.
+
+## Context
+
+The `.plan` in the repository root was the to-do list and development log until 2026-08-02. About
+135 commits have landed since then, and tracking moved to `plans/` (43 plans with a Status section
+each) and the `plan-first-workflow` skill. `README.md` has a short Roadmap as well. `.plan` was never
+updated, so its to-do list no longer says what is open.
+
+This file records, for every open `[_]` item and every idea in `.plan`, whether it is done, partly
+done, not done or no longer relevant, so the open ones can be broken out. Four read-only agents read
+the engine, id1 and Hellwave source against each item; a sample of their claims was re-checked by
+hand. Nothing was run and nothing was checked in a browser.
+
+## A. Shipped since 2026-08-02 (mostly not in `.plan`)
+
+- **1.3.0, the architecture modernization** ([engine-architecture-modernization.md](engine-architecture-modernization.md)):
+  registry gone, `Host` split into client and server runtimes, the server in a Web Worker by default
+  in the browser, typed engine events, `Scope` lifetimes. Track plans: [track-c-lifetimes-and-events.md](track-c-lifetimes-and-events.md),
+  [track-e-collision-and-movement.md](track-e-collision-and-movement.md), [r-split.md](r-split.md),
+  [scr-v-split.md](scr-v-split.md), [frame-graph.md](frame-graph.md).
+- **Engine and game contracts:** [client-entity-architecture.md](client-entity-architecture.md),
+  [game-module-contract.md](game-module-contract.md), all tests in TypeScript
+  ([tests-to-typescript.md](tests-to-typescript.md), [game-tests-to-typescript.md](game-tests-to-typescript.md)).
+- **Renderer:** shader chunks ([shader-chunks.md](shader-chunks.md)), `r_speeds` frame sections and
+  shadow performance fixes, refraction of liquids and glass ([refraction.md](refraction.md)).
+- **Sprites:** GIF, APNG, WebP, Aseprite and Half-Life sprites, lit sprites, sprites on the screen
+  ([animated-image-sprites.md](animated-image-sprites.md)), sprites casting shadows
+  ([sprite-shadows.md](sprite-shadows.md) Phase 1), Doom-style rotations
+  ([doom-style-sprite-rotations.md](doom-style-sprite-rotations.md) Phases 1 and 2).
+- **IQM skeletal models** with tags, attachments and skeletal `SOLID_MESH` ([skeletal-models.md](skeletal-models.md)).
+  All Hellwave view models and eleven of its monsters are IQM.
+- **Navigation:** links per monster size (`.nav` v4), doors cut links while they block (`.nav` v5)
+  ([monster-chase-navigation.md](monster-chase-navigation.md) Phases 1, 2, 4, 5).
+- **Generated files in IndexedDB** ([indexeddb-generated-files.md](indexeddb-generated-files.md)).
+- **1.4.0, reflections** ([reflections.md](reflections.md) Phases 0 to 14b, then
+  [reflections-rework.md](reflections-rework.md) and [reflections-polish.md](reflections-polish.md)):
+  environment probes, planar reflections and screen-space reflections, on brushes and liquids.
+
+## B. Open `.plan` items that are done now
+
+| `.plan` item | What there is now |
+| :-- | :-- |
+| Shader preprocessor (`#include`), clean up duplicate functions | [ShaderPreprocessor.ts](../source/engine/client/renderer/programs/ShaderPreprocessor.ts), 25 chunks in `shaders/include/`, no function defined twice |
+| Smooth transitions between post-processing stacks | `setStack(stack, { fade })` and `fadeIn`/`hold`/`fadeOut` pulses (`GameInterfaces.ts:238-298`); linear only, the exp/log curves from the 2026-04-14 note were not built |
+| M: rewrite the code using the new framework | `MenuStack`, `MenuPage`, `MenuItem` in `source/engine/client/menu/`, pages in each game ([menu-rework.md](menu-rework.md)) |
+| M: expose the GUI toolkit to the client game code | Through `ClientEngineAPI.Menu` and the `Draw*` calls, types re-exported from `GameInterfaces.ts`; only `LineEditor` moved to `shared/` |
+| Textboxes: cursor navigation and editing | [LineEditor.ts:117](../source/shared/LineEditor.ts#L117), shared by the menu textbox, the console prompt and chat |
+| CL: finished demos trigger a `Host.Error` | No path from a finished demo reaches `HostError` any more; loose ends in section F |
+| `getFaces()` → `facesIter()` | `*facesIter()` and `*sidesIter()` in `BSP.ts` |
+| Split the server into its own worker | `ServerWorker.ts`, the browser default; `?serverthread` opts out. A dedicated Node server stays on the main thread by design |
+| Idea: IQM support | Shipped, see section A |
+| Idea: `sv_timelimit`, `sv_maplist` | Engine `sv_maplist`/`sv_nextmap` ([Server.ts:335](../source/engine/server/Server.ts#L335)); id1 `timelimit`/`fraglimit` ([GameAPI.ts:698](../source/game/id1/GameAPI.ts#L698)); Hellwave `hw_rounds` |
+| Idea: increase the limit to 32 players | Already 32 before the TypeScript port ([Def.ts:26](../source/engine/common/Def.ts#L26)) |
+| Log: A* lookups in workers | One `NavigationWorker` answers `nav.path.request`; paths are not computed in parallel with each other |
+
+## C. Partly done
+
+### Engine structure
+
+- **Pending loads** ("since IO is no longer blocking..."): handled case by case on the server
+  (`Edict.setModel` defers sizing, `ServerEngineAPI.#storeLoadingModel`, `Mod.pendingLoads`). Gap:
+  see section F, model precache during play.
+- **Exceptions:** the hierarchy in [Errors.ts](../source/engine/common/Errors.ts) (`SysError`,
+  `HostError`, `ResourceError`, `MissingResourceError`, `CorruptedResourceError`,
+  `NotImplementedError`) is used more than in August; 38 bare `throw new Error` remain.
+- **Generators:** about 30 generators with no naming rule (`*GetEntities`,
+  `*FindAllByFieldAndValue`, `*traversePVS`, `*queryAABB`, `*facesIter`). A rule could go into the
+  code style instructions.
+- **Client API lingo:** the entity vocabulary was cleaned up. `ClientEngineAPI` still has the Quake
+  namespaces `CL`, `SV`, `VID`, `SCR`, names like `ModForName` and `AllocDlight`, the FIXME on
+  `CL.time` ([ClientEngineAPI.ts:679](../source/engine/client/ClientEngineAPI.ts#L679)), and
+  `CL.intermission` next to `CL.intermissionState`. [game-entity-contract.md](game-entity-contract.md) is still a stub.
+- **`SV.WriteEntitiesToClient`:** now [ServerMessages.writeEntitiesToClient](../source/engine/server/ServerMessages.ts#L715),
+  split into `writePlayersToClient`, `traversePVS`, `writeDeltaEntity`; games add fields through
+  `clientEntityFields`. Still one fixed pass, the free pass uses `visedicts.includes` (quadratic),
+  and on overflow it stops writing with no priority ([:730](../source/engine/server/ServerMessages.ts#L730)).
+- **C-style code:** no `var`, no `.js` left, the server realm is instances. The client's static
+  classes (`CL`, `M`, `R`, `GL`, `S`, `IN`, `Key`, `Draw`) are not a leftover: keeping them static
+  was decided in Phase 4 of [engine-architecture-modernization.md](engine-architecture-modernization.md)
+  ("Phase 4: forks settled before starting"). What is left of the verbatim port: 46 module-level
+  `let`, 29 `// CR:` port comments, Quake names (`ModForName`, `ParseServerMessage`, `SzBuffer`).
+- **Physics on both sides:** `Pmove` is in `source/engine/common/` and
+  `test/physics/pmove-determinism.test.ts` checks client and server agree. Client collision still
+  imports from `server/physics/` ([ClientCollision.ts:9-13](../source/engine/client/ClientCollision.ts#L9-L13)),
+  and entity physics (toss, push, step) is server-only.
+- **Timers scoped to a game** (log 2025-11-08): id1's `_scheduleThink` covers game code and survives
+  savegames ([BaseEntity.ts:163](../source/game/id1/entity/BaseEntity.ts#L163)). The engine's
+  `Scope.onDispose` ([Scope.ts:121](../source/engine/common/Scope.ts#L121)) is not given to games;
+  the engine still uses raw `setTimeout` in about 15 places.
+- **Dangling entity references** (log 2025-08-29): `isValid()` ([BaseEntity.ts:896](../source/game/id1/entity/BaseEntity.ts#L896)),
+  the edict held through a `WeakRef`, `free()` nulls every property, freed edicts reused after 0.5 s.
+  Links such as `owner`, `enemy`, `goalentity` are strong references, with no handle or generation counter.
+- **`null` vs `undefined`** (log 2026-06-28): `null` won in `typescript-port.instructions.md`; the
+  code is about 9:1 in its favor. No lint rule enforces it.
+
+### Loading, network, input
+
+- **Asset caching** (log 2026-02): files persist in Cache Storage (`AssetSource.ts`) and IndexedDB
+  (`GeneratedFileStore.ts`). The in-memory model cache is still cleared per map
+  ([ClientConnection.ts:164](../source/engine/client/ClientConnection.ts#L164), `Server.SpawnServer`),
+  with no size-based or least-recently-used eviction.
+- **Save and load** (log 2026-04-13): real tests now (`test/common/savegame.test.ts` with an E1M1
+  round trip, `test/server/server-savegame.test.ts` and others). The round trip covers worldspawn
+  and the player on one map; in-flight path requests are lost ([Navigation.ts:2115](../source/engine/server/Navigation.ts#L2115)).
+- **Textbox clipboard:** paste works ([Sys.ts:152](../source/engine/client/Sys.ts#L152)); no
+  selection, select-all or copy.
+- **New-player profile** (also the idea "ask player to set a username"): Hellwave replaces the
+  default name with a random one and shows its profile page before the first game. id1 has no
+  such gate. A lasting identity is missing: `uniqueId` returns `'N/A'` ([Client.ts:200](../source/engine/server/Client.ts#L200)).
+- **Pause:** still vanilla. Any client toggles it while `pausable` is on; no admin-only pause,
+  limits or timeout.
+- **Skins and avatars:** shirt and pants colors only, on alias and skeletal player models.
+
+### Rendering
+
+- **More interesting warp:** the classic texture warp, the underwater screen warp and refraction
+  exist; liquid surfaces are still not displaced ([turbulent.vert:30](../source/engine/client/shaders/turbulent.vert#L30)).
+  Liquids reflect since 1.4.0. Not displacing them is a decision by now: vanilla maps do not have the
+  PVS for it (the comment above `main` in that shader).
+- **Streamlining sprites and particles** (log 2026-06-21): sprites were reworked; particles are
+  still Quake's hard-coded effects in `renderer/effects/Particles.ts`, separate from sprites.
+- **Shadows:** cube shadows for the three most important dlights only ([dlight-shadows.md](dlight-shadows.md),
+  parked); sprites cast but do not receive shadows ([sprite-shadows.md](sprite-shadows.md) Phase 2, parked).
+- **Materials and shader scripting** (log 2026-01-28): `.qsmat.json` through `_qs_mat` gives
+  per-texture maps, flags, alpha and refraction. No shader scripting;
+  [animated-brush-materials.md](animated-brush-materials.md) is parked with nothing built.
+- **Decals:** the fixed 4-unit quads from 2025-12 (`renderer/effects/Decals.ts`), no clipping to
+  the surface and no brush-entity attachment.
+- **`SOLID_MESH` on alias models** (log 2026-04-13): still traces the current frame only, no
+  interpolation. Opt-in `meshCollision`, client traces without crashing, and skeletal `SOLID_MESH`
+  with the hit joint are new.
+
+### World and navigation
+
+- **Navigation** (log 2026-05-16): links per monster size and doors are done. Open: choosing start
+  and goal nodes the monster can reach ([monster-chase-navigation.md](monster-chase-navigation.md)
+  Phase 3), and plats and trains, which no game reports (`Doors.ts` is the only caller of
+  `SetNavigationBlocked`).
+- **PVS and PHS areas** (log 2026-05-16): BSP38 loads its native areas, BSP29 builds them by a
+  heuristic from door bounds and the PVS, `func_areaportal` and doors toggle portals. Only the
+  client uses areas, behind `cl_areaportals`, which defaults to `0`
+  ([ClientCvars.ts:59](../source/engine/client/ClientCvars.ts#L59)). The server sends entities by
+  the plain fat PVS ([ServerMessages.ts:718](../source/engine/server/ServerMessages.ts#L718)) and
+  leaves sound occlusion to the client ([:217](../source/engine/server/ServerMessages.ts#L217)).
+- **More than 1k NPCs:** nothing targets it. Commit `c63619ae`'s "stable sharding" is about CDN
+  hosts. `Edict.Alloc` scans every slot for a free one ([Edict.ts:217](../source/engine/server/Edict.ts#L217)),
+  and `Def.limits.entities` is defined but unused.
+
+## D. Not done
+
+| `.plan` item | Notes |
+| :-- | :-- |
+| Replace `Sys.Print`/`Con.Print` with `console.*` | 182 `Con.Print*` call sites. Warnings and errors still go out as `console.info`; TODOs at [Console.ts:167](../source/engine/common/Console.ts#L167) and [:177](../source/engine/common/Console.ts#L177), [deprecated-todo-triage.md](deprecated-todo-triage.md) Tier 5e |
+| Clean up `charCodeAt` | 37 in engine and shared, the same as on 2026-08-01; some compare to bare numbers (`=== 125`, `!== 32`, `=== 10`), some are legitimate byte encoding |
+| Password-required dialog | No join password at all, only rcon; `sv_public` gives unlisted sessions |
+| Touch-first menu navigation and escape | No touch handlers anywhere; only the mobile detection and the external-input warning |
+| Gameplay touch controls, virtual joystick and keyboard | Nothing, and no plan |
+| Runtime fog changes from game code | [id1 Misc.ts:22](../source/game/id1/entity/props/Misc.ts#L22) still has the TODO; `func_fog` volumes are read once at map load, global fog once from worldspawn. Client game code can only set `r_fog_*` cvars |
+| LOD considering fog | No LOD or culling by fog distance |
+| Entity cache for `target`/`targetname`/`classname` | [EntityIndex.ts](../source/game/id1/helper/EntityIndex.ts) is an empty stub with an unused `EntityIndexWIP` next to it; lookups scan every edict ([ServerEngineAPI.ts:407](../source/engine/server/ServerEngineAPI.ts#L407)). [deprecated-todo-triage.md](deprecated-todo-triage.md) Tier 2a |
+| LibreQuake: missing or broken brush models | No trace of an investigation |
+| Quake 2: PCX, `colormap.pcx`, MD2, game port | None. `.wal` uses Quake's palette; `README.md` Roadmap lists MD2 and `baseq2` |
+| VitePress docs site | `docs/` is plain markdown with `docs/README.md` as the index |
+| Share resources across workers, `SharedArrayBuffer` | Parked ([engine-architecture-modernization.md:1517](engine-architecture-modernization.md)); isolation headers are already sent |
+| Ideas: registration, K/D and accuracy, avatars, idle kick, voice chat | None; stats are per level only |
+| Ideas: Doom asset loading, cannon.js/ammo.js | None; reading Doom WADs in the engine is a non-goal of [doom-style-sprite-rotations.md](doom-style-sprite-rotations.md), its converter (Phase 3) not started |
+| Reliable vs unreliable messages over WebSocket | Both still exist. Over WebSocket they differ only in a type byte on one TCP stream ([NetworkDrivers.ts:789-807](../source/engine/network/NetworkDrivers.ts#L789-L807)); WebRTC does use separate reliable and unreliable channels |
+
+## E. No longer relevant
+
+- **QuakeC VM and `progs.dat`:** removed on purpose in 2026-04; only model `.qc` animation info is
+  still parsed.
+- **`CL.state.intermission`/`ExitIntermission` on a dedicated server:** the game owns intermission
+  (id1 `_intermissionThink` → `loadNextMap`), and the client game API and HUD are rebuilt at every
+  `svc.serverdata`. Not checked live against a remote server
+  ([track-c-lifetimes-and-events.md](track-c-lifetimes-and-events.md) Open questions).
+- **A key destination for the client game** (log 2026-07-06): game screens go through
+  `KeyDestination.menu` and the `MenuStack`; [hellwave-buy-menu-mouse.md](hellwave-buy-menu-mouse.md)
+  turned down a raw-input path.
+- **GitHub Projects for the roadmap** (log 2026-07-06): `plans/` and the plan-first workflow took
+  that role.
+- **Communicate between components purely through messages:** true between realms (one
+  `MessagePort` between page and server worker, bus events to the navigation worker). Inside a realm,
+  direct calls replace events where a return value or hot path is involved, by design (Track C).
+
+## F. Found on the way
+
+1. **Demo end does not clean up.** At the end of the file `ClientDemos.getMessage` calls
+   `CL.StopPlayback` and returns 0 ([ClientDemos.ts:98-100](../source/engine/client/ClientDemos.ts#L98-L100), [:119-121](../source/engine/client/ClientDemos.ts#L119-L121)).
+   `stopPlayback` only sets the state to disconnected, so `CL.Disconnect` never runs and the client
+   game API and client state are not torn down. `stopdemo` ([CL.ts:223](../source/engine/client/CL.ts#L223)) does the same.
+   When a demo ends with `svc_disconnect` and `demonum` is -1, `ClientHost.EndGame` publishes an
+   `info` `host.alert` ([ClientHost.ts:323-333](../source/engine/client/ClientHost.ts#L323-L333)),
+   and id1 opens its alert page for every `host.alert` regardless of severity
+   ([id1 Menu.ts:177](../source/game/id1/client/Menu.ts#L177)), titled "Host.EndGame".
+2. **A model precached during play never reaches connected clients.** Only sounds have a message
+   for that (`svc.loadsound`, [ServerMessages.ts:197](../source/engine/server/ServerMessages.ts#L197));
+   the client quietly falls back to no model (`model_precache[modelindex] || null`,
+   [ClientServerCommandHandlers.ts:310](../source/engine/client/ClientServerCommandHandlers.ts#L310), [:550](../source/engine/client/ClientServerCommandHandlers.ts#L550)).
+3. **The `EntityIndex` stub costs without giving anything.** id1 still calls `reindexEntity` and
+   `freeEntity` on it (`MiscHelpers.ts`, `BaseEntity.ts`, `GameAPI.ts`) while it does nothing.
+4. **`writeEntitiesToClient`:** the overflow warning still says `SV.WriteEntitiesToClient`, and the
+   quadratic `visedicts.includes` could be a `Set` (section C).
+5. **`cl_areaportals` defaults to `0`**, so area portal culling is off for everyone unless they
+   turn it on. Intentional or not is an open question.
+6. **Stale plan text:** [nav-dynamic-mover-awareness.md](nav-dynamic-mover-awareness.md) says
+   "not started" though its door slice shipped as chase-navigation Phase 5;
+   [client-entity-architecture.md](client-entity-architecture.md) names `source/shared/PhysicsMath.ts`
+   and `source/shared/ClientEntityPhysics.ts`, which are at `source/engine/common/PhysicsMath.ts`
+   and `source/engine/client/ClientEntityPhysics.ts`.
+7. **Two bugs from [deprecated-todo-triage.md](deprecated-todo-triage.md) Tier 5a are still open.**
+   The dedicated server's `COM.WriteFile` ignores `len` ([server/Com.ts:153](../source/engine/server/Com.ts#L153)),
+   so a demo recorded there carries up to 16 KiB of zeros at its end. `eb_topics` and `eb_publish`
+   have no cheat gate ([Host.ts:319-345](../source/engine/common/Host.ts#L319-L345)).
+8. **The engine imports a game type:** [Edict.ts:2](../source/engine/server/Edict.ts#L2) imports id1's
+   `WorldspawnEntity`, next to the `BaseEntity` FIXME at line 22. The engine is meant to stay
+   game-agnostic ([game-entity-contract.md](game-entity-contract.md), a stub).
+
+## G. Breaking it out
+
+### G1. Engine structure first (agreed 2026-12-12)
+
+Pulled together from sections C, D and F and the open items of
+[deprecated-todo-triage.md](deprecated-todo-triage.md), re-checked 2026-12-12 (that plan's own line
+references are stale since the 1.3.0 split: `SCR.ts` and `V.ts` are gone, `Host.ts` was split).
+Three groups, smallest first, all on one branch of their own. Not in scope: the static client classes (a Phase 4 decision, see
+section C) and `null` vs `undefined` (the rule exists; fix it where code is touched anyway).
+
+**Bugs, one commit each, no plan:**
+
+1. The dedicated server's `COM.WriteFile` and `len` (F7).
+2. The cheat gate on `eb_topics` and `eb_publish` (F7).
+3. Demo end cleanup and the id1 alert (F1).
+
+**Mechanical cleanup, one plan (`engine-structure-cleanup`), a phase per item:**
+
+1. `Con.PrintWarning` and `Con.PrintError` also go to `console.warn` and `console.error`
+   ([Console.ts:167](../source/engine/common/Console.ts#L167), [:177](../source/engine/common/Console.ts#L177)).
+2. Errors: the 38 bare `throw new Error` in engine and shared (`GL.ts` 8, `ShaderPreprocessor.ts` 4,
+   `GameModule.ts` 3, `Tools.ts` 3, the rest one or two per file) get a class from `Errors.ts` or a
+   new one where the class says something; the two legacy `Host.Error` calls
+   ([Host.ts:273](../source/engine/common/Host.ts#L273), [createBrowserClient.ts:147](../source/engine/bootstrap/createBrowserClient.ts#L147)) go.
+3. Magic numbers: `charCodeAt` compared to bare numbers (`=== 125`, `!== 32`, `=== 10`), a named
+   `K.BACKQUOTE` for the `96` at [MenuItem.ts:889](../source/engine/client/menu/MenuItem.ts#L889),
+   the placeholder keycode comments in `Keys.ts`.
+4. `writeEntitiesToClient`: a `Set` for `visedicts`, the warning text (F4).
+5. A sweep of the 53 TODO/FIXME left in engine and shared: delete the stale ones (for example
+   `FIXME: turn it into yield`, [ServerEngineAPI.ts:400](../source/engine/server/ServerEngineAPI.ts#L400)),
+   move the rest into a plan.
+6. The 29 `// CR:` port comments: keep what still explains a deviation from Quake, drop the rest.
+
+**Design and boundaries, a plan each (every one has decisions to make).** The game entity contract
+comes first; the order of the rest is open.
+
+1. **Game entity contract** ([game-entity-contract.md](game-entity-contract.md)): the id1 type the
+   engine imports (F8), the `FL_ITEM` nudge in [ServerArea.ts:234](../source/engine/server/physics/ServerArea.ts#L234),
+   the ricochet sounds the engine plays but id1 precaches (`Weapons.ts:93`).
+2. **Client API names:** the `CL`, `SV`, `VID`, `SCR` namespaces in `ClientEngineAPI`, `ModForName`,
+   `ModById`, `AllocDlight`, `CL.time` to `localtime`, `CL.intermission` next to
+   `CL.intermissionState`, and a naming rule for generators (`*GetEntities`,
+   `*FindAllByFieldAndValue`). This changes the game contract, so both games move with it.
+3. **Collision out of `server/physics/`:** `ServerCollision`, `ServerCollisionSupport` and the
+   legacy hull code are used by the client as well ([ClientCollision.ts:9-13](../source/engine/client/ClientCollision.ts#L9-L13));
+   they belong in `common/collision/`.
+4. **Cvar system:** change hooks, `DEFERRED` (prints "applied on the next map" but applies at
+   once), min/max clamping ([Cvar.ts:32](../source/engine/common/Cvar.ts#L32), [:121](../source/engine/common/Cvar.ts#L121), [:220](../source/engine/common/Cvar.ts#L220); triage Tier 4).
+5. **Timers bound to scopes:** 16 raw `setTimeout`/`setInterval` in the engine (7 in
+   `NetworkDrivers.ts`); find which must die with a connection or map and give them a `Scope`.
+6. **Model precache during play** (F2): a protocol message like `svc.loadsound`, client loading,
+   what an entity shows until the model arrives.
+7. **Entity index** (triage Tier 2a): finish `EntityIndexWIP` and back the server lookups with it,
+   or remove the stub.
+8. **`writeEntitiesToClient` on overflow:** what is written first when the packet is full.
+9. **Dead ends, implement or delete:** the `#emitProjectiles` stub and the unused `svc.nails`
+   ([ClientEntities.ts:1611](../source/engine/client/ClientEntities.ts#L1611)); the empty
+   `WorkerCOM` ([WorkerFramework.ts:69](../source/engine/common/WorkerFramework.ts#L69)).
+
+### G2. The other areas
+
+A proposal to discuss, not decisions.
+
+**Small fixes, no plan needed:**
+
+- Selection, select-all and copy in `LineEditor`.
+- The stale plan text (F6).
+
+**New plans:**
+
+- **Runtime fog API:** game code changes global fog and `func_fog` volumes, with transitions.
+- **Join passwords:** server cvar, check at connect, a dialog in both games, session list flag.
+- **Touch input:** menu navigation and escape, gameplay controls, look input, a virtual keyboard.
+- **Server-side areas:** areas in entity sends and sound filtering, and the `cl_areaportals` default.
+- **Particles on the sprite path.**
+- **Quake 2 assets:** PCX, `colormap.pcx`, MD2 (the `README.md` Roadmap already lists them).
+
+**Existing plans to resume:** [monster-chase-navigation.md](monster-chase-navigation.md) Phase 3,
+[nav-dynamic-mover-awareness.md](nav-dynamic-mover-awareness.md) (plats and trains),
+[profile-and-gamification.md](profile-and-gamification.md) (identity, K/D, accuracy),
+[footstep-sounds.md](footstep-sounds.md), [teleport-destination-selection.md](teleport-destination-selection.md),
+[bspx-lightmap-lumps.md](bspx-lightmap-lumps.md), [game-entity-contract.md](game-entity-contract.md),
+[server-model-memory.md](server-model-memory.md) Phases 0 and 1, [bsp-flat-layout.md](bsp-flat-layout.md)
+Phases 3 and 4, [skeletal-models.md](skeletal-models.md) Phases 9 and 10c,
+[dlight-shadows.md](dlight-shadows.md), [sprite-shadows.md](sprite-shadows.md) Phase 2,
+[animated-brush-materials.md](animated-brush-materials.md),
+[reflections-structure.md](reflections-structure.md) (not started).
+
+**Candidates to drop or keep parked:** VitePress, voice chat, physics libraries, Doom WAD loading
+(already a non-goal), QuakeC VM, `SharedArrayBuffer`, the reliable/unreliable split (WebRTC uses
+it), more than 1k NPCs (unless it is a goal), idle kick, avatars.
+
+## H. Retiring `.plan`
+
+What each part of `.plan` becomes before the file is deleted:
+
+| Part of `.plan` | Its home |
+| :-- | :-- |
+| Todos | Sections B to E of this file; the open ones move into plans as section G is broken out |
+| Ideas | The same, sections D, E and G2 |
+| Resources (links to specs, tools, references) | Dropped (decided 2026-12-12) |
+| Log (2024-12-23 to 2026-08-02) | Stays in git history (`git show b2a29fb4:.plan`); commits and the phase logs in `plans/` took over |
+
+[deprecated-todo-triage.md](deprecated-todo-triage.md), a second backlog of the same kind, is retired
+with it:
+
+- Its open items (Tier 2a, the Tier 4 Cvar and keycode items, Tier 5a, 5b, 5c and 5e) are in G1.
+- Tier 5d is covered by [client-entity-architecture.md](client-entity-architecture.md) and
+  [nav-dynamic-mover-awareness.md](nav-dynamic-mover-awareness.md).
+- Tier 5f (low-value notes) stays as the TODO comments in the code, which G1's sweep goes through.
+- [gl-bind-render-texture-refactor.md](gl-bind-render-texture-refactor.md) names it as history;
+  git keeps the file for that.
+
+Both files are deleted in one commit on the G1 branch, together with this file.
+
+## Open questions
+
+1. **Is `cl_areaportals` defaulting to `0` intentional?**
+2. **Is handling more than 1k NPCs still a goal?**
