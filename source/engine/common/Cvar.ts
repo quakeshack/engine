@@ -330,6 +330,19 @@ export default class Cvar {
   }
 
   /**
+   * Finds the variables whose names match any of the given globs (see {@link Cvar.GlobToRegExp}).
+   * @returns The matching variables, sorted by name, each once.
+   */
+  static MatchingVariables(...patterns: string[]): Cvar[] {
+    const matchers = patterns.map((pattern) => Cvar.GlobToRegExp(pattern));
+
+    return Cvar.GetVariableNames()
+      .filter((name) => matchers.some((matcher) => matcher.test(name)))
+      .sort()
+      .map((name) => Cvar._vars[name]);
+  }
+
+  /**
    * Resets every variable matching one of the given names or globs (`reset r_*`) to the value it was registered with.
    * Read-only variables and cheat variables that are currently blocked are skipped.
    */
@@ -340,8 +353,7 @@ export default class Cvar {
     }
 
     for (const pattern of patterns) {
-      const matcher = Cvar.GlobToRegExp(pattern);
-      const matches = Cvar.GetVariableNames().sort().map((name) => Cvar._vars[name]).filter((variable) => matcher.test(variable.name));
+      const matches = Cvar.MatchingVariables(pattern);
 
       if (matches.length === 0) {
         Con.PrintWarning(`No variable matches "${pattern}"\n`);
@@ -364,16 +376,20 @@ export default class Cvar {
     }
   }
 
-  static Cvarlist_f(this: void, start?: string): void {
-    const names = Cvar.GetVariableNames().sort();
+  /**
+   * Lists variables with their flags, values and descriptions: all of them, or those matching any of the given
+   * prefixes or globs (`cvarlist r_`, `cvarlist *bloom* sv_`). A pattern without `*` or `?` is a prefix.
+   */
+  static Cvarlist_f(this: void, ...patterns: string[]): void {
+    const globs = patterns.length === 0 ? ['*'] : patterns.map((pattern) => /[*?]/.test(pattern) ? pattern : `${pattern}*`);
+    const variables = Cvar.MatchingVariables(...globs);
 
-    for (const name of names) {
-      const variable = Cvar._vars[name];
+    if (variables.length === 0) {
+      Con.PrintWarning(`No variable matches "${patterns.join('", "')}"\n`);
+      return;
+    }
 
-      if (start !== undefined && !name.startsWith(start)) {
-        continue;
-      }
-
+    for (const variable of variables) {
       const flags = new Array(5).fill(' ');
 
       if (variable.flags & Cvar.FLAG.ARCHIVE) {
