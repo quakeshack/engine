@@ -156,7 +156,7 @@ void describe('MaterialBinder', () => {
     });
 
     void test('takes probeLight from the material, also 0 against a cvar above it', () => {
-      const restore = patchMembers(rendererCvars, { envProbeEnvironment: createCvarStub(0.5) });
+      const restore = patchMembers(rendererCvars, { envProbeProbeLight: createCvarStub(0.5) });
 
       try {
         const material = new PBRMaterial('brick', 64, 64);
@@ -172,7 +172,7 @@ void describe('MaterialBinder', () => {
 
     void test('takes probeLight of a material without the key from the cvar, clamped to 0..1', () => {
       for (const [cvarValue, expected] of [[0.5, 0.5], [7, 1]]) {
-        const restore = patchMembers(rendererCvars, { envProbeEnvironment: createCvarStub(cvarValue) });
+        const restore = patchMembers(rendererCvars, { envProbeProbeLight: createCvarStub(cvarValue) });
 
         try {
           for (const material of [new PBRMaterial('brick', 64, 64), new QuakeMaterial('wall1', 64, 64)]) {

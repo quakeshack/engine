@@ -9,7 +9,8 @@ import type Cvar from '../../source/engine/common/Cvar.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
-import FrameUniforms, { ENV_PROBE_BAKE_UNIFORMS } from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
+import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
+import { ENV_PROBE_BAKE_UNIFORMS } from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import { assertNear } from '../support/assertions.ts';
 
 type Call = [string, string, ...unknown[]];

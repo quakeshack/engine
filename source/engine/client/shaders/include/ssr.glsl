@@ -18,19 +18,6 @@ uniform float uSSR;
 const float SSR_MIN_WEIGHT = 0.02;
 
 /**
- * How much of a screen-space hit a reflection takes, by the weight it is shown with: 0 up to the threshold (not worth
- * the march, the probe alone), rising to 1 at twice the threshold. A hard switch at the threshold made every fragment
- * whose weight sits near it jump between the probe and the screen: a flat face all at once as N·V crossed it, a
- * bumped one texel by texel.
- * @param weight How much the reflection contributes to the surface.
- * @param threshold The least weight worth a march.
- * @returns What to scale the hit's confidence with; above 0 means march.
- */
-float ssrWeightFade(float weight, float threshold) {
-  return smoothstep(threshold, 2.0 * threshold, weight);
-}
-
-/**
  * How far the reflected directions of neighboring pixels point apart, the pixel's own cone: per unit of travel, the
  * width the pixel covers at the hit. A flat mirror spreads by the pixel's angle, a wavy or bumped surface by much more,
  * and then a single tap at the hit picks one spot of a wide area, a different one with every move of the camera: the
@@ -49,7 +36,7 @@ float ssrPixelSpread(vec3 direction) {
  * @param roughness Perceptual roughness of the surface: a rough one reads a blurrier level.
  * @param pixelSpread The pixel's own cone, from ssrPixelSpread: the level read is at least as blurry as the area the
  * pixel's rays cover.
- * @param planeNormal The normal of the surface's plane, so the ray does not hit a surface on it; zero for none.
+ * @param planeNormal The normal of the surface's plane, so the ray does not hit a surface on it.
  * @returns The light the ray hit in the units of the lit color, before gamma, and in alpha how much to trust it: 0 for
  * a miss, fading out as screenHitConfidence says and where the picture cannot be trusted (fog, the view model).
  */
@@ -64,10 +51,8 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, fl
     return vec4(0.0);
   }
 
-  // the size of a pixel per unit of view depth (its height at that depth: 2 × depth × tan(fov/2) / rows); zero
-  // without a plane, so nothing counts as on it
-  float pixelUnitsPerDepth = 2.0 / (uPerspective[1][1] * size.y);
-  float planeTolerancePerDepth = SSR_PLANE_TEXELS * pixelUnitsPerDepth * dot(planeNormal, planeNormal);
+  float pixelUnitsPerDepth = pixelSizePerDepth(size.y);
+  float planeTolerancePerDepth = SSR_PLANE_TEXELS * pixelUnitsPerDepth;
   float gap;
   float hitT = traceDepthPyramid(start, delta, 1.0 / screenLength, origin, planeNormal, planeTolerancePerDepth, gap);
 
@@ -98,14 +83,16 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, fl
  * @param origin The surface point, world space.
  * @param direction The reflected view direction, unit length.
  * @param roughness Perceptual roughness of the surface.
- * @param planeNormal The normal of the surface's plane; zero for none.
+ * @param planeNormal The normal of the surface's plane.
  * @param weight How much the reflection contributes to the surface: under SSR_MIN_WEIGHT no ray is traced, and the
- * hit fades in up to twice that (ssrWeightFade).
+ * hit fades in up to twice that.
  * @returns The light the ray hit in lit units, and in alpha how much of the probe's picture it replaces: 0 for a miss.
  */
 vec4 marchScreenReflection(vec3 origin, vec3 direction, float roughness, vec3 planeNormal, float weight) {
   float pixelSpread = ssrPixelSpread(direction);
-  float fade = ssrWeightFade(weight, SSR_MIN_WEIGHT);
+  // a hard switch at the threshold made every fragment whose weight sits near it jump between the probe and the screen:
+  // a flat face all at once as N·V crossed it, a bumped one texel by texel
+  float fade = smoothstep(SSR_MIN_WEIGHT, 2.0 * SSR_MIN_WEIGHT, weight);
 
   // uSSR is one value per draw; the weight and the facing change along the surface, so neighboring fragments take the
   // same side. A ray toward the eye would hit with no confidence: a pane seen head-on traced every fragment for nothing

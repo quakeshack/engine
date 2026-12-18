@@ -14,12 +14,12 @@ uniform int uSourceLevel;
 uniform float uKaris;
 #include "luminance.glsl"
 
-// One mip level of a planar reflection's picture (PlanarReflections.ts) from the level below, for the blur
-// (r_planar_reflections_blur): the 13-tap downsample of bloom-extract.frag (Call of Duty: Advanced Warfare), five
+// One mip level of a planar reflection's picture (PlanarReflections.ts) from the level below, for the blur by
+// roughness: the 13-tap downsample of bloom-extract.frag (Call of Duty: Advanced Warfare), five
 // overlapping 2 × 2 boxes of bilinear taps, the middle one half the weight. A texel averages about 6 × 6 texels of the
 // level below and shares most of them with its neighbors, so a bright line sliding across the grid moves its light
 // from one texel to the next gradually. generateMipmap's 2 × 2 box, which made the levels before, handed it over in a
-// step, and the blurred reflection pulsed as the camera moved (plans/reflections-rework.md, R9d).
+// step, and the blurred reflection pulsed as the camera moved.
 //
 // The picture is premultiplied by alpha, the share of it something was drawn in (planar-compose.frag): a box's color
 // is the weighted color of its drawn texels, its alpha their plain average.

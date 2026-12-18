@@ -3,8 +3,7 @@
  * Measures the GPU time of the scene on the real GPU, at fixed views and under named settings, and counts the
  * full-screen copies each frame makes and the screen-space reflection passes it runs. The mirrored views of planar
  * reflections are drawn before the scene's timer starts and are timed apart. Run it on a build before and after a
- * change. See
- * docs/browser-verification.md, section 9.
+ * change. See docs/browser-verification.md, section 9.
  *
  * Usage:   node scripts/renderer-capture/gpu-bench.mjs <distDir> <benchFile> <outDir> [port]
  *
@@ -24,17 +23,11 @@ import process from 'node:process';
 
 import { chromium } from 'playwright';
 
-import { createConsole, startServer } from './harness.mjs';
+import { chromiumArguments, createConsole, loadMapInNoclip, openClient, parseArguments, placePlayer, startServer } from './harness.mjs';
 
-const [distDir, benchFile, outDir, portArgument = '3121'] = process.argv.slice(2);
-
-if (distDir === undefined || benchFile === undefined || outDir === undefined) {
-  console.error('usage: node scripts/renderer-capture/gpu-bench.mjs <distDir> <benchFile> <outDir> [port]');
-  process.exit(2);
-}
+const { values: [distDir, benchFile, outDir], port } = parseArguments('gpu-bench.mjs', ['<distDir>', '<benchFile>', '<outDir>'], 3121);
 
 const VIEWPORT = { width: 1920, height: 1080 };
-const GAME = process.env.CAPTURE_GAME ?? 'id1';
 const MSAA_VALUES = (process.env.BENCH_MSAA ?? '4').split(',');
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 2);
 
@@ -171,16 +164,10 @@ function installBench() {
 }
 
 /**
- * Puts the player at a view, so the server sends what is there, and pins the camera to it. Noclip keeps the player
- * from falling away. Runs in the page.
+ * Pins the camera to a view (`installBench` applies it every frame). Runs in the page.
  * @param {{ origin: number[], angles: number[] }} view Where to look from.
  */
-function placePlayer(view) {
-  const edict = window.engine.SV.server.edicts[1];
-  const { entity } = edict;
-
-  entity.velocity.setTo(0, 0, 0);
-  edict.setOrigin(entity.origin.copy().setTo(view.origin[0] - entity.view_ofs[0], view.origin[1] - entity.view_ofs[1], view.origin[2] - entity.view_ofs[2]));
+function pinCamera(view) {
   window.__bench.camera = view;
 }
 
@@ -236,19 +223,15 @@ function formatRange(values) {
 
 fs.mkdirSync(outDir, { recursive: true });
 
-const server = await startServer(distDir, Number(portArgument));
-const browser = await chromium.launch({
-  args: ['--no-sandbox', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-webgl'],
-});
+const server = await startServer(distDir, port);
+const browser = await chromium.launch({ args: chromiumArguments(true) });
 const page = await browser.newPage({ viewport: VIEWPORT });
 const { enter, setCvar, applySetting } = createConsole(page);
 const pageErrors = [];
 
 page.on('pageerror', (error) => pageErrors.push(error.message));
 
-await page.goto(`http://127.0.0.1:${portArgument}/?${GAME === 'id1' ? '' : `game=${GAME}&`}serverthread`, { waitUntil: 'load' });
-await page.waitForFunction(() => window.engine?.CL?.cls !== undefined, null, { timeout: 60000 });
-await page.waitForTimeout(3000);
+await openClient(page, port, { serverThread: true });
 await page.evaluate(installBench);
 
 const { renderer, timer } = await page.evaluate(() => ({ renderer: window.__bench.renderer, timer: window.__bench.timer }));
@@ -263,13 +246,7 @@ if (/swiftshader|llvmpipe/i.test(renderer)) {
   console.warn('software GL: these numbers say nothing about a GPU');
 }
 
-await enter(`map ${bench.map}`);
-await page.waitForFunction(() => window.engine.CL.cls.signon === 4, null, { timeout: 90000, polling: 500 });
-await page.waitForTimeout(5000);
-await enter('sv_cheats 1');
-await enter('god');
-await enter('notarget');
-await enter('noclip');
+await loadMapInNoclip(page, enter, bench.map);
 
 const results = [];
 
@@ -279,6 +256,7 @@ for (const msaa of MSAA_VALUES) {
 
   for (const view of bench.views) {
     await page.evaluate(placePlayer, view);
+    await page.evaluate(pinCamera, view);
     await page.waitForTimeout(1500);
 
     // a running game changes the scene under the measurement: waves start, monsters walk in, tints come and go

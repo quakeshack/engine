@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import EnvProbeSchedule, { ENV_PROBE_SETTLE_TIME } from '../../source/engine/client/renderer/lighting/EnvProbeSchedule.ts';
-import EnvProbeVariantCache from '../../source/engine/client/renderer/lighting/EnvProbeVariantCache.ts';
 
 /**
  * The mean of a style string, like `LightStyles.BakedValue`, kept here so the schedule is tested alone.
@@ -110,11 +109,10 @@ void describe('EnvProbeSchedule', () => {
     schedule.noteLightstyles(stylesWith({ 3: 'm' }), 1);
     schedule.finished(0, baking);
 
-    assert.equal(schedule.isDirty(0), true);
-    assert.equal(schedule.next(2, byIndex), 0);
+    assert.equal(schedule.next(2, byIndex), 0, 'baked for a state that changed meanwhile: due again');
 
     schedule.finished(0, schedule.signatureOf(0));
-    assert.equal(schedule.isDirty(0), false);
+    assert.equal(schedule.next(3, byIndex), null);
   });
 
   void test('clean says a kept bake is shown, so nothing is baked', () => {
@@ -145,81 +143,5 @@ void describe('EnvProbeSchedule', () => {
     schedule.finished(1, schedule.signatureOf(1));
 
     assert.equal(schedule.next(0, (probe) => [5, 1, 3][probe]), 2, 'the baked probe 1 is not a candidate');
-  });
-});
-
-void describe('EnvProbeVariantCache', () => {
-  void test('finds a stored bake by probe and signature', () => {
-    const cache = new EnvProbeVariantCache<string>();
-
-    cache.store(0, 'on', 'A');
-    cache.store(1, 'on', 'B');
-
-    assert.equal(cache.find(0, 'on'), 'A');
-    assert.equal(cache.find(0, 'off'), null);
-    assert.equal(cache.find(2, 'on'), null);
-  });
-
-  void test('below the limit a new bake gets a new value', () => {
-    const cache = new EnvProbeVariantCache<string>();
-
-    cache.store(0, 'a', 'A');
-
-    assert.deepEqual(cache.spare(0, 'A', 2), { reuse: null, discard: [] });
-  });
-
-  void test('at the limit the least recently used bake that is not shown is handed back', () => {
-    const cache = new EnvProbeVariantCache<string>();
-
-    cache.store(0, 'a', 'A');
-    cache.store(0, 'b', 'B');
-    cache.store(0, 'c', 'C');
-    cache.find(0, 'a');
-
-    assert.deepEqual(cache.spare(0, 'A', 3), { reuse: 'B', discard: [] });
-    assert.equal(cache.find(0, 'b'), null, 'handed back, to be stored again after its new bake');
-    assert.equal(cache.count, 2);
-  });
-
-  void test('the bake that is shown is rewritten in place when it is the only one', () => {
-    const cache = new EnvProbeVariantCache<string>();
-
-    cache.store(0, 'a', 'A');
-
-    assert.deepEqual(cache.spare(0, 'A', 1), { reuse: 'A', discard: [] });
-  });
-
-  void test('a lowered limit discards the surplus and keeps the shown bake', () => {
-    const cache = new EnvProbeVariantCache<string>();
-
-    cache.store(0, 'a', 'A');
-    cache.store(0, 'b', 'B');
-    cache.store(0, 'c', 'C');
-
-    const spare = cache.spare(0, 'B', 1);
-
-    assert.equal(spare.reuse, 'A');
-    assert.deepEqual(spare.discard, ['C']);
-    assert.deepEqual([...cache.values()], ['B']);
-  });
-
-  void test('storing a state twice hands back the value it replaced, not the same one', () => {
-    const cache = new EnvProbeVariantCache<string>();
-
-    assert.equal(cache.store(0, 'a', 'A'), null);
-    assert.equal(cache.store(0, 'a', 'A'), null);
-    assert.equal(cache.store(0, 'a', 'B'), 'A');
-    assert.equal(cache.count, 1);
-  });
-
-  void test('invalidate keeps the values but nothing is found any more', () => {
-    const cache = new EnvProbeVariantCache<string>();
-
-    cache.store(0, 'a', 'A');
-    cache.invalidate();
-
-    assert.equal(cache.find(0, 'a'), null);
-    assert.deepEqual([...cache.values()], ['A']);
-    assert.equal(cache.spare(0, null, 1).reuse, 'A');
   });
 });

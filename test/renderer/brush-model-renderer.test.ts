@@ -14,9 +14,8 @@ import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { patchMembers } from '../support/clientState.ts';
 import GL from '../../source/engine/client/GL.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
-import { eventBus } from '../../source/engine/common/EventBus.ts';
-import { publishGlReady } from '../support/glEvents.ts';
-import { createRecordingContext } from '../support/recordingContext.ts';
+import { installGlContext } from '../support/glEvents.ts';
+import { createRecordingContext, createNamingProgram } from '../support/recordingContext.ts';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import { Plane, type Face } from '../../source/engine/common/model/BaseModel.ts';
 import type R from '../../source/engine/client/R.ts';
@@ -29,9 +28,33 @@ import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbe
 import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
-import PlanarReflections, { type PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
+import PlanarReflections from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
+import type { PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarSelection.ts';
 import { assertNear } from '../support/assertions.ts';
 import { content } from '../../source/shared/Defs.ts';
+import { createBrushEntity } from '../support/brushEntity.ts';
+
+/**
+ * Builds a brush face triangle lying flat, 64 units on a side, as the display-list builder reads it.
+ * @param texture Index of its texture in the model.
+ * @param plane The horizontal BSP plane it lies on (faces at one height share one, as a BSP's plane list does), or only
+ * its height for a face the test leaves without a plane.
+ * @param planeBack Whether it faces down, the back side of the plane (the underside of a liquid).
+ * @returns The face.
+ */
+function createFlatFace(texture: number, plane: Plane | number, planeBack: boolean = false): Face {
+  const onPlane = plane instanceof Plane ? { plane, planeBack } : {};
+  const z = plane instanceof Plane ? plane.dist : plane;
+
+  return {
+    texture,
+    styles: [],
+    lightofs: -1,
+    ...onPlane,
+    normal: new Vector(0, 0, planeBack ? -1 : 1),
+    verts: [[0, 0, z, 0, 0, 0, 0], [64, 0, z, 1, 0, 0, 0], [64, 64, z, 1, 1, 0, 0]],
+  } as unknown as Face;
+}
 
 void describe('resolveBrushBloomContributionStrength', () => {
   void test('clamps invalid contribution strengths to zero', () => {
@@ -47,7 +70,7 @@ void describe('resolveBrushBloomContributionStrength', () => {
 });
 
 void describe('brush bloom terms in the emissive output', () => {
-  const previousContext = GL.gl;
+  let restoreContext: () => void = () => undefined;
   let recording = createRecordingContext();
   let restores: Array<() => void> = [];
 
@@ -55,12 +78,11 @@ void describe('brush bloom terms in the emissive output', () => {
     const texture = { bind: () => undefined };
 
     recording = createRecordingContext();
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
     restores = [
-      patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 }, planarReflectionsBlur: { value: 0 } }),
+      patchMembers(rendererCvars, { bloom: { value: 1 }, bloomDlightStrength: { value: 0.33 }, bloomSpecularStrength: { value: 0.5 }, fullbright: { value: 1 }, flashblend: { value: 1 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 } }),
       patchMembers(PostProcess, { active: false }),
-      patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
+      patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => createNamingProgram('identifier') }),
       patchMembers(DefaultTextures, { fullbright_texture: texture, null_texture: texture }),
       patchMembers(LightStyles, { lightstyle_texture_a: texture, lightstyle_texture_b: texture }),
       patchMembers(ShadowMap, { getActiveTopDownTexture: () => null, getActiveTopDownBlockerTexture: () => null, getActivePointTextures: () => [] }),
@@ -73,8 +95,7 @@ void describe('brush bloom terms in the emissive output', () => {
     for (const restore of restores.reverse()) {
       restore();
     }
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
 
   /** @returns The values a world turbulent pass wrote to the two bloom scales. */
@@ -88,6 +109,13 @@ void describe('brush bloom terms in the emissive output', () => {
     assert.equal(brushBloomDlightScale(), 0.33);
     assert.equal(brushBloomSpecularScale(), 0.5);
     assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0.33, 0.5]);
+  });
+
+  void test('a negative or nonsense strength writes 0 for both, the shader never sees it', () => {
+    restores.push(patchMembers(rendererCvars, { bloomDlightStrength: { value: -1 }, bloomSpecularStrength: { value: Number.NaN } }));
+
+    assert.equal(brushBloomDlightScale(), 0);
+    assert.equal(brushBloomSpecularScale(), 0);
   });
 
   void test('inside a bake a draw writes 0, so the bake does not boost highlights as glow', () => {
@@ -565,15 +593,14 @@ void describe('BrushModelRenderer.ResolveLiquidReflection and LiquidReflectance'
   const material = (reflectivity: number | null): BaseMaterial => ({ reflectivity }) as BaseMaterial;
 
   void test('is off for a map that does not ask for it, or a value that is not a positive number', () => {
-    assert.equal(BrushModelRenderer.ResolveLiquidReflection(undefined, 1.0), 0.0);
-    assert.equal(BrushModelRenderer.ResolveLiquidReflection('0', 1.0), 0.0);
-    assert.equal(BrushModelRenderer.ResolveLiquidReflection('-1', 1.0), 0.0);
-    assert.equal(BrushModelRenderer.ResolveLiquidReflection('water', 1.0), 0.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection(undefined), 0.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('0'), 0.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('-1'), 0.0);
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('water'), 0.0);
   });
 
-  void test('takes the strength of the map, off with the scale 0', () => {
-    assert.equal(BrushModelRenderer.ResolveLiquidReflection('2', 1.0), 2.0);
-    assert.equal(BrushModelRenderer.ResolveLiquidReflection('1', 0.0), 0.0);
+  void test('takes the strength of the map', () => {
+    assert.equal(BrushModelRenderer.ResolveLiquidReflection('2'), 2.0);
   });
 
   void test('the map strength scales the F0 of water', () => {
@@ -594,12 +621,12 @@ void describe('BrushModelRenderer.ResolveLiquidReflection and LiquidReflectance'
 });
 
 void describe('BrushModelRenderer liquids of brush entities', () => {
-  const worldspawn = { model: null, alpha: 1.0 } as unknown as ClientEdict;
+  const worldspawn = createBrushEntity(null);
   let restores: Array<() => void> = [];
 
   beforeEach(() => {
     restores = [
-      patchMembers(rendererCvars, { refraction: { value: 1 }, drawturbulents: { value: 1 } }),
+      patchMembers(rendererCvars, { refraction: { value: 1 }, refractionDistance: { value: 1024 }, drawturbulents: { value: 1 } }),
       patchMembers(clientRuntimeState, { clientEntities: { getEntity: () => worldspawn } }),
       patchMembers(PostProcess, { active: true }),
       patchMembers(Camera, { CullBox: () => false }),
@@ -651,8 +678,7 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
    * @returns The entity.
    */
   function createEntity(model: BrushModel, alpha: number): ClientEdict {
-    const origin = new Vector();
-    return { model, alpha, origin, worldOrigin: origin } as unknown as ClientEdict;
+    return createBrushEntity(model, { alpha });
   }
 
   void test('an opaque entity with water is drawn in the transparent pass, nothing else draws its liquids', () => {
@@ -759,10 +785,9 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     }
   });
 
-  void test('an entity marches the screen with glass that refracts or a liquid that reflects, not with plain glass or water', () => {
+  void test('an entity marches the screen with a liquid that reflects, not with plain glass or water', () => {
     // every brush entity asked for the picture of the forward march, a door without glass too: 1.9 ms at 1080p
     const renderer = new BrushModelRenderer();
-    const glass = createEntityModel(MaterialFlags.MF_NONE, MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
     const pane = createEntityModel(MaterialFlags.MF_TRANSPARENT);
     const water = createEntityModel(MaterialFlags.MF_TURBULENT);
     const world = createWorld(undefined);
@@ -770,7 +795,6 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     restores.push(patchMembers(clientRuntimeState, { worldmodel: world }), patchMembers(rendererCvars, { envProbe: { value: 1 } }));
     renderer.prepareRefraction(world);
 
-    assert(renderer.entityMarchesScreen(glass, createEntity(glass, 1.0)));
     assert(!renderer.entityMarchesScreen(pane, createEntity(pane, 1.0)));
     assert(!renderer.entityMarchesScreen(water, createEntity(water, 1.0)));
 
@@ -785,13 +809,14 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     const glass = createEntityModel(MaterialFlags.MF_NONE, MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
     const world = createWorld(undefined);
     const origin = new Vector(100, 0, 0);
-    const pane = { model: glass, alpha: 1.0, origin, worldOrigin: origin, lerp: { origin, rotationMatrix: new Vector().toRotationMatrix() } } as unknown as ClientEdict;
+    const pane = createBrushEntity(glass, { origin });
     let pictured = 108;
 
     // the glass chain lies on x = 8 in the model, x = 108 where the entity is, and reflects the picture of its plane
     (glass.textures[1] as BaseMaterial).mirrorDistort = 1;
     glass.chains[1].push(0);
     glass.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
+    glass.chainPlaneBounds.push({ mins: new Vector(8, 0, 0), maxs: new Vector(8, 64, 64) });
     restores.push(
       patchMembers(clientRuntimeState, { worldmodel: world }),
       patchMembers(rendererCvars, { envProbe: { value: 1 } }),
@@ -801,11 +826,11 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
 
     const plane = createGlassPlane(pane, glass);
 
-    assert(!renderer.entityGlassPlaneMarchesScreen(plane));
+    assert(!renderer.entityGlassPlaneMarchesScreen(plane, 100));
 
     pictured = 8;
 
-    assert(renderer.entityGlassPlaneMarchesScreen(plane));
+    assert(renderer.entityGlassPlaneMarchesScreen(plane, 100));
   });
 
   void test('glass without the mirrorDistort key marches over a plane that has a picture: the picture is not its reflection', () => {
@@ -814,7 +839,7 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     const glass = createEntityModel(MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
     const world = createWorld(undefined);
     const origin = new Vector();
-    const pane = { model: glass, alpha: 1.0, origin, worldOrigin: origin, lerp: { origin, rotationMatrix: origin.toRotationMatrix() } } as unknown as ClientEdict;
+    const pane = createBrushEntity(glass, { origin });
 
     glass.chains[0].push(0);
     glass.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
@@ -825,32 +850,7 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
     );
     renderer.prepareRefraction(world);
 
-    assert(renderer.entityGlassPlaneMarchesScreen(createGlassPlane(pane, glass)));
-  });
-
-  void test('the entity\'s own item leaves its glass on a plane to the item of the plane', () => {
-    const renderer = new BrushModelRenderer();
-    const glass = createEntityModel(MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT, MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
-    const world = createWorld(undefined);
-    const pane = createEntity(glass, 1.0);
-
-    // the first pane on a plane, the second on none (a face without a plane)
-    glass.chains[0].push(0);
-    glass.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
-    restores.push(patchMembers(clientRuntimeState, { worldmodel: world }), patchMembers(rendererCvars, { envProbe: { value: 1 } }));
-    renderer.prepareRefraction(world);
-
-    assert(renderer.refractionOfEntity(glass, pane) > 0);
-    assert(renderer.entityMarchesScreen(glass, pane));
-    assert(renderer.rendersTransparentPass(glass, pane));
-
-    // both on a plane: nothing is left for the entity's own item
-    glass.chains[1].push(0);
-
-    assert.equal(renderer.refractionOfEntity(glass, pane), 0);
-    assert.equal(renderer.entityMarchesScreen(glass, pane), false);
-    assert.equal(renderer.rendersTransparentPass(glass, pane), false);
-    assert(renderer.refractionOfEntityGlassPlane(createGlassPlane(pane, glass)) > 0);
+    assert(renderer.entityGlassPlaneMarchesScreen(createGlassPlane(pane, glass), 100));
   });
 
   void test('nothing refracts after the pass, a draw outside it must not sample its copies', () => {
@@ -865,39 +865,17 @@ void describe('BrushModelRenderer liquids of brush entities', () => {
 });
 
 void describe('BrushModelRenderer world liquids listed by several leafs', () => {
-  const previousContext = GL.gl;
+  let restoreContext: () => void = () => undefined;
   let recording = createRecordingContext();
 
   beforeEach(() => {
     recording = createRecordingContext();
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
   });
 
   afterEach(() => {
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
-
-  /**
-   * Builds a liquid triangle on a horizontal BSP plane.
-   * @param plane The BSP plane it lies on, normal up; faces at one height share one, as the BSP's plane list does.
-   * @param planeBack Whether it faces down, the back side of the plane (the underside of a liquid).
-   * @returns The face.
-   */
-  function createWaterFace(plane: Plane, planeBack: boolean = false): Face {
-    const z = plane.dist;
-
-    return {
-      texture: 0,
-      styles: [],
-      lightofs: -1,
-      plane,
-      planeBack,
-      normal: new Vector(0, 0, planeBack ? -1 : 1),
-      verts: [[0, 0, z, 0, 0, 0, 0], [64, 0, z, 1, 0, 0, 0], [64, 64, z, 1, 1, 0, 0]],
-    } as unknown as Face;
-  }
 
   /**
    * Builds a horizontal BSP plane, normal up.
@@ -946,7 +924,7 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
    * @returns The world, after its display lists were built.
    */
   function buildWorld(): BrushModel {
-    return buildWorldOf([createWaterFace(createHorizontalPlane(0)), createWaterFace(createHorizontalPlane(-64))], [[0], [0], [1]]);
+    return buildWorldOf([createFlatFace(0, createHorizontalPlane(0)), createFlatFace(0, createHorizontalPlane(-64))], [[0], [0], [1]]);
   }
 
   void test('every liquid vertex carries the face normal in the bitangent slot, after the dlight coordinates', () => {
@@ -999,9 +977,9 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
     // faces one plane, and a pool below them needs its own
     const level = createHorizontalPlane(0);
     const state = WorldRenderState.of(buildWorldOf([
-      createWaterFace(level),
-      createWaterFace(level),
-      createWaterFace(createHorizontalPlane(-32)),
+      createFlatFace(0, level),
+      createFlatFace(0, level),
+      createFlatFace(0, createHorizontalPlane(-32)),
     ], [[0], [1], [2]]));
     const [first, second, lower] = [state.turbulentChains[0][0], state.turbulentChains[1][0], state.turbulentChains[2][0]];
 
@@ -1015,7 +993,7 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
   void test('the top and the underside of a liquid are two batches on planes facing apart', () => {
     // both faces lie on one BSP plane and are listed by the same leafs; a reflection of the air is wrong under water
     const level = createHorizontalPlane(16);
-    const state = WorldRenderState.of(buildWorldOf([createWaterFace(level), createWaterFace(level, true)], [[0, 1], [0, 1]]));
+    const state = WorldRenderState.of(buildWorldOf([createFlatFace(0, level), createFlatFace(0, level, true)], [[0, 1], [0, 1]]));
     const [top, underside] = state.turbulentChains[0];
 
     assert.equal(state.turbulentChains[0].length, 2);
@@ -1045,13 +1023,12 @@ void describe('BrushModelRenderer world liquids listed by several leafs', () => 
 });
 
 void describe('BrushModelRenderer translucent world surfaces', () => {
-  const previousContext = GL.gl;
+  let restoreContext: () => void = () => undefined;
   let restores: Array<() => void> = [];
 
   beforeEach(() => {
     const recording = createRecordingContext();
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
     restores = [
       patchMembers(rendererCvars, { refraction: { value: 1 } }),
       patchMembers(PostProcess, { active: true }),
@@ -1063,25 +1040,8 @@ void describe('BrushModelRenderer translucent world surfaces', () => {
     for (const restore of restores.reverse()) {
       restore();
     }
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
-
-  /**
-   * Builds a triangle facing up at a height.
-   * @param texture Its texture index.
-   * @param z Its height.
-   * @returns The face.
-   */
-  function createFace(texture: number, z: number): Face {
-    return {
-      texture,
-      styles: [],
-      lightofs: -1,
-      normal: new Vector(0, 0, 1),
-      verts: [[0, 0, z, 0, 0, 0, 0], [64, 0, z, 1, 0, 0, 0], [64, 64, z, 1, 1, 0, 0]],
-    } as unknown as Face;
-  }
 
   /**
    * Builds a material.
@@ -1110,7 +1070,7 @@ void describe('BrushModelRenderer translucent world surfaces', () => {
         createMaterial('{fence', MaterialFlags.MF_TRANSPARENT),
         createMaterial('window', MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT),
       ],
-      faces: [createFace(0, 0), createFace(1, 32), createFace(2, 64)],
+      faces: [createFlatFace(0, 0), createFlatFace(1, 32), createFlatFace(2, 64)],
       marksurfaces: [0, 1, 2, 1, 2],
       firstface: 0,
       numfaces: 3,
@@ -1187,7 +1147,7 @@ void describe('BrushModelRenderer glass of brush entities', () => {
   });
 
   /**
-   * Builds an inline brush model with one chain of a material.
+   * Builds an inline brush model with one chain of a material, on a plane as the display lists put refracting glass.
    * @param flags The material's flags.
    * @returns The model.
    */
@@ -1198,9 +1158,17 @@ void describe('BrushModelRenderer glass of brush entities', () => {
     material.flags = flags;
     model.submodel = true;
     model.textures.push(material);
-    model.chains.push([0, 0, 6]);
+    model.chains.push([0, 0, 6, 0]);
+    model.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
 
     return model;
+  }
+
+  /**
+   * @returns The entity's glass plane, with an entity as translucent as given.
+   */
+  function glassOf(model: BrushModel, alpha: number): EntityGlassPlane {
+    return createGlassPlane(createBrushEntity(model, { alpha }), model);
   }
 
   /**
@@ -1218,15 +1186,15 @@ void describe('BrushModelRenderer glass of brush entities', () => {
   void test('translucent glass of an opaque entity refracts', () => {
     const model = createModel(MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT);
 
-    assert(createRenderer().refractionOfEntity(model, { model, alpha: 1.0 } as unknown as ClientEdict));
+    assert(createRenderer().refractionOfEntityGlassPlane(glassOf(model, 1.0)) > 0);
   });
 
   void test('an opaque refracting material refracts only when the entity is translucent', () => {
     const model = createModel(MaterialFlags.MF_REFRACT);
     const renderer = createRenderer();
 
-    assert(!renderer.refractionOfEntity(model, { model, alpha: 1.0 } as unknown as ClientEdict));
-    assert(renderer.refractionOfEntity(model, { model, alpha: 0.5 } as unknown as ClientEdict));
+    assert.equal(renderer.refractionOfEntityGlassPlane(glassOf(model, 1.0)), 0);
+    assert(renderer.refractionOfEntityGlassPlane(glassOf(model, 0.5)) > 0);
   });
 });
 
@@ -1317,8 +1285,8 @@ function createWaterWorld(material: BaseMaterial): BrushModel {
 }
 
 void describe('BrushModelRenderer refraction asked for by a material', () => {
-  const previousContext = GL.gl;
-  const worldspawn = { model: null, alpha: 1.0 } as unknown as ClientEdict;
+  let restoreContext: () => void = () => undefined;
+  const worldspawn = createBrushEntity(null);
   const program = { uAlpha: 'uAlpha', uWaterFogDensity: 'uWaterFogDensity', uRefraction: 'uRefraction', uReflection: 'uReflection' } as unknown as GLProgramInfo;
   let recording = createRecordingContext();
   let restores: Array<() => void> = [];
@@ -1373,8 +1341,7 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
 
   beforeEach(() => {
     recording = createRecordingContext();
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
     restores = [
       patchMembers(clientRuntimeState, { clientEntities: { getEntity: () => worldspawn }, worldmodel: null, time: 0 }),
       patchMembers(PostProcess, { active: true }),
@@ -1385,8 +1352,7 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
     for (const restore of restores.reverse()) {
       restore();
     }
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
 
   /**
@@ -1478,35 +1444,43 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
 
     model.submodel = true;
     model.textures.push(glass);
-    model.chains.push([0, 0, 6]);
+    model.chains.push([0, 0, 6, 0]);
+    model.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
 
-    assert(renderer.refractionOfEntity(model, { model, alpha: 1.0 } as unknown as ClientEdict));
+    const pane = createGlassPlane(createBrushEntity(model), model);
+
+    assert(renderer.refractionOfEntityGlassPlane(pane) > 0);
 
     glass.refraction = 0;
 
-    assert(!renderer.refractionOfEntity(model, { model, alpha: 1.0 } as unknown as ClientEdict));
+    assert.equal(renderer.refractionOfEntityGlassPlane(pane), 0);
   });
 
-  void test('an entity answers with its strongest surface, which decides how far its copy has to reach', () => {
+  void test('a glass plane answers with its strongest glass, which decides how far its copy has to reach', () => {
     const renderer = beginPass(undefined);
     const model = new BrushModel('*1');
 
     model.submodel = true;
     model.textures.push(createMaterial(MaterialFlags.MF_TRANSPARENT, 1.0, 0.5), createMaterial(MaterialFlags.MF_TRANSPARENT, 1.0, 2.0));
-    model.chains.push([0, 0, 6], [1, 6, 6]);
+    model.chains.push([0, 0, 6, 0], [1, 6, 6, 0]);
+    model.chainPlanes.push(new Plane(new Vector(1, 0, 0), 8));
 
-    assert.equal(renderer.refractionOfEntity(model, { model, alpha: 1.0 } as unknown as ClientEdict), 2.0);
+    assert.equal(renderer.refractionOfEntityGlassPlane(createGlassPlane(createBrushEntity(model), model)), 2.0);
   });
 
-  void test('a liquid of an entity counts only when it is drawn translucent', () => {
+  void test('an entity answers with its strongest liquid that is drawn translucent', () => {
     const renderer = beginPass(undefined);
     const model = new BrushModel('*1');
 
     model.submodel = true;
-    model.textures.push(createMaterial(MaterialFlags.MF_TURBULENT, 1.0, 2.0), createMaterial(MaterialFlags.MF_TRANSPARENT, 1.0, 0.5));
-    model.chains.push([0, 0, 6], [1, 6, 6]);
+    model.textures.push(
+      createMaterial(MaterialFlags.MF_TURBULENT, 1.0, 2.0),
+      createMaterial(MaterialFlags.MF_TURBULENT, 0.5, 0.5),
+      createMaterial(MaterialFlags.MF_TURBULENT, 0.5, 1.5),
+    );
+    model.chains.push([0, 0, 6], [1, 6, 6], [2, 12, 6]);
 
-    assert.equal(renderer.refractionOfEntity(model, { model, alpha: 1.0 } as unknown as ClientEdict), 0.5);
+    assert.equal(renderer.refractionOfEntity(model, createBrushEntity(model)), 1.5);
   });
 
   // every liquid of a map is asked every frame: resolving the alpha of one that cannot refract is wasted on all of them
@@ -1529,6 +1503,15 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
     world.textures.push(createMaterial(MaterialFlags.MF_TRANSPARENT, null, 0.5));
 
     assert(BrushModelRenderer.HasRefractingMaterials(world));
+  });
+
+  void test('a material whose refraction is 0 refracts nothing and asks for no capture', () => {
+    // the qsmat loader flags `refraction: 0` MF_REFRACT; the draw counts it as not refracting, so must this
+    const world = new BrushModel('maps/test.bsp');
+
+    world.textures.push(createMaterial(MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT, null, 0.0));
+
+    assert(!BrushModelRenderer.HasRefractingMaterials(world));
   });
 
   // r_refraction_distance is 1024 in beginPass(): full strength up to 768, none from 1024
@@ -1580,14 +1563,13 @@ void describe('BrushModelRenderer refraction asked for by a material', () => {
 });
 
 void describe('BrushModelRenderer._setTurbulentSurfaceState', () => {
-  const previousContext = GL.gl;
+  let restoreContext: () => void = () => undefined;
   let invalidated = 0;
   let restore: () => void = () => {};
 
   beforeEach(() => {
     invalidated = 0;
-    GL.gl = createRecordingContext().gl;
-    publishGlReady(GL.gl);
+    restoreContext = installGlContext(createRecordingContext().gl);
     restore = patchMembers(PostProcess, { invalidateSceneDepthCopy: () => {
       invalidated++;
     } });
@@ -1595,8 +1577,7 @@ void describe('BrushModelRenderer._setTurbulentSurfaceState', () => {
 
   afterEach(() => {
     restore();
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
 
   // the transparent pass shares one depth copy, and an opaque liquid is the only thing in it that writes depth
@@ -1614,18 +1595,16 @@ void describe('BrushModelRenderer._setTurbulentSurfaceState', () => {
 });
 
 void describe('BrushModelRenderer planes of mirrors and glass with the mirrorDistort key', () => {
-  const previousContext = GL.gl;
+  let restoreContext: () => void = () => undefined;
   let recording = createRecordingContext();
 
   beforeEach(() => {
     recording = createRecordingContext();
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
   });
 
   afterEach(() => {
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
 
   /**
@@ -1646,27 +1625,6 @@ void describe('BrushModelRenderer planes of mirrors and glass with the mirrorDis
   }
 
   /**
-   * Builds a triangle on a horizontal BSP plane.
-   * @param texture Its texture index.
-   * @param plane The BSP plane, normal up.
-   * @param planeBack Whether it faces down, the back side of the plane.
-   * @returns The face.
-   */
-  function createFace(texture: number, plane: Plane, planeBack: boolean = false): Face {
-    const z = plane.dist;
-
-    return {
-      texture,
-      styles: [],
-      lightofs: -1,
-      plane,
-      planeBack,
-      normal: new Vector(0, 0, planeBack ? -1 : 1),
-      verts: [[0, 0, z, 0, 0, 0, 0], [64, 0, z, 1, 0, 0, 0], [64, 64, z, 1, 1, 0, 0]],
-    } as unknown as Face;
-  }
-
-  /**
    * The equation of a plane, for comparing.
    * @returns The normal and the distance, -0 folded into 0.
    */
@@ -1679,7 +1637,7 @@ void describe('BrushModelRenderer planes of mirrors and glass with the mirrorDis
     const floor = new Plane(new Vector(0, 0, 1), 0);
     const shelf = new Plane(new Vector(0, 0, 1), 32);
     const textures = [createMaterial('mirror', MaterialFlags.MF_NONE, 0), createMaterial('wall', MaterialFlags.MF_NONE, null)];
-    const faces = [createFace(0, floor), createFace(1, floor), createFace(0, shelf), createFace(1, shelf)];
+    const faces = [createFlatFace(0, floor), createFlatFace(1, floor), createFlatFace(0, shelf), createFlatFace(1, shelf)];
     const model = createRenderedWorld([{ firstMarkSurface: 0, numMarkSurfaces: 4 }], { textures, faces, marksurfaces: [0, 1, 2, 3], firstface: 0, numfaces: 4 });
 
     new BrushModelRenderer()['_buildWorldModelDisplayLists'](model);
@@ -1698,7 +1656,7 @@ void describe('BrushModelRenderer planes of mirrors and glass with the mirrorDis
   void test('glass of the world with the key is batched per plane and side, glass without it keeps no plane', () => {
     const pane = new Plane(new Vector(0, 0, 1), 16);
     const textures = [createMaterial('glass', MaterialFlags.MF_TRANSPARENT, 1), createMaterial('fence', MaterialFlags.MF_TRANSPARENT, null)];
-    const faces = [createFace(0, pane), createFace(0, pane, true), createFace(1, pane), createFace(1, pane, true)];
+    const faces = [createFlatFace(0, pane), createFlatFace(0, pane, true), createFlatFace(1, pane), createFlatFace(1, pane, true)];
     const model = createRenderedWorld([{ firstMarkSurface: 0, numMarkSurfaces: 4 }], { textures, faces, marksurfaces: [0, 1, 2, 3], firstface: 0, numfaces: 4 });
 
     new BrushModelRenderer()['_buildWorldModelDisplayLists'](model);
@@ -1716,7 +1674,7 @@ void describe('BrushModelRenderer planes of mirrors and glass with the mirrorDis
       createMaterial('frame', MaterialFlags.MF_NONE, null),
       createMaterial('*water', MaterialFlags.MF_TURBULENT, null),
     ];
-    const faces = [createFace(0, pane), createFace(0, pane, true), createFace(1, pane), createFace(1, pane, true), createFace(2, pane), createFace(2, pane, true)];
+    const faces = [createFlatFace(0, pane), createFlatFace(0, pane, true), createFlatFace(1, pane), createFlatFace(1, pane, true), createFlatFace(2, pane), createFlatFace(2, pane, true)];
     const model = new BrushModel('*1');
     const renderer = new BrushModelRenderer();
 
@@ -1782,8 +1740,8 @@ void describe('BrushModelRenderer.EntityPlane', () => {
 });
 
 void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () => {
-  const previousContext = GL.gl;
-  const worldspawn = { model: null, alpha: 1.0 } as unknown as ClientEdict;
+  let restoreContext: () => void = () => undefined;
+  const worldspawn = createBrushEntity(null);
   /** The world-space boxes put on screen, in order. */
   let boxes: number[][][] = [];
   let restores: Array<() => void> = [];
@@ -1791,8 +1749,7 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
   beforeEach(() => {
     const recording = createRecordingContext();
 
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
     boxes = [];
     restores = [
       patchMembers(rendererCvars, { drawturbulents: { value: 1 }, envProbe: { value: 1 } }),
@@ -1811,24 +1768,24 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
       restore();
     }
 
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
 
   /**
    * Builds an inline model as a map's would be: a pane of reflecting glass on the plane x = 8 (64 × 64, facing +x) and
    * a pool of water on z = 0 beside it (x 16 to 80), each a chain on its own plane.
+   * @param paneX Where the pane is on x.
    * @returns The model.
    */
-  function createModel(): BrushModel {
+  function createModel(paneX = 8): BrushModel {
     const model = new BrushModel('*2');
     const renderer = new BrushModelRenderer();
     const glass = new BaseMaterial('glass', 64, 64);
     const water = new BaseMaterial('*water', 64, 64);
-    const paneVerts = [[8, 0, 0, 0, 0, 0, 0], [8, 64, 0, 1, 0, 0, 0], [8, 64, 64, 1, 1, 0, 0], [8, 0, 64, 0, 1, 0, 0]];
+    const paneVerts = [[paneX, 0, 0, 0, 0, 0, 0], [paneX, 64, 0, 1, 0, 0, 0], [paneX, 64, 64, 1, 1, 0, 0], [paneX, 0, 64, 0, 1, 0, 0]];
     const poolVerts = [[16, 0, 0, 0, 0, 0, 0], [80, 0, 0, 1, 0, 0, 0], [80, 64, 0, 1, 1, 0, 0]];
     const faces = [
-      { texture: 0, styles: [], lightofs: -1, plane: new Plane(new Vector(1, 0, 0), 8), planeBack: false, normal: new Vector(1, 0, 0), verts: paneVerts },
+      { texture: 0, styles: [], lightofs: -1, plane: new Plane(new Vector(1, 0, 0), paneX), planeBack: false, normal: new Vector(1, 0, 0), verts: paneVerts },
       { texture: 1, styles: [], lightofs: -1, plane: new Plane(new Vector(0, 0, 1), 0), planeBack: false, normal: new Vector(0, 0, 1), verts: poolVerts },
     ] as unknown as Face[];
 
@@ -1852,17 +1809,17 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
     const origin = new Vector(0, 0, 32);
 
     // the client links no static brush entity into the tree: its own leafs are empty
-    return { model: createModel(), alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
+    return createBrushEntity(createModel(), { origin, angles });
   }
 
   /**
    * Collects the surfaces of one entity in a map split at x = 12: leaf 1 in front of that plane, leaf 2 behind it.
    * @param liquids Whether liquids count.
    * @param entity The entity, {@link createEntity}'s by default.
+   * @param world The map, {@link createSplitWorld}'s by default.
    * @returns What was collected.
    */
-  function collect(liquids: boolean, entity: ClientEdict = createEntity()): PlanarSurface[] {
-    const world = createSplitWorld();
+  function collect(liquids: boolean, entity: ClientEdict = createEntity(), world: BrushModel = createSplitWorld()): PlanarSurface[] {
     const out: PlanarSurface[] = [];
     const restore = patchMembers(clientRuntimeState, { worldmodel: world, clientEntities: { getEntity: () => worldspawn } });
 
@@ -1945,20 +1902,58 @@ void describe('BrushModelRenderer.collectPlanarSurfaces of brush entities', () =
 
     assert.deepEqual(collect(true, entity)[0].leafs, [1]);
   });
+
+  void test('places a plane\'s box again once the entity has turned where it stands', () => {
+    const entity = createEntity();
+
+    collect(true, entity);
+    entity.lerp.rotationMatrix.splice(0, 9, ...new Vector(0, 90, 0).toRotationMatrix());
+    boxes = [];
+    collect(true, entity);
+
+    // at yaw 90 the model's +x is the world's +y, and its +y the world's -x
+    assert.deepEqual(boxes[0], [[-64, 8, 32], [0, 8, 96]]);
+  });
+
+  void test('finds a plane\'s leafs again on the entity\'s new model', () => {
+    // a model swapped in (a door's or a breakable's other state) must not keep the planes of the one before
+    const entity = createEntity();
+
+    assert.deepEqual(collect(true, entity)[0].leafs, [2]);
+
+    entity.model = createModel(24);
+
+    assert.deepEqual(collect(true, entity)[0].leafs, [1]);
+  });
+
+  void test('finds a plane\'s leafs again in the next map, which forgets the probes', () => {
+    // split at x = 4 instead of 12: the pane (x = 8) is in front of it, in leaf 1
+    const nextMap = createRenderedWorld(
+      [{ firstMarkSurface: 0, numMarkSurfaces: 0 }, { contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_EMPTY }],
+      { planes: [new Plane(new Vector(1, 0, 0), 4)] },
+      [{ planeNum: 0, children: [~1, ~2] }],
+    );
+    const entity = createEntity();
+
+    assert.deepEqual(collect(true, entity)[0].leafs, [2]);
+
+    EnvProbes.Clear();
+
+    assert.deepEqual(collect(true, entity, nextMap)[0].leafs, [1]);
+  });
 });
 
 // The developer's glass behind glass (R9c): the glass of one entity was drawn in one item with one copy of the scene, so
 // the nearer pane refracted a copy without the pane behind it, which vanished.
 void describe('BrushModelRenderer glass of a brush entity, per plane', () => {
-  const previousContext = GL.gl;
-  const worldspawn = { model: null, alpha: 1.0 } as unknown as ClientEdict;
+  let restoreContext: () => void = () => undefined;
+  const worldspawn = createBrushEntity(null);
   let restores: Array<() => void> = [];
 
   beforeEach(() => {
     const recording = createRecordingContext();
 
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
     restores = [
       patchMembers(rendererCvars, { drawturbulents: { value: 1 }, envProbe: { value: 1 } }),
       patchMembers(clientRuntimeState, { worldmodel: createSplitWorld(), clientEntities: { getEntity: () => worldspawn } }),
@@ -1970,8 +1965,7 @@ void describe('BrushModelRenderer glass of a brush entity, per plane', () => {
       restore();
     }
 
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
 
   /**
@@ -2004,7 +1998,7 @@ void describe('BrushModelRenderer glass of a brush entity, per plane', () => {
   function createEntity(model: BrushModel): ClientEdict {
     const origin = new Vector();
 
-    return { model, alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles: origin, rotationMatrix: origin.toRotationMatrix() } } as unknown as ClientEdict;
+    return createBrushEntity(model, { origin });
   }
 
   /**
@@ -2055,6 +2049,27 @@ void describe('BrushModelRenderer glass of a brush entity, per plane', () => {
     assert.equal(collect(entity, [200, 32, 32]).length, 2);
   });
 
+  // B1 of the reflections polish: every face has a plane, so all refracting glass is drawn per plane; the entity's own
+  // item, which only drew glass without one, must not copy the scene or march for it
+  void test('leaves all of its refracting glass to the items of its planes: the entity\'s own item neither refracts nor marches', () => {
+    const model = createModel();
+    const entity = createEntity(model);
+    const renderer = new BrushModelRenderer();
+
+    restores.push(
+      patchMembers(Camera, { CullBox: () => false }),
+      patchMembers(rendererCvars, { refraction: { value: 1 } }),
+      patchMembers(PostProcess, { active: true }),
+    );
+    renderer.prepareRefraction(clientRuntimeState.worldmodel);
+
+    assert.equal(renderer.refractionOfEntity(model, entity), 0);
+    assert.equal(renderer.entityMarchesScreen(model, entity), false);
+    // the stone frame is opaque and the glass is the planes': nothing is left for the entity's own item
+    assert.equal(renderer.rendersTransparentPass(model, entity), false);
+    assert(renderer.refractionOfEntityGlassPlane(createGlassPlane(entity, model)) > 0);
+  });
+
   void test('makes no planar reflection candidate of glass without the mirrorDistort key', () => {
     const out: PlanarSurface[] = [];
     const world = clientRuntimeState.worldmodel!;
@@ -2085,8 +2100,8 @@ function createSplitWorld(): BrushModel {
   );
 }
 
-void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
-  const previousContext = GL.gl;
+void describe('BrushModelRenderer draws of chains and batches: their probes, pictures and ranges', () => {
+  let restoreContext: () => void = () => undefined;
   /** What each run of draws was given to reflect, in order. */
   let bound: string[] = [];
   let restores: Array<() => void> = [];
@@ -2095,22 +2110,22 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
     const texture = { bind: () => undefined };
     const recording = createRecordingContext();
 
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restoreContext = installGlContext(recording.gl);
     bound = [];
     restores = [
-      patchMembers(rendererCvars, { bloom: { value: 0 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 }, planarReflectionsBlur: { value: 0 } }),
-      patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => new Proxy({}, { get: (_target, property) => String(property) }) as unknown as GLProgramInfo }),
+      patchMembers(rendererCvars, { bloom: { value: 0 }, interpolation: { value: 0 }, planarReflectionsDebug: { value: 0 } }),
+      patchMembers(GL, { BindVAO: () => undefined, UseProgram: () => createNamingProgram('identifier') }),
       patchMembers(LightStyles, { lightstyle_texture_a: texture, lightstyle_texture_b: texture }),
       patchMembers(MaterialBinder, { Emit: () => undefined, Bind: () => undefined }),
       patchMembers(PlanarReflections, { bind: () => undefined, unbind: () => undefined }),
       patchMembers(EnvProbes, {
         // the probes of some leafs stand for the leafs themselves here, and the fallback for the first
-        probesOfLeafs: (leafs: readonly number[], out: Int16Array) => {
-          out.fill(-1);
-          out.set(leafs);
+        probesOfLeafs: (leafs: readonly number[]) => {
+          const list = new Int16Array(8).fill(-1);
 
-          return leafs[0] ?? -1;
+          list.set(leafs);
+
+          return { list, fallback: leafs[0] ?? -1 };
         },
         leafOfBrushEntity: () => 0,
         bindLeaf: (_program: GLProgramInfo, leaf: number) => {
@@ -2128,8 +2143,7 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
       restore();
     }
 
-    eventBus.publish('gl.shutdown');
-    GL.gl = previousContext;
+    restoreContext();
   });
 
   // The bug (R8b, hw_doom's func_wall *39, a window above and one below): every chain took the probes of the leaf at the
@@ -2141,7 +2155,7 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
     const frame = new BaseMaterial('frame', 64, 64);
     const origin = new Vector(0, 0, 32);
     const angles = new Vector();
-    const entity = { model, alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
+    const entity = createBrushEntity(model, { origin, angles });
     const renderer = new BrushModelRenderer();
 
     mirror.mirrorDistort = 0;
@@ -2172,13 +2186,12 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
     const mirror = new BaseMaterial('mirror', 64, 64);
     const origin = new Vector(0, 0, 32);
     const angles = new Vector();
-    const entity = { model, alpha: 1.0, origin, worldOrigin: origin, leafs: [], lerp: { origin, angles, rotationMatrix: angles.toRotationMatrix() } } as unknown as ClientEdict;
+    const entity = createBrushEntity(model, { origin, angles });
     const renderer = new BrushModelRenderer();
     const pictures: string[] = [];
     const recording = createRecordingContext();
 
-    GL.gl = recording.gl;
-    publishGlReady(recording.gl);
+    restores.push(installGlContext(recording.gl));
     glass.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
     mirror.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
     mirror.mirrorDistort = 0;
@@ -2214,5 +2227,132 @@ void describe('BrushModelRenderer probes of a brush entity\'s draws', () => {
 
     assert.equal(recording.calls('drawArrays').length, 3);
     assert.deepEqual(pictures, ['none', 'none', 'x = 8', 'none']);
+  });
+
+  /**
+   * Records the pictures bound and taken away, and makes the recording the context; the world's entity is the one asked
+   * for.
+   * @returns The recording, and the pictures as `none`, `x = <dist>` or `unbind`.
+   */
+  function recordDraws(): { recording: ReturnType<typeof createRecordingContext>; pictures: string[] } {
+    const recording = createRecordingContext();
+    const pictures: string[] = [];
+    const worldspawn = createBrushEntity(null);
+
+    restores.push(
+      installGlContext(recording.gl),
+      patchMembers(clientRuntimeState, { clientEntities: { getEntity: () => worldspawn } }),
+      patchMembers(rendererCvars, { refraction: { value: 0 }, envProbe: { value: 0 } }),
+      patchMembers(DefaultTextures, { flatnormalmap: { bind: () => undefined } as unknown as typeof DefaultTextures.flatnormalmap }),
+      patchMembers(Camera, { CullBox: () => false }),
+      patchMembers(PlanarReflections, {
+        bind: (_program: GLProgramInfo, plane: Plane | null) => {
+          pictures.push(plane === null ? 'none' : `x = ${plane.dist}`);
+        },
+        unbind: () => {
+          pictures.push('unbind');
+        },
+      }),
+      patchMembers(EnvProbes, {
+        bindBatch: (_program: GLProgramInfo, batch: WorldSurfaceBatch) => {
+          bound.push(`the batch at ${batch.firstVertex}`);
+        },
+      }),
+    );
+
+    return { recording, pictures };
+  }
+
+  /**
+   * @returns The first vertex and the count of each draw, as `first, count`.
+   */
+  function drawnRanges(recording: ReturnType<typeof createRecordingContext>): string[] {
+    // drawArrays(TRIANGLES, first, count)
+    return recording.calls('drawArrays').map((call) => call.slice(call.indexOf(', ') + 2, -1));
+  }
+
+  void test('renderWorld draws the opaque chains in view, a run of mirrors on one plane with its picture bound once', () => {
+    const { recording, pictures } = recordDraws();
+    const stone = new BaseMaterial('stone', 64, 64);
+    const glass = new BaseMaterial('glass', 64, 64);
+    const clip = new BaseMaterial('clip', 64, 64);
+    const mirror = new BaseMaterial('mirror', 64, 64);
+    const renderer = new BrushModelRenderer();
+
+    glass.flags = MaterialFlags.MF_TRANSPARENT;
+    clip.flags = MaterialFlags.MF_SKIP;
+    // the leaf in view holds stone, glass (the transparent pass's), a skipped material, then two mirror chains on x = 8
+    const world = createRenderedWorld(
+      [
+        { firstMarkSurface: 0, numMarkSurfaces: 0 },
+        { contents: content.CONTENT_EMPTY, visframe: 1, skychain: 5, cmds: [[0, 0, 6], [1, 6, 6], [2, 12, 6], [3, 18, 6, 0], [3, 24, 6, 0]] },
+      ],
+      { textures: [stone, glass, clip, mirror], chainPlanes: [new Plane(new Vector(1, 0, 0), 8)] },
+    );
+
+    renderer['_setupBrushShaderCommon'] = () => undefined;
+    renderer['_bindBrushDeluxemap'] = () => false;
+    renderer.renderWorld(world);
+
+    assert.deepEqual(drawnRanges(recording), ['0, 6', '18, 6', '24, 6']);
+    // the picture is taken away after the last mirror, so the next draw of the program reflects none
+    assert.deepEqual(pictures, ['none', 'x = 8', 'unbind']);
+  });
+
+  void test('a glass batch and a liquid chain of the world each draw with their own probes and the picture of their plane', () => {
+    const { recording, pictures } = recordDraws();
+    const glass = new BaseMaterial('glass', 64, 64);
+    const clip = new BaseMaterial('clip', 64, 64);
+    const water = new BaseMaterial('*water', 64, 64);
+    const world = new BrushModel('maps/test.bsp');
+    const renderer = new BrushModelRenderer();
+    const onPlane = (texture: number, firstVertex: number): WorldSurfaceBatch => ({ texture, firstVertex, vertexCount: 6, mins: new Vector(), maxs: new Vector(), plane: new Plane(new Vector(1, 0, 0), firstVertex), leafs: [] });
+
+    glass.flags = MaterialFlags.MF_TRANSPARENT;
+    clip.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_SKIP;
+    water.flags = MaterialFlags.MF_TURBULENT;
+    water.alpha = 0.5;
+    world.textures.push(glass, clip, water);
+    renderer['_worldTransparentProgram'] = createNamingProgram('brush');
+    renderer['_worldTurbulentProgram'] = createNamingProgram('turbulent');
+
+    renderer.renderWorldTransparentBatch(world, onPlane(0, 12));
+    renderer.renderWorldTransparentBatch(world, onPlane(1, 24));
+    renderer.renderWorldTurbulentChain(world, onPlane(2, 36));
+
+    // the skipped material's batch binds and draws nothing
+    assert.deepEqual(drawnRanges(recording), ['12, 6', '36, 6']);
+    assert.deepEqual(pictures, ['x = 12', 'x = 36']);
+    assert.deepEqual(bound, ['the batch at 12', 'the batch at 36']);
+  });
+
+  // R9c: the glass of one entity was one item; each plane's item must draw that plane's glass alone, or the pane behind
+  // is drawn in the copy of the scene the nearer pane refracts, and vanishes
+  void test('renderEntityGlassPlane draws the glass of its own plane alone', () => {
+    const { recording } = recordDraws();
+    const model = new BrushModel('*6');
+    const glass = new BaseMaterial('glass', 64, 64);
+    const stone = new BaseMaterial('stone', 64, 64);
+    const entity = createBrushEntity(model);
+    const renderer = new BrushModelRenderer();
+    const pane = (x: number): { mins: Vector; maxs: Vector } => ({ mins: new Vector(x, 0, 0), maxs: new Vector(x, 64, 64) });
+
+    glass.flags = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
+    // a pane on x = 8, one on x = 72, and the stone frame on no plane
+    Object.assign(model, {
+      submodel: true,
+      textures: [glass, stone],
+      chains: [[0, 0, 6, 0], [0, 6, 6, 1], [1, 12, 6]],
+      chainPlanes: [new Plane(new Vector(1, 0, 0), 8), new Plane(new Vector(1, 0, 0), 72)],
+      chainPlaneBounds: [pane(8), pane(72)],
+    });
+    restores.push(patchMembers(clientRuntimeState, { worldmodel: createSplitWorld() }));
+    renderer['_applyEntityLighting'] = () => undefined;
+    renderer['_setupBrushShaderCommon'] = () => undefined;
+    renderer['_bindBrushDeluxemap'] = () => false;
+
+    renderer.renderEntityGlassPlane({ entity, model, plane: 1, dist: 100, worldPlane: model.chainPlanes[1], mins: new Vector(), maxs: new Vector() });
+
+    assert.deepEqual(drawnRanges(recording), ['6, 6']);
   });
 });

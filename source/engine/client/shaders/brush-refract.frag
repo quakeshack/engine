@@ -40,8 +40,7 @@ void main(void) {
   // fades out with the refraction toward r_refraction_distance, so the switch to `brush` beyond it changes nothing.
   vec3 faceNormal = normalize(vNormal);
   vec3 reflected = reflect(-normalize(vViewVec), reflectionNormal);
-  vec3 marchDirection = normalize(reflected + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(reflected, faceNormal)));
-  vec4 screen = marchScreenReflection(vWorldPos, marchDirection, uRoughness, faceNormal, reflection.a);
+  vec4 screen = marchScreenReflection(vWorldPos, liftAboveFace(reflected, faceNormal), uRoughness, faceNormal, reflection.a);
   vec3 swap = screen.a * uRefractionFade * (screen.rgb * reflection.a - reflection.rgb);
 
   color = brushDisplayColor(color + swap);

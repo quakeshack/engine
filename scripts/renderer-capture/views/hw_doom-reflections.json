@@ -1,4 +1,5 @@
 {
+  "description": "An example for the hellwave game (its map hw_doom): floors, walls, metal, glass and a ceiling for the reflections, for CAPTURE_VIEWS of capture.mjs or as a bench file of gpu-bench.mjs.",
   "map": "hw_doom",
   "settings": [
     { "name": "probes on", "commands": ["r_envprobe 1", "r_envprobe_debug 0"] },

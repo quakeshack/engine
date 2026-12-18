@@ -1,6 +1,6 @@
 import { eventBus } from '../../../common/EventBus.ts';
 import GL, { GLRenderTexture, GLTexture, GLTextureArray } from '../../GL.ts';
-import { PROBE_DATA_TEXELS } from '../lighting/EnvProbeAtlas.ts';
+import { PROBE_DATA_TEXELS } from '../lighting/EnvProbeData.ts';
 
 let gl: WebGL2RenderingContext = null!;
 

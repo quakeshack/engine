@@ -2,6 +2,7 @@ import GL, { type GLCubeTexture } from '../../GL.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import Frame from '../frame/Frame.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
+import SavedDrawState from '../frame/SavedDrawState.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -10,7 +11,7 @@ eventBus.subscribe('gl.ready', () => {
 });
 
 eventBus.subscribe('gl.shutdown', () => {
-  EnvProbeAmbient.Clear();
+  EnvProbeAmbient.Forget();
   gl = null!;
 });
 
@@ -44,10 +45,11 @@ export class EnvProbeAmbient {
   static readonly #pending: PendingReadback[] = [];
   static readonly #floatPixels = new Float32Array(AXIS_COUNT * 4);
   static readonly #bytePixels = new Uint8Array(AXIS_COUNT * 4);
+  static readonly #landed: Float32Array[] = [];
 
   /**
-   * Draws the measurement of the scratch cube and queues its readback; changes the framebuffer, viewport and program and
-   * puts them back. Run between frames (`EnvProbeBaker` runs it right after the filter, while the scratch still holds the
+   * Draws the measurement of the scratch cube and queues its readback; puts back the framebuffer, viewport and draw
+   * switches it changes, and leaves its program in use (`GL.UseProgram` keeps track of it). Run between frames (`EnvProbeBaker` runs it right after the filter, while the scratch still holds the
    * probe).
    * @param scratch The cube map the six faces of the probe were rendered into, with its mip chain made.
    * @param size Edge of a face of the scratch cube in texels, a power of two of at least 8.
@@ -56,11 +58,7 @@ export class EnvProbeAmbient {
    */
   static Measure(scratch: GLCubeTexture, size: number, hdr: boolean, out: Float32Array): void {
     const target = EnvProbeAmbient.#ensureTarget(hdr);
-    const viewport = gl.getParameter(gl.VIEWPORT) as Int32Array;
-    const depthTest = gl.isEnabled(gl.DEPTH_TEST);
-    const cullFace = gl.isEnabled(gl.CULL_FACE);
-    const blend = gl.isEnabled(gl.BLEND);
-    const previous = RenderTarget.bound;
+    const saved = SavedDrawState.Save();
 
     Frame.beginPass('envprobe-ambient', target);
     target.bind();
@@ -90,40 +88,43 @@ export class EnvProbeAmbient {
 
     EnvProbeAmbient.#pending.push({ sync, buffer, float: hdr, out });
 
-    RenderTarget.bindOutput(previous);
-
-    gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-    EnvProbeAmbient.#setEnabled(gl.DEPTH_TEST, depthTest);
-    EnvProbeAmbient.#setEnabled(gl.CULL_FACE, cullFace);
-    EnvProbeAmbient.#setEnabled(gl.BLEND, blend);
+    saved.restore();
   }
 
   /**
    * Collects the measurements the GPU has finished, without waiting for the others.
-   * @returns Whether a result landed, the caller then writes the probe uniforms again.
+   * @returns The arrays that received a result, oldest first (one array twice when both its measurements landed);
+   * the caller writes the rows of the probes that show them again. Reused by the next call.
    */
-  static Poll(): boolean {
-    let landed = false;
+  static Poll(): readonly Float32Array[] {
+    const pending = EnvProbeAmbient.#pending;
+    const landed = EnvProbeAmbient.#landed;
+    let kept = 0;
 
-    for (let index = EnvProbeAmbient.#pending.length - 1; index >= 0; index--) {
-      const readback = EnvProbeAmbient.#pending[index];
+    landed.length = 0;
+
+    // oldest first: of two measurements of one probe that land together, the newer one has to be written last
+    for (let index = 0; index < pending.length; index++) {
+      const readback = pending[index];
 
       if (gl.getSyncParameter(readback.sync, gl.SYNC_STATUS) !== gl.SIGNALED) {
+        pending[kept++] = readback;
         continue;
       }
 
       EnvProbeAmbient.#collect(readback);
       EnvProbeAmbient.#release(readback);
-      EnvProbeAmbient.#pending.splice(index, 1);
-      landed = true;
+      landed.push(readback.out);
     }
+
+    pending.length = kept;
 
     return landed;
   }
 
   /**
-   * Deletes every measurement still in flight, for a new map, a changed probe size and a lost context. What they would
-   * have written belongs to probes that are gone.
+   * Deletes every measurement still in flight, for a new map and a changed probe size. What they would have written
+   * belongs to probes that are gone.
    */
   static Cancel(): void {
     for (const readback of EnvProbeAmbient.#pending) {
@@ -139,6 +140,14 @@ export class EnvProbeAmbient {
   static Clear(): void {
     EnvProbeAmbient.Cancel();
     EnvProbeAmbient.#target?.free();
+    EnvProbeAmbient.Forget();
+  }
+
+  /**
+   * Drops what is in flight and the target without deleting them, for a context that is gone (`gl.shutdown`).
+   */
+  static Forget(): void {
+    EnvProbeAmbient.#pending.length = 0;
     EnvProbeAmbient.#target = null;
   }
 
@@ -184,14 +193,6 @@ export class EnvProbeAmbient {
     }
 
     return EnvProbeAmbient.#target;
-  }
-
-  static #setEnabled(capability: number, enabled: boolean): void {
-    if (enabled) {
-      gl.enable(capability);
-    } else {
-      gl.disable(capability);
-    }
   }
 }
 

@@ -53,6 +53,15 @@ most cpu: prediction 1.63 ms, most gpu: world 4.17 ms
   it.
 - **planar occlusion** (under `scene`, after the opaque pass) is the occlusion queries that tell which of the frame's
   candidate planes the opaque scene hides, for the next frames' choice: a few boxes drawn without color.
+- **screen-space reflections** (under `scene`, after `planar occlusion`, before the blended passes) is `r_ssr`'s
+  passes over the opaque scene (`docs/reflections.md`, "Screen-space reflections"): `resolve` (the multisampled
+  scene resolved, see `msaa resolve`), `depth pyramid`, `march`, `temporal`, `composite` and `write-back` (the result
+  drawn into the scene). Absent while nothing reflects or `r_ssr` is 0.
+- **reflected picture** (under `transparent`) is the picture of the opaque scene liquids and glass march through for
+  their reflection, made once before the first blended item that may use it.
+- **env probes** (a row of its own before `scene`) is the runtime bake of the reflection probes
+  (`docs/reflections.md`, "Baking"): the faces of the probes drawn this frame, and the readback of their ambient cubes.
+  Large right after a map loads and after `r_envprobe_rebake`, near zero once every probe is baked.
 
 `r_speeds 3` is `r_speeds 2` and also calls `gl.finish()` at every section border while drawing, so the CPU column
 includes waiting for the GPU. It is the fallback without timer queries; it slows the frame down and leaves the GPU idle

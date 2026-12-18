@@ -9,7 +9,7 @@ precision highp sampler2D;
 // the share of its four pixels a ray can hit (not the view model, not the void) and that fog does not hide; the color
 // is premultiplied by it, so the levels above average only what can be trusted.
 //
-// The four pixels are averaged weighted by 1 / (1 + luminance) (Karis, "Real Shading in Unreal Engine 4", 2013): a
+// The four pixels are averaged weighted by 1 / (1 + luminance) (Karis, "High Quality Temporal Supersampling", 2014): a
 // plain average lets one glowing or highlighted pixel own the whole texel and every level above it, and the reflection
 // of such a speck blinks as it comes and goes with each sub-pixel move of the camera.
 
@@ -27,11 +27,8 @@ uniform sampler2D tSurface;
 uniform sampler2D tDepth;
 // r_envprobe_emissive: glowing surfaces count this many times more in a reflection than in the lit scene, as in a probe.
 uniform float uEmissiveScale;
-#include "display-color.glsl"
+#include "scene-radiance.glsl"
 #include "luminance.glsl"
-
-// The view model is drawn at gl.depthRange(0.0, 0.3); no ray hits it (the depth pyramid holds it as far).
-const float VIEW_MODEL_DEPTH_FAR = 0.3;
 
 void main(void) {
   ivec2 corner = ivec2(gl_FragCoord.xy) * 2;
@@ -53,9 +50,10 @@ void main(void) {
       display = mix(display, composite.rgb, composite.a);
     }
 
-    vec3 lit = min(displayToLit(display, fog) + displayToLit(texelFetch(tEmissive, texel, 0).rgb, fog) * uEmissiveScale, vec3(65000.0));
-    // what nothing drew (the far plane) keeps an earlier frame's fog factor, and the view model is never hit
-    float drawn = step(VIEW_MODEL_DEPTH_FAR, depth) * (1.0 - step(1.0, depth));
+    vec3 lit = sceneRadiance(display, texelFetch(tEmissive, texel, 0).rgb, fog, uEmissiveScale);
+    // what nothing drew (the far plane) keeps an earlier frame's fog factor, and the view model is never hit (the depth
+    // pyramid holds it as far)
+    float drawn = sceneDrawn(depth);
     float trust = drawn * smoothstep(DISPLAY_COLOR_MIN_FOG, 2.0 * DISPLAY_COLOR_MIN_FOG, fog);
     float weight = trust / (1.0 + dot(lit, LUMINANCE_WEIGHTS));
 

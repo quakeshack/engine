@@ -13,9 +13,10 @@ uniform float uRoughness;
 uniform float uSourceSize;
 
 const int SAMPLE_COUNT = 32;
-const float PI = 3.14159265;
 
 #include "octahedral.glsl"
+#include "scene-readback.glsl"
+#include "math-constants.glsl"
 
 /** The i-th of n points of the Hammersley sequence on the unit square. */
 vec2 hammersley(int i, int n) {
@@ -71,7 +72,7 @@ void main(void) {
     float sampleSolidAngle = 1.0 / (float(SAMPLE_COUNT) * pdf + 0.0001);
     float lod = max(0.5 * log2(sampleSolidAngle / texelSolidAngle) + 1.0, 0.0);
 
-    sum += min(textureLod(tSource, L, lod), vec4(65000.0)) * NdotL;
+    sum += min(textureLod(tSource, L, lod), vec4(HALF_FLOAT_MAX)) * NdotL;
     weight += NdotL;
   }
 

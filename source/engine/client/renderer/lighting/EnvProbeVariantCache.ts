@@ -1,7 +1,10 @@
 /** One kept bake of a probe. */
 interface Variant<T> {
-  signature: string;
-  value: T;
+  readonly signature: string;
+  readonly value: T;
+
+  /** Made before the last {@link EnvProbeVariantCache.invalidate}: never found again, the first to be handed back. */
+  stale: boolean;
 }
 
 /** What {@link EnvProbeVariantCache.spare} hands back. */
@@ -20,20 +23,6 @@ export interface SpareVariants<T> {
  */
 export class EnvProbeVariantCache<T> {
   readonly #variants = new Map<number, Variant<T>[]>();
-  #staleCounter = 0;
-
-  /**
-   * @returns How many bakes are kept, over all probes.
-   */
-  get count(): number {
-    let count = 0;
-
-    for (const list of this.#variants.values()) {
-      count += list.length;
-    }
-
-    return count;
-  }
 
   /**
    * @yields Every kept value.
@@ -54,7 +43,7 @@ export class EnvProbeVariantCache<T> {
    */
   find(probe: number, signature: string): T | null {
     const list = this.#variants.get(probe);
-    const index = list?.findIndex((variant) => variant.signature === signature) ?? -1;
+    const index = list?.findIndex((variant) => !variant.stale && variant.signature === signature) ?? -1;
 
     if (list === undefined || index < 0) {
       return null;
@@ -68,13 +57,14 @@ export class EnvProbeVariantCache<T> {
   }
 
   /**
-   * Whether a value is kept for a probe, under any signature. Does not count as a use.
+   * Whether a value is kept for a probe under a signature it can be found by again: a stale one is not worth keeping a
+   * copy of. Does not count as a use.
    * @param probe Index of a probe.
    * @param value The value.
-   * @returns True when it is kept.
+   * @returns True when it is kept and not stale.
    */
   contains(probe: number, value: T): boolean {
-    return this.#variants.get(probe)?.some((variant) => variant.value === value) ?? false;
+    return this.#variants.get(probe)?.some((variant) => !variant.stale && variant.value === value) ?? false;
   }
 
   /**
@@ -86,7 +76,7 @@ export class EnvProbeVariantCache<T> {
    */
   store(probe: number, signature: string, value: T): T | null {
     const list = this.#variants.get(probe) ?? [];
-    const index = list.findIndex((variant) => variant.signature === signature);
+    const index = list.findIndex((variant) => !variant.stale && variant.signature === signature);
     let replaced: T | null = null;
 
     if (index >= 0) {
@@ -95,17 +85,18 @@ export class EnvProbeVariantCache<T> {
       replaced = old.value === value ? null : old.value;
     }
 
-    list.push({ signature, value });
+    list.push({ signature, value, stale: false });
     this.#variants.set(probe, list);
 
     return replaced;
   }
 
   /**
-   * Makes room for one more bake of a probe, to be {@link EnvProbeVariantCache.store}d after it is made. Takes the least
-   * recently used bakes out until the probe has fewer than `limit`; the first of them is handed back to be baked over.
-   * The bake that is shown is the last to go: when it is all that is left it is the one handed back, and the bake
-   * replaces it in place (a bake is written to its texture in one go, so it is never seen half done).
+   * Makes room for one more bake of a probe, to be {@link EnvProbeVariantCache.store}d after it is made. Takes the stale
+   * bakes out first, whatever the limit, the shown one before the others; then the least recently used bakes until the
+   * probe has fewer than `limit`. The first taken out is handed back to be baked over. The bake that is shown is the
+   * last to go unless it is stale: when it is handed back, the bake replaces it in place (a bake is written to its
+   * texture in one go, so it is never seen half done).
    * @param probe Index of a probe.
    * @param shown The value the probe shows right now, `null` for none.
    * @param limit Most bakes kept per probe, at least 1.
@@ -114,6 +105,18 @@ export class EnvProbeVariantCache<T> {
   spare(probe: number, shown: T | null, limit: number): SpareVariants<T> {
     const list = this.#variants.get(probe) ?? [];
     const result: SpareVariants<T> = { reuse: null, discard: [] };
+    const staleShown = list.findIndex((variant) => variant.stale && variant.value === shown);
+
+    if (staleShown >= 0) {
+      EnvProbeVariantCache.#handBack(list, staleShown, result);
+    }
+
+    let stale = list.findIndex((variant) => variant.stale);
+
+    while (stale >= 0) {
+      EnvProbeVariantCache.#handBack(list, stale, result);
+      stale = list.findIndex((variant) => variant.stale);
+    }
 
     while (list.length >= Math.max(1, limit)) {
       let index = list.findIndex((variant) => variant.value !== shown);
@@ -126,26 +129,36 @@ export class EnvProbeVariantCache<T> {
         index = 0;
       }
 
-      const [variant] = list.splice(index, 1);
-
-      if (result.reuse === null) {
-        result.reuse = variant.value;
-      } else {
-        result.discard.push(variant.value);
-      }
+      EnvProbeVariantCache.#handBack(list, index, result);
     }
 
     return result;
   }
 
   /**
-   * Makes every kept bake unfindable, because what a bake is made of changed. The values stay, so they are handed back by
-   * {@link EnvProbeVariantCache.spare} before anything new is made.
+   * Takes a variant out of its probe's list: the first one taken is baked over, the others are freed.
+   * @param list The probe's variants.
+   * @param index The one to take.
+   * @param result Where it goes.
+   */
+  static #handBack<T>(list: Variant<T>[], index: number, result: SpareVariants<T>): void {
+    const [variant] = list.splice(index, 1);
+
+    if (result.reuse === null) {
+      result.reuse = variant.value;
+    } else {
+      result.discard.push(variant.value);
+    }
+  }
+
+  /**
+   * Makes every kept bake unfindable, because what a bake is made of changed. The values stay until
+   * {@link EnvProbeVariantCache.spare} hands them back, before anything new is made.
    */
   invalidate(): void {
     for (const list of this.#variants.values()) {
       for (const variant of list) {
-        variant.signature = `stale ${this.#staleCounter++}`;
+        variant.stale = true;
       }
     }
   }

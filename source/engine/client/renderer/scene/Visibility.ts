@@ -29,7 +29,10 @@ export interface VisibilityMarking {
  * makes the PVS go stale silently.
  */
 class Visibility {
-  /** Counter that marks nodes and leafs as revealed in the current marking; bumped by every `MarkLeafs`. */
+  /**
+   * Counter that marks nodes and leafs as revealed in the current marking; bumped by every new marking (`MarkLeafs`,
+   * `MarkRevealed`, `RestoreMarking`).
+   */
   static visframecount = 0;
 
   /** Index of the leaf the view origin is in. `null` before the first frame and after a map change. */
@@ -174,7 +177,7 @@ class Visibility {
 
   /**
    * Makes a marking kept aside by {@link Visibility.SaveMarking} the current one again, without marking the map anew:
-   * marking it again after the mirrored views took 0.4 to 0.6 ms on hw_doom (`plans/reflections-rework.md`, R9b).
+   * marking it again after the mirrored views took about half a millisecond a frame on a large map.
    * @param marking The marking.
    */
   static RestoreMarking(marking: VisibilityMarking): void {
@@ -240,8 +243,7 @@ class Visibility {
    * runs front to back and the depth test rejects most of what is hidden before its fragments shade (the screen-space
    * march of a reflecting surface is the expensive part). The order is that of the origin at marking time, which is
    * all the depth rejection needs. A node this marking left alone holds no marked leaf and is not entered: the whole
-   * tree took 0.6 to 1.4 ms on hw_e1m2 and hw_doom, once more for every mirrored view (`plans/reflections-rework.md`,
-   * R9b).
+   * tree took 0.6 to 1.4 ms on large maps, once more for every mirrored view.
    */
   static #walkMarkedNodes(worldmodel: BrushModel, state: WorldRenderState, reference: number): void {
     if (reference >= 0 && state.markframes[reference] !== Visibility.visframecount) {

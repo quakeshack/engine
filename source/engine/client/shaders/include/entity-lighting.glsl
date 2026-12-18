@@ -1,16 +1,17 @@
-// Lighting of the lit entity programs (alias, mesh, player): top-down and point-light shadows, the shade and
+// Lighting of the lit entity programs (alias, mesh, player, skeletal): top-down and point-light shadows, the shade and
 // dynamic light terms, and a GGX specular highlight. The program keeps its texturing, fog and emissive output.
 #include "shadow-entity.glsl"
 #include "entity-varyings-in.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
-#include "glints.glsl"
 
 uniform vec3 uAmbientLight;
 uniform vec3 uShadeLight;
 uniform vec3 uDynamicShadeLight;
 // r_envprobe_entities: scales the probe reflection on models, 0 keeps the highlight of the nearest static light.
 uniform float uEnvProbeEntities;
+// r_envprobe_ambient: how much the ambient cube shapes how bright each side of a model's ambient light is.
+uniform float uEnvProbeAmbient;
 // 0 in a probe bake (FrameUniforms): no highlight of the nearest static light, which would show from the probe's origin.
 uniform float uStaticHighlight;
 // How much each probe of the draw's list counts (EnvProbes.bindEntity): the nearest probes that see the model, the same
@@ -61,8 +62,7 @@ EnvProbeBlend entityProbeBlend() {
  * @param specular Shadowed highlight and reflection, to add to the lit color. With a reflection probe bound the
  *   highlight of the one nearest static light is replaced by what the probe reflects (light of every lamp it sees);
  *   without one it stays, except in a probe bake (`uStaticHighlight` 0). The dynamic light has a highlight of its own,
- *   physically normalized with Fresnel at `ENTITY_F0`. The glints of the glowing things the probes see (lamps, glowing
- *   textures, torches) are added to it, not shadowed or occluded: a lamp the probe sees is a lamp.
+ *   physically normalized with Fresnel at `ENTITY_F0`.
  * @param reflection What specular holds of the reflection (RGB) and its weight (A: Fresnel, shadow and strength), zero
  *   without a probe: for the outputs of the opaque pass (reflection-outputs.glsl). The caller scales both as it scales
  *   specular.
@@ -70,9 +70,10 @@ EnvProbeBlend entityProbeBlend() {
 void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular, out vec4 reflection) {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vViewVec);
-  // the ambient light, shaped by what is around the model: brighter or colored on the sides that face light
   // how much each probe of the draw counts, read once for the ambient cube and the reflection
   EnvProbeBlend probeBlend = entityProbeBlend();
+  // the ambient light, shaped by what is around the model: brighter on the sides that face light (the cube scales its
+  // brightness, its color stays the ambient light's)
   vec3 ambientLight = uAmbientLight * mix(1.0, envProbeAmbientRatio(probeBlend, N), uEnvProbeAmbient);
 
   // Top-down shadow — fades smoothly to fully-lit at the coverage edge (no hard clip).
@@ -128,5 +129,5 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
     staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity * uStaticHighlight;
   }
 
-  specular = staticSpecular + dynamicSpecular + computeGlints(vWorldPos, N, V, specularRoughness, ENTITY_F0);
+  specular = staticSpecular + dynamicSpecular;
 }

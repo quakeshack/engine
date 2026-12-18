@@ -51,6 +51,43 @@ void describe('PostProcess surface outputs', () => {
     return (PostProcess.scene!.colorTexture(index).texture as { label: string }).label;
   }
 
+  /**
+   * Replays the calls of a resolve on the draw framebuffer's color attachments, from a log that starts before it.
+   * @param log The recording context's log.
+   * @returns For every color blit, what it read and every attachment that held a texture as it ran
+   * (`COLOR_ATTACHMENT1 -> COLOR_ATTACHMENT0 texture 4`); and the attachments that hold one at the end.
+   */
+  function replayResolve(log: readonly string[]): { blits: string[]; attached: string[] } {
+    const attachments = new Map<string, string>();
+    const blits: string[] = [];
+    let read = '';
+
+    for (const line of log) {
+      const attach = /^framebufferTexture2D\(\w+, (COLOR_ATTACHMENT\d), TEXTURE_2D, ([^,]+), 0\)$/.exec(line);
+      const readBuffer = /^readBuffer\((\w+)\)$/.exec(line);
+
+      if (attach !== null && attach[2] === 'null') {
+        attachments.delete(attach[1]);
+      } else if (attach !== null) {
+        attachments.set(attach[1], attach[2]);
+      } else if (readBuffer !== null) {
+        read = readBuffer[1];
+      } else if (line.startsWith('blitFramebuffer(') && line.includes('COLOR_BUFFER_BIT')) {
+        blits.push(`${read} -> ${listAttachments(attachments).join(', ')}`);
+      }
+    }
+
+    return { blits, attached: listAttachments(attachments) };
+  }
+
+  /**
+   * @param attachments The texture of each attachment that holds one.
+   * @returns `COLOR_ATTACHMENT0 texture 4` for each, in the order of the attachments.
+   */
+  function listAttachments(attachments: ReadonlyMap<string, string>): string[] {
+    return [...attachments].sort().map(([attachment, texture]) => `${attachment} ${texture}`);
+  }
+
   void describe('requestSurfaceOutputs', () => {
     void test('the scene and the multisampled target get them at the scene size while a frame asks for them', () => {
       beginScene(4, true);
@@ -135,22 +172,13 @@ void describe('PostProcess surface outputs', () => {
 
       PostProcess.end();
 
-      // each read attachment is blitted into the texture of the same attachment, put at draw attachment 0
-      const reads = recording.calls('readBuffer');
-      const destinations = recording.calls('framebufferTexture2D').filter((call) => call.includes('COLOR_ATTACHMENT0,') && !call.includes('null'));
+      const { blits, attached } = replayResolve(recording.log);
 
-      assert.deepEqual(reads, ['readBuffer(COLOR_ATTACHMENT0)', 'readBuffer(COLOR_ATTACHMENT1)', 'readBuffer(COLOR_ATTACHMENT2)', 'readBuffer(COLOR_ATTACHMENT3)']);
-      assert.deepEqual(destinations.slice(0, 4).map((call) => call.split(', ')[3]), [0, 1, 2, 3].map(sceneTextureLabel));
-
-      // a texture attached twice to one framebuffer is a feedback loop for some drivers
-      const beforeLastBlit = recording.log.slice(0, recording.log.lastIndexOf('blitFramebuffer(0, 0, 640, 480, 0, 0, 640, 480, COLOR_BUFFER_BIT, NEAREST)'));
-      const emptied = beforeLastBlit.filter((call) => call.startsWith('framebufferTexture2D') && call.includes('null')).slice(-3);
-
-      assert.deepEqual(emptied.map((call) => call.split(', ')[1]), ['COLOR_ATTACHMENT1', 'COLOR_ATTACHMENT2', 'COLOR_ATTACHMENT3']);
-
-      const reattached = recording.calls('framebufferTexture2D').slice(-4);
-
-      assert.deepEqual(reattached.map((call) => `${call.split(', ')[1]} ${call.split(', ')[3]}`), [0, 1, 2, 3].map((index) => `COLOR_ATTACHMENT${index} ${sceneTextureLabel(index)}`));
+      // each read attachment is blitted into the texture of the same attachment, put at draw attachment 0 alone: a
+      // texture attached twice to one framebuffer is a feedback loop for some drivers
+      assert.deepEqual(blits, [0, 1, 2, 3].map((index) => `COLOR_ATTACHMENT${index} -> COLOR_ATTACHMENT0 ${sceneTextureLabel(index)}`));
+      // and afterwards each texture is back on its own attachment
+      assert.deepEqual(attached, [0, 1, 2, 3].map((index) => `COLOR_ATTACHMENT${index} ${sceneTextureLabel(index)}`));
       assert.equal(recording.calls('drawBuffers').at(-1), 'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])');
     });
 

@@ -262,9 +262,8 @@ void describe('SpriteModelRenderer', () => {
       Camera.refdef.vieworg.setTo(0, 0, 64);
       Camera.refdef.viewangles.setTo(20, 0, 0);
       Camera.UpdateProjection(90, 1);
-      Camera.UpdateViewVectors();
+      Camera.UpdateView();
       Camera.SetFrustum();
-      Camera.UpdateMatrices();
     });
 
     afterEach(() => {
@@ -273,7 +272,7 @@ void describe('SpriteModelRenderer', () => {
       }
 
       Camera.refdef.viewangles.set(previousAngles);
-      Camera.UpdateViewVectors();
+      Camera.UpdateView();
     });
 
     for (const mirror of [WATER, WINDOW]) {

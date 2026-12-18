@@ -4,17 +4,16 @@
 // walls it shows while the camera moves (parallax correction). What is known of each probe is a row of a data texture,
 // read by index, so a draw names its probes by index and nothing else (EnvProbeAtlas). A draw gets a short list of
 // probes; each pixel weighs them by their influence (1 inside a probe's box, falling to 0 over its blend distance outside
-// it), smallest box first, and what the list leaves goes to the draw's fallback probe (envProbeBlend).
-precision highp sampler2DArray;
+// it), smallest box first, and what the list leaves goes to the draw's fallback probe (envProbeBlend). The program declares
+// `precision highp sampler2DArray`.
 
 #include "luminance.glsl"
 #include "octahedral.glsl"
 
 uniform sampler2DArray tEnvProbes;
 // A row of texels per probe (EnvProbeAtlas.writeRow): 0 the origin and the last mip level, 1 the box's minimum corner
-// and the luminance of the light at the probe (0 when unknown), 2 the box's maximum corner and 1 when the probe is shown,
-// 3 to 8 the ambient cube (+X, -X, +Y, -Y, +Z, -Z), 9 the influence box's minimum corner and its blend distance, 10
-// its maximum corner.
+// and the luminance of the light at the probe (0 when unknown), 2 the box's maximum corner, 3 to 8 the ambient cube
+// (+X, -X, +Y, -Y, +Z, -Z). The box is both what the reflection is projected onto and where the probe's influence is 1.
 uniform highp sampler2D tEnvProbeData;
 // The probes the draw weighs (EnvProbes.bind), smallest box first, -1 for an unused entry; PROBE_LIST_SIZE of them.
 uniform ivec4 uProbeList[2];
@@ -29,15 +28,16 @@ uniform int uEnvProbeDebug;
 uniform float uEnvProbeOcclusion;
 // r_envprobe_parallax and HDR probes: 1 = refine the box's guess against the distances in the probe's alpha, 0 = box only.
 uniform int uEnvProbeParallax;
-// r_envprobe_ambient: how much the ambient cube shapes how bright each side of a model's ambient light is.
-uniform float uEnvProbeAmbient;
+// r_envprobe_blend_distance as the map was placed with: how far outside its box a probe's influence falls to 0.
+uniform float uEnvProbeBlendDistance;
 
 // The most the light from a side may exceed the average of the six: a model next to a lamp is not blown out.
 const float AMBIENT_MAX_RATIO = 4.0;
 
 // How often the box's guess is refined against the distances of the probe.
 const int PARALLAX_STEPS = 2;
-// At or beyond this a probe texel is the sky: infinitely far, so no correction applies.
+// At or beyond this a probe texel is the sky: infinitely far, so no correction applies. Below the distance the sky is
+// baked at (PROBE_DISTANCE_INFINITE, envprobe-compose.frag), which the filter's mip levels blur down a little.
 const float PROBE_DISTANCE_SKY = 60000.0;
 
 // The length of a draw's list (EnvProbePlacement's PROBE_LIST_SIZE); the blend's last slot is the fallback.
@@ -96,17 +96,16 @@ vec4 sampleProbeLayer(int index, vec3 direction, float lod) {
  * @param boxMaxs Maximum corner of the box.
  */
 vec3 boxProjectedDirection(vec3 worldPos, vec3 R, vec3 origin, vec3 boxMins, vec3 boxMaxs) {
-  if (uEnvProbeDebug == 3 || any(lessThan(worldPos, boxMins)) || any(greaterThan(worldPos, boxMaxs))) {
-    return R;
-  }
-
-  vec3 safeR = sign(R) * max(abs(R), vec3(1e-4));
+  bool plain = uEnvProbeDebug == 3 || any(lessThan(worldPos, boxMins)) || any(greaterThan(worldPos, boxMaxs));
+  // sign() is 0 for a component that is exactly 0, which would divide by zero again: that one counts as positive
+  vec3 safeR = (step(vec3(0.0), R) * 2.0 - 1.0) * max(abs(R), vec3(1e-4));
   vec3 toMaxs = (boxMaxs - worldPos) / safeR;
   vec3 toMins = (boxMins - worldPos) / safeR;
   vec3 farthest = max(toMaxs, toMins);
   float distanceToWall = min(farthest.x, min(farthest.y, farthest.z));
 
-  return worldPos + R * distanceToWall - origin;
+  // a select of two cheap results, not a branch
+  return plain ? R : worldPos + R * distanceToWall - origin;
 }
 
 /**
@@ -127,6 +126,7 @@ vec3 parallaxCorrectedDirection(int index, vec3 worldPos, vec3 R, float lod, out
 
   seen = 0.0;
 
+  // uniforms: every fragment of the draw takes the same side, and this side skips the texture reads of the loop
   if (uEnvProbeParallax == 0 || uEnvProbeDebug == 3) {
     return direction;
   }
@@ -135,6 +135,8 @@ vec3 parallaxCorrectedDirection(int index, vec3 worldPos, vec3 R, float lod, out
   float projected = dot(fromOrigin, R);
   float squared = dot(fromOrigin, fromOrigin);
 
+  // The two exits below skip the texture reads of the steps left. They change only along what the reflection shows
+  // (the sky, or a ray that misses the distance read), which neighboring fragments mostly share, so they diverge little.
   for (int iteration = 0; iteration < PARALLAX_STEPS; iteration++) {
     // not named `distance`: a GLSL built-in
     seen = sampleProbeLayer(index, direction, lod).a;
@@ -176,10 +178,10 @@ bool hasEnvProbe() {
  * @param worldPos The point.
  */
 float probeInfluence(int index, vec3 worldPos) {
-  vec4 influenceMins = probeTexel(index, 9);
-  vec3 influenceMaxs = probeTexel(index, 10).xyz;
-  vec3 outside = max(max(influenceMins.xyz - worldPos, worldPos - influenceMaxs), vec3(0.0));
-  vec3 weights = vec3(1.0) - smoothstep(vec3(0.0), vec3(max(influenceMins.w, 0.001)), outside);
+  vec3 boxMins = probeTexel(index, 1).xyz;
+  vec3 boxMaxs = probeTexel(index, 2).xyz;
+  vec3 outside = max(max(boxMins - worldPos, worldPos - boxMaxs), vec3(0.0));
+  vec3 weights = vec3(1.0) - smoothstep(vec3(0.0), vec3(max(uEnvProbeBlendDistance, 0.001)), outside);
 
   return weights.x * weights.y * weights.z;
 }
@@ -237,11 +239,8 @@ float envProbeOcclusion(EnvProbeBlend blend, float surfaceLight) {
     known += weight;
   }
 
-  if (known <= 0.0) {
-    return 1.0;
-  }
-
-  return mix(1.0, clamp(surfaceLight * known / light, 0.0, 1.0), uEnvProbeOcclusion);
+  // no probe of the blend knows its light (known 0, and light 0 with it): no dimming
+  return mix(1.0, clamp(surfaceLight * known / max(light, 1e-6), 0.0, 1.0), uEnvProbeOcclusion * step(1e-6, known));
 }
 
 /**

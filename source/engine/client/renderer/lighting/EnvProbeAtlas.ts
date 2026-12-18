@@ -4,6 +4,7 @@ import Frame from '../frame/Frame.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import type { EnvProbe } from './EnvProbes.ts';
+import { PROBE_DATA_TEXELS } from './EnvProbeData.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -17,13 +18,6 @@ eventBus.subscribe('gl.shutdown', () => {
   gl = null!;
 });
 
-/**
- * Texels in a probe's row of the data texture: 0 the origin and the last mip level, 1 the box's minimum corner and the
- * light at the probe, 2 the box's maximum corner and whether the probe is shown, 3 to 8 the six colors of the ambient
- * cube, 9 the influence box's minimum corner and its blend distance (outside the box), 10 its maximum corner. `envprobe.glsl` reads them by
- * these numbers.
- */
-export const PROBE_DATA_TEXELS = 11;
 
 /**
  * The most probes a map has: a layer each, and WebGL 2 guarantees 256 layers (`MAX_ARRAY_TEXTURE_LAYERS`). The placement
@@ -34,7 +28,10 @@ export const MAX_PROBE_LAYERS = 256;
 /** Bytes of a texel of the data texture (`RGBA32F`). */
 const DATA_TEXEL_BYTES = 16;
 
-/** The format the layers are stored in: `RGBA16F` with the distance in alpha, or `RGBA8` on a context without float targets. */
+/**
+ * The format the layers are stored in: `RGBA16F` with the distance in alpha, or `RGBA8` on a context without float
+ * targets.
+ */
 export interface EnvProbeAtlasFormat {
   /** The sized internal format. */
   readonly internal: number;
@@ -73,6 +70,7 @@ export type EnvProbeBakePlace = number | GLRenderTexture;
 export class EnvProbeAtlas {
   static #array: GLTextureArray | null = null;
   static #data: GLRenderTexture | null = null;
+  static readonly #row = new Float32Array(PROBE_DATA_TEXELS * 4);
   static #edge = 0;
   static #levels = 0;
   static #layers = 0;
@@ -95,7 +93,10 @@ export class EnvProbeAtlas {
     return EnvProbeAtlas.#layers;
   }
 
-  /** @returns The array texture, `null` before {@link EnvProbeAtlas.create}. */
+  /**
+   * @returns The array texture, `null` before {@link EnvProbeAtlas.create}. Read from the page in a browser check, to read
+   * a layer back (`docs/browser-verification.md`).
+   */
   static get array(): GLTextureArray | null {
     return EnvProbeAtlas.#array;
   }
@@ -126,7 +127,9 @@ export class EnvProbeAtlas {
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, PROBE_DATA_TEXELS, layers);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PROBE_DATA_TEXELS, layers, gl.RGBA, gl.FLOAT, new Float32Array(PROBE_DATA_TEXELS * 4 * layers));
+    const rows = new Float32Array(PROBE_DATA_TEXELS * 4 * layers);
+
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PROBE_DATA_TEXELS, layers, gl.RGBA, gl.FLOAT, rows);
 
     EnvProbeAtlas.#array = array;
     EnvProbeAtlas.#data = data;
@@ -137,7 +140,8 @@ export class EnvProbeAtlas {
   }
 
   /**
-   * Frees the atlas, the data texture and the copy targets, for a new map, a new probe size and `gl.shutdown`.
+   * Frees the atlas, the data texture and the copy targets, for a new map and a new probe size. On `gl.shutdown` the
+   * context is gone and {@link EnvProbeAtlas.forget} drops them instead.
    */
   static free(): void {
     EnvProbeAtlas.#array?.free();
@@ -182,20 +186,16 @@ export class EnvProbeAtlas {
       return;
     }
 
-    const row = new Float32Array(PROBE_DATA_TEXELS * 4);
+    const row = EnvProbeAtlas.#row;
     const { origin, boxMins, boxMaxs, ambient } = probe;
 
     row.set([origin[0], origin[1], origin[2], probe.maxLod], 0);
     row.set([boxMins[0], boxMins[1], boxMins[2], probe.light], 4);
-    row.set([boxMaxs[0], boxMaxs[1], boxMaxs[2], probe.bake === null ? 0 : 1], 8);
+    row.set([boxMaxs[0], boxMaxs[1], boxMaxs[2], 0], 8);
 
     for (let side = 0; side < 6; side++) {
       row.set(ambient.subarray(side * 3, side * 3 + 3), (3 + side) * 4);
     }
-
-    // the influence: weight 1 inside the projection box, falling to 0 over the blend distance outside it
-    row.set([boxMins[0], boxMins[1], boxMins[2], probe.blendDistance], 9 * 4);
-    row.set([boxMaxs[0], boxMaxs[1], boxMaxs[2], 0], 10 * 4);
 
     EnvProbeAtlas.#data.bind(0);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, index, PROBE_DATA_TEXELS, 1, gl.RGBA, gl.FLOAT, row);

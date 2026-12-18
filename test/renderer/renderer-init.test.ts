@@ -125,7 +125,6 @@ void describe('R.Init', () => {
       'r_planar_reflections',
       'r_refractreflect_scale',
       'r_planar_reflections_debug',
-      'r_planar_reflections_blur',
       'r_planar_reflections_distance',
       'r_envprobe',
       'r_envprobe_max',
@@ -138,9 +137,8 @@ void describe('R.Init', () => {
       'r_envprobe_variants',
       'r_envprobe_blend_distance',
       'r_envprobe_occlusion',
-      'r_envprobe_glints',
       'r_envprobe_ambient',
-      'r_envprobe_environment',
+      'r_envprobe_probelight',
       'r_envprobe_parallax',
       'r_envprobe_debug',
     ]);

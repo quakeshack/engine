@@ -35,21 +35,14 @@ import process from 'node:process';
 
 import { chromium } from 'playwright';
 
-import { createConsole, startServer } from './harness.mjs';
+import { chromiumArguments, collectConsoleLog, createConsole, openClient, parseArguments, startServer } from './harness.mjs';
 
-const [distDir, outDir, portArgument = '3101'] = process.argv.slice(2);
-
-if (distDir === undefined || outDir === undefined) {
-  console.error('usage: node scripts/renderer-capture/capture.mjs <distDir> <outDir> [port]');
-  process.exit(2);
-}
+const { values: [distDir, outDir], port } = parseArguments('capture.mjs', ['<distDir>', '<outDir>'], 3101);
 
 const VIEWPORT = { width: 960, height: 600 };
 
-// `CAPTURE_MAP` loads another map than the new-game menu path does (`CAPTURE_GAME` is the mod the build and the
-// dedicated server run, `id1` when left out), `CAPTURE_MSAA` sets `gl_msaa` before the first view
+// `CAPTURE_MAP` loads another map than the new-game menu path does, `CAPTURE_MSAA` sets `gl_msaa` before the first view
 const MAP = process.env.CAPTURE_MAP ?? null;
-const GAME = process.env.CAPTURE_GAME ?? 'id1';
 const MSAA = process.env.CAPTURE_MSAA ?? null;
 const USE_GPU = process.env.CAPTURE_GPU === '1';
 
@@ -207,22 +200,10 @@ function findFace(wanted) {
 
 fs.mkdirSync(outDir, { recursive: true });
 
-const server = await startServer(distDir, Number(portArgument));
-const browser = await chromium.launch({
-  args: USE_GPU
-    ? ['--no-sandbox', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-webgl']
-    : ['--no-sandbox', '--use-gl=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'],
-});
+const server = await startServer(distDir, port);
+const browser = await chromium.launch({ args: chromiumArguments(USE_GPU) });
 const page = await browser.newPage({ viewport: VIEWPORT });
-const consoleLog = [];
-
-page.on('console', (message) => {
-  // a failing assert is how the frame's checks (`Frame`) report in a development build
-  if (message.type() === 'error' || message.type() === 'warning' || message.type() === 'assert') {
-    consoleLog.push(`[${message.type()}] ${message.text()}`);
-  }
-});
-page.on('pageerror', (error) => consoleLog.push(`[pageerror] ${error.message}`));
+const consoleLog = collectConsoleLog(page);
 
 const { enter, setCvar } = createConsole(page);
 
@@ -265,9 +246,7 @@ async function setCamera(view) {
   }, view);
 }
 
-await page.goto(`http://127.0.0.1:${portArgument}/${GAME === 'id1' ? '' : `?game=${GAME}`}`, { waitUntil: 'load' });
-await page.waitForFunction(() => window.engine?.CL?.cls?.serverController, null, { timeout: 60000 });
-await page.waitForTimeout(3000);
+await openClient(page, port, { serverThread: false });
 
 if (MAP === null) {
   // main menu: Single Player, New Game

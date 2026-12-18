@@ -24,18 +24,16 @@ uniform float uEmissiveScale;
 // Counts frames, so a rough surface draws another direction from its lobe in each.
 uniform int uFrame;
 #include "ssr-trace.glsl"
-#include "display-color.glsl"
+#include "scene-radiance.glsl"
 #include "surface-encoding.glsl"
 #include "specular.glsl"
+#include "math-constants.glsl"
 
-// The view model is drawn at gl.depthRange(0.0, 0.3); it keeps the reflection of its probe.
-const float VIEW_MODEL_DEPTH_FAR = 0.3;
 // How far the ray starts off the surface, along the face's normal, per unit of view depth.
 const float SSR_ORIGIN_BIAS = 0.001;
 // The share of the GGX lobe directions are drawn from: its long tail costs noise, not detail (Stachowiak, "Stochastic
 // Screen-Space Reflections", 2015).
 const float SSR_LOBE_TRUNCATION = 0.7;
-const float PI = 3.14159265;
 
 /**
  * Where a pixel of the scene is in the world.
@@ -51,7 +49,7 @@ vec3 sceneWorldPosition(ivec2 texel, vec2 size) {
 /**
  * The normal of the face a pixel lies on, from the depth around it: the stored normal is the bumped one, and a ray has
  * to leave the face's plane, not the bump's. Of the two neighbors on each axis the nearer one is taken, the farther one
- * may be on another surface.
+ * may be on another surface; at the edge of the screen the one there is.
  * @param texel The pixel.
  * @param position Its world position.
  * @param size The size of the scene.
@@ -63,9 +61,15 @@ vec3 faceNormalFromDepth(ivec2 texel, vec3 position, vec2 size) {
   vec3 left = position - sceneWorldPosition(max(texel - ivec2(1, 0), ivec2(0)), size);
   vec3 up = sceneWorldPosition(min(texel + ivec2(0, 1), last), size) - position;
   vec3 down = position - sceneWorldPosition(max(texel - ivec2(0, 1), ivec2(0)), size);
-  vec3 alongX = mix(left, right, step(dot(right, right), dot(left, left)));
-  vec3 alongY = mix(down, up, step(dot(up, up), dot(down, down)));
-  vec3 normal = normalize(cross(alongX, alongY));
+  // at the first and last column and row the clamped neighbor is the texel itself, a zero difference: the other one is
+  // taken there
+  vec2 nearer = step(vec2(dot(right, right), dot(up, up)), vec2(dot(left, left), dot(down, down)));
+  vec2 useNext = clamp(nearer - step(vec2(last), vec2(texel)) + step(vec2(texel), vec2(0.0)), 0.0, 1.0);
+  vec3 alongX = mix(left, right, useNext.x);
+  vec3 alongY = mix(down, up, useNext.y);
+  vec3 normal = cross(alongX, alongY);
+
+  normal /= max(length(normal), 1e-6);
 
   return normal * sign(dot(normal, uViewOrigin - position) + 1e-6);
 }
@@ -143,8 +147,8 @@ void main(void) {
   for (int i = 0; i < 4; i++) {
     ivec2 candidate = min(halfTexel * 2 + ivec2(i & 1, i >> 1), sceneSize - 1);
     float candidateDepth = texelFetch(tDepth, candidate, 0).r;
-    float drawn = step(VIEW_MODEL_DEPTH_FAR, candidateDepth) * (1.0 - step(1.0, candidateDepth));
-    float candidateWeight = texelFetch(tReflection, candidate, 0).a * drawn;
+    // the view model keeps the reflection of its probe
+    float candidateWeight = texelFetch(tReflection, candidate, 0).a * sceneDrawn(candidateDepth);
     float better = step(weight + 1e-6, candidateWeight);
 
     weight = mix(weight, candidateWeight, better);
@@ -179,9 +183,7 @@ void main(void) {
   vec3 halfVector = tangent * localHalf.x + bitangent * localHalf.y + normal * localHalf.z;
   vec3 direction = reflect(-view, halfVector);
 
-  // a bumped normal can mirror the view below the face; the ray is lifted just above it, as the probe's reflection
-  // fades out there (horizonOcclusion)
-  direction = normalize(direction + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(direction, faceNormal)));
+  direction = liftAboveFace(direction, faceNormal);
 
   // the ray on the screen, kept in front of the near plane, short of the far one and on the screen
   vec3 origin = position + faceNormal * (SSR_ORIGIN_BIAS * viewDepth);
@@ -194,8 +196,7 @@ void main(void) {
     return;
   }
 
-  // the size of a texel per unit of view depth (its height at that depth: 2 × depth × tan(fov/2) / rows)
-  float planeTolerancePerDepth = SSR_PLANE_TEXELS * 2.0 / (uPerspective[1][1] * size.y);
+  float planeTolerancePerDepth = SSR_PLANE_TEXELS * pixelSizePerDepth(size.y);
   float gap;
   float hitT = traceDepthPyramid(start, delta, 1.0 / screenLength, position, faceNormal, planeTolerancePerDepth, gap);
 
@@ -212,10 +213,9 @@ void main(void) {
   float clear = smoothstep(DISPLAY_COLOR_MIN_FOG, 2.0 * DISPLAY_COLOR_MIN_FOG, hitFog);
   float confidence = screenHitConfidence(hitUV, hitDistance, direction, gap) * clear;
 
-  // the light at the hit as the probes hold it: gamma and fog taken out, glow added again
-  vec3 radiance = displayToLit(textureLod(tColor, hitUV, 0.0).rgb, hitFog)
-    + displayToLit(textureLod(tEmissive, hitUV, 0.0).rgb, hitFog) * uEmissiveScale;
+  // the light at the hit as the probes hold it
+  vec3 radiance = sceneRadiance(textureLod(tColor, hitUV, 0.0).rgb, textureLod(tEmissive, hitUV, 0.0).rgb, hitFog, uEmissiveScale);
 
-  fragHit = vec4(min(radiance, vec3(65000.0)) * confidence, confidence);
+  fragHit = vec4(radiance * confidence, confidence);
   fragRay = vec4(hitDistance, viewDepth, hitUV);
 }

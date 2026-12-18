@@ -123,12 +123,13 @@ void main(void) {
     vec3 reflection = sampleEnvProbe(envProbeBlend(vWorldPos), vWorldPos, waveNormal, viewDirection, LIQUID_ROUGHNESS);
 
     // the scene mirrored about the surface's plane, blurred at the liquid's roughness as the march blurs what it hits
-    planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE, LIQUID_ROUGHNESS);
+    planar = samplePlanarReflection(vWorldPos, reflectedDirection, faceNormal, PLANAR_REFLECTION_LOOKUP_DISTANCE, LIQUID_ROUGHNESS, false);
 
     // what is on screen replaces the probe where the ray meets it, all in lit units (the branch around this is on
     // uniforms, so the march's derivatives see the whole quad); not under the picture, which shows the mirror image
-    // the screen would only approximate: the march weighs the probe's share, none without a probe
-    vec4 screen = marchScreenReflection(vWorldPos, reflectedDirection, LIQUID_ROUGHNESS, faceNormal, fresnel * (1.0 - planar.a) * float(probe));
+    // the screen would only approximate: the march weighs the probe's share, none without a probe. A wave can mirror the
+    // view below the surface at a grazing angle; the ray is lifted above it as the other marches do
+    vec4 screen = marchScreenReflection(vWorldPos, liftAboveFace(reflectedDirection, faceNormal), LIQUID_ROUGHNESS, faceNormal, fresnel * (1.0 - planar.a) * float(probe));
     reflection = mix(reflection, screen.rgb, screen.a);
 
     // the picture replaces that where it drew something; without a probe the surface reflects only there
@@ -160,8 +161,9 @@ void main(void) {
     fragColor = composeRefraction(tSceneColor, behindUV, fragColor.rgb, surfaceAlpha);
   }
 
-  // r_planar_reflections_debug 1: the mirrored scene alone, black where the plane has no picture or it has nothing
-  if (uPlanarReflectionDebug == 1) {
+  // r_planar_reflections_debug 1: the mirrored scene alone where the plane has a picture, black where it has nothing;
+  // a liquid without a picture is drawn as it is, as an opaque mirror or a pane is (brush-shading.glsl)
+  if (planarReflectionDebugView()) {
     fragColor = vec4(pow(planar.rgb * planar.a, vec3(uGamma)), 1.0);
     fragEmissive = vec4(0.0, 0.0, 0.0, 1.0);
   }

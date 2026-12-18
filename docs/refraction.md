@@ -70,10 +70,10 @@ At 1024 units the shift is a pixel or two at 1080p. `0` means no limit.
 
 ## How it works
 
-- `TransparentPass.Render` decides, with `TransparentPass.PlanSceneCopies`, where in the sorted back-to-front pass the
+- `TransparentPass.Render` decides, with `SceneCopyPlan.PlanSceneCopies`, where in the sorted back-to-front pass the
   scene is copied: once before every run of refracting items, and again within a run before an item that reads where
-  an earlier item drawn with the same copy drew (`TransparentPass.SharesCopy`, on the rectangles of
-  `TransparentPass.PlanItemRects`): a pane behind a nearer one, a glass wall in front of a pool, the water seen through
+  an earlier item drawn with the same copy drew (`SceneCopyPlan.SharesCopy`, on the rectangles of
+  `SceneCopyPlan.PlanItemRects`): a pane behind a nearer one, a glass wall in front of a pool, the water seen through
   a window. A refracting surface replaces its pixels with the copy, so without that the nearer pane would erase the
   farther one. It copies the color (`PostProcess.copySceneColor`) drawn so far, and the depth when it changed
   (`PostProcess.sceneDepthCopy`), so whatever was drawn before shows through, other translucent things included.
@@ -98,9 +98,9 @@ At 1024 units the shift is a pixel or two at 1080p. `0` means no limit.
   in front of the surface falls back to the unshifted one, so near geometry does not bleed into the liquid. Only the
   color is copied and refracted: the surface blends its emissive over the unshifted emissive behind it, so bloom of
   what is behind the surface is kept, just not shifted (bloom blurs it anyway).
-- A color copy covers only what its items can sample (`TransparentPass.PlanCopyRects`): their bounds on the screen, grown
+- A color copy covers only what its items can sample (`SceneCopyPlan.PlanCopyRects`): their bounds on the screen, grown
   by how far each can shift at its strength. Outside of that rectangle the copy holds older pixels, so
-  `REFRACTION_MAX_SHIFT` in `TransparentPass.ts` and in `include/refraction.glsl` have to agree, and a shader that shifts
+  `REFRACTION_MAX_SHIFT` in `SceneCopyPlan.ts` and in `include/refraction.glsl` have to agree, and a shader that shifts
   further has to say so. An item whose bounds are not known on the screen copies everything: a box with a corner behind
   the eye, a turned inline model.
 - The depth copy is shared by the whole transparent pass (`PostProcess.sceneDepthCopy`) and made again only after an

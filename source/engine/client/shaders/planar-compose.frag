@@ -10,6 +10,7 @@ uniform sampler2D tEmissive;
 uniform sampler2D tDepth;
 // r_envprobe_emissive: glowing surfaces count this many times more in a reflection than in the lit scene.
 uniform float uEmissiveScale;
+#include "scene-readback.glsl"
 
 // Joins the outputs of a mirrored view (PlanarReflections.ts) into the picture a liquid reflects, in the units a
 // probe sample has (envprobe-compose.frag): what a surface looks like lit, plus its glow again. In alpha 1 where
@@ -22,5 +23,5 @@ void main(void) {
   vec3 emissive = texelFetch(tEmissive, texel, 0).rgb;
   float drawn = 1.0 - step(1.0, texelFetch(tDepth, texel, 0).r);
 
-  fragColor = vec4(min(color + emissive * uEmissiveScale, vec3(65000.0)) * drawn, drawn);
+  fragColor = vec4(withGlow(color, emissive, uEmissiveScale) * drawn, drawn);
 }

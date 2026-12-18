@@ -111,7 +111,8 @@ const { M, Key } = window.engine;
 Key.destination = 3; // KeyDestination.menu — required, or the page becomes "active"
                       // (onEnter fires) but M.Draw() never renders it, since only
                       // ClientEngineAPI.Menu.Open() sets this before push()
-M.menuStack.push('hellwave_buy'); // or M.menuStack.isShowing('hellwave_buy') to check
+M.menuStack.push('hellwave_buy'); // a menu page of the hellwave game, as an example;
+                                  // M.menuStack.isShowing('hellwave_buy') to check
 ```
 
 This opens/verifies any registered page's rendering, hover, click, and keyboard handling
@@ -239,9 +240,11 @@ node scripts/renderer-capture/compare.mjs \
   a camera under the largest sky face, above the largest liquid surface and inside it, and the spawn view again.
   It records the `r_speeds` lines of each view in `views.json`. A capture takes about 80 seconds; the page runs on
   software GL at 3 to 5 FPS, so it says nothing about frame time (section 9 does). With `CAPTURE_VIEWS` and
-  `CAPTURE_DEBUG` (29 pictures on `hw_doom`) that is half an hour; `CAPTURE_GPU=1` renders on the real GPU
-  (`--use-angle=vulkan`) in about five minutes. The two kinds differ a little, so compare only captures of one kind
-  (`views.json` names the renderer under `setup`), and run one GPU capture at a time (section 9).
+  `CAPTURE_DEBUG` (29 pictures with the hellwave game's `views/hw_doom-reflections.json`, as an example) that is half
+  an hour; `CAPTURE_GPU=1` renders on the real GPU (`--use-angle=vulkan`) in about five minutes. The two kinds differ a
+  little, so compare only captures of one kind (`views.json` names the renderer under `setup`), and run one GPU capture
+  at a time (section 9). Measured on 2026-10-22 (the 80 seconds and the frame rate, on `id1`'s `start`) and on
+  2026-12-15 (the half hour and the five minutes, on hellwave's `hw_doom`), hardware not recorded.
 - `compare.mjs` needs at least two captures on one side. It measures how far two captures of one build are apart
   and flags a view only when even the closest before/after pair is further apart than that. A view that is
   flagged by a small margin is worth a third capture before it is worth a look. A broken sky or particle pass is
@@ -252,12 +255,16 @@ node scripts/renderer-capture/compare.mjs \
 - `CAPTURE_VIEWS=<file>` captures the views of a `views/*.json` file (`origin`, `angles`) after the fixed ones, as
   `10-<name>.png`, through the client-side camera override (brush entities near a far view may be missing, the same on
   both sides); `CAPTURE_DEBUG=1,5` captures each of them again with `r_envprobe_debug` at every value (and sets
-  `sv_cheats 1`). `views/hw_doom-reflections.json` has floors, walls, metal, glass and a ceiling for the reflections.
-- Three environment variables of `capture.mjs` change the setup: `CAPTURE_MAP=<map>` loads that map with the `map`
-  command (the default is the new-game menu path, which loads `start`), `CAPTURE_GAME=<mod>` makes the page run that mod (the build,
-  the dedicated server and its `-basedir` have to match, see section 2), and `CAPTURE_MSAA=<samples>` sets `gl_msaa`
-  and nudges the viewport by a pixel and back. A build from before 2026-10-13 takes a new sample count only when the
-  size of the scene target changes; later builds take it up at the next frame, and the nudge does no harm there.
+  `sv_cheats 1`). `views/hw_doom-reflections.json`, an example for the hellwave game's map `hw_doom`, has floors,
+  walls, metal, glass and a ceiling for the reflections; `capture.mjs` reads only its `views`, not its `settings`.
+- Four environment variables of `capture.mjs` change the setup: `CAPTURE_MAP=<map>` loads that map with the `map`
+  command (the default is the new-game menu path, which loads `start`), `CAPTURE_GAME=<mod>` makes the page run that
+  mod (the build, the dedicated server and its `-basedir` have to match, see section 2; `motion.mjs` and
+  `gpu-bench.mjs` read it too), `CAPTURE_MSAA=<samples>` sets `gl_msaa` and nudges the viewport by a pixel and back,
+  and `CAPTURE_COMMANDS=<command>;<command>` enters console commands, separated by `;`, once the map is loaded and
+  before any view is taken, after `sv_cheats 1` (a layer switched off for the whole capture, `r_planar_reflections 0`,
+  to compare a build with one that lacks it). Every command is entered as it is, not read back. A build from before
+  2026-10-13 takes a new sample count only when the size of the scene target changes; later builds take it up at the next frame, and the nudge does no harm there.
   `DEDICATED_PORT` points the file proxy at the right server. `views.json` records the map, `gl_msaa`, the sample
   count in effect and the number of fog volumes under `setup`, and for each view the passes of the frame and its
   violations (`frame`, `null` in a production build, which does not record: build with `--mode development` to
@@ -277,14 +284,20 @@ A frozen view cannot show a reflection that pops or crawls while the camera move
 path and measures how much the picture flickers:
 
 ```bash
+# the paths of paths/ are examples for the hellwave game's map hw_doom
 CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
   <scratch>/dist-before <scratch>/motion-before scripts/renderer-capture/paths/ssr-walk.json
 # MOTION_GPU=1 for the real GPU (one run at a time, see section 9), MOTION_MODES=paused, MOTION_SCALE=1,
-# MOTION_UNITS=0.25 (overrides the path's unitsPerFrame)
+# MOTION_UNITS=0.25 (overrides the path's unitsPerFrame), MOTION_VIEWPORT=1920x1080
 ```
 
-- **A path** (`paths/*.json`) names the map, a polyline of eye positions and angles (the numbers of the player's
-  position in the game, as in the bench views), `unitsPerFrame` and `degreesPerFrame` (the fixed step per frame: a
+- **Environment variables.** `CAPTURE_GAME` and `DEDICATED_PORT` as for `capture.mjs`. `MOTION_GPU=1` renders on the
+  real GPU. `MOTION_MODES` is a comma-separated list of `paused` and `running` (both when left out).
+  `MOTION_VIEWPORT=<width>x<height>` is the size of the page (default `960x600`); the frames are read back at that
+  size divided by `MOTION_SCALE` (default 4), so a larger viewport costs readback time and memory as its area grows.
+  `MOTION_UNITS` overrides the path's `unitsPerFrame`.
+- **A path** (`paths/*.json`; `lamp-turn.json` and `ssr-walk.json` are examples for the hellwave game) names the map, a
+  polyline of eye positions and angles (the numbers of the player's position in the game, as in the bench views), `unitsPerFrame` and `degreesPerFrame` (the fixed step per frame: a
   segment takes as many frames as its length or its turn needs, so a pure turn works too) and `warmupFrames` held at
   the first point and not measured, so the history of the effects settles. The path decides nothing about speed in
   real time: it is stepped per frame, however long a frame takes.
@@ -302,8 +315,7 @@ CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
 - **The metric:** every frame is read back at quarter size (a 4 x 4 box filter; `MOTION_SCALE=1` reads full size) and
   turned into brightness (0 to 255). Per cell of an 8 x 6 grid the metric is the mean over the path, and over the
   cell's pixels, of |f(t+1) - 2 f(t) + f(t-1)|. A steady slide adds little to a second difference, a value that jumps
-  for a frame adds a lot (`flicker.mjs`, checked on synthetic frames: a ramp scores 0, a one-frame pop of 60 levels in
-  one cell scores 48.0 in that cell and 0 elsewhere).
+  for a frame adds a lot (`flicker.mjs`: a steady ramp scores 0, a pop of one frame scores in its own cell alone).
 - **Where it looks: the grid mean, the lower half and two masks.** Beside the mean over the grid every run reports the
   mean over the lower half of the rows (where floors are) and the mean over two masks, made per frame from two runs of
   the same mode at the same step: the **probe mask** (pixels whose brightness `r_envprobe` on and off changes by more
@@ -312,8 +324,8 @@ CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
   `ssr minus no ssr` in the SSR mask is the flicker SSR adds where it acts. The masks of the first frame are written as
   `<mask>-mask-<mode>-first.png`. The frames of a mode are kept (in 16 bits) until its four runs are done.
 - **Step size matters.** SSR's flicker is a crawl under sub-texel motion: on `ssr-walk` at full size it adds +0.118 (13%)
-  in the SSR mask at `MOTION_UNITS=0.25`, but only +0.03 at 1 and 3 units a frame (R2's baseline in
-  `plans/reflections-rework.md`). Judge SSR at 0.25 and full size.
+  in the SSR mask at `MOTION_UNITS=0.25`, but only +0.03 at 1 and 3 units a frame. Judge SSR
+  at 0.25 and full size.
 - **Read the numbers as a difference.** Detail sliding past the camera (textures, edges) gives every run a floor,
   about 3 on average at quarter size on `ssr-walk`, with no layer involved. What a layer adds is the difference of
   two runs: the report prints it for SSR (`ssr minus no ssr`, per cell, in `motion.json` as `layers`); the probe
@@ -327,6 +339,9 @@ CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
   yaw turns; a quarter-size box filter averages away per-pixel crawl, so a layer whose flicker is fine-grained needs
   `MOTION_SCALE=1`; it measures brightness, not color; the HUD is not in the picture; the pointer-lock trap of
   section 6 does not apply (the camera is driven directly, no input is involved).
+
+The numbers of this section were measured on 2026-12-14 with `paths/ssr-walk.json` on the hellwave game's `hw_doom`,
+hardware not recorded.
 
 ## 9. Measuring GPU time (`gpu-bench.mjs`)
 
@@ -342,15 +357,15 @@ CAPTURE_GAME=<mod> BENCH_MSAA=4,0 node scripts/renderer-capture/gpu-bench.mjs \
   <scratch>/dist-before scripts/renderer-capture/views/<bench>.json <scratch>/before
 ```
 
-- The bench file names the map, the settings to compare (console commands) and the views. `views/hw_doom-glass.json`,
-  a Hellwave map, is an example; a view is an `origin` and `angles`, the same numbers as the player's position in the
-  game. Setting `sv_cheats 1`, `god`, `notarget` and `noclip` is the script's part.
+- The bench file names the map, the settings to compare (console commands) and the views. `views/hw_doom-glass.json`
+  (the hellwave game's map `hw_doom`) is an example; a view is an `origin` and `angles`, the same numbers as the
+  player's position in the game. Setting `sv_cheats 1`, `god`, `notarget` and `noclip` is the script's part.
 - Every setting is measured `BENCH_ROUNDS` times (default 2) at every view. The table shows the range, which is the
-  noise of that row: on an integrated GPU about 0.1 to 0.2 ms at MSAA 4, more at MSAA 0. A smaller difference
-  between two builds is not a result.
+  noise of that row: on an integrated GPU about 0.1 to 0.2 ms at MSAA 4, more at MSAA 0 (measured on 2026-10-31 on
+  `views/hw_doom-glass.json`, the GPU's model not recorded). A smaller difference between two builds is not a result.
 - **It runs the GPU flat out, so one run at a time.** A notebook heats up within minutes: `BENCH_MSAA=4` and the default
-  rounds take about two. Do not run two builds at once, and do not script screenshot sweeps on the real GPU (a sweep
-  of 90 angles per view at 1080p with two builds running made a notebook unresponsive). A pixel comparison of a few
+  rounds take about two (measured on 2026-10-31, hardware not recorded). Do not run two builds at once, and do not
+  script screenshot sweeps on the real GPU (a sweep of 90 angles per view at 1080p with two builds running made a notebook unresponsive). A pixel comparison of a few
   fixed views does not need the GPU at all: leave out `--use-angle=vulkan`, as `capture.mjs` does unless
   `CAPTURE_GPU=1` (worth it for many views: a few minutes instead of half an hour, one capture at a time).
 - It needs a real GPU and warns on software GL. `--use-angle=vulkan` is what gives headless Chromium the GPU here, and

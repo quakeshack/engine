@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import GL from '../../source/engine/client/GL.ts';
-import type { GLCubeTexture, GLProgramInfo } from '../../source/engine/client/GL.ts';
+import type { GLCubeTexture } from '../../source/engine/client/GL.ts';
 import EnvProbeAmbient from '../../source/engine/client/renderer/lighting/EnvProbeAmbient.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { publishGlReady } from '../support/glEvents.ts';
-import { createRecordingContext } from '../support/recordingContext.ts';
+import { createRecordingContext, createNamingProgram } from '../support/recordingContext.ts';
+import { assertNear } from '../support/assertions.ts';
 
 /** The constants the fake below answers with, distinct so a swapped argument shows. */
 const PIXEL_PACK_BUFFER = 0x88EB;
@@ -20,6 +21,8 @@ void describe('EnvProbeAmbient', () => {
   let log: string[] = [];
   let signaled = new Set<string>();
   let packBufferBound = false;
+  let boundBuffer = '';
+  let bufferPixels = new Map<string, Float32Array>();
   let pixels = new Float32Array(24);
   let restores: Array<() => void> = [];
   let hdr = true;
@@ -29,6 +32,8 @@ void describe('EnvProbeAmbient', () => {
     log = [];
     signaled = new Set();
     packBufferBound = false;
+    boundBuffer = '';
+    bufferPixels = new Map();
     pixels = new Float32Array(24);
     syncCounter = 0;
     hdr = true;
@@ -45,24 +50,31 @@ void describe('EnvProbeAmbient', () => {
       createBuffer: () => ({ name: `buffer${log.filter((entry) => entry.startsWith('createBuffer')).length}` }),
       bindBuffer: (target: number, buffer: { name: string } | null) => {
         packBufferBound = target === PIXEL_PACK_BUFFER && buffer !== null;
+        boundBuffer = buffer?.name ?? '';
         log.push(`bindBuffer ${target === PIXEL_PACK_BUFFER ? 'pack' : 'copy'} ${buffer?.name ?? 'null'}`);
       },
       bufferData: () => undefined,
-      readPixels: (...args: unknown[]) => { log.push(`readPixels ${packBufferBound ? 'into buffer' : 'into array'} ${typeof args[6]}`); },
+      readPixels: (...args: unknown[]) => {
+        // the buffer holds the pixels as they were when it was read into
+        bufferPixels.set(boundBuffer, pixels.slice());
+        log.push(`readPixels ${packBufferBound ? 'into buffer' : 'into array'} ${typeof args[6]}`);
+      },
       fenceSync: () => ({ id: `sync${syncCounter++}` }),
       flush: () => undefined,
       getSyncParameter: (sync: { id: string }) => (signaled.has(sync.id) ? SIGNALED : 0),
       deleteSync: (sync: { id: string }) => { log.push(`deleteSync ${sync.id}`); },
       deleteBuffer: (buffer: { name: string }) => { log.push(`deleteBuffer ${buffer.name}`); },
       getBufferSubData: (_target: number, _offset: number, destination: Float32Array | Uint8Array) => {
+        const source = bufferPixels.get(boundBuffer)!;
+
         if (destination instanceof Float32Array) {
-          destination.set(pixels.subarray(0, destination.length));
+          destination.set(source.subarray(0, destination.length));
         } else {
-          destination.set(Uint8Array.from(pixels.subarray(0, destination.length), (value) => value));
+          destination.set(Uint8Array.from(source.subarray(0, destination.length), (value) => value));
         }
       },
     });
-    const program = new Proxy({}, { get: (_target, property) => (property === 'identifier' ? 'fake' : String(property)) }) as unknown as GLProgramInfo;
+    const program = createNamingProgram();
 
     GL.gl = fake;
     publishGlReady(fake);
@@ -105,17 +117,17 @@ void describe('EnvProbeAmbient', () => {
     ]);
     EnvProbeAmbient.Measure(scratch, 64, hdr, out);
 
-    assert.equal(EnvProbeAmbient.Poll(), false);
+    assert.deepEqual(EnvProbeAmbient.Poll(), []);
     assert.ok(out.every((value) => value === 0));
 
     signaled.add('sync0');
-    assert.equal(EnvProbeAmbient.Poll(), true);
+    assert.equal(EnvProbeAmbient.Poll()[0], out);
 
     // a swapped axis would light a model from the wrong side
     assert.deepEqual([...out].map((value) => Math.round(value * 10) / 10), [1, 0.1, 0.2, 2, 0.3, 0.4, 3, 0.5, 0.6, 4, 0.7, 0.8, 5, 0.9, 1, 6, 1.1, 1.2]);
     assert.ok(log.includes('deleteSync sync0'));
     assert.ok(log.some((entry) => entry.startsWith('deleteBuffer')));
-    assert.equal(EnvProbeAmbient.Poll(), false, 'a result lands once');
+    assert.deepEqual(EnvProbeAmbient.Poll(), [], 'a result lands once');
   });
 
   void test('Poll collects the finished readbacks and keeps the others', () => {
@@ -127,13 +139,29 @@ void describe('EnvProbeAmbient', () => {
     EnvProbeAmbient.Measure(scratch, 64, hdr, second);
     signaled.add('sync1');
 
-    assert.equal(EnvProbeAmbient.Poll(), true);
+    assert.deepEqual(EnvProbeAmbient.Poll().map((landed) => landed === second), [true], 'the probe whose row is written');
     assert.equal(second[0], 0.5);
     assert.equal(first[0], 0);
 
     signaled.add('sync0');
-    assert.equal(EnvProbeAmbient.Poll(), true);
+    assert.deepEqual(EnvProbeAmbient.Poll().map((landed) => landed === first), [true]);
     assert.equal(first[0], 0.5);
+  });
+
+  void test('Poll writes the newer of two measurements of one probe that land together', () => {
+    // a probe measured twice (a rebake while the first readback was in flight) keeps its latest light
+    const out = new Float32Array(18);
+
+    pixels.fill(0.25);
+    EnvProbeAmbient.Measure(scratch, 64, hdr, out);
+    pixels.fill(0.75);
+    EnvProbeAmbient.Measure(scratch, 64, hdr, out);
+    signaled.add('sync0');
+    signaled.add('sync1');
+
+    assert.equal(EnvProbeAmbient.Poll().length, 2);
+    assert.equal(out[0], 0.75);
+    assert.deepEqual(EnvProbeAmbient.Poll(), [], 'both landed');
   });
 
   void test('on an RGBA8 context the bytes are divided by 255', () => {
@@ -146,7 +174,7 @@ void describe('EnvProbeAmbient', () => {
     signaled.add('sync0');
     EnvProbeAmbient.Poll();
 
-    assert.ok(Math.abs(out[0] - 0.2) < 1e-6);
+    assertNear(out[0], 0.2);
     assert.equal(out[1], 1);
   });
 
@@ -161,7 +189,19 @@ void describe('EnvProbeAmbient', () => {
     assert.deepEqual(log.filter((entry) => entry.startsWith('deleteSync')), ['deleteSync sync0', 'deleteSync sync1']);
 
     signaled.add('sync0');
-    assert.equal(EnvProbeAmbient.Poll(), false);
+    assert.deepEqual(EnvProbeAmbient.Poll(), []);
     assert.ok(out.every((value) => value === 0));
+  });
+
+  void test('gl.shutdown drops a measurement in flight and the target without touching the context', () => {
+    // the bug this pins: the handler freed the target through a RenderTarget whose context was already gone, threw,
+    // and the event bus skipped every gl.shutdown listener after it
+    EnvProbeAmbient.Measure(scratch, 64, hdr, new Float32Array(18));
+    log.length = 0;
+
+    assert.doesNotThrow(() => { eventBus.publish('gl.shutdown'); });
+    assert.deepEqual(log, []);
+    publishGlReady(GL.gl);
+    assert.deepEqual(EnvProbeAmbient.Poll(), [], 'nothing is left to land');
   });
 });

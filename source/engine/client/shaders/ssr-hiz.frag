@@ -15,9 +15,7 @@ out vec4 fragDepth;
 uniform sampler2D tSource;
 // 0 to fill level 0 from the scene's depth, 1 to halve the level below.
 uniform int uHalve;
-
-// The view model is drawn at gl.depthRange(0.0, 0.3): nothing a ray through the world meets, so it counts as far.
-const float VIEW_MODEL_DEPTH_FAR = 0.3;
+#include "scene-readback.glsl"
 
 /**
  * @param texel A texel of the level below, clamped to it.
@@ -34,6 +32,7 @@ void main(void) {
   if (uHalve == 0) {
     float depth = texelFetch(tSource, texel, 0).r;
 
+    // nothing a ray through the world meets is on the view model: it counts as far
     fragDepth = vec4(mix(1.0, depth, step(VIEW_MODEL_DEPTH_FAR, depth)));
     return;
   }

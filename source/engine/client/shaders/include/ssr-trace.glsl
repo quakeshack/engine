@@ -21,6 +21,20 @@ const float SSR_EDGE_FADE = 0.1;
 // of it: a floor seen at a grazing angle reads up to about a pixel's size (in height, at any angle) closer than it is,
 // and a ray rising just above it would count as behind it.
 const float SSR_PLANE_TEXELS = 2.0;
+// How far above the face's plane a ray is bent, as the least cosine to the geometric normal.
+const float HORIZON_MARCH_LIFT = 0.02;
+
+/**
+ * A reflected direction lifted just above the face it leaves: a bumped normal or a liquid's wave can mirror the view
+ * below the face, and a ray that starts into the face would hit the surface it left. The probe's reflection fades out
+ * there instead (horizonOcclusion, specular.glsl).
+ * @param direction The reflected direction, unit length.
+ * @param faceNormal The geometric normal of the face, unit length.
+ * @returns The direction, unit length, at least HORIZON_MARCH_LIFT above the face.
+ */
+vec3 liftAboveFace(vec3 direction, vec3 faceNormal) {
+  return normalize(direction + faceNormal * max(0.0, HORIZON_MARCH_LIFT - dot(direction, faceNormal)));
+}
 
 /**
  * A reflected ray as a line on the screen: from its origin to where it leaves the screen, passes the near plane, comes
@@ -113,12 +127,16 @@ float traceDepthPyramid(vec3 start, vec3 delta, float tStart, vec3 planePoint, v
     vec3 reached = start + delta * reachT;
     float sceneDepth = linearizeDepth(nearest);
     float rayGap = linearizeDepth(reached.z) - sceneDepth;
-    vec3 scenePoint = viewDepthToWorld((vec2(cell) + 0.5) / size, sceneDepth, uViewOrigin, uViewAngles, uPerspective);
-    bool onOwnPlane = abs(dot(scenePoint - planePoint, planeNormal)) < planeTolerancePerDepth * sceneDepth;
 
-    if (rayGap < SSR_THICKNESS && !onOwnPlane && nearest < 1.0) {
-      gap = rayGap;
-      return reachT;
+    // the cheap tests first: most candidates the ray passed behind never need the point of the scene rebuilt
+    if (rayGap < SSR_THICKNESS && nearest < 1.0) {
+      vec3 scenePoint = viewDepthToWorld((vec2(cell) + 0.5) / size, sceneDepth, uViewOrigin, uViewAngles, uPerspective);
+      bool onOwnPlane = abs(dot(scenePoint - planePoint, planeNormal)) < planeTolerancePerDepth * sceneDepth;
+
+      if (!onOwnPlane) {
+        gap = rayGap;
+        return reachT;
+      }
     }
 
     t = exitT + nudge;

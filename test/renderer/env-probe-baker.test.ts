@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import Vector from '../../source/shared/Vector.ts';
 import GL from '../../source/engine/client/GL.ts';
-import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import R from '../../source/engine/client/R.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import EnvProbeBaker, { ENV_PROBE_FACE_ANGLES } from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
@@ -20,7 +19,9 @@ import { publishGlReady } from '../support/glEvents.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { patchMembers, useClientStateOf } from '../support/clientState.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
-import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
+import { createRecordingContext, type RecordingContext, createNamingProgram } from '../support/recordingContext.ts';
+import { createEnvProbe } from '../support/envProbe.ts';
+import { assertNear } from '../support/assertions.ts';
 
 void describe('EnvProbeBaker.SizeOf and LevelsOf', () => {
   void test('clamps the face size to 32..256 and rounds it to a power of two', () => {
@@ -48,7 +49,7 @@ void describe('EnvProbeBaker.Step', () => {
   let failInFace = -1;
   let lightPointColor: [number, number, number] = [0, 0, 0];
   let measured: { size: number; out: Float32Array; facesRenderedBefore: number }[] = [];
-  let readbackLands = false;
+  let landed: Float32Array[] = [];
 
   const probeOrigin = new Vector(100, 200, 300);
 
@@ -59,11 +60,11 @@ void describe('EnvProbeBaker.Step', () => {
     faces = [];
     styleCalls = [];
     measured = [];
-    readbackLands = false;
+    landed = [];
     failInFace = -1;
     lightPointColor = [128, 128, 128];
 
-    const program = new Proxy({}, { get: (_target, property) => (property === 'identifier' ? 'fake' : String(property)) }) as unknown as GLProgramInfo;
+    const program = createNamingProgram();
 
     restores = [
       useClientStateOf({
@@ -101,7 +102,7 @@ void describe('EnvProbeBaker.Step', () => {
         Measure: (_scratch: unknown, size: number, _hdr: boolean, out: Float32Array) => {
           measured.push({ size, out, facesRenderedBefore: faces.length });
         },
-        Poll: () => readbackLands,
+        Poll: () => landed,
         Cancel: () => undefined,
       }),
       patchMembers(Visibility, { MarkLeafs: () => undefined }),
@@ -125,20 +126,7 @@ void describe('EnvProbeBaker.Step', () => {
     Visibility.viewleaf = 3;
 
     EnvProbes.Clear();
-    EnvProbes.probes.push({
-      origin: probeOrigin,
-      leaf: 7,
-      boxMins: new Vector(0, 0, 0),
-      boxMaxs: new Vector(1, 1, 1),
-      blendDistance: 32,
-      styleMask: new Uint32Array(2),
-      fromEntity: true,
-      bake: null,
-      maxLod: 0,
-      light: 0,
-      baked: false,
-      ambient: new Float32Array(18),
-    });
+    EnvProbes.probes.push(createEnvProbe({ origin: probeOrigin, leaf: 7 }));
   });
 
   afterEach(() => {
@@ -152,6 +140,18 @@ void describe('EnvProbeBaker.Step', () => {
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;
     GL.programs = previousPrograms;
+  });
+
+  void test('gl.shutdown drops the bake targets and the kept bakes without touching the context', () => {
+    // the bug this pins: the handler freed the targets through a RenderTarget whose context was already gone, threw,
+    // and the event bus skipped every gl.shutdown listener after it
+    EnvProbeBaker.Step();
+    assert.ok(EnvProbeBaker.memoryBytes > 0, 'a bake is kept');
+    recording.log.length = 0;
+
+    assert.doesNotThrow(() => { eventBus.publish('gl.shutdown'); });
+    assert.deepEqual(recording.log.filter((line) => line.startsWith('delete')), []);
+    assert.equal(EnvProbeBaker.memoryBytes, 0);
   });
 
   void test('renders the six faces of a new probe in one frame, from its origin, looking through each face', () => {
@@ -209,8 +209,8 @@ void describe('EnvProbeBaker.Step', () => {
   const LAYER_TEXELS = 21824;
   // the scratch cube keeps 7 levels of 64: 6 faces x 5461 texels; the bake target two RGBA16F colors and a 4 byte depth
   const BAKE_RESOURCES = 6 * 5461 * 8 + 64 * 64 * (8 * 2 + 4);
-  // a row of the data texture: 11 RGBA32F texels
-  const DATA_ROW = 11 * 16;
+  // a row of the data texture: 9 RGBA32F texels
+  const DATA_ROW = 9 * 16;
 
   void test('stores the probes as layers of one RGBA16F array, twice a face wide, with the levels of the cube', () => {
     EnvProbeBaker.Step();
@@ -219,6 +219,20 @@ void describe('EnvProbeBaker.Step', () => {
 
     assert.deepEqual(arrays, ['texStorage3D(TEXTURE_2D_ARRAY, 5, RGBA16F, 128, 128, 1)']);
     assert.ok(!recording.calls('texStorage2D').some((call) => call.includes('TEXTURE_CUBE_MAP, 5,')), 'no cube map per probe any more');
+    assert.equal(EnvProbeBaker.memoryBytes, LAYER_TEXELS * 8 + DATA_ROW + BAKE_RESOURCES);
+  });
+
+  void test('a change of the glow factor bakes over the shown layer and keeps no copy of the stale bake', () => {
+    // the bug this pins: with r_envprobe_variants above 1 the stale bake was copied out into a texture of its own that
+    // no state could find again, one full mip chain per probe
+    EnvProbeBaker.Step();
+    restores.push(patchMembers(rendererCvars, { envProbeEmissive: createCvarStub(5) }));
+
+    for (let face = 0; face < 6; face++) {
+      EnvProbeBaker.Step();
+    }
+
+    assert.equal(EnvProbes.probes[0].baked, true);
     assert.equal(EnvProbeBaker.memoryBytes, LAYER_TEXELS * 8 + DATA_ROW + BAKE_RESOURCES);
   });
 
@@ -238,19 +252,18 @@ void describe('EnvProbeBaker.Step', () => {
     ]));
   });
 
-  void test('writes the data row of a probe when its bake finishes, with its origin, box, light and that it is shown', () => {
+  void test('writes the data row of a probe when its bake finishes, with its origin, box and light', () => {
     EnvProbeBaker.Step();
 
-    const rows = recording.invocations('texSubImage2D').filter((call) => call[4] === 11 && call[5] === 1);
+    const rows = recording.invocations('texSubImage2D').filter((call) => call[4] === 9 && call[5] === 1);
     const row = rows.at(-1)![8] as Float32Array;
 
     assert.equal(rows.at(-1)![3], 0, 'the row of probe 0');
-    assert.deepEqual([...row.subarray(0, 12)], [100, 200, 300, 4, 0, 0, 0, 1, 1, 1, 1, 1], 'origin, last level; box mins, light; box maxs, shown');
-    // the shader weighs the probe by these: 1 inside the box, 0 at the blend distance outside it
-    assert.deepEqual([...row.subarray(36, 44)], [0, 0, 0, 32, 1, 1, 1, 0], 'influence mins, blend distance; influence maxs');
+    // the box is read twice by the shader: projected onto, and weighed by (1 inside it)
+    assert.deepEqual([...row.subarray(0, 12)], [100, 200, 300, 4, 0, 0, 0, 1, 1, 1, 1, 0], 'origin, last level; box mins, light; box maxs');
   });
 
-  void test('writes the data rows again when a readback of an ambient cube lands, and not otherwise', () => {
+  void test('writes the data row of the probe that shows a cube when its readback lands, and no other', () => {
     EnvProbeBaker.Step();
 
     const rowsBefore = recording.calls('texSubImage2D').length;
@@ -258,13 +271,28 @@ void describe('EnvProbeBaker.Step', () => {
     EnvProbeBaker.Step();
     assert.equal(recording.calls('texSubImage2D').length, rowsBefore);
 
-    readbackLands = true;
+    landed = [measured[0].out];
     measured[0].out.fill(0.5);
     EnvProbeBaker.Step();
 
-    const row = recording.invocations('texSubImage2D').at(-1)![8] as Float32Array;
+    const written = recording.invocations('texSubImage2D').slice(rowsBefore);
 
-    assert.deepEqual([...row.subarray(12, 16)], [0.5, 0.5, 0.5, 0], 'the +X color of the ambient cube');
+    assert.deepEqual(written.map((call) => call[3]), [0], 'the row of probe 0 alone');
+    assert.deepEqual([...(written[0][8] as Float32Array).subarray(12, 16)], [0.5, 0.5, 0.5, 0], 'the +X color of the ambient cube');
+  });
+
+  void test('writes no row and no uniforms for a landed cube no probe shows (a kept variant)', () => {
+    EnvProbeBaker.Step();
+
+    let resets = 0;
+    const rowsBefore = recording.calls('texSubImage2D').length;
+
+    restores.push(patchMembers(EnvProbes, { resetBinds: () => { resets++; } }));
+    landed = [new Float32Array(18)];
+    EnvProbeBaker.Step();
+
+    assert.equal(recording.calls('texSubImage2D').length, rowsBefore);
+    assert.equal(resets, 0);
   });
 
   void test('keeps the depth of a face as a texture and gives the compose pass that depth and the projection of the face', () => {
@@ -300,7 +328,7 @@ void describe('EnvProbeBaker.Step', () => {
 
     assert.equal(styleCalls.slice(0, 3).join(), 'begin,light,end', 'the light is taken between BeginBake and EndBake');
     // LightPoint's value divided by 128 is the unit of uAmbientLight and of the lightmap term
-    assert.ok(Math.abs(EnvProbes.probes[0].light - 1) < 1e-9);
+    assertNear(EnvProbes.probes[0].light, 1, 1e-9);
   });
 
   void test('keeps the light of a bake with the bake: switching back to a kept bake restores its light', () => {
@@ -311,7 +339,7 @@ void describe('EnvProbeBaker.Step', () => {
     lightstyle[4] = 'm';
     lightPointColor = [128, 128, 128];
     EnvProbeBaker.Step();
-    assert.ok(Math.abs(probe.light - 1) < 1e-9);
+    assertNear(probe.light, 1, 1e-9);
 
     lightstyle[4] = 'a';
     lightPointColor = [32, 32, 32];
@@ -323,14 +351,16 @@ void describe('EnvProbeBaker.Step', () => {
       EnvProbeBaker.Step();
     }
 
-    assert.ok(Math.abs(probe.light - 0.25) < 1e-9, 'the dark bake shows the dark light');
+    // the dark bake shows the dark light
+    assertNear(probe.light, 0.25, 1e-9);
 
     lightstyle[4] = 'm';
     lightPointColor = [128, 128, 128];
     clientRuntimeState.time = 12;
     EnvProbeBaker.Step();
 
-    assert.ok(Math.abs(probe.light - 1) < 1e-9, 'the kept bright bake is back with its light');
+    // the kept bright bake is back with its light
+    assertNear(probe.light, 1, 1e-9);
   });
 
   void test('bakes again after the probe size changed, one face a frame for a probe that has a texture', () => {
@@ -528,13 +558,13 @@ void describe('EnvProbeBaker.Step', () => {
     EnvProbeBaker.Step();
     assert.equal(resets, 0);
 
-    readbackLands = true;
+    landed = [measured[0].out];
     EnvProbeBaker.Step();
     assert.equal(resets, 1);
   });
 
   void test('collects readbacks also when r_envprobe is 0 or nothing is due', () => {
-    readbackLands = true;
+    landed = [EnvProbes.probes[0].ambient];
     restores.push(patchMembers(rendererCvars, { envProbe: createCvarStub(0) }));
 
     let resets = 0;

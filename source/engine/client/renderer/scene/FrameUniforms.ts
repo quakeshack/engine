@@ -16,7 +16,10 @@ eventBus.subscribe('gl.shutdown', () => {
 
 const DEFAULT_FOG_COLOR = '128 128 128';
 
-/** What a pass that is not the frame's own view (a probe bake) overrides in {@link FrameUniforms.Upload}. */
+/**
+ * What a pass that is not the frame's own view overrides in {@link FrameUniforms.Upload}: a probe bake
+ * (`EnvProbeBaker`) and a mirrored view (`PlanarReflections`) each keep theirs.
+ */
 export interface FrameUniformOverrides {
   /** The gamma to write instead of `gamma`. */
   readonly gamma: number;
@@ -37,12 +40,6 @@ export interface FrameUniformOverrides {
    */
   readonly staticHighlight: boolean;
 }
-
-/**
- * The overrides of a probe bake: linear light, no fog, no shadows, no dynamic point lights and no highlights of static
- * light. A bake has no screen-space reflections either: it draws only the opaque programs, which do not march.
- */
-export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = { gamma: 1.0, fog: false, shadows: false, pointLights: false, staticHighlight: false };
 
 /**
  * The uniforms that have one value per frame and are the same for every draw: the view, the gamma, the global
@@ -68,7 +65,7 @@ class FrameUniforms {
   }
 
   /**
-   * Writes the frame's uniforms to every program that declares them. Run after `Camera.UpdateMatrices()` and after
+   * Writes the frame's uniforms to every program that declares them. Run after `Camera.UpdateView()` and after
    * the shadow passes of the frame have chosen their lights.
    * @param overrides What a pass of its own (a probe bake) changes; the cvars and the frame's lights when left out.
    */

@@ -37,20 +37,19 @@ export interface MaterialDefinition {
 
   /**
    * The surface reflects a picture of the scene mirrored about its plane, and this is how far its normal map shifts the
-   * picture: 0 or more, 0 a flat mirror, 1 as a liquid's waves (DarkPlaces' `dp_reflect` distortion; formerly
-   * `reflect`). See {@link BaseMaterial.mirrorDistort}.
+   * picture: 0 or more, 0 a flat mirror, 1 as a liquid's waves (DarkPlaces' `dp_reflect` distortion). See {@link BaseMaterial.mirrorDistort}.
    */
   readonly mirrorDistort?: number;
 
   /**
-   * Light from the probe's surroundings added to a world surface, 0 to 1 (formerly `environmentLight`). Without it the
-   * `r_envprobe_environment` cvar.
+   * Light from the probe's surroundings added to a world surface, 0 to 1. Without it the `r_envprobe_probelight`
+   * cvar.
    */
   readonly probeLight?: number;
 
   /**
    * How much the highlights of lights contribute on a brush surface, 0 to 1 (dynamic lights, and the lightstyles where no
-   * reflection probe is bound; FTE's `specularfactor`, formerly `lightSpecular`). Default 1.
+   * reflection probe is bound; FTE's `specularfactor`). Default 1.
    */
   readonly specularFactor?: number;
 
@@ -65,19 +64,9 @@ export interface MaterialDefinition {
   readonly height?: number;
 }
 
-/** Keys renamed on 2026-12-18, still read where the new name is missing. */
-interface FormerMaterialKeys {
-  readonly reflect?: number;
-  readonly environmentLight?: number;
-  readonly lightSpecular?: number;
-}
-
-/** A material entry as a file may have it, with keys under their former names. */
-export type MaterialEntry = MaterialDefinition & FormerMaterialKeys;
-
 interface MaterialFile {
   readonly version: number;
-  readonly materials: Record<string, MaterialEntry>;
+  readonly materials: Record<string, MaterialDefinition>;
 }
 
 type MaterialTextureKey = 'luminance' | 'diffuse' | 'specular' | 'normal' | 'reflectmask';
@@ -107,8 +96,7 @@ export class QSMatLoader {
   /**
    * Applies the `alpha`, `refraction`, `roughness`, `reflectivity`, `mirrorDistort`, `probeLight` and `specularFactor` of
    * a material entry. A number that is missing or not finite is skipped, the rest is clamped: alpha to 0..1, refraction
-   * and mirrorDistort to 0 or more, roughness to 0.05..1, the others to 0..1. Other keys are ignored, so a file that still has a key the engine
-   * dropped (`reflectionFloor`) loads.
+   * and mirrorDistort to 0 or more, roughness to 0.05..1, the others to 0..1. Other keys are ignored.
    * @param material The material built from the entry.
    * @param definition The entry.
    * @param inheritedAlpha The alpha the replaced material already had (a BSP loader sets one for the Quake 2
@@ -148,36 +136,6 @@ export class QSMatLoader {
   }
 
   /**
-   * A material entry with the keys it has under a former name ({@link FormerMaterialKeys}) moved to their current one;
-   * where an entry has both, the current one wins.
-   * @param entry The entry as the file has it.
-   * @param formerKeys Collects each former name the entry uses, with its current one.
-   * @returns The entry under the current names.
-   */
-  static renameFormerKeys(entry: MaterialEntry, formerKeys: Map<string, string>): MaterialDefinition {
-    const { reflect, environmentLight, lightSpecular, ...definition } = entry;
-
-    if (reflect !== undefined) {
-      formerKeys.set('reflect', 'mirrorDistort');
-    }
-
-    if (environmentLight !== undefined) {
-      formerKeys.set('environmentLight', 'probeLight');
-    }
-
-    if (lightSpecular !== undefined) {
-      formerKeys.set('lightSpecular', 'specularFactor');
-    }
-
-    return {
-      ...definition,
-      mirrorDistort: definition.mirrorDistort ?? reflect,
-      probeLight: definition.probeLight ?? environmentLight,
-      specularFactor: definition.specularFactor ?? lightSpecular,
-    };
-  }
-
-  /**
    * Load and apply `.qsmat.json` overrides onto `loadmodel.textures`,
    * replacing matched entries with `PBRMaterial` instances.
    */
@@ -212,10 +170,7 @@ export class QSMatLoader {
       const materialData = JSON.parse(matfile) as MaterialFile;
       console.assert(materialData.version === 1);
 
-      const formerKeys = new Map<string, string>();
-
-      for (const [txName, entry] of Object.entries(materialData.materials)) {
-        const textures = QSMatLoader.renameFormerKeys(entry, formerKeys);
+      for (const [txName, textures] of Object.entries(materialData.materials)) {
         const textureEntry = Array.from(loadmodel.textures.entries()).find(([, t]) => t.name === txName);
 
         if (!textureEntry) {
@@ -280,10 +235,6 @@ export class QSMatLoader {
         }
 
         loadmodel.textures[txIndex] = pbr; // replace with PBR material
-      }
-
-      for (const [formerKey, key] of formerKeys) {
-        context.con.PrintWarning(`QSMatLoader: ${filename} uses the former key ${formerKey}, now ${key}\n`);
       }
     }
   }

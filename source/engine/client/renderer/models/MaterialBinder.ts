@@ -176,7 +176,7 @@ class MaterialBinder {
   /**
    * Writes the material's keys, and for a key the material does not have its default: `DEFAULT_ROUGHNESS`, no
    * reflection (`reflectivity` 0), a planar picture unshifted (`mirrorDistort` 0, only read where the draw binds one, see
-   * `PlanarReflections.bind`), and the `r_envprobe_environment` cvar for `probeLight`.
+   * `PlanarReflections.bind`), and the `r_envprobe_probelight` cvar for `probeLight`.
    */
   static #bindSurfaceParameters(material: BaseMaterial, program: GLProgramInfo): void {
     if (program.uRoughness !== undefined) {
@@ -192,7 +192,7 @@ class MaterialBinder {
     }
 
     if (program.uProbeLight !== undefined) {
-      gl.uniform1f(program.uProbeLight!, material.probeLight ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeEnvironment, 0.0, 1.0));
+      gl.uniform1f(program.uProbeLight!, material.probeLight ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeProbeLight, 0.0, 1.0));
     }
 
     if (program.uSpecularFactor !== undefined) {

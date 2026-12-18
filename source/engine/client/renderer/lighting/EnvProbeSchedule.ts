@@ -1,5 +1,7 @@
+import { limits } from '../../../common/Def.ts';
+
 /** Slots the client has lightstyles for. */
-const LIGHTSTYLE_COUNT = 64;
+const LIGHTSTYLE_COUNT = limits.lightstyles;
 
 /**
  * Seconds a probe waits after one of its styles changed before it is baked again, so that a mod animating a light by
@@ -51,14 +53,6 @@ export class EnvProbeSchedule {
    */
   signatureOf(probe: number): string {
     return this.#states[probe].signature;
-  }
-
-  /**
-   * @param probe Index of a probe.
-   * @returns Whether the probe is not showing what it has to.
-   */
-  isDirty(probe: number): boolean {
-    return this.#states[probe].dirty;
   }
 
   /**

@@ -3,6 +3,7 @@ precision highp float;
 precision highp sampler2D;
 precision highp sampler2DShadow;
 precision highp samplerCubeShadow;
+precision highp sampler2DArray;
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fragEmissive;

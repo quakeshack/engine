@@ -43,7 +43,7 @@ function directionInFace(face: number, u: number, v: number): Vector {
 }
 
 /**
- * The view of the engine: the rotation of `Camera.UpdateMatrices` (uploaded column-major as `uViewAngles`) and the
+ * The view of the engine: the rotation of `Camera.UpdateView` (uploaded column-major as `uViewAngles`) and the
  * projection of the brush vertex shader, `gl_Position = uPerspective * vec4(position.xz, -position.y, 1)`.
  * @returns The normalized device coordinates of a world direction seen from the origin, `null` behind the eye.
  */
@@ -63,12 +63,7 @@ void describe('probe face angles', () => {
     Camera.refdef.viewangles.set(saved.angles);
     Camera.perspective[0] = saved.p0;
     Camera.perspective[5] = saved.p5;
-    Camera.UpdateMatrices();
-  });
-
-  void test('has the six faces', () => {
-    assert.equal(ENV_PROBE_FACE_ANGLES.length, 6);
-    assert.equal(FACES.length, 6);
+    Camera.UpdateView();
   });
 
   // The bug this catches: a face rendered mirrored or rotated, invisible until someone stands on a reflective floor.
@@ -77,7 +72,7 @@ void describe('probe face angles', () => {
       Camera.refdef.vieworg.setTo(0, 0, 0);
       Camera.refdef.viewangles.setTo(...ENV_PROBE_FACE_ANGLES[face]);
       Camera.UpdateProjection(90, 1);
-      Camera.UpdateMatrices();
+      Camera.UpdateView();
 
       for (const [u, v] of [[0, 0], [0.7, 0.2], [-0.5, 0.9], [0.9, -0.8], [-0.85, -0.35]]) {
         const direction = directionInFace(face, u, v);
@@ -97,7 +92,7 @@ void describe('probe face angles', () => {
     Camera.refdef.vieworg.setTo(0, 0, 0);
     Camera.refdef.viewangles.setTo(...ENV_PROBE_FACE_ANGLES[1]);
     Camera.UpdateProjection(90, 1);
-    Camera.UpdateMatrices();
+    Camera.UpdateView();
 
     // a direction of the POSITIVE_X cone is behind the camera that looks through NEGATIVE_X
     assert.equal(project(directionInFace(0, 0, 0)), null);

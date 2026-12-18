@@ -2,16 +2,17 @@ import Vector from '../../../../shared/Vector.ts';
 import { effect, moveType } from '../../../../shared/Defs.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import Con from '../../../common/Console.ts';
-import { BrushModel } from '../../../common/model/BSP.ts';
+import { BrushModel, type Visibility as VisibilityData } from '../../../common/model/BSP.ts';
 import GL, { GLCubeTexture, GLRenderTexture } from '../../GL.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import R from '../../R.ts';
 import Frame from '../frame/Frame.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
+import SavedDrawState from '../frame/SavedDrawState.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera, { type RefdefRect } from '../scene/Camera.ts';
-import FrameUniforms, { ENV_PROBE_BAKE_UNIFORMS } from '../scene/FrameUniforms.ts';
+import FrameUniforms, { type FrameUniformOverrides } from '../scene/FrameUniforms.ts';
 import Visibility from '../scene/Visibility.ts';
 import EnvProbes, { type EnvProbe } from './EnvProbes.ts';
 import LightSampler from './LightSampler.ts';
@@ -32,7 +33,7 @@ eventBus.subscribe('gl.ready', () => {
 });
 
 eventBus.subscribe('gl.shutdown', () => {
-  EnvProbeBaker.Clear();
+  EnvProbeBaker.Forget();
   gl = null!;
   hdr = null;
 });
@@ -62,6 +63,18 @@ export const ENV_PROBE_FACE_ANGLES: readonly (readonly [number, number, number])
   [90, 0, 90],
 ];
 
+/**
+ * The overrides of a probe bake: linear light, no fog, no shadows, no dynamic point lights and no highlights of static
+ * light. A bake has no screen-space reflections either: it draws only the opaque programs, which do not march.
+ */
+export const ENV_PROBE_BAKE_UNIFORMS: FrameUniformOverrides = {
+  gamma: 1.0,
+  fog: false,
+  shadows: false,
+  pointLights: false,
+  staticHighlight: false,
+};
+
 /** What the camera is before a bake takes it over, to put back afterwards. */
 interface SavedView {
   readonly vieworg: Vector;
@@ -72,15 +85,10 @@ interface SavedView {
   readonly perspective0: number;
   readonly perspective5: number;
   readonly viewleaf: number | null;
-  readonly target: RenderTarget | null;
-  readonly viewport: Int32Array;
-  readonly depthTest: boolean;
-  readonly cullFace: boolean;
-  readonly blend: boolean;
-  readonly depthMask: boolean;
+  readonly draw: SavedDrawState;
 }
 
-/** Most bakes of different light states kept per probe, and the least `r_envprobe_variants` is clamped to. */
+/** Most bakes of different light states kept per probe: the most `r_envprobe_variants` is clamped to. */
 const MAX_VARIANTS = 8;
 
 /** The probe that is being baked and the faces that are done. */
@@ -109,8 +117,9 @@ interface BakeJob {
 /**
  * Bakes the reflection probes at runtime: renders the map around a probe into six faces, joins what is lit and what
  * glows into one HDR image per face, and prefilters the six faces into the mip chain of an octahedral map by roughness:
- * the probe's layer of the atlas (`EnvProbeAtlas`) when the bake is to be shown, else a texture of its own. It is time-sliced: the first bake of the map bakes one probe a frame (six faces), later bakes
- * `r_envprobe_faces` faces a frame, and the probe the shaders read is only replaced when the last face is done.
+ * the probe's layer of the atlas (`EnvProbeAtlas`) when the bake is to be shown, else a texture of its own. It is
+ * time-sliced: the first bake of the map bakes one probe a frame (six faces), later bakes `r_envprobe_faces` faces a
+ * frame, and the probe the shaders read is only replaced when the last face is done.
  *
  * A probe is baked again when a lightstyle it sees changes its baked brightness (`EnvProbeSchedule`). The bakes of the
  * last `r_envprobe_variants` light states of each probe are kept (`EnvProbeVariantCache`), so a light that is switched
@@ -142,8 +151,9 @@ export class EnvProbeBaker {
    * Whether a probe face is being rendered right now. The passes of the scene read it in exactly these places, so that
    * what a probe holds is the map and not the moment: `EntityLighting.CalculateLightValues` (no dynamic lights, no
    * smoothing), `BrushModelRenderer._setupBrushShaderCommon` (no dynamic lightmap), `brushBloomDlightScale` and
-   * `brushBloomSpecularScale` (no highlight or dynamic light in the emissive output, which the bake boosts as glow) and
-   * `EnvProbes.bind` (no probe, so no probe reflects another).
+   * `brushBloomSpecularScale` (no highlight or dynamic light in the emissive output, which the bake boosts as glow),
+   * `EnvProbes.bind` (no probe, so no probe reflects another) and `PlanarReflections.Render` (no mirrored view, which
+   * would draw over the face).
    * @returns True only inside a face.
    */
   static get baking(): boolean {
@@ -178,8 +188,8 @@ export class EnvProbeBaker {
     }
 
     const probes = EnvProbeAtlas.memoryBytes + textures.size * EnvProbeAtlas.bakeBytes;
-    const scratch = FACE_COUNT * EnvProbeBaker.#levelTexels(Math.log2(size) + 1) * EnvProbeBaker.#bakeFormat().bytes;
-    const bakeTarget = size * size * (EnvProbeBaker.#bakeFormat().bytes * 2 + 4);
+    const scratch = FACE_COUNT * EnvProbeBaker.#levelTexels(Math.log2(size) + 1) * EnvProbeBaker.#format().bytes;
+    const bakeTarget = size * size * (EnvProbeBaker.#format().bytes * 2 + 4);
 
     return probes + scratch + bakeTarget;
   }
@@ -189,10 +199,7 @@ export class EnvProbeBaker {
    * frame is set: the camera, visibility and render target a bake takes over are put back before it returns.
    */
   static Step(): void {
-    if (EnvProbeAmbient.Poll()) {
-      EnvProbeAtlas.writeRows(EnvProbes.probes);
-      EnvProbes.resetBinds();
-    }
+    EnvProbeBaker.#writeMeasuredRows(EnvProbeAmbient.Poll());
 
     const worldmodel = clientRuntimeState.worldmodel;
 
@@ -210,7 +217,9 @@ export class EnvProbeBaker {
     }
 
     if (EnvProbeBaker.#job === null) {
-      const index = schedule.next(now, (index) => EnvProbeBaker.#priority(index));
+      // decompressed once for every dirty probe the schedule ranks
+      const visibility = worldmodel.getPvsByLeaf(Visibility.viewleaf);
+      const index = schedule.next(now, (index) => EnvProbeBaker.#priority(index, visibility));
 
       if (index === null) {
         return;
@@ -221,7 +230,8 @@ export class EnvProbeBaker {
 
     const job = EnvProbeBaker.#job!;
     const bakedFaces = job.nextFace;
-    const faces = job.initial ? FACE_COUNT : Math.max(1, Math.min(FACE_COUNT, Math.floor(rendererCvars.envProbeFaces.value)));
+    const facesPerFrame = Math.max(1, Math.min(FACE_COUNT, Math.floor(rendererCvars.envProbeFaces.value)));
+    const faces = job.initial ? FACE_COUNT : facesPerFrame;
 
     for (let count = 0; count < faces && job.nextFace < FACE_COUNT; count++) {
       EnvProbeBaker.#renderFace(job.probe, job.nextFace);
@@ -248,6 +258,23 @@ export class EnvProbeBaker {
     EnvProbeBaker.#bakeTarget?.free();
     EnvProbeBaker.#cubeTarget?.free();
     EnvProbeBaker.#scratch?.free();
+    EnvProbeBaker.Forget();
+  }
+
+  /**
+   * Drops the bake resources, the kept bakes and a bake in progress without freeing them, for a context that is gone
+   * (`gl.shutdown`): the handles of a lost context cannot be deleted.
+   */
+  static Forget(): void {
+    EnvProbeBaker.#job = null;
+
+    for (const bake of EnvProbeBaker.#variants.values()) {
+      bake.texture = null;
+    }
+
+    EnvProbeBaker.#variants.clear();
+    EnvProbeBaker.#spareTexture = null;
+    EnvProbeBaker.#schedule = null;
     EnvProbeBaker.#bakeTarget = null;
     EnvProbeBaker.#cubeTarget = null;
     EnvProbeBaker.#scratch = null;
@@ -304,7 +331,8 @@ export class EnvProbeBaker {
   }
 
   /**
-   * Whether the context renders to float formats (`EXT_color_buffer_float`); says once when it does not.
+   * Whether the context renders to float formats (`EXT_color_buffer_float`), read once per context. The bake says it
+   * when it does not ({@link EnvProbeBaker.#createResources}).
    * @returns True for HDR probes.
    */
   static get isHDR(): boolean {
@@ -312,27 +340,15 @@ export class EnvProbeBaker {
       hdr = gl.getExtension('EXT_color_buffer_float') !== null;
     }
 
-    if (!hdr && !EnvProbeBaker.#reportedLdr) {
-      EnvProbeBaker.#reportedLdr = true;
-      Con.Print('Reflection probes are LDR: the context cannot render to float textures, lamps reflect no brighter than walls.\n');
-    }
-
     return hdr;
   }
 
   /**
-   * @returns The sizes of a texel of the formats a bake renders into.
+   * @returns The format a bake renders into and probes are stored in: color in RGB and, for HDR, the distance from the
+   * probe to the surface each texel shows in alpha (`PROBE_DISTANCE_INFINITE` for the sky), which the shaders correct
+   * parallax with; RGBA8 keeps no distance.
    */
-  static #bakeFormat(): { internal: number; bytes: number } {
-    return EnvProbeBaker.isHDR ? { internal: gl.RGBA16F, bytes: 8 } : { internal: gl.RGBA8, bytes: 4 };
-  }
-
-  /**
-   * @returns The format probes are stored in: color in RGB and, for HDR, the distance from the probe to the surface each
-   * texel shows in alpha (`PROBE_DISTANCE_INFINITE` for the sky), which the shaders correct parallax with; RGBA8 keeps
-   * no distance.
-   */
-  static #probeFormat(): EnvProbeAtlasFormat {
+  static #format(): EnvProbeAtlasFormat {
     return EnvProbeBaker.isHDR ? { internal: gl.RGBA16F, bytes: 8 } : { internal: gl.RGBA8, bytes: 4 };
   }
 
@@ -400,11 +416,14 @@ export class EnvProbeBaker {
   }
 
   /**
-   * @returns The schedule of the current probes, made when the map's probes were placed.
+   * @returns The schedule of the current probes, made on the first step after they were placed (forgetting the probes
+   * drops it).
    */
   static #ensureSchedule(): EnvProbeSchedule {
     if (EnvProbeBaker.#schedule === null) {
-      EnvProbeBaker.#schedule = new EnvProbeSchedule(EnvProbes.probes.map((probe) => probe.styleMask), (style) => LightStyles.BakedValue(style));
+      const masks = EnvProbes.probes.map((probe) => probe.styleMask);
+
+      EnvProbeBaker.#schedule = new EnvProbeSchedule(masks, (style) => LightStyles.BakedValue(style));
     }
 
     return EnvProbeBaker.#schedule;
@@ -533,13 +552,37 @@ export class EnvProbeBaker {
   }
 
   /**
+   * Writes the rows of the probes whose shown ambient cube a landed measurement filled; a kept variant's cube is written
+   * when it is shown.
+   * @param landed The arrays that received a measurement ({@link EnvProbeAmbient.Poll}).
+   */
+  static #writeMeasuredRows(landed: readonly Float32Array[]): void {
+    if (landed.length === 0) {
+      return;
+    }
+
+    let written = false;
+
+    for (const [index, probe] of EnvProbes.probes.entries()) {
+      if (landed.includes(probe.ambient)) {
+        EnvProbeAtlas.writeRow(index, probe);
+        written = true;
+      }
+    }
+
+    if (written) {
+      EnvProbes.resetBinds();
+    }
+  }
+
+  /**
    * Ranks a dirty probe for the schedule: the ones the view can see first, then the nearest.
    * @param index Index of the probe.
+   * @param visibility What the view leaf's PVS reveals.
    * @returns The rank, lowest first.
    */
-  static #priority(index: number): number {
+  static #priority(index: number, visibility: VisibilityData): number {
     const probe = EnvProbes.probes[index];
-    const visibility = clientRuntimeState.worldmodel!.getPvsByLeaf(Visibility.viewleaf!);
 
     return probe.origin.distanceTo(Camera.refdef.vieworg) + (visibility.isRevealed(probe.leaf) ? 0 : 1e6);
   }
@@ -556,6 +599,11 @@ export class EnvProbeBaker {
 
     EnvProbeBaker.Clear();
 
+    if (!EnvProbeBaker.isHDR && !EnvProbeBaker.#reportedLdr) {
+      EnvProbeBaker.#reportedLdr = true;
+      Con.Print('Reflection probes are LDR: the context cannot render to float textures, lamps reflect no brighter than walls.\n');
+    }
+
     const format = EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8';
 
     EnvProbeBaker.#size = size;
@@ -571,7 +619,7 @@ export class EnvProbeBaker {
     const scratch = new GLCubeTexture();
 
     scratch.bind(0);
-    gl.texStorage2D(gl.TEXTURE_CUBE_MAP, Math.log2(size) + 1, EnvProbeBaker.#bakeFormat().internal, size, size);
+    gl.texStorage2D(gl.TEXTURE_CUBE_MAP, Math.log2(size) + 1, EnvProbeBaker.#format().internal, size, size);
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -579,7 +627,7 @@ export class EnvProbeBaker {
     EnvProbeBaker.#scratch = scratch;
 
     // a layer is twice a face wide, so an octahedral map has about as many texels as the six faces of the cube
-    EnvProbeAtlas.create(size * 2, EnvProbeBaker.#levels, EnvProbes.probes.length, EnvProbeBaker.#probeFormat());
+    EnvProbeAtlas.create(size * 2, EnvProbeBaker.#levels, EnvProbes.probes.length, EnvProbeBaker.#format());
     EnvProbeAtlas.writeRows(EnvProbes.probes);
   }
 
@@ -639,7 +687,7 @@ export class EnvProbeBaker {
     entities.length = 0;
 
     for (const entity of clientEntities.static_entities) {
-      if (EnvProbeBaker.IsStaticDecoration(entity)) {
+      if (EnvProbeBaker.#isStaticDecoration(entity)) {
         entities.push(entity);
       }
     }
@@ -655,10 +703,10 @@ export class EnvProbeBaker {
 
   /**
    * @param entity A client entity.
-   * @returns Whether it is a static decoration the bake draws (and the glint sources list): drawable and not moving
+   * @returns Whether it is a static decoration the bake draws: drawable and not moving
    * (`MOVETYPE_NONE`), like the torch flames `svc_spawnstatic` creates.
    */
-  static IsStaticDecoration(entity: ClientEdict): boolean {
+  static #isStaticDecoration(entity: ClientEdict): boolean {
     return EnvProbeBaker.#isDrawable(entity) && entity.movetype === moveType.MOVETYPE_NONE;
   }
 
@@ -686,12 +734,7 @@ export class EnvProbeBaker {
       perspective0: Camera.perspective[0],
       perspective5: Camera.perspective[5],
       viewleaf: Visibility.viewleaf,
-      target: RenderTarget.bound,
-      viewport: gl.getParameter(gl.VIEWPORT) as Int32Array,
-      depthTest: gl.isEnabled(gl.DEPTH_TEST),
-      cullFace: gl.isEnabled(gl.CULL_FACE),
-      blend: gl.isEnabled(gl.BLEND),
-      depthMask: gl.getParameter(gl.DEPTH_WRITEMASK) as boolean,
+      draw: SavedDrawState.Save(),
     };
   }
 
@@ -710,33 +753,15 @@ export class EnvProbeBaker {
     Object.assign(refdef.vrect, saved.vrect);
     Camera.perspective[0] = saved.perspective0;
     Camera.perspective[5] = saved.perspective5;
-    Camera.UpdateViewVectors();
+    Camera.UpdateView();
     Camera.SetFrustum();
-    Camera.UpdateMatrices();
 
     Visibility.viewleaf = saved.viewleaf;
     Visibility.oldviewleaf = null;
 
-    RenderTarget.bindOutput(saved.target);
-    gl.viewport(saved.viewport[0], saved.viewport[1], saved.viewport[2], saved.viewport[3]);
-    EnvProbeBaker.#setSwitch(gl.DEPTH_TEST, saved.depthTest);
-    EnvProbeBaker.#setSwitch(gl.CULL_FACE, saved.cullFace);
-    EnvProbeBaker.#setSwitch(gl.BLEND, saved.blend);
-    gl.depthMask(saved.depthMask);
+    saved.draw.restore();
 
     EnvProbes.resetBinds();
-  }
-
-  /**
-   * @param capability A GL capability.
-   * @param on Whether it is enabled.
-   */
-  static #setSwitch(capability: number, on: boolean): void {
-    if (on) {
-      gl.enable(capability);
-    } else {
-      gl.disable(capability);
-    }
   }
 
   /**
@@ -766,9 +791,8 @@ export class EnvProbeBaker {
       refdef.vrect.width = size;
       refdef.vrect.height = size;
       Camera.UpdateProjection(90, 1);
-      Camera.UpdateViewVectors();
+      Camera.UpdateView();
       Camera.SetFrustum();
-      Camera.UpdateMatrices();
 
       Visibility.viewleaf = probe.leaf;
       Visibility.oldviewleaf = null;

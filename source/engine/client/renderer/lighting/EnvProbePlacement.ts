@@ -1,6 +1,7 @@
 import { content } from '../../../../shared/Defs.ts';
 import Vector from '../../../../shared/Vector.ts';
 import type { WorldSurfaceBatch } from '../../../common/model/BSP.ts';
+import { limits } from '../../../common/Def.ts';
 
 /** How close to a wall an automatically placed probe may be, in units. */
 const MIN_WALL_DISTANCE = 24;
@@ -35,8 +36,17 @@ export const ENTITY_PROBE_COUNT = 3;
 /** How near a probe counts at most when a model's probes are weighed, in units: a probe at the model is not infinitely heavy. */
 const ENTITY_PROBE_NEAREST = 16;
 
-/** Lightstyles that fit the style mask. */
-const MASK_STYLES = 64;
+/** Lightstyles that fit the style mask: all of them. */
+const MASK_STYLES = limits.lightstyles;
+
+/** A probe as {@link EnvProbePlacement} ranks it for a leaf. */
+interface RankedProbe {
+  readonly index: number;
+  readonly probe: EnvProbeAnchor;
+
+  /** Its distance from the leaf's first sample point. */
+  readonly distance: number;
+}
 
 /** The six axis directions the traces of placement go along. */
 const AXES: readonly (readonly [number, number, number])[] = [
@@ -199,6 +209,9 @@ export interface EnvProbeAssignment {
 
   /** The probes every leaf weighs. */
   readonly influence: EnvProbeInfluence;
+
+  /** Each probe's place in the order of the lists, from {@link EnvProbePlacement.RankBySize}. */
+  readonly rank: Int32Array;
 }
 
 /**
@@ -206,6 +219,28 @@ export interface EnvProbeAssignment {
  * onto, which probe each leaf uses and which lightstyles each probe sees. It touches no GL state and no globals.
  */
 export class EnvProbePlacement {
+  /**
+   * The sites of a map's probes: its `env_cubemap` entities when it has any, else the automatic placement, at the
+   * spacing the worldspawn's `_qs_envprobe_spacing` asks for when it is above 0.
+   * @param world The map.
+   * @param entities The entities of the map's entity lump.
+   * @param spacing Spacing of the automatic placement unless the map sets one (`r_envprobe_spacing`).
+   * @param maxProbes Most probes the automatic placement makes (`r_envprobe_max`).
+   * @param layers Most probes there can be (a probe is a layer of the atlas): the entities are cut there too.
+   * @returns The sites.
+   */
+  static Sites(world: EnvProbeWorld, entities: readonly Record<string, string>[], spacing: number, maxProbes: number, layers: number): EnvProbeSite[] {
+    const requested = EnvProbePlacement.FromEntities(entities);
+
+    if (requested.length > 0) {
+      return requested.slice(0, layers);
+    }
+
+    const override = parseFloat(entities.find((entity) => entity.classname === 'worldspawn')?._qs_envprobe_spacing ?? '');
+
+    return EnvProbePlacement.Automatic(world, override > 0 ? override : spacing, Math.min(maxProbes, layers));
+  }
+
   /**
    * Reads the probes a map asks for.
    * @param entities The entities of the map's entity lump.
@@ -242,11 +277,12 @@ export class EnvProbePlacement {
       return [];
     }
 
-    let origins = EnvProbePlacement.#gridPoints(world, spacing);
+    let gridSpacing = spacing;
+    let origins = EnvProbePlacement.#gridPoints(world, gridSpacing);
 
     for (let round = 1; origins.length > maxProbes && round < MAX_SPACING_ROUNDS; round++) {
-      spacing *= SPACING_GROWTH;
-      origins = EnvProbePlacement.#gridPoints(world, spacing);
+      gridSpacing *= SPACING_GROWTH;
+      origins = EnvProbePlacement.#gridPoints(world, gridSpacing);
     }
 
     origins.length = Math.min(origins.length, maxProbes);
@@ -269,8 +305,9 @@ export class EnvProbePlacement {
     const anchors = sites.map((site) => ({ origin: site.origin, leaf: world.leafOfPoint(site.origin) }));
     const primary = EnvProbePlacement.AssignLeafs(world, anchors);
     const boxes = EnvProbePlacement.GrowBoxes(world, anchors, sites.map((site) => EnvProbePlacement.ProjectionBox(world, site.origin, reach)), primary);
+    const rank = EnvProbePlacement.RankBySize(boxes);
 
-    return { anchors, primary, boxes, influence: EnvProbePlacement.InfluenceLists(world, anchors, boxes, margin) };
+    return { anchors, primary, boxes, influence: EnvProbePlacement.InfluenceLists(world, anchors, boxes, rank, margin), rank };
   }
 
   /**
@@ -501,10 +538,11 @@ export class EnvProbePlacement {
    * @param world The map.
    * @param probes The probes.
    * @param boxes The projection boxes, one per probe.
+   * @param rank Each probe's place in the order, from {@link EnvProbePlacement.RankBySize}.
    * @param margin The blend margin, in units.
    * @returns The lists.
    */
-  static InfluenceLists(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], boxes: readonly EnvProbeBox[], margin: number): EnvProbeInfluence {
+  static InfluenceLists(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], boxes: readonly EnvProbeBox[], rank: Int32Array, margin: number): EnvProbeInfluence {
     const candidates: Set<number>[] = Array.from({ length: world.leafCount }, () => new Set<number>());
     const samples = new Map<number, Vector[]>();
     const reach = boxes.map((box) => ({
@@ -512,7 +550,6 @@ export class EnvProbePlacement {
       maxs: box.maxs.copy().add(new Vector(margin, margin, margin)),
     }));
 
-    const rank = EnvProbePlacement.RankBySize(boxes);
     const drawn = new Map<number, EnvProbeBox>();
     // a leaf that took a probe whose box holds all it draws needs no more: the list ends there (#untilCovered), and the
     // traces of the probes after it, most of a hall's, are saved
@@ -576,10 +613,10 @@ export class EnvProbePlacement {
    * takes the probes of all their lists, smallest projection box first, cut at {@link PROBE_LIST_SIZE}.
    * @param chains The batches of every leaf, one list per leaf.
    * @param leafLists The lists of {@link EnvProbePlacement.InfluenceLists}.
-   * @param boxes The projection boxes, one per probe, for the order.
+   * @param rank Each probe's place in the order, from {@link EnvProbePlacement.RankBySize}.
    * @returns The list of each batch, {@link PROBE_LIST_SIZE} entries, -1 after the last.
    */
-  static BatchLists(chains: readonly (readonly WorldSurfaceBatch[])[], leafLists: Int16Array, boxes: readonly EnvProbeBox[]): Map<WorldSurfaceBatch, Int16Array> {
+  static BatchLists(chains: readonly (readonly WorldSurfaceBatch[])[], leafLists: Int16Array, rank: Int32Array): Map<WorldSurfaceBatch, Int16Array> {
     const leafsOf = new Map<WorldSurfaceBatch, number[]>();
 
     for (let leaf = 0; leaf < chains.length; leaf++) {
@@ -595,7 +632,6 @@ export class EnvProbePlacement {
       }
     }
 
-    const rank = EnvProbePlacement.RankBySize(boxes);
     const lists = new Map<WorldSurfaceBatch, Int16Array>();
 
     for (const [batch, leafs] of leafsOf) {
@@ -679,17 +715,19 @@ export class EnvProbePlacement {
   }
 
   /**
-   * Finds the probe a batch of the sorted passes takes: the one of the lowest leaf that lists it.
+   * Finds the probe a batch of the sorted passes takes: the one of the lowest leaf that lists it and has one, as
+   * `EnvProbes.probesOfLeafs` picks the fallback of a plane's leafs.
    * @param chains The batches of every leaf, one list per leaf.
    * @param leafProbes The probe of every leaf, from `AssignLeafs`.
-   * @returns The probe of each batch, -1 where its leaf has none.
+   * @returns The probe of each batch, -1 where none of its leafs has one.
    */
   static AssignBatches(chains: readonly (readonly WorldSurfaceBatch[])[], leafProbes: Int16Array): Map<WorldSurfaceBatch, number> {
     const probes = new Map<WorldSurfaceBatch, number>();
 
     for (let leaf = 0; leaf < chains.length; leaf++) {
       for (const batch of chains[leaf]) {
-        if (!probes.has(batch)) {
+        // leafs come lowest first: the first one with a probe wins
+        if ((probes.get(batch) ?? -1) < 0) {
           probes.set(batch, leafProbes[leaf]);
         }
       }
@@ -882,7 +920,7 @@ export class EnvProbePlacement {
    * Ranks the probes by distance to a leaf's first sample point.
    * @returns All probes nearest first, and the ones among them the leaf can see.
    */
-  static #rankCandidates(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, samples: readonly Vector[]) {
+  static #rankCandidates(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], leaf: number, samples: readonly Vector[]): { byDistance: RankedProbe[]; seen: RankedProbe[] } {
     const byDistance = probes
       .map((probe, index) => ({ index, probe, distance: probe.origin.distanceTo(samples[0]) }))
       .sort((a, b) => a.distance - b.distance || a.index - b.index);

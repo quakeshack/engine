@@ -98,18 +98,16 @@ export class RendererCvars {
   /** `r_ssr_debug`: shows a stage of the screen pass over opaque surfaces instead of the picture, see `docs/reflections.md`. */
   ssrDebug: Cvar = null!;
 
-  /** `r_planar_reflections`: most planes a frame renders a mirrored view of for its liquids, 0 for none. */
+  /** `r_planar_reflections`: most planes a frame renders a mirrored view of for its liquids, mirrors and glass, 0 to 4. */
   planarReflections: Cvar = null!;
   /** `r_refractreflect_scale`: size of a mirrored view's picture as a share of the scene's (FTE's name). */
   refractReflectScale: Cvar = null!;
-  /** `r_planar_reflections_debug`: shows the mirrored view's picture on the liquids instead of their reflection. */
+  /** `r_planar_reflections_debug`: shows the mirrored view's picture instead of the reflection of what has one. */
   planarReflectionsDebug: Cvar = null!;
-  /** `r_planar_reflections_blur`: whether a surface reads the mirrored view's picture at the blur of its roughness. */
-  planarReflectionsBlur: Cvar = null!;
   /** `r_planar_reflections_distance`: how far from the eye a surface's planar picture has faded to its probe, 0 for never. */
   planarReflectionsDistance: Cvar = null!;
 
-  /** `r_envprobe`: reflection probes; 0 places none. */
+  /** `r_envprobe`: the master switch of every reflection; 0 acts at once, turning it on waits for the next map. */
   envProbe: Cvar = null!;
 
   /** `r_envprobe_max`: most probes the automatic placement makes. */
@@ -121,10 +119,10 @@ export class RendererCvars {
   /** `r_envprobe_size`: edge of a probe face in texels. */
   envProbeSize: Cvar = null!;
 
-  /** `r_envprobe_strength`: scales every probe reflection. */
+  /** `r_envprobe_strength`: scales every reflection: probe, planar picture and screen alike. */
   envProbeStrength: Cvar = null!;
 
-  /** `r_envprobe_emissive`: how much brighter glowing surfaces are in a probe than lit ones. */
+  /** `r_envprobe_emissive`: how much brighter glowing surfaces are in a reflection (probe, screen, planar) than lit ones. */
   envProbeEmissive: Cvar = null!;
 
   /** `r_envprobe_entities`: scales the probe reflection on models, 0 keeps their highlight of the nearest static light. */
@@ -142,14 +140,12 @@ export class RendererCvars {
   /** `r_envprobe_occlusion`: strength of specular occlusion on the probe reflection. */
   envProbeOcclusion: Cvar = null!;
 
-  /** `r_envprobe_glints`: brightness scale of the glints of glowing things on models; 0 (off) by default, they are parked. */
-  envProbeGlints: Cvar = null!;
 
   /** `r_envprobe_ambient`: how much the ambient cube shapes the brightness of each side of a model's ambient light. */
   envProbeAmbient: Cvar = null!;
 
-  /** `r_envprobe_environment`: `probeLight` of world materials without the key. */
-  envProbeEnvironment: Cvar = null!;
+  /** `r_envprobe_probelight`: `probeLight` of world materials without the key. */
+  envProbeProbeLight: Cvar = null!;
 
   /** `r_envprobe_parallax`: whether reflections are corrected for where the camera is against the probe, see `docs/reflections.md`. */
   envProbeParallax: Cvar = null!;
@@ -197,26 +193,24 @@ export class RendererCvars {
 
     this.ssr = new Cvar('r_ssr', '1', Cvar.FLAG.ARCHIVE, 'Screen-space reflections: what reflects shows what is on screen where its reflected ray meets it, the reflection probe elsewhere. 0 = probe only.');
     this.ssrDebug = new Cvar('r_ssr_debug', '0', Cvar.FLAG.CHEAT, 'Screen-space reflection debugging on opaque surfaces: 1 = how much the screen replaces the probe (white: all of it), 2 = the screen\'s reflection alone, 3 = where the rays hit, as screen coordinates in red and green.');
-    this.planarReflections = new Cvar('r_planar_reflections', '1', Cvar.FLAG.ARCHIVE, 'Planar reflections: most planes of reflecting liquids a frame renders the mirrored scene for, the ones that cover the most of the screen first; the others reflect their probe. 0 = none.');
+    this.planarReflections = new Cvar('r_planar_reflections', '1', Cvar.FLAG.ARCHIVE, 'Planar reflections: most planes a frame renders the mirrored scene for (reflecting liquids, and mirrors and glass with mirrorDistort), the ones that cover the most of the screen first; the others reflect their probe. 0 = none, at most 4.');
     this.refractReflectScale = new Cvar('r_refractreflect_scale', '0.5', Cvar.FLAG.ARCHIVE, 'Size of the picture of a planar reflection as a share of the scene\'s, 0.125 to 1.');
-    this.planarReflectionsDebug = new Cvar('r_planar_reflections_debug', '0', Cvar.FLAG.CHEAT, 'Planar reflection debugging: 1 = liquids show the mirrored scene alone, without Fresnel or their own color, black where the picture has nothing.');
-    this.planarReflectionsBlur = new Cvar('r_planar_reflections_blur', '1', Cvar.FLAG.ARCHIVE, 'Planar reflections: 1 = a surface reads the mirrored picture blurred by its roughness, as screen-space reflections blur; 0 = always sharp.');
+    this.planarReflectionsDebug = new Cvar('r_planar_reflections_debug', '0', Cvar.FLAG.CHEAT, 'Planar reflection debugging: 1 = liquids, mirrors and glass that have a picture show the mirrored scene alone, without Fresnel or their own color, black where the picture has nothing.');
     this.planarReflectionsDistance = new Cvar('r_planar_reflections_distance', '512', Cvar.FLAG.ARCHIVE, 'Planar reflections: units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. 0 = no limit.');
-    this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Reflection probes, placed from the env_cubemap entities of a map or automatically; 0 = none. Takes effect on the next map.');
-    this.envProbeMax = new Cvar('r_envprobe_max', '128', Cvar.FLAG.ARCHIVE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
-    this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.ARCHIVE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
+    this.envProbe = new Cvar('r_envprobe', '1', Cvar.FLAG.ARCHIVE, 'Every reflection (probes, planar, screen-space), with probes placed from the env_cubemap entities of a map or automatically. 0 = none, at once; turning it on takes effect on the next map.');
+    this.envProbeMax = new Cvar('r_envprobe_max', '128', Cvar.FLAG.NONE, 'Most reflection probes the automatic placement makes. Takes effect on the next map.');
+    this.envProbeSpacing = new Cvar('r_envprobe_spacing', '512', Cvar.FLAG.NONE, 'Grid step of the automatic reflection probe placement, in units; a map overrides it with the worldspawn key _qs_envprobe_spacing. Takes effect on the next map.');
     this.envProbeSize = new Cvar('r_envprobe_size', '64', Cvar.FLAG.ARCHIVE, 'Edge of a reflection probe face in texels, 32 to 256, rounded to a power of two. Bakes every probe again when it changes.');
-    this.envProbeStrength = new Cvar('r_envprobe_strength', '1', Cvar.FLAG.ARCHIVE, 'Scales every reflection probe reflection.');
-    this.envProbeEmissive = new Cvar('r_envprobe_emissive', '3', Cvar.FLAG.ARCHIVE, 'How many times brighter glowing surfaces are in a reflection probe than in the lit scene. Bakes every probe again when it changes.');
-    this.envProbeEntities = new Cvar('r_envprobe_entities', '1', Cvar.FLAG.ARCHIVE, 'Scales the reflection probe reflection on models; 0 = the highlight of the nearest static light, as before probes.');
-    this.envProbeFaces = new Cvar('r_envprobe_faces', '1', Cvar.FLAG.ARCHIVE, 'Faces of a reflection probe that are baked per frame once the map is baked.');
-    this.envProbeVariants = new Cvar('r_envprobe_variants', '4', Cvar.FLAG.ARCHIVE, 'Bakes of different light states kept per reflection probe (1 to 8), so a switched or cycling light shows a kept bake instead of baking again. 1 keeps none.');
-    this.envProbeBlendDistance = new Cvar('r_envprobe_blend_distance', '64', Cvar.FLAG.ARCHIVE, 'How far outside the room of a reflection probe its reflection fades out, in units: where the rooms of two probes meet, their reflections blend over this distance. Takes effect on the next map.');
-    this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.ARCHIVE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
-    this.envProbeGlints = new Cvar('r_envprobe_glints', '0', Cvar.FLAG.ARCHIVE, 'Brightness of the glints of lamps and other glowing things on models (they reflect the strongest few as small lights), 8 for a start. 0 = off.');
-    this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.ARCHIVE, 'How much the light around a model (the ambient cube of its reflection probes) shapes how bright each side of it is, 0 to 1; the color stays the light grid\'s. 0 = flat, the same from every side.');
-    this.envProbeEnvironment = new Cvar('r_envprobe_environment', '0', Cvar.FLAG.ARCHIVE, 'Light from the surroundings (0 to 1) added to world materials without a probeLight key.');
-    this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.ARCHIVE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
+    this.envProbeStrength = new Cvar('r_envprobe_strength', '1', Cvar.FLAG.NONE, 'Scales every reflection: the probe\'s, the planar picture and the screen\'s alike.');
+    this.envProbeEmissive = new Cvar('r_envprobe_emissive', '3', Cvar.FLAG.NONE, 'How many times brighter glowing surfaces are in a reflection (a probe, the screen\'s, a planar picture) than in the lit scene. Bakes every probe again when it changes.');
+    this.envProbeEntities = new Cvar('r_envprobe_entities', '1', Cvar.FLAG.NONE, 'Scales the reflection probe reflection on models; 0 = the highlight of the nearest static light, as before probes.');
+    this.envProbeFaces = new Cvar('r_envprobe_faces', '1', Cvar.FLAG.NONE, 'Faces of a reflection probe that are baked per frame once the map is baked.');
+    this.envProbeVariants = new Cvar('r_envprobe_variants', '4', Cvar.FLAG.NONE, 'Bakes of different light states kept per reflection probe (1 to 8), so a switched or cycling light shows a kept bake instead of baking again. 1 keeps none.');
+    this.envProbeBlendDistance = new Cvar('r_envprobe_blend_distance', '64', Cvar.FLAG.NONE, 'How far outside the room of a reflection probe its reflection fades out, in units: where the rooms of two probes meet, their reflections blend over this distance. Takes effect on the next map.');
+    this.envProbeOcclusion = new Cvar('r_envprobe_occlusion', '1', Cvar.FLAG.NONE, 'Strength (0 to 1) of specular occlusion: surfaces darker than the spot a reflection probe was baked at reflect less. 0 = off.');
+    this.envProbeAmbient = new Cvar('r_envprobe_ambient', '1', Cvar.FLAG.NONE, 'How much the light around a model (the ambient cube of its reflection probes) shapes how bright each side of it is, 0 to 1; the color stays the light grid\'s. 0 = flat, the same from every side.');
+    this.envProbeProbeLight = new Cvar('r_envprobe_probelight', '0', Cvar.FLAG.NONE, 'Light from the surroundings (0 to 1) added to world materials without a probeLight key.');
+    this.envProbeParallax = new Cvar('r_envprobe_parallax', '1', Cvar.FLAG.NONE, 'Reflections follow the camera like a mirror: the probe\'s picture is fitted to the room with its baked distances (1), or only projected onto its box (0). HDR probes only.');
     this.envProbeDebug = new Cvar('r_envprobe_debug', '0', Cvar.FLAG.CHEAT, 'Reflection probe debugging: 1 = every reflecting surface is a mirror, 2 = tint by probe, 3 = mirror without box projection or parallax, 4 = the light around each surface (ambient cube), 5 = distance bands along the corrected direction (stay on the reflected walls when the correction is right).');
   }
 }

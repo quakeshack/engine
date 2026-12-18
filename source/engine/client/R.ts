@@ -38,7 +38,6 @@ import Lightmaps from './renderer/lighting/Lightmaps.ts';
 import DynamicLights from './renderer/lighting/DynamicLights.ts';
 import EnvProbes from './renderer/lighting/EnvProbes.ts';
 import EnvProbeBaker from './renderer/lighting/EnvProbeBaker.ts';
-import Glints from './renderer/lighting/Glints.ts';
 import rendererCvars from './renderer/resources/RendererCvars.ts';
 import Camera from './renderer/scene/Camera.ts';
 import Frame from './renderer/frame/Frame.ts';
@@ -121,7 +120,11 @@ class R {
         }
 
         renderer.render(model, entity, 0);
-        RenderStats.c_entities++;
+
+        // the view's entities: a mirrored view draws them again
+        if (!PlanarReflections.rendering) {
+          RenderStats.c_entities++;
+        }
       }
       renderer.cleanupRenderState(0);
       FrameProfiler.end();
@@ -312,7 +315,6 @@ class R {
     } else {
       gl.viewport((vrect.x * pixelRatio) >> 0, ((VID.height - vrect.height - vrect.y) * pixelRatio) >> 0, w, h);
     }
-    Camera.UpdateMatrices();
     FrameUniforms.Upload();
     gl.enable(gl.DEPTH_TEST);
   }
@@ -333,7 +335,7 @@ class R {
 
   /**
    * Sets up what the frame's passes read: lightstyles, the effects that depend on where the camera is, the fog
-   * tint, and whether the scene needs to be captured. `ScreenFrame.Prepare` runs it after `Camera.UpdateViewVectors()`
+   * tint, and whether the scene needs to be captured. `ScreenFrame.Prepare` runs it after `Camera.UpdateView()`
    * and `Visibility.UpdateViewLeaf()`, because it reads the view leaf.
    */
   static PreRenderScene() {
@@ -375,10 +377,10 @@ class R {
     PostProcess.requestSceneCapture(rendererCvars.drawturbulents.value !== 0 || worldmodel.fogVolumes.length > 0
       || (waterfogEnabled && isUnderwater && rendererCvars.drawturbulents.value !== 0)
       || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel))
-      || ScreenSpaceReflections.wanted());
+      || ScreenSpaceReflections.wanted);
 
     // what screen-space reflections will read of the opaque pass: its reflection and the surfaces it came from
-    PostProcess.requestSurfaceOutputs(ScreenSpaceReflections.wanted());
+    PostProcess.requestSurfaceOutputs(ScreenSpaceReflections.wanted);
   }
 
   /**
@@ -507,12 +509,10 @@ class R {
     FrameProfiler.end();
 
     // the mirrored views draw with the shadow maps and the dynamic lightmap of the frame, and before SetupGL writes the
-    // frame's uniforms and binds its target; liquids need the scene captured to find their place in the picture
-    if (PostProcess.needsSceneCapture()) {
-      FrameProfiler.begin('planar reflections');
-      PlanarReflections.Render(R.#sceneWidth(), R.#sceneHeight());
-      FrameProfiler.end();
-    }
+    // frame's uniforms and binds its target
+    FrameProfiler.begin('planar reflections');
+    PlanarReflections.Render(R.#sceneWidth(), R.#sceneHeight());
+    FrameProfiler.end();
 
     // The point-light state that FrameUniforms uploads is only final once selectPointLights has run, so the
     // uniforms are written here and not in PreRenderScene.
@@ -617,7 +617,6 @@ class R {
     // before anything of the frame is set up: the bake sets the camera and the target of its own and puts them back
     FrameProfiler.begin('env probes');
     EnvProbeBaker.Step();
-    Glints.Update();
     FrameProfiler.end();
 
     FrameProfiler.begin('scene');

@@ -3,7 +3,7 @@
  * more candidates than fit, whether the leafs that list one face agree on the probes that reach it, and how much face
  * area falls to the fallback probe.
  *
- * Dev tool for `plans/reflections-rework.md` (Phase R3), not wired into any npm script:
+ * A dev tool for tuning the probe placement and its margin, not wired into any npm script:
  *
  *   node --import tsx scripts/measure-probe-influence.mts data/hellwave/maps/hw_doom.bsp [--margin 64] [--spacing 512] [--max 128]
  *
@@ -26,9 +26,12 @@ import Vector from '../source/shared/Vector.ts';
 import { content } from '../source/shared/Defs.ts';
 import ClientCollision from '../source/engine/client/ClientCollision.ts';
 import { ClientCollisionModelSource } from '../source/engine/client/ClientCollisionModelSource.ts';
-import { BrushEnvProbeWorld, PROJECTION_REACH } from '../source/engine/client/renderer/lighting/EnvProbes.ts';
+import BrushEnvProbeWorld from '../source/engine/client/renderer/lighting/BrushEnvProbeWorld.ts';
+import { PROJECTION_REACH } from '../source/engine/client/renderer/lighting/EnvProbes.ts';
 import { MAX_PROBE_LAYERS } from '../source/engine/client/renderer/lighting/EnvProbeAtlas.ts';
-import { EnvProbePlacement, PROBE_LIST_SIZE, type EnvProbeBox, type EnvProbeSite } from '../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
+import { EnvProbePlacement, PROBE_LIST_SIZE, type EnvProbeBox } from '../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
+// the context a server gives a model loader (no files, a silent console, no render data); scripts/measure-bsp-memory.mts
+// takes it from the test helpers too: under source/ only a realm builds one, from its own services (`Mod.Init`)
 import { createModelLoadContext } from '../test/support/modelContext.ts';
 
 /** Below this a probe's weight is not read by the shader (`PROBE_MIN_WEIGHT` in `envprobe.glsl`). */
@@ -81,21 +84,6 @@ async function loadModel(file: string): Promise<BrushModel> {
   const loader = magic === 'BSP2' || magic === '2PSB' ? new BSP2Loader(context) : new BSP29Loader(context);
 
   return await loader.load(buffer, `maps/${path.basename(file)}`) as BrushModel;
-}
-
-/**
- * @returns The sites `EnvProbes.#placeSites` would choose with the cvars at the given values.
- */
-function placeSites(model: BrushModel, world: BrushEnvProbeWorld, options: Options): EnvProbeSite[] {
-  const requested = EnvProbePlacement.FromEntities(COM.ParseEntityLump(model.entities));
-
-  if (requested.length > 0) {
-    return requested.slice(0, MAX_PROBE_LAYERS);
-  }
-
-  const override = parseFloat(model.worldspawnInfo._qs_envprobe_spacing ?? '');
-
-  return EnvProbePlacement.Automatic(world, override > 0 ? override : options.spacing, Math.min(options.max, MAX_PROBE_LAYERS));
 }
 
 /**
@@ -247,7 +235,7 @@ async function measure(file: string, options: Options): Promise<void> {
   const model = await loadModel(file);
   const world = new BrushEnvProbeWorld(model, new ClientCollision(new ClientCollisionModelSource(() => ({ worldmodel: model, model_precache: [] }))));
   const started = performance.now();
-  const sites = placeSites(model, world, options);
+  const sites = EnvProbePlacement.Sites(world, [...COM.ParseEntityLump(model.entities)], options.spacing, options.max, MAX_PROBE_LAYERS);
   const { primary, boxes, influence } = EnvProbePlacement.Assign(world, sites, PROJECTION_REACH, options.margin);
   const elapsed = performance.now() - started;
   const lists = influence.leafLists;
@@ -339,7 +327,7 @@ async function measure(file: string, options: Options): Promise<void> {
 const options = parseOptions(process.argv.slice(2));
 
 if (options.files.length === 0) {
-  console.error('Usage: node --import tsx scripts/measure-probe-influence.mts <map.bsp> [more.bsp ...] [--margin 64] [--spacing 512] [--max 64]');
+  console.error('Usage: node --import tsx scripts/measure-probe-influence.mts <map.bsp> [more.bsp ...] [--margin 64] [--spacing 512] [--max 128]');
   process.exit(1);
 }
 

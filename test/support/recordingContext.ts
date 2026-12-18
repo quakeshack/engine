@@ -1,3 +1,5 @@
+import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
+
 /** The WebGL constants the tests of the render targets and the display lists need, by name. */
 const CONSTANTS: Readonly<Record<string, number>> = {
   NONE: 0,
@@ -53,6 +55,8 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   R11F_G11F_B10F: 0x8C3A,
   DEPTH: 0x1801,
   DEPTH_WRITEMASK: 0x0B72,
+  CW: 0x0900,
+  CCW: 0x0901,
   LINEAR_MIPMAP_LINEAR: 0x2703,
   TEXTURE_MAX_LEVEL: 0x813D,
   TEXTURE_BASE_LEVEL: 0x813C,
@@ -211,4 +215,14 @@ export function createRecordingContext(): RecordingContext {
     invocations: (method: string) => invocations.filter((call) => call.method === method).map((call) => call.args),
     queryResults,
   };
+}
+
+/**
+ * A program whose every uniform location and sampler unit is the member's own name (`program.uAlpha` is `'uAlpha'`), so
+ * the recording context's log shows which uniform or sampler a call set.
+ * @param identifier What `program.identifier` answers.
+ * @returns The program.
+ */
+export function createNamingProgram(identifier: string = 'fake'): GLProgramInfo {
+  return new Proxy({}, { get: (_target, property) => (property === 'identifier' ? identifier : String(property)) }) as unknown as GLProgramInfo;
 }

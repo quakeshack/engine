@@ -13,6 +13,9 @@ import rendererCvars from '../../source/engine/client/renderer/resources/Rendere
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import TransparentPass, { TransparentKind } from '../../source/engine/client/renderer/scene/TransparentPass.ts';
 import { patchMembers } from '../support/clientState.ts';
+import { installGlContext } from '../support/glEvents.ts';
+import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
+import GL from '../../source/engine/client/GL.ts';
 
 /**
  * Builds the part of a client entity the pass reads.
@@ -161,19 +164,61 @@ void describe('TransparentPass.Collect', () => {
     assert.deepEqual(items.map((item) => item.data), [farWindow, sprite, nearWindow]);
   });
 
-  void describe('CollectSprites, for a mirrored view', () => {
-    void test('takes only the sprites, so no translucent model is handed to the sprite renderer', () => {
-      const window = createEntity(createSubmodel(new Vector(100, -64, -64), new Vector(108, 64, 64)), new Vector(0, 0, 0));
-      const sprite = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0));
-      const faded = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(200, 0, 0), 0.0);
+  void describe('RenderSprites, for a mirrored view', () => {
+    let drawn: ClientEdict[] = [];
+    let recording: RecordingContext = null!;
 
-      assert.deepEqual(TransparentPass.CollectSprites([window, sprite, faded]).map((item) => item.data), [sprite]);
+    beforeEach(() => {
+      const sprites = modelRendererRegistry.getRendererForModelClass(SpriteModel)!;
+
+      drawn = [];
+      recording = createRecordingContext();
+      restores.push(
+        installGlContext(recording.gl),
+        patchMembers(GL, { StreamFlush: () => undefined }),
+        patchMembers(sprites, {
+          setupRenderState: () => undefined,
+          cleanupRenderState: () => undefined,
+          render: (_model: unknown, entity: ClientEdict) => {
+            drawn.push(entity);
+          },
+        }),
+      );
     });
 
-    void test('takes nothing while entities are not drawn', () => {
-      restores.push(patchMembers(rendererCvars, { drawentities: { value: 0 } }));
+    /**
+     * @returns The last switch of blending and the last depth mask the calls left: what the next pass inherits.
+     */
+    function stateLeft(): string[] {
+      const blending = recording.log.filter((line) => line === 'enable(BLEND)' || line === 'disable(BLEND)').at(-1);
 
-      assert.equal(TransparentPass.CollectSprites([createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0))]).length, 0);
+      return [blending ?? 'blending untouched', recording.calls('depthMask').at(-1) ?? 'depth mask untouched'];
+    }
+
+    void test('draws only the sprites that show, the farthest first, so no translucent model reaches the sprite renderer', () => {
+      const window = createEntity(createSubmodel(new Vector(100, -64, -64), new Vector(108, 64, 64)), new Vector(0, 0, 0));
+      const near = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(150, 0, 0));
+      const far = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0));
+      const faded = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(200, 0, 0), 0.0);
+
+      TransparentPass.RenderSprites([window, near, far, faded]);
+
+      assert.deepEqual(drawn, [far, near]);
+    });
+
+    // the mirrored view's opaque part, drawn before the sprites of the next plane's view, writes depth and does not blend
+    void test('leaves blending off and depth writes on', () => {
+      const sprite = createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0));
+
+      TransparentPass.RenderSprites([sprite]);
+      assert.deepEqual(stateLeft(), ['disable(BLEND)', 'depthMask(true)']);
+    });
+
+    void test('draws nothing while entities are not drawn', () => {
+      restores.push(patchMembers(rendererCvars, { drawentities: { value: 0 } }));
+      TransparentPass.RenderSprites([createEntity(new SpriteModel('sprites/flame.spr'), new Vector(300, 0, 0))]);
+
+      assert.deepEqual(drawn, []);
     });
   });
 

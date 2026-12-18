@@ -41,12 +41,11 @@ export interface ScreenRect {
  * The view of the current frame: the refdef that `FirstPersonView` and `Viewport` fill in, the vectors, frustum and matrices derived
  * from it, and the queries that depend on them (culling a box, projecting a point to the screen).
  *
- * The derived state is rebuilt by explicit calls, in the order the frame needs them: the view vectors once the
- * refdef is final (`UpdateViewVectors`), the frustum when the scene starts (`SetFrustum`) and the matrices once the
- * viewport is set up (`UpdateMatrices`).
+ * The derived state is rebuilt by explicit calls, in the order the frame needs them: the view vectors and the
+ * matrices once the refdef is final (`UpdateView`), the frustum when the scene starts (`SetFrustum`).
  */
 class Camera {
-  /** Forward, up and right unit vectors of the view. Replaced by `UpdateViewVectors`, so never hold on to them. */
+  /** Forward, up and right unit vectors of the view. Replaced by `UpdateView`, so never hold on to them. */
   static vpn = new Vector();
   static vup = new Vector();
   static vright = new Vector();
@@ -77,7 +76,7 @@ class Camera {
    * A plane {@link Camera.CullBox} culls against besides the frustum, `null` for none: while the view is mirrored
    * ({@link Camera.BeginMirror}) the mirror, so nothing behind it is drawn.
    */
-  static clipPlane: Plane | null = null;
+  static #clipPlane: Plane | null = null;
 
   /** Where the eye was before {@link Camera.BeginMirror}, `null` while the view is not mirrored. */
   static #unmirroredOrigin: Vector | null = null;
@@ -117,12 +116,16 @@ class Camera {
   }
 
   /**
-   * Derives the forward, right and up vectors from the view angles. Run once per frame after the refdef is final
-   * (`FirstPersonView.CalcRefdef`, the game's `updateRefDef` and the chase camera have all had their say).
+   * Derives the forward, right and up vectors and the view rotation from the view angles, and takes the projection
+   * matrix into use. Run once per frame after the refdef is final (`FirstPersonView.CalcRefdef`, the game's
+   * `updateRefDef` and the chase camera have all had their say), and wherever the view angles are put back. The two
+   * are derived together: everything drawn before `R.SetupGL` (the mirrored views, the ranking of their candidates)
+   * reads the rotation, and one derived a frame late shows a picture that lags the view.
    */
-  static UpdateViewVectors(): void {
+  static UpdateView(): void {
     const { forward, right, up } = Camera.refdef.viewangles.angleVectors();
     [Camera.vpn, Camera.vright, Camera.vup] = [forward, right, up];
+    Camera.#updateMatrices();
   }
 
   /**
@@ -157,7 +160,7 @@ class Camera {
   }
 
   /**
-   * Whether a box is entirely outside of the view frustum, or behind the {@link Camera.clipPlane}.
+   * Whether a box is entirely outside of the view frustum, or behind the {@link Camera.#clipPlane}.
    * @returns True when the box can be skipped.
    */
   static CullBox(mins: Vector, maxs: Vector): boolean {
@@ -173,20 +176,20 @@ class Camera {
     if (Vector.boxOnPlaneSide(mins, maxs, Camera.frustum[3]) === 2) {
       return true;
     }
-    return Camera.clipPlane !== null && Vector.boxOnPlaneSide(mins, maxs, Camera.clipPlane) === 2;
+    return Camera.#clipPlane !== null && Vector.boxOnPlaneSide(mins, maxs, Camera.#clipPlane) === 2;
   }
 
   /**
    * Turns the view into its mirror image about a plane, for a picture of what a mirror shows (`PlanarReflections`):
    * the eye and the view axes reflected, the rotation the programs get with them, the frustum, and the plane as the
-   * near plane of the projection and as the {@link Camera.clipPlane}, so that nothing behind the mirror is drawn or
+   * near plane of the projection and as the {@link Camera.#clipPlane}, so that nothing behind the mirror is drawn or
    * covers what is in front of it. WebGL 2 has no user clip planes; the projection's third row is replaced instead
    * (Lengyel's oblique near plane, as FTE's `R_ObliqueNearClip`), which keeps a point's place on the screen and bends
    * the depth: nothing drawn while the view is mirrored may turn depth back into a distance (`depth.glsl`).
    *
    * The rotation has a determinant of -1, so every triangle winds the other way round on the screen: the caller flips
    * `gl.frontFace`. The view angles keep the real view; nothing may rebuild the vectors or matrices from them
-   * (`UpdateViewVectors`, `UpdateMatrices`) until {@link Camera.EndMirror}. A mirror point on the plane is where the
+   * (`UpdateView`) until {@link Camera.EndMirror}. A mirror point on the plane is where the
    * real view sees it, on the same pixel.
    * @param normal The plane's unit normal, facing the eye.
    * @param dist The plane's distance from the origin along the normal.
@@ -203,7 +206,7 @@ class Camera {
     Camera.vright = Camera.#reflectDirection(Camera.vright.copy(), normal);
     Camera.vup = Camera.#reflectDirection(Camera.vup.copy(), normal);
 
-    // the rows of the rotation (right, forward and up, see UpdateMatrices) are directions too
+    // the rows of the rotation (right, forward and up, see #updateMatrices) are directions too
     const rotation = Camera.rotation.slice();
     const row = new Vector();
 
@@ -222,7 +225,7 @@ class Camera {
 
     clipPlane.type = PLANE_TYPE_ANY;
     clipPlane.signbits = Camera.#signbitsOf(normal);
-    Camera.clipPlane = clipPlane;
+    Camera.#clipPlane = clipPlane;
   }
 
   /**
@@ -234,14 +237,13 @@ class Camera {
 
     Camera.refdef.vieworg.set(Camera.#unmirroredOrigin!);
     Camera.#unmirroredOrigin = null;
-    Camera.clipPlane = null;
+    Camera.#clipPlane = null;
     Camera.perspective[2] = 0.0;
     Camera.perspective[6] = 0.0;
     Camera.perspective[10] = DEPTH_SCALE;
     Camera.perspective[14] = DEPTH_OFFSET;
-    Camera.UpdateViewVectors();
+    Camera.UpdateView();
     Camera.SetFrustum();
-    Camera.UpdateMatrices();
   }
 
   /**
@@ -310,7 +312,7 @@ class Camera {
    * Rebuilds the view rotation from the view angles and takes the projection matrix into use. The programs get
    * them through `FrameUniforms.Upload()`, `WorldToScreen` reads them from here.
    */
-  static UpdateMatrices(): void {
+  static #updateMatrices(): void {
     const viewangles = [
       Camera.refdef.viewangles[0] * Math.PI / 180.0,
       (Camera.refdef.viewangles[1] - 90.0) * Math.PI / -180.0,

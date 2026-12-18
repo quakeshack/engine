@@ -2,8 +2,7 @@ import type Vector from '../../../../shared/Vector.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import { Plane } from '../../../common/model/BaseModel.ts';
 import GL, { ATTRIB_LOCATIONS, type GLProgramInfo } from '../../GL.ts';
-import RenderStats from './RenderStats.ts';
-import PlanarReflections from './PlanarReflections.ts';
+import PlanarSelection from './PlanarSelection.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -35,8 +34,7 @@ const RECORD_FRAMES = 120;
 /**
  * How many frames a query may stay unanswered before its plane counts as in view again and its queries are given up:
  * a context that never answers must not hide a plane for good. Answers came 25 to 31 frames late in headless Chromium
- * on the developer's notebook, with the GPU behind the frames (`plans/reflections-rework.md`, R9b), so this is far
- * beyond what a slow answer takes.
+ * on a notebook, with the GPU behind the frames, so this is far beyond what a slow answer takes.
  */
 const PENDING_FRAMES = 240;
 
@@ -77,8 +75,7 @@ interface PlaneRecord {
 
 /**
  * Whether a plane that may reflect a picture is hidden behind the opaque scene, for `PlanarReflections` to give the
- * picture to one in view: the frustum and the PVS keep water behind a wall and a pane in the next room
- * (`plans/reflections-rework.md`, R9b). Once a frame, after the opaque pass, the boxes of every candidate plane's
+ * picture to one in view: the frustum and the PVS keep water behind a wall and a pane in the next room. Once a frame, after the opaque pass, the boxes of every candidate plane's
  * surfaces are drawn against its depth inside an occlusion query (`ANY_SAMPLES_PASSED_CONSERVATIVE`, no color or depth
  * written); the answers arrive a frame or more later ({@link PlanarOcclusion.Collect}), so a plane counts as in view
  * until an answer says otherwise. A plane is asked every frame, with the earlier queries still out, so that a plane
@@ -121,7 +118,7 @@ export default class PlanarOcclusion {
 
   /**
    * Whether the newest answer about a plane said it is hidden.
-   * @param plane The plane, world space, as {@link PlanarReflections.SamePlane} matches it.
+   * @param plane The plane, world space, as {@link PlanarSelection.SamePlane} matches it.
    * @returns False for a plane never asked about.
    */
   static IsHidden(plane: Plane): boolean {
@@ -163,7 +160,6 @@ export default class PlanarOcclusion {
         gl.uniform3f(program.uBoxMins!, box.mins[0] - BOX_MARGIN, box.mins[1] - BOX_MARGIN, box.mins[2] - BOX_MARGIN);
         gl.uniform3f(program.uBoxMaxs!, box.maxs[0] + BOX_MARGIN, box.maxs[1] + BOX_MARGIN, box.maxs[2] + BOX_MARGIN);
         gl.drawArrays(gl.TRIANGLES, 0, 36);
-        RenderStats.c_brush_draws++;
       }
 
       gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
@@ -199,20 +195,6 @@ export default class PlanarOcclusion {
   }
 
   /**
-   * Frees the queries and the cube.
-   */
-  static Shutdown(): void {
-    PlanarOcclusion.invalidate();
-
-    if (PlanarOcclusion.#cube !== null) {
-      gl.deleteVertexArray(PlanarOcclusion.#cubeVAO);
-      gl.deleteBuffer(PlanarOcclusion.#cube);
-    }
-
-    PlanarOcclusion.Forget();
-  }
-
-  /**
    * Sets up the draw of the boxes: the cube, its program, no color, depth or culling.
    * @returns The program.
    */
@@ -243,7 +225,7 @@ export default class PlanarOcclusion {
    */
   static #recordOf(plane: Plane): PlaneRecord | null {
     for (const record of PlanarOcclusion.#records) {
-      if (PlanarReflections.SamePlane(record.plane, plane)) {
+      if (PlanarSelection.SamePlane(record.plane, plane)) {
         return record;
       }
     }

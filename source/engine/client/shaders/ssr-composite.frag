@@ -23,9 +23,7 @@ uniform sampler2D tRay;
 uniform int uDebug;
 #include "depth.glsl"
 #include "display-color.glsl"
-
-// The view model is drawn at gl.depthRange(0.0, 0.3); it keeps the reflection of its probe.
-const float VIEW_MODEL_DEPTH_FAR = 0.3;
+#include "scene-readback.glsl"
 // A half-resolution texel whose depth differs more than this share from the pixel's is of another surface.
 const float SSR_UPSAMPLE_DEPTH_TOLERANCE = 0.05;
 
@@ -36,9 +34,9 @@ void main(void) {
 
   fragColor = vec4(0.0);
 
-  // what reflects nothing, the view model, and what nothing drew (the far plane: the outputs are not cleared, the void
-  // keeps an earlier frame's) stay as they are (coherent: whole surfaces take one side)
-  if (reflection.a <= 0.0 || depth < VIEW_MODEL_DEPTH_FAR || depth >= 1.0) {
+  // what reflects nothing, the view model (it keeps the reflection of its probe), and what nothing drew stay as they are
+  // (coherent: whole surfaces take one side)
+  if (reflection.a <= 0.0 || sceneDrawn(depth) <= 0.0) {
     return;
   }
 
@@ -80,10 +78,15 @@ void main(void) {
   if (uDebug != 0) {
     vec3 shown = vec3(confidence);
 
-    if (uDebug == 2) {
-      shown = litToDisplay(light * confidence, 1.0);
-    } else if (uDebug == 3) {
-      shown = vec3(nearestRay.zw, 0.0) * step(1e-6, nearestRay.x);
+    switch (uDebug) {
+      case 2:
+        shown = litToDisplay(light * confidence, 1.0);
+        break;
+      case 3:
+        shown = vec3(nearestRay.zw, 0.0) * step(1e-6, nearestRay.x);
+        break;
+      default:
+        break;
     }
 
     fragColor = vec4(shown, 1.0);

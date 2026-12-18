@@ -8,7 +8,7 @@ import type { Pmove } from '../common/Pmove.ts';
 
 import Vector, { Quaternion } from '../../shared/Vector.ts';
 import * as Def from '../common/Def.ts';
-import { content, effect, moveType, solid } from '../../shared/Defs.ts';
+import { effect, moveType, solid } from '../../shared/Defs.ts';
 import Chase from './Chase.ts';
 import ClientEntityPhysics from './ClientEntityPhysics.ts';
 import { clientCollision } from './ClientPhysics.ts';
@@ -657,7 +657,7 @@ export class ClientEdict { // TODO: extends Protocol.EntityState
       return;
     }
 
-    // Recomputed from scratch every call -- #splitEntityOnNode only ever appends, so without this
+    // Recomputed from scratch every call -- collectLeafsOfBox only ever appends, so without this
     // a repeatedly-moved entity (e.g. ClientEntityPhysics.step() calling setOrigin() every frame)
     // would keep accumulating leaf numbers from every position it has ever occupied instead of
     // reflecting where it actually is now.
@@ -665,36 +665,7 @@ export class ClientEdict { // TODO: extends Protocol.EntityState
 
     const emins = this.origin.copy().add(this.model.mins);
     const emaxs = this.origin.copy().add(this.model.maxs);
-    this.#splitEntityOnNode(worldmodel, 0, emins, emaxs);
-  }
-
-  /**
-   * @param worldmodel world model with the BSP tree
-   * @param reference BSP node to split the entity on (its index), or a leaf (`~index`)
-   * @param emins entity mins
-   * @param emaxs entity maxs
-   */
-  #splitEntityOnNode(worldmodel: BrushModel, reference: number, emins: Vector, emaxs: Vector): void {
-    if (reference < 0) {
-      const leaf = ~reference;
-
-      if (worldmodel.leafTable.contents[leaf] !== content.CONTENT_SOLID) {
-        this.leafs[this.leafs.length] = leaf;
-      }
-
-      return;
-    }
-
-    const nodes = worldmodel.nodeTable;
-    const sides = Vector.boxOnPlaneSide(emins, emaxs, worldmodel.planes[nodes.planeNums[reference]]);
-
-    if ((sides & 1) !== 0) {
-      this.#splitEntityOnNode(worldmodel, nodes.children[reference * 2], emins, emaxs);
-    }
-
-    if ((sides & 2) !== 0) {
-      this.#splitEntityOnNode(worldmodel, nodes.children[reference * 2 + 1], emins, emaxs);
-    }
+    worldmodel.collectLeafsOfBox(emins, emaxs, this.leafs);
   }
 
   /**
@@ -1615,7 +1586,9 @@ export default class ClientEntities {
   /**
    * What the view leaves out in first person and a view that shows the player's body draws (a mirror): the body, then
    * what hangs on it at any depth (a held weapon, a flash on that weapon), placed by the last `emit()` pass. Empty in
-   * the chase view, where the view draws them all already, and when the body is not drawn at all.
+   * the chase view, where the view draws them all already, and when the body is not drawn at all. A body that is itself
+   * attached to another entity is not resolved against its parent (`#hideBody` places it before the attached entities
+   * are); no game is known to attach the player's body.
    * @returns The body first, then its attachments, parents before what hangs on them. Reused: valid until the next `emit()`.
    */
   getHiddenBodyEntities(): readonly ClientEdict[] {

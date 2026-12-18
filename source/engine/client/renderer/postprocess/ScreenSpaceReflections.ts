@@ -30,9 +30,9 @@ const HISTORY_WEIGHT = 0.95;
 
 /**
  * Screen-space reflections as passes over this frame, between the opaque pass and what is blended
- * (`plans/reflections-rework.md`, Phase R5). The opaque pass has written its color with the probes' reflections in it,
+ * (`docs/reflections.md`). The opaque pass has written its color with the probes' reflections in it,
  * and beside it what that reflection is and the surface it came from (`PostProcess.reflectionTexture`,
- * `surfaceTexture`). Then, in five full-screen draws:
+ * `surfaceTexture`). Then, in five full-screen passes (the first draws once per level):
  *
  * 1. a depth pyramid of the resolved depth (`ssr-hiz`), level 0 at full resolution, each level above the nearest of
  *    the four texels below;
@@ -101,7 +101,7 @@ export default class ScreenSpaceReflections {
    * into float textures. Without that the probes alone reflect, and the opaque pass writes no reflection outputs.
    * @returns True when the frame asks for the outputs the passes read.
    */
-  static wanted(): boolean {
+  static get wanted(): boolean {
     return rendererCvars.ssr.value !== 0 && rendererCvars.envProbe.value !== 0 && EnvProbeBaker.isHDR;
   }
 
@@ -110,25 +110,25 @@ export default class ScreenSpaceReflections {
    * surface outputs (`r_ssr`, `r_envprobe`, float targets).
    * @returns True when the passes run.
    */
-  static get applicable(): boolean {
+  static get #applicable(): boolean {
     return PostProcess.active && PostProcess.reflectionTexture !== null;
   }
 
   /**
    * Runs the passes on the opaque scene that was just drawn and goes back to drawing into the scene. Call it after the
-   * opaque pass and before anything blended; does nothing when the frame has no reflection outputs.
+   * opaque pass and before anything blended. When the frame has no reflection outputs it frees the targets instead.
    */
   static Run(): void {
     ScreenSpaceReflections.#ranThisFrame = false;
     ScreenSpaceReflections.#sourceReady = false;
 
-    if (!ScreenSpaceReflections.applicable) {
-      ScreenSpaceReflections.#valid = false;
+    if (!ScreenSpaceReflections.#applicable) {
+      // r_ssr or r_envprobe went off, or the targets went float-less: about 40 MB at 1080p is not kept for later
+      ScreenSpaceReflections.#free();
       return;
     }
 
     const output = RenderTarget.bound;
-    const savedViewport = gl.getParameter(gl.VIEWPORT) as Int32Array;
     const width = PostProcess.width;
     const height = PostProcess.height;
 
@@ -168,7 +168,8 @@ export default class ScreenSpaceReflections {
 
     ScreenSpaceReflections.#remember();
 
-    gl.viewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    // the scene is drawn into the capture over all of it (R.SetupGL)
+    gl.viewport(0, 0, width, height);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
   }
@@ -186,9 +187,9 @@ export default class ScreenSpaceReflections {
     }
 
     const output = RenderTarget.bound;
-    const savedViewport = gl.getParameter(gl.VIEWPORT) as Int32Array;
 
-    // what was drawn since the composite is in the scene before it is read, and the pass draws without vertex arrays
+    // anything still queued is drawn first; it shows in the picture only without MSAA, where the pass reads the scene's
+    // color itself and not the color resolved before the screen passes. The pass draws without vertex arrays.
     GL.StreamFlush();
 
     if (GL.currentVAO !== null) {
@@ -202,7 +203,7 @@ export default class ScreenSpaceReflections {
     ScreenSpaceReflections.#makePicture();
 
     output!.bind();
-    gl.viewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    gl.viewport(0, 0, PostProcess.width, PostProcess.height);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
   }
@@ -246,6 +247,7 @@ export default class ScreenSpaceReflections {
     Frame.endPass();
 
     target.generateMipmaps();
+    ScreenSpaceReflections.#releaseUnits(program.tColor!, program.tEmissive!, program.tSurface!, program.tDepth!);
     ScreenSpaceReflections.#sourceReady = true;
   }
 
@@ -307,9 +309,9 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * Frees the targets.
+   * Frees the targets, when the frame has no screen-space reflections; they are made again when it has.
    */
-  static Shutdown(): void {
+  static #free(): void {
     ScreenSpaceReflections.#pyramid?.free();
     ScreenSpaceReflections.#pyramidTarget?.free();
     ScreenSpaceReflections.#march?.free();
@@ -384,7 +386,7 @@ export default class ScreenSpaceReflections {
     const pyramid = new GLRenderTexture();
     const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
 
-    pyramid.bind(0);
+    pyramid.bindForUpdate(0);
     gl.texStorage2D(gl.TEXTURE_2D, levels, gl.R32F, width, height);
     // a mipmapped filter, or texelFetch of a level above the base reads nothing; R32F is never filtered anyway
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
@@ -416,7 +418,7 @@ export default class ScreenSpaceReflections {
       if (level === 0) {
         PostProcess.depthTexture!.bind(program.tSource!);
       } else {
-        pyramid.bind(program.tSource!);
+        pyramid.bindForUpdate(program.tSource!);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, level - 1);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, level - 1);
       }
@@ -427,7 +429,7 @@ export default class ScreenSpaceReflections {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    pyramid.bind(program.tSource!);
+    pyramid.bindForUpdate(program.tSource!);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, ScreenSpaceReflections.#pyramidLevels - 1);
     Frame.endPass();
@@ -455,6 +457,8 @@ export default class ScreenSpaceReflections {
     gl.uniform1i(program.uFrame!, ScreenSpaceReflections.#frame);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
+
+    ScreenSpaceReflections.#releaseUnits(program.tDepth!, program.tColor!, program.tEmissive!, program.tReflection!, program.tSurface!);
   }
 
   /**
@@ -508,6 +512,19 @@ export default class ScreenSpaceReflections {
     gl.uniform1i(program.uDebug!, rendererCvars.ssrDebug.value >> 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
+
+    ScreenSpaceReflections.#releaseUnits(program.tColor!, program.tDepth!, program.tReflection!, program.tSurface!);
+  }
+
+  /**
+   * Puts the empty texture on the units a pass read the scene's attachments on: the frame goes on drawing into the scene,
+   * and a program that samples one of those units without binding it would read what it draws into.
+   * @param units The units.
+   */
+  static #releaseUnits(...units: number[]): void {
+    for (const unit of units) {
+      DefaultTextures.null_texture.bind(unit);
+    }
   }
 
   /**

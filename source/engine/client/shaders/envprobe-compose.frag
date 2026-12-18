@@ -3,6 +3,7 @@ precision highp float;
 precision highp sampler2D;
 
 #include "depth.glsl"
+#include "scene-readback.glsl"
 
 in vec2 vTexCoord;
 
@@ -15,7 +16,7 @@ uniform sampler2D tDepth;
 uniform float uEmissiveScale;
 
 // The distance a texel of the sky is given: infinitely far, as far as half floats go.
-const float PROBE_DISTANCE_INFINITE = 65000.0;
+const float PROBE_DISTANCE_INFINITE = HALF_FLOAT_MAX;
 
 // Joins the outputs of a probe face into the one image the probe keeps: what the surface looks like lit, plus its
 // glow again, so a lamp reflects brighter than the wall next to it, and in alpha how far from the probe that surface is
@@ -33,5 +34,5 @@ void main(void) {
     ? PROBE_DISTANCE_INFINITE
     : min(abs(linearizeDepth(depth)) * length(vec3(ray, 1.0)), PROBE_DISTANCE_INFINITE);
 
-  fragColor = vec4(min(color.rgb + emissive * uEmissiveScale, vec3(65000.0)), distanceFromProbe);
+  fragColor = vec4(withGlow(color.rgb, emissive, uEmissiveScale), distanceFromProbe);
 }

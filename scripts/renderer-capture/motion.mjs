@@ -37,16 +37,10 @@ import process from 'node:process';
 import { chromium } from 'playwright';
 
 import { FlickerAccumulator, differenceMask, enlarge, encodePng, luminance, maskedFlicker, meanDifference, packBrightness } from './flicker.mjs';
-import { createConsole, startServer } from './harness.mjs';
+import { GAME, chromiumArguments, collectConsoleLog, createConsole, loadMapInNoclip, openClient, parseArguments, placePlayer, startServer } from './harness.mjs';
 
-const [distDir, outDir, pathFile, portArgument = '3131'] = process.argv.slice(2);
+const { values: [distDir, outDir, pathFile], port } = parseArguments('motion.mjs', ['<distDir>', '<outDir>', '<pathFile>'], 3131);
 
-if (distDir === undefined || outDir === undefined || pathFile === undefined) {
-  console.error('usage: node scripts/renderer-capture/motion.mjs <distDir> <outDir> <pathFile> [port]');
-  process.exit(2);
-}
-
-const GAME = process.env.CAPTURE_GAME ?? 'id1';
 const USE_GPU = process.env.MOTION_GPU === '1';
 const MODES = (process.env.MOTION_MODES ?? 'paused,running').split(',');
 const [VIEWPORT_WIDTH, VIEWPORT_HEIGHT] = (process.env.MOTION_VIEWPORT ?? '960x600').split('x').map(Number);
@@ -74,8 +68,8 @@ const SETTINGS = [
 
 // The masks every run is also measured in, made per frame from two runs of the same mode at the same step: the pixels
 // whose brightness the layer changes by more than MASK_THRESHOLD levels (of 255). The probe mask is where a probe is
-// seen at all (since Phase 14 of plans/reflections.md the probe is the specular of every lightmapped surface, so it
-// covers most floors and walls), the SSR mask where SSR changes the picture.
+// seen at all (the probe is the specular of every lightmapped surface, so it covers most floors and walls), the SSR
+// mask where SSR changes the picture.
 const MASKS = [
   { name: 'probe', on: 'ssr off, probes on', off: 'ssr off, probes off' },
   { name: 'ssr', on: 'ssr on, probes on', off: 'ssr off, probes on' },
@@ -273,19 +267,6 @@ function installMotion({ pinnedTime, scale }) {
 }
 
 /**
- * Puts the player at the start of the path, so the server sends what is there. Noclip keeps the player from falling
- * away. Runs in the page.
- * @param {{ origin: number[], angles: number[] }} view Where to look from.
- */
-function placePlayer(view) {
-  const edict = window.engine.SV.server.edicts[1];
-  const { entity } = edict;
-
-  entity.velocity.setTo(0, 0, 0);
-  edict.setOrigin(entity.origin.copy().setTo(view.origin[0] - entity.view_ofs[0], view.origin[1] - entity.view_ofs[1], view.origin[2] - entity.view_ofs[2]));
-}
-
-/**
  * Remembers where the view model is relative to the camera, in the camera's own axes, for `installMotion` to keep it
  * there. Runs in the page, while the game is running, once the camera and the view model stand at the first view.
  * @param {{ origin: number[], angles: number[] }} view The first view, which the camera is put at first.
@@ -436,36 +417,17 @@ const frames = buildFrames(walk);
 const measured = frames.filter((frame) => frame.record);
 const start = walk.points[0];
 
-const server = await startServer(distDir, Number(portArgument));
-const browser = await chromium.launch({
-  args: USE_GPU
-    ? ['--no-sandbox', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-webgl']
-    : ['--no-sandbox', '--use-gl=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'],
-});
+const server = await startServer(distDir, port);
+const browser = await chromium.launch({ args: chromiumArguments(USE_GPU) });
 const page = await browser.newPage({ viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT } });
-const consoleLog = [];
-
-page.on('console', (message) => {
-  if (message.type() === 'error' || message.type() === 'warning' || message.type() === 'assert') {
-    consoleLog.push(`[${message.type()}] ${message.text()}`);
-  }
-});
-page.on('pageerror', (error) => consoleLog.push(`[pageerror] ${error.message}`));
+const consoleLog = collectConsoleLog(page);
 
 const { enter, applySetting } = createConsole(page);
 
-await page.goto(`http://127.0.0.1:${portArgument}/?${GAME === 'id1' ? '' : `game=${GAME}&`}serverthread`, { waitUntil: 'load' });
-await page.waitForFunction(() => window.engine?.CL?.cls !== undefined, null, { timeout: 60000 });
-await page.waitForTimeout(3000);
+await openClient(page, port, { serverThread: true });
 await page.evaluate(installMotion, { pinnedTime: PINNED_CLIENT_TIME, scale: SCALE });
 
-await enter(`map ${walk.map}`);
-await page.waitForFunction(() => window.engine.CL.cls.signon === 4, null, { timeout: 90000, polling: 500 });
-await page.waitForTimeout(5000);
-await enter('sv_cheats 1');
-await enter('god');
-await enter('notarget');
-await enter('noclip');
+await loadMapInNoclip(page, enter, walk.map);
 
 await page.evaluate(placePlayer, start);
 await page.waitForTimeout(2000);

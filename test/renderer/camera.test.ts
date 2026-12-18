@@ -55,10 +55,10 @@ void describe('Camera', () => {
     Camera.perspective.splice(0, Camera.perspective.length, ...previous.perspective);
   });
 
-  void describe('Camera.UpdateViewVectors', () => {
+  void describe('Camera.UpdateView', () => {
     void test('derives forward, right and up from the view angles', () => {
       Camera.refdef.viewangles.setTo(0.0, 90.0, 0.0);
-      Camera.UpdateViewVectors();
+      Camera.UpdateView();
 
       // yaw 90 turns the view from +X to +Y, right of that is +X
       assertNear(Camera.vpn[0], 0.0, 1e-9);
@@ -72,16 +72,14 @@ void describe('Camera', () => {
       const before = Camera.vpn;
 
       Camera.refdef.viewangles.setTo(0.0, 45.0, 0.0);
-      Camera.UpdateViewVectors();
+      Camera.UpdateView();
 
       assert.notEqual(Camera.vpn, before);
     });
-  });
 
-  void describe('Camera.UpdateMatrices', () => {
     void test('builds the rotation that maps Quake axes to GL axes for a view along +X', () => {
       Camera.refdef.viewangles.setTo(0.0, 0.0, 0.0);
-      Camera.UpdateMatrices();
+      Camera.UpdateView();
 
       const expected = [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
@@ -92,7 +90,7 @@ void describe('Camera', () => {
 
     void test('pads the rotation into the 4x4 view matrix without a translation', () => {
       Camera.refdef.viewangles.setTo(10.0, 70.0, 5.0);
-      Camera.UpdateMatrices();
+      Camera.UpdateView();
 
       const viewMatrix = Camera.viewMatrix!;
       const rotation = Camera.rotation;
@@ -106,9 +104,24 @@ void describe('Camera', () => {
     });
 
     void test('takes the perspective matrix into use as the projection', () => {
-      Camera.UpdateMatrices();
+      Camera.UpdateView();
 
       assert.equal(Camera.projectionMatrix, Camera.perspective);
+    });
+
+    void test('turns the rotation with the vectors: the point straight ahead is in the middle of the view after a turn', () => {
+      // the bug this pins: the vectors were derived in ScreenFrame.Prepare and the rotation only in R.SetupGL, so
+      // everything drawn in between (the planar pictures, the ranking of their candidates) used last frame's rotation
+      Camera.UpdateProjection(FOV, 1.0);
+      Camera.refdef.viewangles.setTo(0.0, 0.0, 0.0);
+      Camera.UpdateView();
+      Camera.refdef.viewangles.setTo(-20.0, 65.0, 0.0);
+      Camera.UpdateView();
+
+      const [x, y] = projectToDevice(Camera.vpn.copy().multiply(200.0));
+
+      assertNear(x, 0.0, 1e-6);
+      assertNear(y, 0.0, 1e-6);
     });
 
     void test('lets WorldToScreen see a point the frustum keeps and the screen shows', () => {
@@ -116,9 +129,8 @@ void describe('Camera', () => {
       Camera.refdef.viewangles.setTo(0.0, 0.0, 0.0);
       Camera.perspective[0] = 1.0;
       Camera.perspective[5] = 1.0;
-      Camera.UpdateViewVectors();
+      Camera.UpdateView();
       Camera.SetFrustum();
-      Camera.UpdateMatrices();
 
       const center = new Vector(200.0, 0.0, 0.0);
       const screen = Camera.WorldToScreen(center)!;
@@ -156,8 +168,7 @@ void describe('Camera', () => {
 
     beforeEach(() => {
       Camera.refdef.viewangles.setTo(0.0, 0.0, 0.0);
-      Camera.UpdateViewVectors();
-      Camera.UpdateMatrices();
+      Camera.UpdateView();
       Camera.UpdateProjection(FOV, 1.0);
     });
 
@@ -195,8 +206,7 @@ void describe('Camera', () => {
 
     void test('agrees with WorldToScreen, also in a view that is turned, pitched and rolled', () => {
       Camera.refdef.viewangles.setTo(10.0, 70.0, 5.0);
-      Camera.UpdateViewVectors();
-      Camera.UpdateMatrices();
+      Camera.UpdateView();
 
       const point = Camera.vpn.copy().multiply(200.0).add(Camera.vright.copy().multiply(30.0)).add(Camera.vup.copy().multiply(20.0));
       const onScreen = Camera.WorldToScreen(point)!;
@@ -378,9 +388,8 @@ void describe('Camera', () => {
       Camera.refdef.vieworg.setTo(0.0, 0.0, 64.0);
       Camera.refdef.viewangles.setTo(10.0, 30.0, 0.0);
       Camera.UpdateProjection(FOV, 1.0);
-      Camera.UpdateViewVectors();
+      Camera.UpdateView();
       Camera.SetFrustum();
-      Camera.UpdateMatrices();
     });
 
     afterEach(() => {
@@ -404,6 +413,20 @@ void describe('Camera', () => {
       assertNear(mirroredX, x, 1e-6);
       assertNear(mirroredY, y, 1e-6);
       assertNear(mirroredZ, -1.0, 1e-6);
+    });
+
+    void test('looks along its mirrored forward vector right after the view turned', () => {
+      // a mirror image built from last frame's rotation and this frame's vectors looks off to the side of where the
+      // picture is drawn from: the reflection lagged the view while turning
+      Camera.refdef.viewangles.setTo(35.0, 110.0, 0.0);
+      Camera.UpdateView();
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+
+      const ahead = Camera.refdef.vieworg.copy().add(Camera.vpn.copy().multiply(200.0));
+      const [x, y] = projectToDevice(ahead);
+
+      assertNear(x, 0.0, 1e-6);
+      assertNear(y, 0.0, 1e-6);
     });
 
     void test('clips what is behind the mirror and keeps what is in front of it, as far as the far sky', () => {
@@ -445,6 +468,19 @@ void describe('Camera', () => {
       assert.ok(!Camera.CullBox(mins.copy().add(new Vector(0.0, 0.0, 48.0)), maxs.copy().add(new Vector(0.0, 0.0, 48.0))));
     });
 
+    void test('culls nothing behind the mirror once the view is given back', () => {
+      const forward = Camera.vpn.copy();
+      const mins = new Vector(forward[0] * 200.0 - 8.0, forward[1] * 200.0 - 8.0, -40.0);
+      const maxs = new Vector(forward[0] * 200.0 + 8.0, forward[1] * 200.0 + 8.0, -24.0);
+      const before = Camera.CullBox(mins, maxs);
+
+      Camera.BeginMirror(WATER.normal, WATER.dist);
+      assert.ok(Camera.CullBox(mins, maxs), 'the mirror culls the box');
+      Camera.EndMirror();
+
+      assert.equal(Camera.CullBox(mins, maxs), before);
+    });
+
     void test('EndMirror gives the view back its eye, rotation, projection and frustum', () => {
       const before = {
         vieworg: [...Camera.refdef.vieworg],
@@ -456,12 +492,18 @@ void describe('Camera', () => {
       Camera.BeginMirror(WATER.normal, WATER.dist);
       Camera.EndMirror();
 
-      assert.equal(Camera.clipPlane, null);
       assert.equal(Camera.mirrored, false);
       assert.deepEqual([...Camera.refdef.vieworg], before.vieworg);
       assert.deepEqual(Camera.perspective, before.perspective);
-      Camera.rotation.forEach((value, index) => { assertNear(value, before.rotation[index], 1e-12); });
-      Camera.frustum.forEach((plane, index) => { [...plane.normal, plane.dist].forEach((value, component) => { assertNear(value, before.frustum[index][component], 1e-9); }); });
+      for (const [index, value] of Camera.rotation.entries()) {
+        assertNear(value, before.rotation[index], 1e-12);
+      }
+
+      for (const [index, plane] of Camera.frustum.entries()) {
+        for (const [component, value] of [...plane.normal, plane.dist].entries()) {
+          assertNear(value, before.frustum[index][component], 1e-9);
+        }
+      }
     });
   });
 });

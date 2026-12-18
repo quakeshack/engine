@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import GL from '../../source/engine/client/GL.ts';
-import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import PlanarOcclusion, { type OcclusionSubject } from '../../source/engine/client/renderer/scene/PlanarOcclusion.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { Plane } from '../../source/engine/common/model/BaseModel.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { publishGlReady } from '../support/glEvents.ts';
-import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
+import { createRecordingContext, type RecordingContext, createNamingProgram } from '../support/recordingContext.ts';
 
 // Whether a plane that may reflect a picture is hidden behind the opaque scene: boxes drawn in an occlusion query after
 // the opaque pass, answered a frame or more later.
@@ -27,7 +26,7 @@ void describe('PlanarOcclusion', () => {
     publishGlReady(recording.gl);
 
     // a program whose uniform locations are their own names, so the record names them
-    const program = new Proxy({}, { get: (_target, property) => (property === 'identifier' ? 'occlusion-box' : String(property)) }) as unknown as GLProgramInfo;
+    const program = createNamingProgram('occlusion-box');
 
     restores = [
       patchMembers(GL, { UseProgram: () => program, BindVAO: () => {}, UnbindVAO: () => {}, CreateVAO: () => ({}) as WebGLVertexArrayObject }),
@@ -35,7 +34,7 @@ void describe('PlanarOcclusion', () => {
   });
 
   afterEach(() => {
-    PlanarOcclusion.Shutdown();
+    PlanarOcclusion.invalidate();
 
     for (const restore of restores.reverse()) {
       restore();

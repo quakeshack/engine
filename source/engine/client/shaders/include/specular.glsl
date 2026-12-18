@@ -36,6 +36,16 @@ float ggxSpecular(vec3 N, vec3 V, vec3 L, float roughness, float F0) {
 // the reflection is the specular, and lights that move take ggxSpecular.
 const float GGX_REFERENCE_ALPHA2 = 0.1111;
 
+/** The lobe of ggxLobe for four lightstyles at once. */
+vec4 ggxLobe4(vec4 NdotH, float roughness) {
+  float a = roughness * roughness;
+  float a2 = a * a;
+  vec4 c = clamp(NdotH, 0.0, 1.0);
+  vec4 d = c * c * (a2 - 1.0) + 1.0;
+
+  return GGX_REFERENCE_ALPHA2 * a2 / (d * d);
+}
+
 /**
  * GGX normal distribution, scaled so the default roughness peaks at 1: the fallback highlight of static light, not
  * physically normalized and without Fresnel. A smaller roughness gives a narrower and brighter lobe, a larger one a
@@ -44,22 +54,8 @@ const float GGX_REFERENCE_ALPHA2 = 0.1111;
  * @param roughness Perceptual roughness, 0.05..1.
  */
 float ggxLobe(float NdotH, float roughness) {
-  float a = roughness * roughness;
-  float a2 = a * a;
-  float c = clamp(NdotH, 0.0, 1.0);
-  float d = c * c * (a2 - 1.0) + 1.0;
-
-  return GGX_REFERENCE_ALPHA2 * a2 / (d * d);
-}
-
-/** The same lobe for four lightstyles at once. */
-vec4 ggxLobe4(vec4 NdotH, float roughness) {
-  float a = roughness * roughness;
-  float a2 = a * a;
-  vec4 c = clamp(NdotH, 0.0, 1.0);
-  vec4 d = c * c * (a2 - 1.0) + 1.0;
-
-  return GGX_REFERENCE_ALPHA2 * a2 / (d * d);
+  // one body for both: the three lanes more are a few multiplies, once per fragment of a model
+  return ggxLobe4(vec4(NdotH), roughness).x;
 }
 
 /**
@@ -78,8 +74,6 @@ float fresnelSchlickRoughness(float NdotV, float F0, float roughness) {
 // Horizon occlusion for bumped reflections (Jeff Russell, "Horizon Occlusion for Normal Mapped Reflections", Marmoset,
 // 2015): a reflected direction that points below the geometric surface fades out over this rate.
 const float HORIZON_FADE = 1.3;
-// How far above the face's plane a screen-space ray is bent, as the least cosine to the geometric normal.
-const float HORIZON_MARCH_LIFT = 0.02;
 
 /**
  * How much of a reflection survives the horizon: 1 above the face's plane, falling to 0 once the reflected direction

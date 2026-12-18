@@ -107,7 +107,7 @@ vec3 samplePointLightContribution(samplerCubeShadow shadowMap, vec3 lightPos, fl
   }
 
   // The light falls off linearly and reaches zero at the radius, so the shadow test stays fully active up to it:
-  // fading it out towards the edge lets the light through walls in a ring. Beyond it there is no light to shadow, and
+  // fading it out toward the edge lets the light through walls in a ring. Beyond it there is no light to shadow, and
   // the five cube reads are skipped. Not a uniform, but the side only changes on a sphere around the light, so
   // neighboring fragments take the same one, and most of a frame's fragments are outside every light.
   float far = max(lightRadius, 2.0);
@@ -158,10 +158,10 @@ void main(void) {
   float alpha;
   vec4 reflection;
   vec3 reflectionNormal;
-  // no march: the screen pass after the opaque pass reflects what is on screen (ScreenSpaceReflections)
   shadeBrushSurface(shadow, pointDlight, color, emissive, alpha, reflection, reflectionNormal);
 
   fragColor = vec4(brushDisplayColor(color), alpha);
   fragEmissive = vec4(brushDisplayColor(emissive), alpha);
+  // the screen pass after the opaque pass swaps the probe's share for what is on screen (ScreenSpaceReflections)
   writeReflectionOutputs(reflection.rgb, reflection.a, reflectionNormal, uRoughness, vFog);
 }

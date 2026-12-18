@@ -630,7 +630,7 @@ void describe('FirstPersonView', () => {
       previousForcedup = ConsoleOverlay.forcedup;
       ConsoleOverlay.forcedup = false;
       mock.method(R, 'PreRenderScene', () => { calls.push('R.PreRenderScene'); });
-      mock.method(Camera, 'UpdateViewVectors', () => { calls.push('Camera.UpdateViewVectors'); });
+      mock.method(Camera, 'UpdateView', () => { calls.push('Camera.UpdateView'); });
       mock.method(Visibility, 'UpdateViewLeaf', () => {
         calls.push('Visibility.UpdateViewLeaf');
 
@@ -649,7 +649,7 @@ void describe('FirstPersonView', () => {
 
       assert.deepEqual(calls, [
         'FirstPersonView.CalcRefdef',
-        'Camera.UpdateViewVectors',
+        'Camera.UpdateView',
         'Visibility.UpdateViewLeaf',
         'R.PreRenderScene',
       ]);
@@ -673,7 +673,7 @@ void describe('FirstPersonView', () => {
       clientRuntimeState.paused = true;
       ScreenFrame.Prepare();
       assert.equal(calls.includes('FirstPersonView.CalcRefdef'), false);
-      assert.equal(calls.includes('Camera.UpdateViewVectors'), true);
+      assert.equal(calls.includes('Camera.UpdateView'), true);
     });
 
     void test('zeroes the scr_ofs offsets in a multiplayer game', () => {

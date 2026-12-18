@@ -1,7 +1,7 @@
 {
   "name": "lamp-turn",
   "map": "hw_doom",
-  "description": "The developer's turn on hw_doom (2026-12-14) where the reflections flicker while only looking around: standing still beside the lamp column and the medkit, a slow yaw sweep to the right, 20 degrees either side of v_angle 3.8 229.4 0. The developer's printout (an edict dump) gave the player's origin 16.8 -55.9 24.9; the eye is 22 units above it (view_ofs), as positions in paths/ and views/ are the eye's.",
+  "description": "An example for the hellwave game (its map hw_doom): a turn on the spot where the reflections flicker while only looking around, standing beside the lamp column and the medkit, a slow yaw sweep to the right, 20 degrees either side of v_angle 3.8 229.4 0. The player's origin is 16.8 -55.9 24.9; the eye is 22 units above it (view_ofs), as positions in paths/ and views/ are the eye's.",
   "unitsPerFrame": 1,
   "degreesPerFrame": 0.25,
   "warmupFrames": 40,

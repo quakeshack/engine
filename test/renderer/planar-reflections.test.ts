@@ -1,251 +1,228 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 
-import PlanarReflections, { MAX_PLANAR_REFLECTIONS, PLANAR_FADE_SECONDS, PLANAR_HOLD_ADVANTAGE, type PlanarCandidate, type PlanarFade, type PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
-import type { ScreenRect } from '../../source/engine/client/renderer/scene/Camera.ts';
+import PlanarReflections from '../../source/engine/client/renderer/scene/PlanarReflections.ts';
+import type { PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarSelection.ts';
+import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
+import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
+import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
+import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
+import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
+import { modelRendererRegistry } from '../../source/engine/client/renderer/models/ModelRendererRegistry.ts';
+import GL, { GLRenderTexture } from '../../source/engine/client/GL.ts';
+import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
+import R from '../../source/engine/client/R.ts';
+import Host from '../../source/engine/common/Host.ts';
+import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { Plane } from '../../source/engine/common/model/BaseModel.ts';
+import { Visibility as VisibilityData } from '../../source/engine/common/model/BSP.ts';
 import Vector from '../../source/shared/Vector.ts';
-import { assertNear } from '../support/assertions.ts';
+import { patchMembers, useClientStateOf } from '../support/clientState.ts';
+import { createMutableCvarStub } from '../support/cvarStub.ts';
+import { publishGlReady } from '../support/glEvents.ts';
+import { createRecordingContext, type RecordingContext, createNamingProgram } from '../support/recordingContext.ts';
+import RenderTarget from '../../source/engine/client/renderer/frame/RenderTarget.ts';
 
-/**
- * Builds a surface that may reflect the picture of its plane.
- * @param plane The plane it lies on.
- * @param rect The rectangle of the screen it covers.
- * @param reflectance Its F0, 0 when it does not reflect.
- * @param leafs The leafs it lies in.
- * @param mins The box of its faces, low corner.
- * @param maxs The box of its faces, high corner.
- * @returns The surface.
- */
-function createSurface(plane: Plane, rect: ScreenRect, reflectance: number = 0.02, leafs: number[] = [1], mins: Vector = new Vector(), maxs: Vector = new Vector()): PlanarSurface {
-  return { plane, rect, reflectance, leafs, mins, maxs };
-}
-
-/**
- * Builds a candidate to select from.
- * @param area Its share of the screen.
- * @param reflectance Its F0.
- * @param plane The plane it lies on.
- * @param farthest How far from the eye its farthest surface reaches.
- * @returns The candidate.
- */
-function createCandidate(area: number, reflectance: number, plane: Plane = new Plane(new Vector(0.0, 0.0, 1.0), 0.0), farthest: number = 0.0): PlanarCandidate {
-  return { plane, farthest, area, reflectance, leafs: [], boxes: [] };
-}
-
-/**
- * The fades as plane, weight and whether the budget chose it, for comparing.
- * @param fades The fades.
- * @returns One row each, in order.
- */
-function fadeRows(fades: readonly PlanarFade[]): [Plane, number, boolean][] {
-  return fades.map((fade) => [fade.candidate.plane, Math.round(fade.weight * 1000) / 1000, fade.chosen]);
-}
-
-void describe('PlanarReflections.GatherCandidates', () => {
+void describe('PlanarReflections.Render', () => {
+  const previousContext = GL.gl;
+  const previousAngles = Camera.refdef.viewangles.copy();
+  const previousOrigin = Camera.refdef.vieworg.copy();
+  // a pool at z = 0 seen from 64 units above it, in the lower half of the screen
   const water = new Plane(new Vector(0.0, 0.0, 1.0), 0.0);
-  const quarter = { x0: 0.0, y0: 0.0, x1: 0.5, y1: 0.5 };
-  const above = new Vector(0.0, 0.0, 32.0);
+  const program = createNamingProgram();
+  let recording: RecordingContext = null!;
+  let restores: Array<() => void> = [];
+  let captured = true;
+  let realtime = 0.0;
+  let mirroredViews: { mirrored: boolean; rendering: boolean; pictureWhileDrawn: unknown[] }[] = [];
+  let pvsReads = 0;
+  let markings: string[] = [];
 
-  void test('renders no mirror for a plane the eye is behind or on', () => {
-    // from under the water the plane faces away, and on it the mirrored eye is the eye: the surface keeps its probe
-    assert.deepEqual(PlanarReflections.GatherCandidates([createSurface(water, quarter)], new Vector(0.0, 0.0, -32.0)), []);
-    assert.deepEqual(PlanarReflections.GatherCandidates([createSurface(water, quarter)], new Vector(0.0, 0.0, 0.5)), []);
-    assert.equal(PlanarReflections.GatherCandidates([createSurface(water, quarter)], above).length, 1);
-  });
+  beforeEach(() => {
+    recording = createRecordingContext();
+    GL.gl = recording.gl;
+    publishGlReady(recording.gl);
+    captured = true;
+    realtime = 0.0;
+    mirroredViews = [];
+    pvsReads = 0;
+    markings = [];
 
-  void test('joins the surfaces of one plane into one mirror covering all of them, as strong as the strongest', () => {
-    // two pools at one height share a plane and one render, which sees what the leafs of both see; the occlusion
-    // query of the plane draws the box of each pool, so it is hidden only when both are
-    const first = new Vector(0.0, 0.0, 0.0);
-    const second = new Vector(512.0, 0.0, 0.0);
-    const [candidate] = PlanarReflections.GatherCandidates([
-      createSurface(water, { x0: 0.0, y0: 0.0, x1: 0.2, y1: 0.2 }, 0.02, [3, 4], first, first),
-      createSurface(water, { x0: 0.5, y0: 0.4, x1: 0.7, y1: 0.6 }, 0.05, [4, 7], second, second),
-    ], above);
+    const worldmodel = {
+      numclusters: 1,
+      visdata: null,
+      leafTable: { contents: [0, -1] },
+      getPvsByLeaf: () => {
+        pvsReads++;
+        return new VisibilityData(null);
+      },
+    };
+    const brushRenderer = {
+      collectPlanarSurfaces: (_world: unknown, _entities: unknown, _liquids: boolean, out: PlanarSurface[]) => {
+        out.push({ plane: water, rect: { x0: 0.0, y0: 0.0, x1: 1.0, y1: 0.5 }, reflectance: 0.02, leafs: [1], mins: new Vector(-64.0, -64.0, 0.0), maxs: new Vector(64.0, 64.0, 0.0) });
+      },
+    };
 
-    assert.equal(candidate.plane, water);
-    assert.deepEqual(candidate.leafs, [3, 4, 7]);
-    assertNear(candidate.area, 0.7 * 0.6);
-    assert.equal(candidate.reflectance, 0.05);
-    assert.deepEqual(candidate.boxes, [{ mins: first, maxs: first }, { mins: second, maxs: second }]);
-  });
-
-  void test('leaves out what does not reflect, also from the area of its plane', () => {
-    const lower = new Plane(new Vector(0.0, 0.0, 1.0), -64.0);
-    const candidates = PlanarReflections.GatherCandidates([
-      createSurface(water, { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }, 0.0),
-      createSurface(water, quarter),
-      createSurface(lower, quarter),
-    ], above);
-
-    assert.deepEqual(candidates.map((candidate) => candidate.plane), [water, lower]);
-    assertNear(candidates[0].area, 0.25);
-  });
-
-  void test('joins a brush entity\'s plane to the world\'s by its equation, not to the other side or a plane nearby', () => {
-    // a pane moved with its entity is a new plane object every frame, a little off: it must share the world's picture
-    const wall = new Plane(new Vector(1.0, 0.0, 0.0), 128.0);
-    const moved = new Plane(new Vector(0.99999, 0.00447, 0.0), 128.01);
-    const otherSide = new Plane(new Vector(-1.0, 0.0, 0.0), -128.0);
-    const inFront = new Plane(new Vector(1.0, 0.0, 0.0), 129.0);
-    const candidates = PlanarReflections.GatherCandidates([
-      createSurface(wall, quarter, 0.6, [2]),
-      createSurface(moved, quarter, 0.6, [5]),
-      createSurface(inFront, quarter, 0.6, [6]),
-    ], new Vector(256.0, 0.0, 0.0));
-
-    assert.deepEqual(candidates.map((candidate) => [candidate.plane, candidate.leafs]), [[wall, [2, 5]], [inFront, [6]]]);
-    assert.equal(PlanarReflections.SamePlane(wall, otherSide), false);
-  });
-
-  void test('leaves out the surfaces beyond the distance and a plane all of whose surfaces are, but not how far the plane reaches', () => {
-    // a pool next to the eye and one 1100 units away on its plane: the far one reflects its probe and must neither
-    // widen the plane's area nor add leafs to its mirrored view; a lower plane far away gets no picture at all
-    const lower = new Plane(new Vector(0.0, 0.0, 1.0), -64.0);
-    const pool = { mins: new Vector(-32.0, -32.0, 0.0), maxs: new Vector(32.0, 32.0, 0.0) };
-    const farMins = new Vector(1100.0, 0.0, 0.0);
-    const farMaxs = new Vector(1200.0, 0.0, 0.0);
-    const candidates = PlanarReflections.GatherCandidates([
-      createSurface(water, quarter, 0.02, [3], pool.mins, pool.maxs),
-      createSurface(water, { x0: 0.5, y0: 0.5, x1: 1.0, y1: 1.0 }, 0.5, [9], farMins, farMaxs),
-      createSurface(lower, quarter, 0.02, [4], farMins, farMaxs),
-    ], above, 1024.0);
-
-    assert.deepEqual(candidates.map((candidate) => [candidate.plane, candidate.leafs, candidate.boxes, candidate.reflectance]), [[water, [3], [pool], 0.02]]);
-    assertNear(candidates[0].area, 0.25);
-    // the far pool's corner at x 1200 is 32 units below the eye
-    assertNear(candidates[0].farthest, Math.hypot(1200.0, 32.0));
-  });
-});
-
-void describe('PlanarReflections.SelectPlanes', () => {
-  void test('spends the budget on the planes with the most screen area times reflectance', () => {
-    // a small strong mirror outranks a large faint one, and a plane off-screen gets nothing however strong it is
-    const faint = createCandidate(0.5, 0.02);
-    const strong = createCandidate(0.1, 0.2);
-    const offscreen = createCandidate(0.0, 1.0);
-
-    assert.deepEqual(PlanarReflections.SelectPlanes([faint, strong, offscreen], 1), [strong]);
-    assert.deepEqual(PlanarReflections.SelectPlanes([faint, strong, offscreen], MAX_PLANAR_REFLECTIONS), [strong, faint]);
-    assert.deepEqual(PlanarReflections.SelectPlanes([faint, strong], 0), []);
-  });
-
-  void test('gives the budget to the strongest plane in view, not to a stronger one the opaque scene hides', () => {
-    // water behind a wall is in the frustum and the PVS: it took the only picture from the pane in view
-    const hiddenWater = createCandidate(0.6, 0.02, new Plane(new Vector(0.0, 0.0, 1.0), -64.0));
-    const pane = createCandidate(0.1, 0.04, new Plane(new Vector(1.0, 0.0, 0.0), 128.0));
-    const isHidden = (plane: Plane): boolean => plane === hiddenWater.plane;
-
-    assert.deepEqual(PlanarReflections.SelectPlanes([hiddenWater, pane], 1), [hiddenWater]);
-    assert.deepEqual(PlanarReflections.SelectPlanes([hiddenWater, pane], 1, isHidden), [pane]);
-  });
-
-  void test('keeps the picture on the plane that has it until another clearly outscores it', () => {
-    // two panes about as strong swapped the only picture back and forth as the eye moved
-    const held = createCandidate(0.3, 0.04, new Plane(new Vector(1.0, 0.0, 0.0), 128.0));
-    const isHeld = (plane: Plane): boolean => plane === held.plane;
-    const nearlyAsStrong = createCandidate(0.3 * PLANAR_HOLD_ADVANTAGE * 0.9, 0.04, new Plane(new Vector(0.0, 1.0, 0.0), 64.0));
-    const clearlyStronger = createCandidate(0.3 * PLANAR_HOLD_ADVANTAGE * 1.1, 0.04, new Plane(new Vector(0.0, 1.0, 0.0), 64.0));
-
-    assert.deepEqual(PlanarReflections.SelectPlanes([nearlyAsStrong, held], 1), [nearlyAsStrong]);
-    assert.deepEqual(PlanarReflections.SelectPlanes([nearlyAsStrong, held], 1, () => false, isHeld), [held]);
-    assert.deepEqual(PlanarReflections.SelectPlanes([clearlyStronger, held], 1, () => false, isHeld), [clearlyStronger]);
-  });
-});
-
-void describe('PlanarReflections.AdvanceFades', () => {
-  const water = new Plane(new Vector(0.0, 0.0, 1.0), 0.0);
-  const pane = new Plane(new Vector(1.0, 0.0, 0.0), 128.0);
-  const half = PLANAR_FADE_SECONDS / 2.0;
-
-  void test('fades a plane\'s picture in while the budget chooses it, following the plane a brush entity moves', () => {
-    const fades: PlanarFade[] = [];
-    const first = createCandidate(0.5, 0.02, water);
-    // the next frame's plane of a brush entity is a new object, a little off
-    const moved = createCandidate(0.5, 0.02, new Plane(new Vector(0.0, 0.0, 1.0), 0.01));
-
-    PlanarReflections.AdvanceFades(fades, [first], [first], half, 2);
-    assert.deepEqual(fadeRows(fades), [[water, 0.5, true]]);
-
-    PlanarReflections.AdvanceFades(fades, [moved], [moved], half, 2);
-    PlanarReflections.AdvanceFades(fades, [moved], [moved], half, 2);
-    assert.deepEqual(fadeRows(fades), [[moved.plane, 1.0, true]]);
-    assert.equal(fades[0].candidate, moved);
-  });
-
-  void test('lets a plane that lost the picture in view keep it while it fades out, after the chosen one', () => {
-    const fades: PlanarFade[] = [{ candidate: createCandidate(0.5, 0.02, water), weight: 1.0, chosen: true }];
-    const stillInView = createCandidate(0.4, 0.02, water);
-    const challenger = createCandidate(0.5, 0.6, pane);
-
-    PlanarReflections.AdvanceFades(fades, [challenger], [stillInView, challenger], half, 2);
-    assert.deepEqual(fadeRows(fades), [[pane, 0.5, true], [water, 0.5, false]]);
-    assert.equal(fades[1].candidate, stillInView);
-
-    PlanarReflections.AdvanceFades(fades, [challenger], [stillInView, challenger], half, 2);
-    assert.deepEqual(fadeRows(fades), [[pane, 1.0, true]]);
-  });
-
-  void test('drops the picture of a plane that left the view at once, there is nothing to fade', () => {
-    // turned away, hidden by its occlusion query or beyond the distance: no mirrored view for nothing on screen
-    const fades: PlanarFade[] = [{ candidate: createCandidate(0.5, 0.02, water), weight: 1.0, chosen: true }];
-
-    PlanarReflections.AdvanceFades(fades, [], [], 0.0, 2);
-
-    assert.deepEqual(fades, []);
-  });
-
-  void test('keeps at most the limit, the faintest fading planes going first', () => {
-    const third = new Plane(new Vector(0.0, 1.0, 0.0), 32.0);
-    const candidates = [createCandidate(0.5, 0.02, water), createCandidate(0.5, 0.02, pane), createCandidate(0.5, 0.02, third)];
-    const fades: PlanarFade[] = [
-      { candidate: candidates[1], weight: 0.3, chosen: false },
-      { candidate: candidates[2], weight: 0.8, chosen: false },
-      { candidate: candidates[0], weight: 0.2, chosen: true },
+    restores = [
+      patchMembers(rendererCvars, {
+        planarReflections: createMutableCvarStub(1),
+        planarReflectionsDistance: createMutableCvarStub(0),
+        planarReflectionsDebug: createMutableCvarStub(0),
+        envProbe: createMutableCvarStub(1),
+        envProbeEmissive: createMutableCvarStub(1),
+        refractReflectScale: createMutableCvarStub(0.5),
+      }),
+      useClientStateOf({ state: { worldmodel, clientEntities: { getVisibleEntities: () => [], getHiddenBodyEntities: () => [] } } }),
+      patchMembers(modelRendererRegistry, { getRendererForModelClass: () => brushRenderer }),
+      patchMembers(PostProcess, { needsSceneCapture: () => captured }),
+      patchMembers(Host, { get realtime() { return realtime; } }),
+      patchMembers(Visibility, {
+        viewleaf: 0,
+        SaveMarking: () => {
+          markings.push('save');
+        },
+        MarkRevealed: () => {
+          markings.push('mirrored');
+        },
+        RestoreMarking: () => {
+          markings.push('restore');
+        },
+      }),
+      patchMembers(FrameUniforms, { Upload: () => undefined }),
+      patchMembers(GL, { UseProgram: () => program, StreamFlush: () => undefined }),
+      patchMembers(DefaultTextures, { null_texture: new GLRenderTexture() }),
+      patchMembers(R, {
+        RenderMirroredScene: () => {
+          recording.log.length = 0;
+          PlanarReflections.bind(program, water);
+          mirroredViews.push({ mirrored: Camera.mirrored, rendering: PlanarReflections.rendering, pictureWhileDrawn: lastUniform('uPlanarReflection') });
+        },
+      }),
     ];
 
-    PlanarReflections.AdvanceFades(fades, [candidates[0]], candidates, 0.0, 2);
-
-    assert.deepEqual(fadeRows(fades), [[water, 0.2, true], [third, 0.8, false]]);
+    Camera.refdef.vieworg.setTo(0.0, 0.0, 64.0);
+    Camera.refdef.viewangles.setTo(30.0, 0.0, 0.0);
+    Camera.UpdateProjection(90.0, 1.0);
+    Camera.UpdateView();
+    Camera.SetFrustum();
+    PlanarReflections.invalidate();
   });
-});
 
-void describe('PlanarReflections.FadeRange', () => {
-  void test('fades to the probe before r_planar_reflections_distance, and for 0 or nonsense beyond any map', () => {
-    const range = PlanarReflections.FadeRange(1024.0);
-
-    assert.equal(range.end, 1024.0);
-    assert.ok(range.start > 0.0 && range.start < range.end);
-
-    // the shader's smoothstep is undefined for start >= end; the farthest corners of the largest maps are 2^17 apart
-    for (const value of [0.0, -5.0, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const never = PlanarReflections.FadeRange(value);
-
-      assert.ok(never.start > 131072.0 && never.start < never.end, `${value}`);
+  afterEach(() => {
+    for (const restore of restores.reverse()) {
+      restore();
     }
+
+    eventBus.publish('gl.shutdown');
+    GL.gl = previousContext;
+    Camera.refdef.vieworg.set(previousOrigin);
+    Camera.refdef.viewangles.set(previousAngles);
+    Camera.UpdateView();
   });
-});
 
-void describe('PlanarReflections.Covers', () => {
-  void test('the picture is all of the reflection only once faded in and while no surface reaches into the distance fade', () => {
-    // the screen march is left out where it covers: over a fading picture or a far part the probe's share needs it
-    const range = PlanarReflections.FadeRange(1024.0);
-    const water = new Plane(new Vector(0.0, 0.0, 1.0), 0.0);
-    const near = createCandidate(0.5, 0.02, water, range.start - 1.0);
-    const reaching = createCandidate(0.5, 0.02, water, range.start + 1.0);
+  /**
+   * @param name A uniform.
+   * @returns The values of its last `uniform1f`, `[]` when it was not set.
+   */
+  function lastUniform(name: string): unknown[] {
+    return recording.invocations('uniform1f').filter((args) => args[0] === name).at(-1)?.slice(1) ?? [];
+  }
 
-    assert.ok(PlanarReflections.Covers({ candidate: near, weight: 1.0, chosen: true }, range));
-    assert.equal(PlanarReflections.Covers({ candidate: near, weight: 0.99, chosen: true }, range), false);
-    assert.equal(PlanarReflections.Covers({ candidate: reaching, weight: 1.0, chosen: true }, range), false);
+  /**
+   * Renders a frame of the pictures, a tenth of a second after the last one: the longest step a fade takes.
+   */
+  function frame(): void {
+    realtime += 0.1;
+    PlanarReflections.Render(640, 480);
+  }
+
+  /**
+   * Renders the frames that fade the water's picture in: the first one takes no time, three more take 0.3 s.
+   */
+  function fadeIn(): void {
+    for (let i = 0; i < 4; i++) {
+      frame();
+    }
+  }
+
+  /**
+   * @returns The weight the water's next draw reads its picture with, 0 for none.
+   */
+  function pictureWeight(): number {
+    recording.log.length = 0;
+    PlanarReflections.bind(program, water);
+
+    return lastUniform('uPlanarReflection')[0] as number;
+  }
+
+  void test('gives the water its picture once it has faded in', () => {
+    fadeIn();
+
+    assert.equal(mirroredViews.length, 4);
+    assert.equal(pictureWeight(), 1.0);
+    assert.equal(PlanarReflections.pictureCovers(water), true);
   });
-});
 
-void describe('PlanarReflections.Budget', () => {
-  void test('takes whole planes from r_planar_reflections, at most the targets it keeps, and none for nonsense', () => {
-    assert.deepEqual(
-      [1.7, -1, 99, Number.NaN, Number.POSITIVE_INFINITY].map((value) => PlanarReflections.Budget(value)),
-      [1, 0, MAX_PLANAR_REFLECTIONS, 0, 0],
-    );
+  void test('a frame that is not captured ends the pictures instead of showing an older frame\'s', () => {
+    // the bug this pins: R.RenderScene skipped Render without the capture, and bind kept handing out the last picture
+    // at full weight, while pictureCovers kept the screen march off the plane
+    fadeIn();
+    captured = false;
+    frame();
+
+    assert.equal(mirroredViews.length, 4, 'no mirrored view is drawn');
+    assert.equal(pictureWeight(), 0.0);
+    assert.equal(PlanarReflections.pictureCovers(water), false);
+  });
+
+  void test('reads the PVS of a mirror\'s leafs once while they stay the same, and again on a new map', () => {
+    fadeIn();
+    assert.equal(pvsReads, 1, 'one leaf, read in the first frame only');
+
+    PlanarReflections.invalidate();
+    fadeIn();
+    assert.equal(pvsReads, 2, 'the map may be another one');
+  });
+
+  void test('puts back the camera, the front face, the bound target, the viewport and the view\'s marking', () => {
+    const scene = new RenderTarget({ name: 'scene', color: [{ storage: 'texture' }], depth: null });
+    const forward = Camera.vpn.copy();
+
+    scene.resize(640, 480);
+    scene.bind();
+    frame();
+
+    assert.equal(mirroredViews.length, 1);
+    assert.equal(Camera.mirrored, false);
+    assert.deepEqual([...Camera.vpn], [...forward]);
+    assert.equal(recording.calls('frontFace').at(-1), 'frontFace(CCW)', 'the mirrored view drew clockwise');
+    assert.equal(RenderTarget.bound, scene);
+    assert.equal(recording.calls('viewport').at(-1), 'viewport(0, 0, 640, 480)');
+    // the view's marking is kept aside, the mirror marks what it sees, the view's comes back for the passes after
+    assert.deepEqual(markings, ['save', 'mirrored', 'restore']);
+    scene.free();
+  });
+
+  void test('draws the mirrored view mirrored and flagged, and gives a draw inside it no picture', () => {
+    // a picture inside the mirrored view would be the one being drawn, or an older frame's of the same plane
+    fadeIn();
+
+    assert.deepEqual(mirroredViews.map((view) => [view.mirrored, view.rendering, view.pictureWhileDrawn[0]]), [
+      [true, true, 0.0], [true, true, 0.0], [true, true, 0.0], [true, true, 0.0],
+    ]);
+    assert.equal(PlanarReflections.rendering, false);
+  });
+
+  void test('frees the pictures a lowered budget no longer allows, and draws none', () => {
+    fadeIn();
+
+    rendererCvars.planarReflections.set(0);
+    recording.log.length = 0;
+    frame();
+
+    assert.equal(mirroredViews.length, 4, 'no mirrored view is drawn');
+    // the picture, the scene target's color, glow and depth, and the downsample's scratch: every texture made for it
+    assert.equal(recording.calls('deleteTexture').length, 5);
+    assert.equal(pictureWeight(), 0.0);
   });
 });

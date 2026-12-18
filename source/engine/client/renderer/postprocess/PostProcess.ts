@@ -308,7 +308,7 @@ export default class PostProcess {
         { storage: 'texture', filter: 'linear' },
         { storage: 'texture', filter: 'linear' },
         // 8 bits as the color: the reflection the color holds is no brighter than the color, and every touch of a
-        // multisampled 1080p target costs milliseconds on an integrated GPU (plans/reflections-rework.md, Phase R4)
+        // multisampled 1080p target costs milliseconds on an integrated GPU
         { storage: 'texture', filter: 'linear', optional: true },
         { storage: 'texture', filter: 'nearest', optional: true },
       ],
@@ -633,7 +633,7 @@ export default class PostProcess {
 
     // the reflection and surface outputs only once a frame: nothing draws into them after the opaque pass; the depth
     // only for an effect that samples it, every other pass of the frame is over (about 0.3 to 0.6 ms multisampled at
-    // 1080p on an integrated GPU, plans/reflections-rework.md, Phase R9a)
+    // 1080p on an integrated GPU)
     PostProcess.#resolveInto('msaa-resolve', scene.optionalAttached && !PostProcess.#surfaceOutputsResolved ? 4 : 2, PostProcess.#effectsSampleDepth());
 
     // the part of the frame that was multisampled is over: what is drawn from here on goes into the resolved scene

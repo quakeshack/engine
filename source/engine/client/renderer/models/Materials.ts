@@ -68,7 +68,7 @@ export class BaseMaterial {
 
   /**
    * How much of the light around the surface (the ambient cube of the reflection probe) is added to a world surface,
-   * 0 to 1, `null` for the `r_envprobe_environment` cvar. The lightmap already has this light, so it is opt-in.
+   * 0 to 1, `null` for the `r_envprobe_probelight` cvar. The lightmap already has this light, so it is opt-in.
    */
   probeLight: number | null = null;
 

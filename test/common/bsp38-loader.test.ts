@@ -570,11 +570,10 @@ void describe('QSMatLoader (used by BSP38Loader, BSP29Loader and BSP2Loader alik
       files: {
         LoadFile: () => Promise.resolve(null),
         LoadOptionalTextFile: () => Promise.resolve(null),
-        // reflectionFloor was a key until the reflection mask replaced it: material files that still have it must load
         LoadTextFile: () => Promise.resolve(JSON.stringify({
           version: 1,
           materials: {
-            'e1u1/metal': { specular: 'textures/metal_s.png', reflectmask: 'textures/metal_r.png', reflectionFloor: 0.5, roughness: 0.2 },
+            'e1u1/metal': { specular: 'textures/metal_s.png', reflectmask: 'textures/metal_r.png', roughness: 0.2 },
           },
         })),
       },

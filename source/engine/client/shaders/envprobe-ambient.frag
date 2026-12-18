@@ -12,8 +12,9 @@ uniform samplerCube tSource;
 uniform float uSourceLod;
 
 #include "cube-face.glsl"
+#include "scene-readback.glsl"
+#include "math-constants.glsl"
 
-const float PI = 3.14159265;
 const int GRID = 8;
 
 // The six fragments of the 6 x 1 target are the axes +X, -X, +Y, -Y, +Z, -Z. Each sums the picture over the whole sphere,
@@ -32,7 +33,7 @@ void main(void) {
         float texelSolidAngle = pow(2.0 / float(GRID), 2.0) / pow(1.0 + dot(c, c), 1.5);
         vec3 direction = normalize(faceDirection(face, uv));
 
-        sum += min(textureLod(tSource, direction, uSourceLod).rgb, vec3(65000.0)) * max(dot(direction, axis), 0.0) * texelSolidAngle;
+        sum += min(textureLod(tSource, direction, uSourceLod).rgb, vec3(HALF_FLOAT_MAX)) * max(dot(direction, axis), 0.0) * texelSolidAngle;
       }
     }
   }

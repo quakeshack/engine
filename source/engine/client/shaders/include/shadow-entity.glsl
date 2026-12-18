@@ -59,7 +59,7 @@ float samplePointShadow(samplerCubeShadow shadowMap, vec3 lightPos, float lightR
   }
 
   // The dynamic light falls off linearly and reaches zero at the radius, so the shadow test stays fully active up to
-  // it: fading it out towards the edge lets the light through walls in a ring. Beyond it nothing is shadowed, and the
+  // it: fading it out toward the edge lets the light through walls in a ring. Beyond it nothing is shadowed, and the
   // five cube reads are skipped; the side only changes on a sphere around the light, see brush.frag.
   float far = max(lightRadius, 2.0);
   if (length(vWorldPos - lightPos) > far) {

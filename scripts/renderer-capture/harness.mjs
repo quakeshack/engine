@@ -1,6 +1,7 @@
 /**
- * What the scripts of this folder share: serving a build next to a running dedicated server and typing console
- * commands into the page. See docs/browser-verification.md, section 8.
+ * What the scripts of this folder share: reading the command line, the Chromium switches for WebGL, serving a build
+ * next to a running dedicated server, booting the page, typing console commands into it and putting the player at a
+ * view. Importing it starts nothing. See docs/browser-verification.md, section 8.
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,6 +9,9 @@ import path from 'node:path';
 import process from 'node:process';
 
 const DEDICATED = { host: '127.0.0.1', port: Number(process.env.DEDICATED_PORT ?? 3000) };
+
+/** The mod the build and the dedicated server run (`CAPTURE_GAME`), `id1` when left out. */
+export const GAME = process.env.CAPTURE_GAME ?? 'id1';
 
 const MIME_TYPES = {
   '.html': 'text/html',
@@ -21,6 +25,37 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.txt': 'text/plain',
 };
+
+/**
+ * Reads the command line of a script of this folder: its required arguments, then an optional port to serve the build
+ * on. Prints the usage and exits with 2 when a required argument is missing.
+ * @param {string} script The script's file name, for the usage line.
+ * @param {string[]} names The required arguments as the usage line names them (`<distDir>`).
+ * @param {number} defaultPort The port when none is given.
+ * @returns {{ values: string[], port: number }} The required arguments in order, and the port.
+ */
+export function parseArguments(script, names, defaultPort) {
+  const given = process.argv.slice(2);
+
+  if (given.length < names.length) {
+    console.error(`usage: node scripts/renderer-capture/${script} ${names.join(' ')} [port]`);
+    process.exit(2);
+  }
+
+  return { values: given.slice(0, names.length), port: Number(given[names.length] ?? defaultPort) };
+}
+
+/**
+ * The Chromium switches that give a headless page WebGL: software GL (SwiftShader), or the real GPU through ANGLE on
+ * Vulkan, which runs it flat out (one run at a time).
+ * @param {boolean} useGpu Whether to render on the real GPU.
+ * @returns {string[]} The `args` of `chromium.launch`.
+ */
+export function chromiumArguments(useGpu) {
+  return useGpu
+    ? ['--no-sandbox', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-webgl']
+    : ['--no-sandbox', '--use-gl=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'];
+}
 
 /**
  * Serves a build and forwards game files to the dedicated server.
@@ -197,4 +232,74 @@ export function createConsole(page) {
   }
 
   return { enter, readCvar, setCvar, applySetting };
+}
+
+/**
+ * Collects the page's console errors, warnings and failed asserts (how the frame's checks, `Frame`, report in a
+ * development build) and its uncaught exceptions.
+ * @param {import('playwright').Page} page The page of the client.
+ * @returns {string[]} The lines so far, `[<type>] <text>`, filled as the page runs.
+ */
+export function collectConsoleLog(page) {
+  const lines = [];
+
+  page.on('console', (message) => {
+    if (message.type() === 'error' || message.type() === 'warning' || message.type() === 'assert') {
+      lines.push(`[${message.type()}] ${message.text()}`);
+    }
+  });
+  page.on('pageerror', (error) => lines.push(`[pageerror] ${error.message}`));
+
+  return lines;
+}
+
+/**
+ * Opens the client of the game `GAME` names and waits until it is up, then 3 seconds more.
+ * @param {import('playwright').Page} page The page.
+ * @param {number} port Where `startServer` serves the build.
+ * @param {{ serverThread: boolean }} options Whether the page runs its server in-thread (`?serverthread`), which
+ * gives the page `window.engine.SV` and lets a script move the player's edict; without it the server runs in a worker
+ * and the page waits for the client's server controller.
+ */
+export async function openClient(page, port, { serverThread }) {
+  const query = [GAME === 'id1' ? null : `game=${GAME}`, serverThread ? 'serverthread' : null].filter((part) => part !== null);
+  const isReady = serverThread
+    ? () => window.engine?.CL?.cls !== undefined
+    : () => window.engine?.CL?.cls?.serverController;
+
+  await page.goto(`http://127.0.0.1:${port}/${query.length > 0 ? `?${query.join('&')}` : ''}`, { waitUntil: 'load' });
+  await page.waitForFunction(isReady, null, { timeout: 60000 });
+  await page.waitForTimeout(3000);
+}
+
+/**
+ * Loads a map with the `map` command, waits for the signon and 5 seconds more, and turns on `sv_cheats`, `god`,
+ * `notarget` and `noclip`, so the player can be put anywhere (`placePlayer`) and nothing attacks it.
+ * @param {import('playwright').Page} page The page.
+ * @param {(command: string) => Promise<string[]>} enter The `enter` of `createConsole`.
+ * @param {string} map The map's name.
+ */
+export async function loadMapInNoclip(page, enter, map) {
+  await enter(`map ${map}`);
+  await page.waitForFunction(() => window.engine.CL.cls.signon === 4, null, { timeout: 90000, polling: 500 });
+  await page.waitForTimeout(5000);
+  await enter('sv_cheats 1');
+  await enter('god');
+  await enter('notarget');
+  await enter('noclip');
+}
+
+/**
+ * Puts the player at a view, so the server sends the entities around it: a camera moved on the client alone sees the
+ * map without its brush entities. The view is the eye's position, the edict is put the player's `view_ofs` below it.
+ * Noclip keeps the player from falling away. Runs in the page, which has to run its server in-thread
+ * (`openClient` with `serverThread`).
+ * @param {{ origin: number[], angles: number[] }} view Where to look from.
+ */
+export function placePlayer(view) {
+  const edict = window.engine.SV.server.edicts[1];
+  const { entity } = edict;
+
+  entity.velocity.setTo(0, 0, 0);
+  edict.setOrigin(entity.origin.copy().setTo(view.origin[0] - entity.view_ofs[0], view.origin[1] - entity.view_ofs[1], view.origin[2] - entity.view_ofs[2]));
 }

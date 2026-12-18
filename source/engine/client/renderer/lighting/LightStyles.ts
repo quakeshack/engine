@@ -2,6 +2,10 @@ import { eventBus } from '../../../common/EventBus.ts';
 import GL, { GLRenderTexture } from '../../GL.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
+import { limits } from '../../../common/Def.ts';
+
+/** Slots the client has lightstyles for. */
+const LIGHTSTYLE_COUNT = limits.lightstyles;
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -19,10 +23,10 @@ eventBus.subscribe('gl.shutdown', () => {
  */
 export class LightStyles {
   /** Intensity per style for the current step, `a` is 0, `m` (12) is normal, `z` is 25. */
-  static lightstylevalue_a = new Uint8Array(new ArrayBuffer(64));
+  static lightstylevalue_a = new Uint8Array(LIGHTSTYLE_COUNT);
 
   /** Intensity per style for the next step, the shaders blend between the two. */
-  static lightstylevalue_b = new Uint8Array(new ArrayBuffer(64));
+  static lightstylevalue_b = new Uint8Array(LIGHTSTYLE_COUNT);
 
   /** {@link LightStyles.lightstylevalue_a} as a 64x1 texture. */
   static lightstyle_texture_a: GLRenderTexture = null!;
@@ -41,20 +45,20 @@ export class LightStyles {
     LightStyles.lightstyle_texture_a.bind(0);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, 64, 1);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, LIGHTSTYLE_COUNT, 1);
 
     LightStyles.lightstyle_texture_b = new GLRenderTexture();
     LightStyles.lightstyle_texture_b.bind(0);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, 64, 1);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, LIGHTSTYLE_COUNT, 1);
   }
 
   /**
    * Resets every style to normal brightness, as for a map without lightstyles.
    */
   static Clear(): void {
-    for (let i = 0; i < 64; i++) {
+    for (let i = 0; i < LIGHTSTYLE_COUNT; i++) {
       LightStyles.lightstylevalue_a[i] = 12;
       LightStyles.lightstylevalue_b[i] = 12;
     }
@@ -66,7 +70,7 @@ export class LightStyles {
   static Animate(): void {
     if (rendererCvars.fullbright.value === 0) {
       const i = Math.floor(clientRuntimeState.time * 10.0);
-      for (let j = 0; j < 64; j++) {
+      for (let j = 0; j < LIGHTSTYLE_COUNT; j++) {
         const ls = clientRuntimeState.clientEntities.lightstyle[j];
         if (ls.length === 0) {
           LightStyles.lightstylevalue_a[j] = 12;
@@ -77,7 +81,7 @@ export class LightStyles {
         LightStyles.lightstylevalue_b[j] = ls.charCodeAt((i + 1) % ls.length) - 97;
       }
     } else {
-      for (let j = 0; j < 64; j++) {
+      for (let j = 0; j < LIGHTSTYLE_COUNT; j++) {
         LightStyles.lightstylevalue_a[j] = 12;
         LightStyles.lightstylevalue_b[j] = 12;
       }
@@ -115,7 +119,7 @@ export class LightStyles {
     LightStyles.#savedA = LightStyles.lightstylevalue_a.slice();
     LightStyles.#savedB = LightStyles.lightstylevalue_b.slice();
 
-    for (let slot = 0; slot < 64; slot++) {
+    for (let slot = 0; slot < LIGHTSTYLE_COUNT; slot++) {
       const value = rendererCvars.fullbright.value === 0 ? LightStyles.BakedValue(styles[slot] ?? '') : 12;
 
       LightStyles.lightstylevalue_a[slot] = value;
@@ -141,9 +145,9 @@ export class LightStyles {
   /** Writes both value arrays to their textures. */
   static #upload(): void {
     LightStyles.lightstyle_texture_a.bind(0);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 1, gl.RED, gl.UNSIGNED_BYTE, LightStyles.lightstylevalue_a);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LIGHTSTYLE_COUNT, 1, gl.RED, gl.UNSIGNED_BYTE, LightStyles.lightstylevalue_a);
     LightStyles.lightstyle_texture_b.bind(0);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 1, gl.RED, gl.UNSIGNED_BYTE, LightStyles.lightstylevalue_b);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LIGHTSTYLE_COUNT, 1, gl.RED, gl.UNSIGNED_BYTE, LightStyles.lightstylevalue_b);
   }
 }
 

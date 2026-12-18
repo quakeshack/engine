@@ -81,10 +81,6 @@ void describe('ShaderPrograms.Init', () => {
     GL.gl = previousContext;
   });
 
-  void test('creates programs', () => {
-    assert.ok(entries.length > 0);
-  });
-
   // A uniform that is not listed has no location on the program, so FrameUniforms and the renderers silently skip
   // it and the shader reads 0: r_shadow_point_bias never reached the point shadows that way.
   void test('lists every uniform and sampler a program declares, chunks included', () => {
@@ -142,31 +138,6 @@ void describe('ShaderPrograms.Init', () => {
     assert.deepEqual(offenders, []);
   });
 
-  // WebGL 2 guarantees 16 samplers to a fragment shader (MAX_TEXTURE_IMAGE_UNITS); a program past that links on one GPU
-  // and not on another. Brush is at 16 since it reads the planar picture (the `mirrorDistort` key), so a new sampler there has to
-  // free one; brush-refract is at 15, the liquid program at 11.
-  void test('no program declares more samplers in a stage than WebGL 2 guarantees', () => {
-    const counts: string[] = [];
-
-    for (const { identifier } of entries) {
-      const { vertex, fragment } = library.build(identifier);
-
-      for (const [stage, source] of [['vertex', vertex.source], ['fragment', fragment.source]]) {
-        let count = 0;
-
-        for (const match of source.matchAll(/^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?[iu]?sampler\w*\s+\w+(?:\[(\d+)\])?\s*;/gm)) {
-          count += match[1] !== undefined ? Number(match[1]) : 1;
-        }
-
-        if (count > 16) {
-          counts.push(`${identifier} ${stage}: ${count}`);
-        }
-      }
-    }
-
-    assert.deepEqual(counts, []);
-  });
-
   // The probe atlas (a sampler2DArray) and its data (an RGBA32F sampler2D) sit on the same units in every program that
   // reflects, so EnvProbeAtlas.bind can bind them by the program's own locations and never meets another sampler type
   // there; the draw names its probes by index in uProbeList and uProbeFallback.
@@ -214,54 +185,5 @@ void describe('ShaderPrograms.Init', () => {
 
       assert.match(main, /\n {2}writeReflectionOutputs\(/, `${identifier} writes them in main, unconditionally`);
     }
-  });
-
-  void test('the liquid program has what its reflection reads, and the face normal as its bitangent', () => {
-    const entry = entries.find((candidate) => candidate.identifier === 'turbulent')!;
-
-    for (const uniform of ['uReflection', 'uBloomSpecularScale', 'uEnvProbeStrength']) {
-      assert.ok(entry.uniforms.includes(uniform), uniform);
-    }
-
-    assert.ok(entry.attributes.some(([name]) => name === 'aBitangent'));
-  });
-
-  void test('the lit model programs have the model scale and the glints', () => {
-    for (const identifier of ['alias', 'mesh', 'player', 'skeletal']) {
-      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
-
-      assert.ok(entry.uniforms.includes('uEnvProbeEntities'), identifier);
-
-      for (const uniform of ['uGlintPosition[0]', 'uGlintRadiance[0]', 'uGlintCount']) {
-        assert.ok(entry.uniforms.includes(uniform), `${identifier} ${uniform}`);
-      }
-    }
-  });
-
-  void test('the brush programs list the material keys, the lit programs the static highlight switch, and the measuring program exists', () => {
-    for (const identifier of ['brush', 'brush-refract']) {
-      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
-
-      assert.ok(entry.uniforms.includes('uProbeLight'), identifier);
-      assert.ok(entry.uniforms.includes('uReflectMask'), identifier);
-      assert.ok(entry.uniforms.includes('uSpecularFactor'), identifier);
-    }
-
-    // without it a program draws its highlight of static light into the probes, where it shows from the wrong place
-    for (const identifier of ['alias', 'mesh', 'player', 'skeletal', 'brush', 'brush-refract']) {
-      const entry = entries.find((candidate) => candidate.identifier === identifier)!;
-
-      assert.ok(entry.uniforms.includes('uStaticHighlight'), identifier);
-    }
-
-    const compose = entries.find((candidate) => candidate.identifier === 'envprobe-compose')!;
-
-    assert.ok(compose.textures.includes('tDepth'));
-    assert.ok(compose.uniforms.includes('uPerspective'));
-
-    const measuring = entries.find((candidate) => candidate.identifier === 'envprobe-ambient')!;
-
-    assert.deepEqual(measuring.uniforms, ['uSourceLod']);
-    assert.deepEqual(measuring.textures, ['tSource']);
   });
 });

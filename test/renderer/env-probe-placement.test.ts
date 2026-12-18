@@ -4,11 +4,19 @@ import { describe, test } from 'node:test';
 import { content } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
 import type { WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
-import { EnvProbePlacement, PROBE_LIST_SIZE, type EnvProbeWorld } from '../../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
+import { EnvProbePlacement, PROBE_LIST_SIZE, type EnvProbeAnchor, type EnvProbeBox, type EnvProbeInfluence, type EnvProbeWorld } from '../../source/engine/client/renderer/lighting/EnvProbePlacement.ts';
 import { createFace, createWorld, type Room } from '../support/envProbeWorld.ts';
 import { assertNear } from '../support/assertions.ts';
 
 const BIG_ROOM: Room = { mins: [0, 0, 0], maxs: [512, 512, 256] };
+
+/**
+ * The influence lists of probes, ordered by their boxes as `EnvProbePlacement.Assign` orders them.
+ * @returns The lists.
+ */
+function influenceLists(world: EnvProbeWorld, probes: readonly EnvProbeAnchor[], boxes: readonly EnvProbeBox[], margin: number): EnvProbeInfluence {
+  return EnvProbePlacement.InfluenceLists(world, probes, boxes, EnvProbePlacement.RankBySize(boxes), margin);
+}
 
 void describe('EnvProbePlacement.FromEntities', () => {
   void test('takes the origins of env_cubemap entities only, in lump order', () => {
@@ -391,7 +399,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
   void test('keeps a probe whose influence reaches through a wall out of the room behind it', () => {
     const world = createWorld([west, east], [[0, 1]]);
     const probes = [{ origin: new Vector(256, 256, 128), leaf: 1 }, { origin: new Vector(800, 256, 128), leaf: 2 }];
-    const { leafLists, overflows } = EnvProbePlacement.InfluenceLists(world, probes, [westBox, eastBox], 64);
+    const { leafLists, overflows } = influenceLists(world, probes, [westBox, eastBox], 64);
 
     assert.deepEqual(listOf(leafLists, 1), [0]);
     assert.deepEqual(listOf(leafLists, 2), [1]);
@@ -404,11 +412,11 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
     const world = createWorld([west, east], [[0, 1]]);
     const open: EnvProbeWorld = { ...world, traceFraction: () => 1 };
     const probes = [{ origin: new Vector(256, 256, 128), leaf: 1 }, { origin: new Vector(800, 256, 128), leaf: 2 }];
-    const { leafLists } = EnvProbePlacement.InfluenceLists(open, probes, [westBox, eastBox], 64);
+    const { leafLists } = influenceLists(open, probes, [westBox, eastBox], 64);
 
     assert.deepEqual(listOf(leafLists, 2), [0, 1]);
     // without the margin the west box ends at 513, short of the east room
-    assert.deepEqual(listOf(EnvProbePlacement.InfluenceLists(open, probes, [westBox, eastBox], 0).leafLists, 2), [1]);
+    assert.deepEqual(listOf(influenceLists(open, probes, [westBox, eastBox], 0).leafLists, 2), [1]);
   });
 
   void test('sorts a list smallest box first, then by index', () => {
@@ -416,7 +424,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
     const probes = [0, 1, 2, 3].map(() => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
     // none of them holds the whole room, so all count somewhere in it
     const boxes = [300, 100, 200, 100].map((size) => ({ mins: new Vector(256 - size, 0, 0), maxs: new Vector(256 + size, 400, 256) }));
-    const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 64);
+    const { leafLists } = influenceLists(world, probes, boxes, 64);
 
     assert.deepEqual(listOf(leafLists, 1), [1, 3, 2, 0]);
   });
@@ -426,7 +434,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
     const world = createWorld([west]);
     const probes = [0, 1, 2].map(() => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
     const small = { mins: new Vector(200, 200, 0), maxs: new Vector(300, 300, 256) };
-    const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, [westBox, small, westBox], 64);
+    const { leafLists } = influenceLists(world, probes, [westBox, small, westBox], 64);
 
     assert.deepEqual(listOf(leafLists, 1), [1, 0]);
   });
@@ -438,7 +446,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
     const world: EnvProbeWorld = { ...base, leafFaces: (leaf) => (leaf === 1 ? [wide] : []) };
     const probes = [0, 1].map(() => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
     const hall = { mins: new Vector(-1, -1, -1), maxs: new Vector(700, 513, 257) };
-    const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, [westBox, hall], 64);
+    const { leafLists } = influenceLists(world, probes, [westBox, hall], 64);
 
     assert.deepEqual(listOf(leafLists, 1), [0, 1]);
   });
@@ -453,7 +461,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
 
       return { mins: new Vector(256 - size, 256 - size, 0), maxs: new Vector(256 + size, 256 + size, 256) };
     });
-    const { leafLists, overflows } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 64);
+    const { leafLists, overflows } = influenceLists(world, probes, boxes, 64);
 
     assert.deepEqual(listOf(leafLists, 1), [8, 9, 0, 1, 2, 3, 4, 5]);
     assert.deepEqual(overflows, [1]);
@@ -487,7 +495,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
       // west probe; the east box does not reach the west leaf's bounds at all.
       const world = split((start, end) => (end[0] === 256 && start[0] > 1024 ? 0.5 : 1));
       const boxes = [{ mins: new Vector(0, 0, 0), maxs: new Vector(1100, 512, 256) }, { mins: new Vector(1050, 0, 0), maxs: new Vector(2048, 512, 256) }];
-      const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 0);
+      const { leafLists } = influenceLists(world, probes, boxes, 0);
 
       assert.deepEqual(listOf(leafLists, 1), [1, 0]);
       assert.deepEqual(listOf(leafLists, 2), [1, 0]);
@@ -498,7 +506,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
       // have no line to the west probe
       const world = split((start, end) => (end[0] === 256 && start[0] > 1024 ? 0.5 : 1));
       const boxes = [{ mins: new Vector(0, 0, 0), maxs: new Vector(1100, 200, 256) }, { mins: new Vector(1100, 0, 0), maxs: new Vector(2048, 512, 256) }];
-      const { leafLists } = EnvProbePlacement.InfluenceLists(world, probes, boxes, 0);
+      const { leafLists } = influenceLists(world, probes, boxes, 0);
 
       assert.deepEqual(listOf(leafLists, 1), [0]);
       assert.deepEqual(listOf(leafLists, 2), [1]);
@@ -515,7 +523,7 @@ void describe('EnvProbePlacement.BatchLists', () => {
     leafLists.set([1, 0], PROBE_LIST_SIZE);
     leafLists.set([2, 1], 2 * PROBE_LIST_SIZE);
 
-    const lists = EnvProbePlacement.BatchLists([[], [batch], [batch]], leafLists, boxes);
+    const lists = EnvProbePlacement.BatchLists([[], [batch], [batch]], leafLists, EnvProbePlacement.RankBySize(boxes));
 
     assert.deepEqual([...lists.get(batch)!], [0, 2, 1, -1, -1, -1, -1, -1]);
   });
@@ -592,5 +600,19 @@ void describe('EnvProbePlacement.AssignBatches', () => {
 
     assert.equal(batches.get(shared), 4);
     assert.equal(batches.get(only), 9);
+  });
+
+  void test('passes over a lower leaf without a probe, as the fallback of a plane\'s leafs does', () => {
+    // a batch in a leaf of rock and an open one reflected nothing: the lowest leaf had no probe
+    const batch = { texture: 1 } as unknown as WorldSurfaceBatch;
+    const batches = EnvProbePlacement.AssignBatches([[batch], [], [batch]], Int16Array.from([-1, 4, 9]));
+
+    assert.equal(batches.get(batch), 9);
+  });
+
+  void test('leaves a batch none of whose leafs has a probe at -1', () => {
+    const batch = { texture: 1 } as unknown as WorldSurfaceBatch;
+
+    assert.equal(EnvProbePlacement.AssignBatches([[batch], [batch]], Int16Array.from([-1, -1])).get(batch), -1);
   });
 });

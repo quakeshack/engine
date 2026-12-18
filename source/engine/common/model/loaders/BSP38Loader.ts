@@ -977,35 +977,6 @@ export class BSP38Loader extends ModelLoader {
   }
 
   /**
-   * Recursively collect the set of leaf areas touched by an AABB, descending
-   * the world BSP tree via plane classification only (never a raw leaf-bounds
-   * comparison) — the same technique `ServerArea.findTouchedLeafs` uses for
-   * entity-leaf linking.
-   */
-  #collectTouchedAreas(loadmodel: BrushModel, reference: number, mins: Vector, maxs: Vector, areas: Set<number>): void {
-    if (reference < 0) {
-      const leaf = ~reference;
-
-      if (loadmodel.leafTable.contents[leaf] !== content.CONTENT_SOLID) {
-        areas.add(loadmodel.leafTable.areas[leaf]);
-      }
-
-      return;
-    }
-
-    const nodes = loadmodel.nodeTable;
-    const sides = Vector.boxOnPlaneSide(mins, maxs, loadmodel.planes[nodes.planeNums[reference]]);
-
-    if ((sides & 1) !== 0) {
-      this.#collectTouchedAreas(loadmodel, nodes.children[reference * 2], mins, maxs, areas);
-    }
-
-    if ((sides & 2) !== 0) {
-      this.#collectTouchedAreas(loadmodel, nodes.children[reference * 2 + 1], mins, maxs, areas);
-    }
-  }
-
-  /**
    * Auto-derive `modelPortalMap` for submodels not already covered by an
    * explicit "portal" key. Unlike BSP29Loader's synthetic door-bbox/PVS-gap
    * heuristic, BSP38's area data is exact, so this only needs to find which
@@ -1034,8 +1005,11 @@ export class BSP38Loader extends ModelLoader {
       const submodel = loadmodel.submodels[index];
       console.assert(submodel.mins !== null && submodel.maxs !== null, 'BSP38Loader: submodel bounds required for portal derivation');
 
-      const areas = new Set<number>();
-      this.#collectTouchedAreas(loadmodel, 0, submodel.mins!, submodel.maxs!, areas);
+      const leafs: number[] = [];
+
+      loadmodel.collectLeafsOfBox(submodel.mins!, submodel.maxs!, leafs);
+
+      const areas = new Set(leafs.map((leaf) => loadmodel.leafTable.areas[leaf]));
       areas.delete(0); // area 0 = outside/unassigned, never a real portal side
 
       if (areas.size !== 2) {

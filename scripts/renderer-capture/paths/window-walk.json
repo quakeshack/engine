@@ -1,0 +1,12 @@
+{
+  "name": "window-walk",
+  "map": "hw_doom",
+  "description": "An example for the hellwave game (its map hw_doom): a walk with the view held straight toward the window of brush entity *39 (two DEV_GLASS panes on the plane y -852), from 180 units away to 16 units before the pane, where the player's box stops. Positions are the eye's, as in views/*.json: the player's origin is at z 24, the eye 22 units above it (view_ofs).",
+  "unitsPerFrame": 1,
+  "degreesPerFrame": 2,
+  "warmupFrames": 40,
+  "points": [
+    { "origin": [610, -670.6, 46], "angles": [-0.1, 269.9, 0] },
+    { "origin": [610, -836, 46], "angles": [-0.1, 269.9, 0] }
+  ]
+}

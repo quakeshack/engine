@@ -1,6 +1,6 @@
 /**
- * The flicker metric of `motion.mjs` and the PNG writer it needs, free of the browser so they can be checked on
- * synthetic frames. See docs/browser-verification.md, section 8.
+ * The flicker metric of `motion.mjs` and the PNG writer it needs, free of the browser. See
+ * docs/browser-verification.md, section 8.
  */
 import { Buffer } from 'node:buffer';
 import zlib from 'node:zlib';
@@ -69,6 +69,14 @@ export function cellMeans(values, width, height, columns, rows) {
  * The flicker metric taken one frame at a time, so a long path at full size need not be held in memory. Push the
  * frames in time order; every push after the second completes the triple whose middle is the frame before it.
  */
+/**
+ * @typedef {object} WorstFrame One of the highest-scoring frames of a run.
+ * @property {number} score Its score.
+ * @property {number} frame Its index.
+ * @property {Uint8Array} rgba Its picture.
+ * @property {Uint8Array} difference Its second difference as a picture.
+ */
+
 export class FlickerAccumulator {
   /**
    * @param {number} width Picture width.
@@ -85,8 +93,11 @@ export class FlickerAccumulator {
     this.worstCount = worstCount;
     this.sums = new Float64Array(columns * rows);
     this.peak = new Array(columns * rows).fill(0);
+    /** @type {number[]} The score of every frame that had a frame before and after it. */
     this.frameScores = [];
+    /** @type {WorstFrame[]} The highest-scoring frames, highest first. */
     this.worst = [];
+    /** @type {{ brightness: Float32Array, rgba: Uint8ClampedArray | Uint8Array | null }[]} The last three frames. */
     this.window = [];
   }
 
@@ -126,12 +137,18 @@ export class FlickerAccumulator {
     }
   }
 
+  /**
+   * @param {number} score The frame's score.
+   * @param {number} frame Its index.
+   * @param {Uint8ClampedArray | Uint8Array} rgba Its picture.
+   * @param {Float32Array} difference Its second difference.
+   */
   #keepIfWorst(score, frame, rgba, difference) {
-    if (this.worst.length === this.worstCount && score <= this.worst.at(-1).score) {
+    if (this.worst.length === this.worstCount && score <= this.worst[this.worst.length - 1].score) {
       return;
     }
 
-    this.worst.push({ score, frame, rgba: new Uint8Array(rgba), difference: greyPicture(difference, 8) });
+    this.worst.push({ score, frame, rgba: new Uint8Array(rgba), difference: grayPicture(difference, 8) });
     this.worst.sort((a, b) => b.score - a.score);
     this.worst.length = Math.min(this.worst.length, this.worstCount);
   }
@@ -160,26 +177,6 @@ export class FlickerAccumulator {
       worst: this.worst,
     };
   }
-}
-
-/**
- * The flicker of a sequence of frames: per cell of the grid, the mean over time of the cell's mean absolute second
- * difference, and the score of every frame so the worst can be shown.
- * @param {Array<Uint8ClampedArray | Uint8Array>} frames RGBA pictures of one size, in time order, at least three.
- * @param {number} width Picture width.
- * @param {number} height Picture height.
- * @param {number} columns Cells across.
- * @param {number} rows Cells down.
- * @returns {ReturnType<FlickerAccumulator['result']>} See `FlickerAccumulator.result`.
- */
-export function flicker(frames, width, height, columns, rows) {
-  const accumulator = new FlickerAccumulator(width, height, columns, rows);
-
-  for (const frame of frames) {
-    accumulator.push(luminance(frame));
-  }
-
-  return accumulator.result();
 }
 
 /**
@@ -262,12 +259,12 @@ export function maskedFlicker(frames, maskAt) {
 }
 
 /**
- * A grey RGBA picture of per-pixel values.
+ * A gray RGBA picture of per-pixel values.
  * @param {Float32Array} values One value per pixel.
  * @param {number} gain What a value is multiplied by (clamped at 255).
  * @returns {Uint8Array} The picture.
  */
-function greyPicture(values, gain) {
+function grayPicture(values, gain) {
   const rgba = new Uint8Array(values.length * 4);
 
   for (let index = 0; index < values.length; index++) {
@@ -280,19 +277,6 @@ function greyPicture(values, gain) {
   }
 
   return rgba;
-}
-
-/**
- * The picture of the second difference at one frame, for looking at where a pop happened.
- * @param {Array<Uint8ClampedArray | Uint8Array>} frames The frames of `flicker`.
- * @param {number} time Index of the middle frame, 1 to frames.length - 2.
- * @param {number} gain How much to brighten the difference (it is small).
- * @returns {Uint8Array} A grey RGBA picture.
- */
-export function differencePicture(frames, time, gain = 8) {
-  const [previous, current, next] = [time - 1, time, time + 1].map((index) => luminance(frames[index]));
-
-  return greyPicture(secondDifference(previous, current, next), gain);
 }
 
 /**
@@ -343,6 +327,11 @@ export function enlarge(rgba, width, height, factor) {
  * @returns {Buffer} The file's bytes.
  */
 export function encodePng(rgba, width, height) {
+  /**
+   * @param {string} type The chunk's type.
+   * @param {Buffer} data Its body.
+   * @returns {Buffer} The chunk.
+   */
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
     const length = Buffer.alloc(4);

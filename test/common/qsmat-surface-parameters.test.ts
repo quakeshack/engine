@@ -83,25 +83,3 @@ void describe('QSMatLoader.applySurfaceParameters mirrorDistort', () => {
     assert.equal(apply({ mirrorDistort: Number.NaN }).mirrorDistort, null);
   });
 });
-
-void describe('QSMatLoader.renameFormerKeys', () => {
-  // files written before 2026-12-18 name these keys reflect, environmentLight and lightSpecular
-  void test('reads a key under its former name and names it for the warning', () => {
-    const formerKeys = new Map<string, string>();
-    const material = apply(QSMatLoader.renameFormerKeys({ reflect: 0.1, environmentLight: 1, lightSpecular: 0.5 }, formerKeys));
-
-    assert.equal(material.mirrorDistort, 0.1);
-    assert.equal(material.probeLight, 1);
-    assert.equal(material.specularFactor, 0.5);
-    assert.deepEqual([...formerKeys], [['reflect', 'mirrorDistort'], ['environmentLight', 'probeLight'], ['lightSpecular', 'specularFactor']]);
-  });
-
-  void test('the current name wins over the former, and an entry without former names warns of nothing', () => {
-    const formerKeys = new Map<string, string>();
-
-    assert.equal(apply(QSMatLoader.renameFormerKeys({ mirrorDistort: 0, reflect: 1 }, formerKeys)).mirrorDistort, 0);
-    formerKeys.clear();
-    assert.equal(apply(QSMatLoader.renameFormerKeys({ specularFactor: 0.25 }, formerKeys)).mirrorDistort, null);
-    assert.equal(formerKeys.size, 0);
-  });
-});

@@ -1,10 +1,10 @@
 # Reflections
 
-Surfaces that reflect their surroundings. This page describes what exists so far: **the probe set** (where the
-reflections are baked from), **baking**, **reflections on world surfaces and brush entities**, **reflections on models**,
-re-baking when a light is switched, **liquid reflections**, **planar reflections** of liquids, glass and mirrors and
-**screen-space reflections**. It grows with the phases of `plans/reflections-rework.md`. The roughness and reflectivity
-of a material, which the reflections are scaled by, are in [qsmat-format.md](qsmat-format.md).
+Surfaces that reflect their surroundings: **the probe set** (where the reflections are baked from), **baking** and
+re-baking when a light is switched, **reflections on world surfaces and brush entities**, **liquid reflections**,
+**planar reflections** of liquids, glass and mirrors, **screen-space reflections**, **reflections on models** and the
+**light from the surroundings** models take. The roughness and reflectivity of a material, which the reflections are
+scaled by, are in [qsmat-format.md](qsmat-format.md).
 
 ## Reflection probes
 
@@ -27,8 +27,9 @@ it weighs per pixel and the one it falls back to.
 to another is in its PVS through a door or window) gets one, in leaf order, while the budget lasts. The probe is moved to
 the middle of its room, and a gap narrower than 48 units (a vent, a slot between panels) gets none: its leafs take the
 probe of the room they open into. The same map always gets the same probes. The worldspawn key `_qs_envprobe_spacing`
-overrides the spacing for one map. A detailed map can use the whole budget (`hw_doom` would make 129 at the spacing of
-512, the default keeps 128); raise `r_envprobe_max` if rooms still share a probe.
+overrides the spacing for one map. A detailed map can use the whole budget (an example from the hellwave game:
+`hw_doom` would make 129 at the spacing of 512, the default keeps 128); raise `r_envprobe_max` if rooms still share a
+probe.
 
 ### What a probe knows
 
@@ -62,13 +63,12 @@ saw something, and read the picture in the direction of that point as seen from 
    there and the world behind them stays hidden), then marks every texel in the alpha of its color, which the world and
    the entities draw over (`R.RenderProbeScene`). The texels still marked, the sky's and the void's, get the largest
    distance (`envprobe-compose.frag`), which the shader takes as "no correction": the sky does not shift with the camera.
-   Until R9b2 of `plans/reflections-rework.md` the sky wrote no depth in a bake, so its dome was never drawn and the
-   probes showed black where the sky is.
+   The sky's depth matters: without it the dome would not be drawn in a bake and the probes would show black there.
 
 What it cannot do: a surface that the probe cannot see (behind a pillar) reflects what the probe sees in that direction.
 LDR probes (no `EXT_color_buffer_float`) have no
 distances and keep the box only. `r_envprobe_parallax 0` turns the distances off (box only); `r_envprobe_debug 3` turns off
-both; mode 5 shows the distances as bands.
+both, box projection and distances; mode 5 shows the distances as bands.
 
 ### Influence: which probes a pixel takes
 
@@ -111,11 +111,13 @@ The lists are made when the map loads (`EnvProbePlacement.InfluenceLists`):
   brush entity can be in rock: a `func_wall` holding two windows has it in the wall between them.
 
 `scripts/measure-probe-influence.mts` runs the same steps on a BSP in Node and prints the list sizes, the cut leafs, the
-shared faces whose leafs weigh a probe differently (0 where no list is cut), and the face area the fallback weighs on. On
-hw_doom at the defaults (128 probes, margin 64): 3851 leafs with faces, 373 of them with an empty list, 68 cut; 1910
-faces listed by two or more leafs, 25 of them weighed differently (all next to a cut list); the fallback weighs on 14.7%
-of the face area (mostly fully, mean 0.93), and on 0.9% of it the fallbacks of the listing leafs differ. With
-`r_envprobe_max 64` (the default before): 809 empty lists, 34 cut, 24.4% and 1.6%.
+shared faces whose leafs weigh a probe differently (0 where no list is cut), and the face area the fallback weighs on.
+
+Measured on 2026-12-14 in Node, on the hellwave game's `hw_doom` at the defaults (128 probes, margin 64): 3851 leafs
+with faces, 373 of them with an empty list, 68 cut; 1910 faces listed by two or more leafs, 25 of them weighed
+differently (all next to a cut list); the fallback weighs on 14.7% of the face area (mostly fully, mean 0.93), and on
+0.9% of it the fallbacks of the listing leafs differ. With `r_envprobe_max 64`: 809 empty lists, 34 cut, 24.4% and
+1.6%.
 
 ### Specular occlusion
 
@@ -193,15 +195,16 @@ is `2 × r_envprobe_size` texels wide (about as many texels as the cube's six fa
 map is in Quake axes with the fold on −Z: the upper hemisphere fills the inner diamond, so a floor, which reflects upward,
 never reads near the fold; a ceiling does, where bilinear filtering across the fold is off by up to half a texel
 (`r_envprobe_debug 1` on a smooth ceiling shows whether that is visible). What the shaders know of a probe is a row of an
-`RGBA32F` **data texture**, read with `texelFetch` by index: origin and last level, box and light, whether it is shown,
-the six colors of the ambient cube, and the influence (the projection box and the blend distance). A row is written when
+`RGBA32F` **data texture**, nine texels read with `texelFetch` by index: origin and last level, box and light, the six
+colors of the ambient cube. The box is also where the probe's influence is 1; the blend distance outside it is the
+same for every probe, the uniform `uEnvProbeBlendDistance`. A row is written when
 its probe's bake, light or ambient cube changes, never per draw. A draw names its probes in `uProbeList` and
 `uProbeFallback` (indices, −1 for none, see "Influence"); the atlas is on unit 15 (`tEnvProbes`) and the data on 16
 (`tEnvProbeData`) of every program that reflects.
 
 **Memory:** an HDR layer is (2 × size)² × 8 bytes × about 4/3 (an LDR one 4 bytes): at size 64, 175 KB per probe (a cube
-was 262 KB), the default 128 probes about 22 MB, about 90 MB at size 128, plus each kept bake not shown the same again and 176 bytes of data
-per probe. `r_envprobe_list` prints the total with the bake resources, and the atlas's size, levels and layers. The number
+map of the same detail would be 262 KB), the default 128 probes about 22 MB, about 90 MB at size 128, plus each kept bake
+not shown the same again and 144 bytes of data per probe. `r_envprobe_list` prints the total with the bake resources, and the atlas's size, levels and layers. The number
 of probes is capped by `MAX_ARRAY_TEXTURE_LAYERS` (at least 256).
 
 ## Reflections on surfaces
@@ -217,7 +220,7 @@ place and shaped by roughness, and the lightmap draws no highlight of its own. I
 | Term | A probe is bound | No probe bound (`r_envprobe 0`, a leaf without one, before the first bake) | In a bake |
 | --- | --- | --- | --- |
 | Highlight of the baked lights (each lightstyle along the deluxemap) | none | `specular map × GGX lobe × specularFactor` | none |
-| Reflection (probe and SSR) | when `reflectivity` > 0, below | none (a planar picture still shows, see "Planar reflections") | none |
+| Reflection (probe and SSR) | when `reflectivity` > 0, below | none; a leaf without a probe or before the first bake still shows a planar picture ("Planar reflections"), `r_envprobe 0` none | none |
 | Highlight of dynamic lights (brush entities; the world has none) | `mask × ggxSpecular(F0) × specularFactor` | the same | none (no dynamic lights) |
 
 ```
@@ -230,15 +233,16 @@ reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
   The reflection is added to the lit color, so a dark surface in front of a lit room shows the room.
 - **`reflectmask`** is a gray image, counted by its luminance, that says where the surface reflects; without one it
   reflects evenly. The specular map is not a mask: specular maps were painted as the intensity of a highlight and are
-  mostly dark (for example, the averages of the maps of Hellwave's Doom pack lie between 0.05 and 0.5), which cut the reflection to a few percent. The mask
+  mostly dark (in the hellwave game's Doom textures, for example, their averages lie between 0.05 and 0.5), which would
+  cut the reflection to a few percent. The mask
   takes the specular map's texture unit (`brush` samples 16 textures, WebGL2's guaranteed minimum) and `uReflectMask`
   tells the shader which of the two it got, so a material with both keys shapes its highlights with the mask too.
-- **`roughness`** (default 0.577 without the key) picks the probe's mip level: at the default probe size of 64
-  a reflection shows a recognizable picture only at 0.25 and below; above, the room becomes a wash of its colors.
+- **`roughness`** (default 0.577 without the key) picks the probe's mip level; which values still show a recognizable
+  room is in [qsmat-format.md](qsmat-format.md), "Tuning reflections".
 - **The highlight of the baked lights** (a GGX lobe per lightstyle along the deluxemap's direction, scaled so the default
-  roughness peaks as bright as the old Blinn-Phong highlight, without Fresnel) is only the fallback where no probe is
-  bound: it grows with smoothness and slides with the view where no lamp is. `uProbeOrigin.w` (the index of the probe plus
-  one, 0 where none is bound) and `uStaticHighlight` (0 in a bake) choose it. `r_envprobe 0` gives the old picture back.
+  roughness peaks about as bright as a Quake-style Blinn-Phong highlight, without Fresnel) is only the fallback where no
+  probe is bound: it grows with smoothness and slides with the view where no lamp is. `hasEnvProbe()` and
+  `uStaticHighlight` (0 in a bake) choose it. With `r_envprobe 0` every surface takes it.
 - **Dynamic lights keep a highlight**, they are not in the probes: `ggxSpecular` (`include/specular.glsl`), GGX with
   height-correlated Smith visibility and Schlick Fresnel, in the units of the diffuse light, times the light's color;
   head-on it peaks at F0 / (4 α²), 0.09 of the light at the default roughness and F0 0.04. A material that reflects uses
@@ -249,7 +253,7 @@ reflection = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × maxLod)
 probe would then show what lies under the floor, and SSR would hit the surface itself. The reflection fades by Russell's
 horizon occlusion (Marmoset, 2015), `clamp(1 + 1.3 × dot(R, faceNormal), 0, 1)²` (`horizonOcclusion` in
 `include/specular.glsl`): untouched above the plane, gone about 50° below it. SSR marches along R bent just above the plane
-(`HORIZON_MARCH_LIFT`). Liquids need none (their wave normal tilts 0.15 at most) and models have no normal maps. `uProbeOrigin.w` is the index of the probe plus one, 0 where none is bound.
+(`HORIZON_MARCH_LIFT`). Liquids need none (their wave normal tilts 0.15 at most) and models have no normal maps.
 
 ## Reflections on liquids
 
@@ -269,7 +273,8 @@ material asks for it, the way refraction is opt-in (see [refraction.md](refracti
 - A liquid material can set its own `reflectivity` in a `.qsmat.json` (the F0 itself, 0 to 1). It replaces the map's
   choice for that liquid and works on a map without the key; `"reflectivity": 0` keeps one liquid from reflecting.
   Materials without one take the map's strength.
-- Opaque liquids reflect too, translucent and refracting ones as well. `r_envprobe 0` turns every liquid reflection off.
+- Opaque liquids reflect too, translucent and refracting ones as well. `r_envprobe 0` turns every liquid reflection
+  off, the planar pictures included.
 
 The `turbulent` shader weights the probe with Fresnel, so looking straight down shows the bottom and a grazing angle shows
 the room. The face normal (the bitangent slot of the vertex, which liquids do not otherwise use) is tilted by the slope
@@ -284,15 +289,14 @@ color' = (color × alpha × (1 - F) + reflection × F) / alpha'
 Blended over what is behind it, or composed with the refraction copy, this is `mix(behind, reflection, F)` for the water
 column. With bloom on, the reflection also goes to the emissive output (`r_bloom_specular_strength`), like the
 highlights (see "Glow and bloom" under "Screen-space reflections" for why not with bloom off). A liquid in a
-leaf without a baked probe reflects only where its plane has a mirrored picture (next section), and is drawn as before
-everywhere else.
+leaf without a baked probe reflects only where its plane has a mirrored picture (next section), and is drawn without a
+reflection everywhere else.
 
 ## Planar reflections
 
 Liquids, and brush surfaces whose material has the `mirrorDistort` key (glass, mirrors, polished floors:
 [qsmat-format.md](qsmat-format.md)), reflect a picture of the scene mirrored about their plane, rendered each frame,
-instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled on FTE's portals and DarkPlaces'
-`dp_reflect`). Per pixel, in lit units before the Fresnel weight:
+instead of their probe (modeled on FTE's portals and DarkPlaces' `dp_reflect`). Per pixel, in lit units before the Fresnel weight:
 
 1. **The probe**, as above: the base everywhere.
 2. **The planar picture** replaces it where the mirrored view drew something (`include/planar-reflection.glsl`),
@@ -301,7 +305,7 @@ instead of their probe (`plans/reflections-rework.md`, Phases R7 and R8; modeled
    picture has nothing, and where it fades or the distance fades it, they replace the probe where their ray meets what
    is on screen and is confident (the forward march for liquids and glass, the screen pass for an opaque mirror,
    below). Under a picture they do not run: the picture is the mirror image the screen can only approximate, and at a
-   grazing pane the march put stretched streaks over it (`plans/reflections-rework.md`, R9a). The transparent pass
+   grazing pane the march would put stretched streaks over it. The transparent pass
    makes the forward march's picture only for surfaces whose plane's picture is not all of their reflection
    (`PlanarReflections.pictureCovers`: it has faded in, and none of the plane's surfaces reaches to where the distance
    fade starts).
@@ -321,9 +325,10 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   split.
 - **Brush entities.** A brush entity's planes are in its model's space; each frame, and for each draw, they are moved
   to where the entity is: turned with its angles, moved with its origin (`BrushModelRenderer.EntityPlane`). Planes are
-  matched by their equation (`PlanarReflections.SamePlane`: normals within 1e-4, distances within a quarter unit), so a
+  matched by their equation (`PlanarSelection.SamePlane`: normals within 1e-4, distances within a quarter unit), so a
   `func_wall`'s pane shares its picture with the world's surfaces on the same plane, and a door's window keeps its
-  picture as the door moves. (An example: all of hellwave's hw_doom glass is in `func_wall`s and a `func_door`.)
+  picture as the door moves. (An example from the hellwave game: all of `hw_doom`'s glass is in `func_wall`s and a
+  `func_door`.)
 - **Which planes.** Each frame, the reflecting surfaces the view shows are grouped by plane: the world's batches in
   the visible leafs and the frustum, and the chains of the brush entities the view draws whose faces on the plane are
   in the frustum (`BrushModelRenderer.collectPlanarSurfaces`; the entity's box being in view is not enough: one
@@ -331,15 +336,15 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   a liquid, liquids keep their probe (the underside's plane faces the eye there, and the mirrored view would show the
   water's inside without its fog); glass and mirrors are still chosen. The planes whose surfaces cover the most screen
   times their reflectance (F0) get the pictures, as many as `r_planar_reflections` allows
-  (`PlanarReflections.GatherCandidates`, `SelectPlanes`), but none the opaque scene hides. A plane that has a picture
+  (`PlanarSelection.GatherCandidates`, `SelectPlanes`), but none the opaque scene hides. A plane that has a picture
   keeps it until another outscores it 1.5 times (`PLANAR_HOLD_ADVANTAGE`), so two planes about as strong do not swap it
   back and forth as the eye moves.
 - **The distance** (`r_planar_reflections_distance`, 512 units; 0 for no limit). A surface reflects its probe beyond
   it: the picture fades to the probe over the last quarter before it, per pixel by the distance from the eye
   (`uPlanarReflectionFade`, from 384 to 512 units at the default). A surface whose box lies entirely beyond it adds
   nothing to its plane (no area, no leafs for the mirrored view, no box for the occlusion query), and a plane all of
-  whose surfaces do is no candidate: it leaves the budget to the planes nearby (`plans/reflections-rework.md`, R9b2).
-- **Fades** (`PlanarReflections.AdvanceFades`). A picture fades in over 0.3 s when its plane gets it
+  whose surfaces do is no candidate: it leaves the budget to the planes nearby.
+- **Fades** (`PlanarSelection.AdvanceFades`). A picture fades in over 0.3 s when its plane gets it
   (`PLANAR_FADE_SECONDS`), the probe showing through meanwhile. A plane that loses its picture to another while it is
   still in view keeps it and fades it out over as long, so for that time one mirrored view more than the budget is
   drawn. A plane that leaves the view (the frustum, an occlusion answer, the distance) has nothing on screen to fade
@@ -349,8 +354,7 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   which took the picture from what is in view. After the opaque pass, the boxes of each candidate plane's surfaces (a
   world batch's bounds, or the box of a brush entity's faces on the plane where the entity puts it), 2 units larger,
   are drawn against its depth in one occlusion query per plane and frame (`ANY_SAMPLES_PASSED_CONSERVATIVE`, no color
-  or depth written). The answers arrive a frame or more later (25 to 31 frames in headless Chromium with the GPU behind
-  the frames), so a plane counts as in view until one says it is hidden, and the newest answer read counts: a plane
+  or depth written). The answers arrive a frame or more later (dozens of frames when the GPU falls behind), so a plane counts as in view until one says it is hidden, and the newest answer read counts: a plane
   that comes into view shows its probe until the answer to a query drawn after it did arrives. A plane whose box is
   around the eye (within 8 units, where the near plane would cut the box's sides off) counts as in view without a
   query, and one whose answers have not come for 240 frames counts as in view again. `r_speeds 2` shows the queries as
@@ -375,19 +379,25 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   lookup above a waterline, where the mirrored view drew nothing; the picture at the surface's own pixel fills in what
   the tilted lookup lacks there (the surface lies on the mirror, so the mirrored view drew something at its pixel), so
   the probe does not show through in spots.
-- **The blur** (`r_planar_reflections_blur`, on by default). While it is on, the picture is mipmapped after its
-  compose, and a surface reads the level of its roughness; off, every surface reads level 0, a sharp mirror, and the
-  picture has no mips. Every level is made from the one below with the bloom's 13-tap downsample
+- **The bumps.** A detailed normal map takes only a short bend
+  (`mirrorDistort` 0.1 to 0.25; more folds the picture into caustics), a few percent of the angle the probe's
+  reflection turns by (about 3% at a window of the hellwave game's `hw_doom`), so without more the bumps the probe
+  shows vanish where the picture takes over. A coarse
+  level of the picture (at least level 3, `PLANAR_REFLECTION_BUMP_LEVEL`) is read bent the full way, the reflected
+  point taken as far behind the mirror as the eye is in front, and its difference from that level at the surface's
+  own pixel is added to the sharp picture (`planarReflectionBump`). The sharp picture stays where `mirrorDistort` put
+  it, so only the coarse level can fold, and it holds no thin lines to fold into caustics. Liquids and surfaces
+  without `mirrorDistort` are left alone. Scaling the picture by the probe's own bumps instead (the ratio of the probe
+  along the bumped and the face normal) makes streaks that follow what the probe saw, not the picture.
+- **The blur.** The picture is mipmapped after its compose, and a surface reads the level of its roughness (level 0,
+  a sharp mirror, at roughness 0). Every level is made from the one below with the bloom's 13-tap downsample
   (`planar-downsample.frag`, as `bloom-extract.frag`: five overlapping 2 × 2 boxes of bilinear taps, about 6 × 6
   texels of the level below), level 1's boxes weighted by 1 / (1 + luminance) (Karis, as SSR's picture is made) so
   one bright texel does not own a texel of every level above it. Neighboring texels share most of their taps, so a
-  line of light sliding across the grid brightens them gradually. `generateMipmap`'s 2 × 2 box, which made the levels
-  until 2026-12-18, handed it from one texel to the next in a step: walking toward a pane whose normal map folds the
-  picture (`docs/qsmat-format.md`, "Tuning reflections"), the blurred caustics pulsed, and the blur was off by default for that. Each level is drawn into a
-  scratch target, reading the one below at its LOD, and blitted in (`PlanarReflections.#downsampleLevels`): drawing
-  into the picture while sampling it is a feedback loop, and narrowing the levels it samples (`TEXTURE_BASE_LEVEL`,
-  `TEXTURE_MAX_LEVEL`) makes ANGLE's Vulkan backend rebuild the texture at every change, which cost several
-  milliseconds a frame. The level is the cone
+  line of light sliding across the grid brightens them gradually; `generateMipmap`'s 2 × 2 box would hand it from one
+  texel to the next in a step, and the blurred caustics of a pane whose normal map folds the picture
+  (`docs/qsmat-format.md`, "Tuning reflections") would pulse as the eye walks toward it. Each level is drawn into a
+  scratch target and copied in (`PlanarReflections.#downsampleLevels`, whose JSDoc says why). The level is the cone
   the forward march blurs what it hits with (`REFLECTION_CONE_SPREAD`, `include/reflection-cone.glsl`), so there is no
   seam where the march fades. The picture has no distances: what it shows is taken to be as far behind the mirror as
   the eye is in front, and then the level does not depend on the distance, `log2(roughness × 0.5 × P[1][1] × picture
@@ -399,11 +409,11 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
   (`brush`) read it; none of them takes a screen-space reflection over it (`shadeBrushSurface` leaves the screen only
   the probe's share to swap, the liquid weighs its march by that share). Translucent surfaces that do not refract, and
   glass beyond the refraction distance, are drawn by `brush` with the picture and without a march.
-- **Cost:** a plane is a second view of the scene: on the developer's notebook (Radeon 890M, 1080p) about 1 ms of GPU
-  for its picture at half the scene's size (0.9 to 1.0 ms for hellwave's hw_e1m2 water, 1.1 to 1.4 ms for a hw_doom
-  pane), and about 2 ms of CPU for the water and 4 to 4.6 ms for a hw_doom pane, whose mirrored view draws more
-  (`plans/reflections-rework.md`, R9b: the draw calls and the uniforms of every program written for the mirrored view;
-  its visibility is about 0.5 ms). A plane that fades out after losing its picture costs its mirrored view until it has
+- **Cost:** a plane is a second view of the scene. Measured on 2026-12-15 on a Radeon 890M at 1080p, in the hellwave
+  game's maps: about 1 ms of GPU for its picture at half the scene's size (0.9 to 1.0 ms for `hw_e1m2`'s water, 1.1 to
+  1.4 ms for a `hw_doom` pane), and about 2 ms of CPU for the water and 4 to 4.6 ms for the pane, whose mirrored view
+  draws more (the draw calls and the uniforms of every program written for the mirrored view; its visibility is about
+  0.5 ms). A plane that fades out after losing its picture costs its mirrored view until it has
   faded, 0.3 s. A hidden plane costs no mirrored view, only its occlusion query (about 0.1 ms of GPU and 0.05 ms of
   CPU). `r_planar_reflections 0` gives the probe back; `r_refractreflect_scale` sizes the picture.
   `r_speeds 2` shows the render as its own section, and `gpu-bench` times it apart (`docs/frame-profiling.md`).
@@ -412,7 +422,7 @@ screen alike, on brush surfaces and liquids (it is the Fresnel weight's factor; 
 
 Every surface that reflects (see above: world and brush entity surfaces whose `reflectivity` is above 0, liquids, glass and models)
 shows what is on screen where its reflected ray meets it, and the probe where it does not. `r_ssr 0` gives the probe alone.
-Two mechanisms do it, both over this frame (`plans/reflections-rework.md`, Phases R5 and R6):
+Two mechanisms do it, both over this frame:
 
 - **Opaque surfaces** (the world, brush entities, models): a **screen pass**, right after the opaque pass and before
   anything blended (`postprocess/ScreenSpaceReflections.ts`, below).
@@ -451,8 +461,8 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   of sight (its mirror image), projected with last frame's camera, so a camera that only turns reads exactly the same
   reflection. The old value is clipped to the mean ± 1.25 deviations of this frame's 3 × 3 neighborhood (Salvi 2016), so
   what moved or was uncovered does not linger, and both are weighted by 1 / (1 + luminance) (Karis 2014). A pixel whose
-  ray hits half the time ends with half the confidence: a hit that comes and goes is averaged, not switched (the flicker
-  of the old march while turning). Nothing is kept after a map change, a resize or a frame the pass did not run.
+  ray hits half the time ends with half the confidence: a hit that comes and goes is averaged, not switched, so it does
+  not flicker while the camera turns. Nothing is kept after a map change, a resize or a frame the pass did not run.
 - **Composite** (`ssr-composite.frag`, full resolution, into a texture of its own): the half-resolution result is
   upsampled bilinearly from the texels of the same surface (depth within 5%). Where a pixel reflects, the color's gamma
   and fog are taken out, the probe's part (the reflection output) is swapped for the screen's at the same weight in
@@ -475,7 +485,7 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   `march`, `temporal`, `composite`, `write-back`). Measured at 1080p on an integrated GPU (Radeon 890M, 2026-12-15),
   the five draws take 1.6 to 3.4 ms (the march up to 1.5 ms of it); a multisampled scene adds the resolve before them,
   2.5 to 4.1 ms at `gl_msaa 4`, on top of what the outputs cost the opaque pass (below).
-- **What the opaque pass writes for the screen pass** (the rework's Phase R4, `plans/reflections-rework.md`): while SSR is on (`r_ssr`, `r_envprobe`, float
+- **What the opaque pass writes for the screen pass:** while SSR is on (`r_ssr`, `r_envprobe`, float
   targets), the scene has two more color attachments, `PostProcess.reflectionTexture` (RGBA8 as the color: the
   reflection the color holds, as the shader added it before gamma and fog, so already weighted; in alpha that weight,
   0 where nothing reflects) and `PostProcess.surfaceTexture` (RGBA8: the normal the reflection was taken along, world space,
@@ -488,12 +498,11 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   cannot switch blending off for some attachments. They are **not cleared**: where nothing drew (the depth at the far
   plane, the void outside the map) they hold an earlier frame's values, so a pass that reads them skips those pixels.
   They are multisampled with the scene and resolved with it (an MSAA edge pixel holds the average of its samples;
-  WebGL 2 cannot read one sample of a multisampled buffer). **Cost:** with MSAA 4 at 1920 × 1080 on an integrated
-  GPU (Radeon 890M) every pass over them is milliseconds: the first version (`reflection` in RGBA16F, both cleared
-  every frame) added about 10.5 ms of GPU time a frame, split about evenly between the clear, the writes of the
-  opaque pass and the resolve; with RGBA8 and no clear they add about 5 ms there (the writes and the resolve), and
-  0.25 to 0.45 ms without MSAA (`gpu-bench.mjs`, numbers in the plan's R4 log). With `r_ssr 0` they are released and
-  nothing is drawn into them.
+  WebGL 2 cannot read one sample of a multisampled buffer). **Cost:** with MSAA 4 every pass over them is
+  milliseconds, which is why they are RGBA8 and never cleared (RGBA16F and a clear every frame cost about twice as
+  much). Measured on 2026-12-15 with `gpu-bench.mjs` at 1920 × 1080 on a Radeon 890M: about 5 ms of GPU time a frame
+  at `gl_msaa 4` (the writes of the opaque pass and the resolve), 0.25 to 0.45 ms without MSAA. With `r_ssr 0` they
+  are released and nothing is drawn into them.
 
 ### The forward march (liquids and glass)
 
@@ -526,7 +535,7 @@ depth pyramid of this frame.
   `lit + confidence × (screen × weight − reflection)` (`brush-refract.frag`), liquids `mix(probe, screen, confidence)`
   before their Fresnel (`turbulent.frag`).
 - **Blur:** a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe: a cone by
-  roughness and travelled distance (`REFLECTION_CONE_SPREAD`, which the planar picture's blur shares) picks the level,
+  roughness and traveled distance (`REFLECTION_CONE_SPREAD`, which the planar picture's blur shares) picks the level,
   a texel of the picture being two pixels. The
   cone is never narrower than the pixel's own footprint (`ssrPixelSpread`, how far the reflected directions of
   neighboring pixels point apart, from derivatives): on a wavy liquid one pixel's rays cover a wide area, and a sharp
@@ -539,24 +548,23 @@ depth pyramid of this frame.
   which does not march: they keep the probe alone (see "Known limits"). A fragment marches only where
   `ssrWeightFade` is above 0: its reflection weight (glass: Fresnel × reflection mask × strength × horizon, liquids:
   their Fresnel) must exceed `SSR_MIN_WEIGHT` (0.02), and the hit's confidence rises from 0 there to full at twice it.
-  A hard switch made a fragment whose weight sits near the threshold jump between the probe and the screen, which
-  rarely agree. Roughness does not stop the march, it only blurs it. The programs take the pyramid and the picture on
+  A hard switch would make a fragment whose weight sits near the threshold jump between the probe and the screen,
+  which rarely agree. Roughness does not stop the march, it only blurs it. The programs take the pyramid and the picture on
   units 17 and 18 (`tScreenReflection`, `tHiZ`; `ScreenSpaceReflections.bindForwardMarch`); `uSSR` 0 (no picture this
   frame, `r_ssr 0`) leaves them the probe.
-- **Without a probe** (a leaf with none, not baked yet, `r_envprobe 0`) nothing reflects but a liquid or a pane where
-  its plane has a picture (see "Planar reflections"): the screen is only ever the refinement of the probe.
+- **Without a probe** (a leaf with none, not baked yet) nothing reflects but a liquid or a pane where its plane has a
+  picture (see "Planar reflections"): the screen is only ever the refinement of the probe. `r_envprobe 0` turns all of
+  it off.
 - **What the picture holds:** this frame's opaque scene with the screen pass's reflections in it, moving things where
-  they are. Nothing blended is in it: a liquid does not reflect glass, another liquid, sprites or particles (the last
-  frame's picture, before Phase R6, held them). The coronas are drawn into the scene's color before the transparent
+  they are. Nothing blended is in it: a liquid does not reflect glass, another liquid, sprites or particles. The coronas are drawn into the scene's color before the transparent
   pass, so they are in it without MSAA and not with it (the picture then reads the copy resolved before them), except
   where the screen pass changed a pixel. The reflecting surface is not in it; the view model counts as nothing drawn.
 - **Cost:** in a frame that draws something that marches, the picture (a half-resolution full-screen draw that reads
   four full-resolution textures, five under MSAA, and its mip chain; `r_speeds 2`, section `reflected picture` under
   `transparent`), its target (about 5.5 MB with mips at 1080p), and the march of the reflecting fragments at full
-  resolution: up to 64 reads of the pyramid, one of the picture. Measured at 1080p on a Radeon 890M without MSAA
-  (`gpu-bench`, Phases R6 and R9a of `plans/reflections-rework.md`): about 0.7 ms for the picture's draw since it no
-  longer reads the composite there (1.7 ms before), 0.3 ms for its mips, 0.7 ms for the march of a glass pane seen at a
-  grazing angle; with MSAA 4 the whole was 1.1 to 1.8 ms.
+  resolution: up to 64 reads of the pyramid, one of the picture. Measured on 2026-12-15 with `gpu-bench` at 1080p on
+  a Radeon 890M without MSAA: about 0.7 ms for the picture's draw, 0.3 ms for its mips, 0.7 ms for the march of a
+  glass pane seen at a grazing angle; with MSAA 4 the whole was 1.1 to 1.8 ms.
 
 ## Reflections on models
 
@@ -567,8 +575,8 @@ not hold the point's leaf without a trace, at most 16 traces; the choice is kept
 (`EnvProbeEntityChoices`, built per map). A lighting point in a solid leaf (an item whose origin lies on the floor) is
 lifted 16 units; where no probe sees the point, the leaf's fallback takes it all. Not the leaf's list: it is made for
 the leaf's surfaces, and a probe whose box holds a leaf takes all its weight there even where it cannot see a point of it
-(on hw_doom, a probe in a slime trench whose box reached up through the walkway beside it lit the walkway's models green;
-`plans/reflections-rework.md`, Phase R9e). Their ambient light takes its shape from these probes, not its color ("Light
+(an example from the hellwave game's `hw_doom`: a probe in a slime trench whose box reaches up through the walkway beside
+it would light the walkway's models green). Their ambient light takes its shape from these probes, not its color ("Light
 from the surroundings").
 
 Models have no specular map, so every model reflects, like a
@@ -582,67 +590,9 @@ static highlight = probe(parallaxCorrected(reflect(-V, N)), lod = roughness × m
 With a probe this **replaces** the highlight of the one nearest static light: the model shines with the light of every
 lamp the probe saw, not just one. The strongest dynamic light keeps a highlight of its own, `ggxSpecular` with F0 0.04 (see
 "Reflections on surfaces"), on the side of the model that faces it. Without a probe (not baked yet, no probe in the leaf,
-`r_envprobe 0`) or with `r_envprobe_entities 0` the old highlight of the nearest light is used, so those cases look as
-before probes, except in a bake, which draws no such highlight (`uStaticHighlight` 0). Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
+`r_envprobe 0`) or with `r_envprobe_entities 0` the highlight of the nearest static light is used, as without probes,
+except in a bake, which draws no such highlight (`uStaticHighlight` 0). Monsters, players and items are not in a probe's picture; the static entities that are (torches) are drawn without a probe, so no probe reflects another.
 `r_envprobe_debug` 1 and 2 only affect surfaces of the world; 3 (no box projection, no parallax) and 5 also apply to models.
-
-## Glint sources
-
-A lamp is hundreds of times brighter than the wall around it, but a probe holds it at about 4 against 0.5, and the
-prefilter spreads a small lamp over the whole roughness lobe. So the glowing things of a map are also found as **glint
-sources**: small spheres (center, radius, emission, lightstyle, brightness factor) that models can reflect with a GGX
-lobe, sharp on smooth surfaces and wide on rough ones. This section is what finds them; how models show them is "Glints".
-
-- **What glows:** world faces whose material has a luminance map or `MF_FULLBRIGHT` (fullbright texels), and static
-  decorations (`svc_spawnstatic`) that are alias models and glow: `EF_FULLBRIGHT` makes the whole skin glow (the id1 torch
-  flames), any other model glows through the luminance layer of its skin. Not sky, not liquids, not brush entities, not
-  dynamic lights.
-- **How much:** `EmissionMeter` draws the texture exactly as the lit programs write their emissive output
-  (`diffuse × clamp(luminance + bias)`) into a 32 × 32 target and reads it back, once per texture pair
-  (`EmissionMeter.Measure`). It returns the **coverage**, the share of texels whose emission luminance is above 0.02, and
-  the **emission per glowing texel** (everything the texture emits divided by the glowing count, so emission × coverage
-  is the texture's average). Quake palette textures, qsmat images and skins all work the same
-  way. Below an emission of 0.004 a thing is no source.
-- **Merging:** faces of one material that face about the same way (dot at least 0.7) and lie within 48 units merge into
-  one source (radius at most 64), so a lamp built from six faces is one source. A source is a sphere with the **glowing**
-  area of its faces, `radius = √(area × coverage / π)`, and their emission weighted by that area: a lamp where a tenth of
-  the texels glow is a small bright sphere, not a big dim one of the same power. A decoration's sphere shrinks the same
-  way, its radius times √coverage (at least 2 units).
-- **Light entities:** a `_surface` light (ericw-tools) whose texture matches gives the source its lightstyle and its
-  brightness (`light / 300`, clamped to 0.25 to 4); else the nearest light entity within 96 units with a clear line does.
-  A light entity alone never makes a source: a fill light in mid-air must not reflect as a floating orb.
-- **Per probe:** each probe lists the sources it can see (PVS, then a trace from its origin), the strongest 32. A model
-  takes the lists of its probes (see "Reflections on models"). Without probes (`r_envprobe 0`) there are no sources.
-- **When:** the faces are found when the map loads (`Glints.NewMap`, at the end of `EnvProbes.NewMap`); decorations arrive
-  with the server's static entities, so `Glints.Update` adds them once the signon is complete and again when their number
-  changes.
-
-`r_envprobe_glint_list` prints every source with its kind, name, center, radius, emission, coverage, style, factor and the number of
-probes that list it; `r_envprobe_list` adds the number of sources per probe. `developer 1` prints the time it took.
-
-## Glints
-
-**Parked: off by default** (`r_envprobe_glints 0`). Once the cube map became the specular of the world, a glint on a model
-read as the analytic highlight it had replaced; the code stays, and `r_envprobe_glints 8` shows them. The sources are still
-found when a map loads (`r_envprobe_glint_list`).
-
-Models (alias, mesh, player and skeletal, the view model included) add the glints of the sources their probes list
-to their specular. Per draw the CPU picks the 8 strongest for the entity's lighting point (brighter, nearer, bigger and
-facing the entity score higher; a face lights only its front side) and uploads their centers, radii and radiance
-(`GlintSources.Select`, `Glints.bind`, called from `EnvProbes.bindEntity`). The fragment shader
-(`shaders/include/glints.glsl`) treats each as a sphere light (Karis 2013: the representative point on the sphere, and the
-GGX lobe at the model's fixed roughness renormalized by `(α / α')²` for the sphere's size) with a
-reflectance of 0.04: a mirror-like surface looking straight at a lamp reflects its radiance, a rough one smears it wide.
-
-- **Flicker:** a glint follows the current value of its lightstyle every frame, so a flickering lamp flickers in the
-  reflection and a switched-off lamp has none (a baked probe cannot do that).
-- **Not shadowed:** a glint is not dimmed by the top-down shadow, specular occlusion or `r_envprobe_entities`: a lamp the
-  probe sees is a lamp. `r_envprobe_glints` scales it (0 = off).
-- **Cost:** up to 8 sphere lights per model fragment, the view model being the largest; it is 17 more fragment uniform
-  vectors per model program (a test keeps every program under WebGL2's guaranteed 224).
-- **Limits:** visibility comes from the probes, so an entity the probe's origin sees past a pillar gets the glint
-  anyway; models only (not world surfaces, liquids or glass); static sources only (no dynamic lights, sky or sun); no glints
-  without probes (`r_envprobe 0`) or while a probe bakes.
 
 ## Light from the surroundings
 
@@ -651,8 +601,8 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 - **The ambient cube.** Right after a probe is baked, a small pass (`envprobe-ambient`, `EnvProbeAmbient`) integrates the
   picture over the hemisphere around each of +X, -X, +Y, -Y, +Z and -Z and gets six colors: the light a white surface
   facing that way receives. They are in the units of the probe, so lamps count at their `r_envprobe_emissive` boost. The
-  GPU result is read back without waiting, so a probe's cube appears a few frames after its bake; until then the surface
-  looks as it did before probes (the ratio below is 1, the add-on 0). `r_envprobe_list` prints the six colors of each probe,
+  GPU result is read back without waiting, so a probe's cube appears a few frames after its bake; until then it counts
+  as flat (the ratio below is 1, the add-on 0). `r_envprobe_list` prints the six colors of each probe,
   or "ambient not measured".
 - **Evaluated** along a normal as `N.x² · cube(x side) + N.y² · cube(y side) + N.z² · cube(z side)`, mixed between the
   probes of a surface by the same weights as the reflection; a probe whose cube is not measured yet is left out.
@@ -660,16 +610,16 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
   cube in the direction of the normal over the luminance of the cube's average (at most 4 times,
   `envProbeAmbientRatio`): the side facing light is brighter, the side facing away darker, the average stays the model's
   own ambient light. **Brightness only**: the color is the light grid's, which the light compiler made with the colored
-  lights, the surface lights and the bounce, all of which the probe's picture holds again. The cube's color on top
-  counted that light twice: under a white grid, a model in a green-lit place turned green (hw_doom, the slime trench
-  beside a walkway), and on hw_e1m2 99% of the floor was tinted more than 2 times. Adding the probe's light on top of the
-  grid would count it twice too (on hw_doom, lit with one bounce, the ambient up to 2.6 times brighter). As in other
+  lights, the surface lights and the bounce, all of which the probe's picture holds again, so taking the cube's color
+  too counts that light twice (on the hellwave game's maps, for example, a model under a white grid in a green-lit
+  place turns green, and on `hw_e1m2` 99% of the floor is tinted more than 2 times); adding the probe's light on top
+  of the grid would as well (on `hw_doom`, lit with one bounce, the ambient up to 2.6 times brighter). As in other
   engines (Unity's and Unreal's light probes, Source's ambient cube, the light grids of Quake 3 and DarkPlaces), the
   light of a model comes from the baked light, and a probe's picture gives its reflection and the shape.
-  `r_envprobe_ambient` (0 to 1) blends it in; `0` is the flat ambient light. Their highlight, glints and roughness stay
-  as they were (`plans/reflections-rework.md`, Phase R9e).
+  `r_envprobe_ambient` (0 to 1) blends it in; `0` is the flat ambient light. It does not change their highlight or
+  roughness.
 - **World surfaces** add `texel color × cube(normal) × specular occlusion × probeLight × r_envprobe_strength`, with
-  `probeLight` a qsmat key ([qsmat-format.md](qsmat-format.md)) or `r_envprobe_environment`. It is opt-in because the
+  `probeLight` a qsmat key ([qsmat-format.md](qsmat-format.md)) or `r_envprobe_probelight`. It is opt-in because the
   lightmap already holds the light of the compiled level: the add-on is for materials that should pick up the
   colors of the room, such as a glossy floor under a colored lamp.
 - **`r_envprobe_debug 4`** shows the light a white surface would get at each pixel's normal, to check the cube: a floor shows
@@ -681,17 +631,16 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 
 | Name | Default | Meaning |
 | --- | --- | --- |
-| `r_envprobe` | `1` | Reflection probes; `0` places and bakes none and nothing reflects. Takes effect on the next map. |
+| `r_envprobe` | `1` | The master switch of every reflection: probes, planar pictures and screen-space reflections. `0` acts at once (nothing reflects, nothing bakes); turning it on again places the probes on the next map. |
 | `r_envprobe_max` | `128` | Most probes the automatic placement makes. Next map. |
 | `r_envprobe_spacing` | `512` | Grid step of the automatic placement, in units. Next map. |
 | `r_envprobe_size` | `64` | Edge of a probe face in texels, 32 to 256, rounded to a power of two. Bakes everything again. |
 | `r_envprobe_strength` | `1` | Scales every reflection: the probe's, the planar picture's and the screen's, on surfaces and liquids. |
-| `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a probe. Bakes everything again. |
+| `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a reflection: in a probe (bakes everything again), and in the pictures the screen-space march and the planar reflections read. |
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
 | `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `mirrorDistort` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
 | `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing (and dimmed by its fades: in time, and with the distance). |
-| `r_planar_reflections_blur` | `1` | `1`: a surface reads the mirrored picture blurred by its roughness, as the screen march blurs (the picture gets mip levels, each from the one below with the bloom's 13-tap downsample, the first weighted against bright specks); `0`: always the sharp picture. |
 | `r_planar_reflections_distance` | `512` | Units from the eye at which a surface reflects its probe instead of the mirrored picture, fading over the last quarter before it; a plane all of whose surfaces are farther gets no picture. `0` = no limit. |
 | `r_ssr_debug` | `0` | Cheat. The screen pass over opaque surfaces: `1` its confidence (white: the screen replaces all of the probe), `2` the screen's reflection alone, `3` where the rays hit (screen coordinates in red and green). |
 | `r_envprobe_entities` | `1` | Scales the probe reflection on models; `0` gives them the highlight of the nearest static light again. |
@@ -699,21 +648,26 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_variants` | `4` | Bakes of different light states kept per probe, 1 to 8 (see "Re-baking"). `1` keeps none: a switched light bakes into the shown layer again. |
 | `r_envprobe_blend_distance` | `64` | How far outside its box (its room) a probe's influence falls from 1 to 0, in units: where the rooms of two probes meet, their reflections blend over this distance. Takes effect on the next map. |
 | `r_envprobe_occlusion` | `1` | Strength of specular occlusion, 0 to 1. `0` = off. |
-| `r_envprobe_glints` | `0` | Brightness scale of the glints of glowing things on models, `8` for a start. `0` = off (parked, see "Glints"). |
 | `r_envprobe_ambient` | `1` | How much the ambient cube shapes how bright each side of a model is, 0 to 1; the color stays the light grid's. `0` = flat, the same from every side. |
-| `r_envprobe_environment` | `0` | `probeLight` of world materials without the key, 0 to 1. |
-| `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets). |
+| `r_envprobe_probelight` | `0` | `probeLight` of world materials without the key, 0 to 1. |
+| `r_envprobe_parallax` | `1` | Reflections follow the camera: the probe's picture is fitted to the room with its baked distances. `0` = the box projection only (also the case without float render targets); unlike `r_envprobe_debug 3` it keeps the box projection. |
 | `r_envprobe_rebake` | | Command: bakes every probe again. What is shown stays until the new bake of a probe is done. |
 | `r_envprobe_debug` | `0` | Cheat. `1`: every surface with a probe is a mirror (checks the orientation of the faces and the box projection). `2`: every surface is tinted by its probes, mixed by their weights (checks the lists and shows where probes blend). `3`: a mirror without box projection or parallax correction. `4`: the light around each surface (the ambient cube along its normal). `5`: the distance the strongest probe saw along the corrected direction, as gray bands 128 units wide; they stay on the reflected walls while the camera moves when the correction is right. |
-| `r_envprobe_glint_list` | | Prints every glint source (see "Glint sources"). |
-| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, its layer and whether it is baked, how many glint sources it sees; the six colors of the ambient cube; the texture memory and the atlas's size, levels and layers. |
+| `r_envprobe_list` | | Prints every probe: source (entity or auto), origin, leaf, box size, styles, its layer and whether it is baked; the six colors of the ambient cube; the texture memory and the atlas's size, levels and layers. |
+| `r_bloom_dlight_strength` | `0.33` | How much of the light of dynamic lights on surfaces goes into the bloom, while `r_bloom` is on. `0` = none. |
+| `r_bloom_specular_strength` | `0.33` | How much of the highlights and reflections goes into the bloom, while `r_bloom` is on. `0` = none. |
 
-The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps before the influence lists
-(hw_village, 2630 leafs, 37 probes: 55 ms; hw_doom, 4108 leafs: 90 ms; lqdm1, 1123 leafs: 40 ms). The lists trace from
-every leaf to the probes that reach it: in Node on hw_doom 26 000 traces, about 300 ms on top of the 600 ms Node takes
-for the placement and assignment before them (the browser has not been measured since).
+Only the player's quality settings are archived (kept in the config): `r_envprobe`, `r_envprobe_size`, `r_ssr`,
+`r_planar_reflections`, `r_refractreflect_scale` and `r_planar_reflections_distance`. The others are development
+knobs, so a changed default reaches everyone.
 
-### Known limits
+The load time of the placement is printed with `developer 1`: about 50 to 100 ms on large maps before the influence
+lists, which trace from every leaf to the probes that reach it. Measured on 2026-12-06 in the browser, on maps of the
+hellwave game: `hw_village` (2630 leafs, 37 probes) 55 ms, `hw_doom` (4108 leafs) 90 ms, `lqdm1` (1123 leafs) 40 ms;
+the influence lists, measured later in Node only, add about 300 ms on `hw_doom` (26 000 traces) to the 600 ms Node
+takes for the placement and assignment.
+
+## Known limits
 
 - Eight probes per draw at most; a leaf with more candidates drops the largest boxes, and a face it shares with another
   leaf can then switch. Where the list leaves weight, the fallback takes it, and the fallbacks of two leafs that list one
@@ -744,24 +698,27 @@ for the placement and assignment before them (the browser has not been measured 
   what touches the mirror blurs as much as what is far behind it.
 - A surface weighs only the probes its leaf can see: a reflection of an object that stands in another room's probe is not
   there.
+- The screen pass swaps the probe's share for the screen's as `lit + confidence × (light × weight − reflection)`, with
+  the lit color and the stored reflection each in an 8-bit target clamped on its own. Where both saturate (a lamp in a
+  probe seen on a reflective floor, `r_envprobe_emissive` above 1), a confident dark hit takes away more than the clamped
+  color still holds and leaves a dark patch where the highlight was. Not confirmed on screen; fading the swap where the
+  stored reflection is at 1 is the candidate fix.
 
 ## Code
 
 - `source/engine/client/renderer/lighting/EnvProbePlacement.ts`: the placement, the fallbacks, the boxes and the
   influence lists, plain logic over an `EnvProbeWorld` (queries on the map), tested without a renderer.
   `scripts/measure-probe-influence.mts` runs it on a BSP and measures the lists.
-- `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, the world adapter over a
-  `BrushModel` and the client's collision, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf`, `bindBatch` and
+- `source/engine/client/renderer/lighting/EnvProbes.ts`: the probes of the current map, `r_envprobe_list`, `EnvProbes.bind`, `bindLeaf`, `bindBatch` and
   `bindEntity` (the probe list, fallback and switches of a draw).
+- `source/engine/client/renderer/lighting/BrushEnvProbeWorld.ts`: the world adapter the placement reads, over a
+  `BrushModel` and the client's collision.
 - `source/engine/client/renderer/lighting/EnvProbeAtlas.ts`: the array of octahedral layers and the data texture, the
   rows, the copies of kept bakes in and out of a layer.
 - `source/engine/client/renderer/lighting/EnvProbeSchedule.ts` and `EnvProbeVariantCache.ts`: which probe is dirty and
   when, and the kept bakes by light state; plain logic, tested without GL.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
   (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
-- `source/engine/client/renderer/lighting/GlintSources.ts`: merging, linking and per-probe lists of glint sources and the
-  per-draw selection, plain logic over a small world interface. `Glints.ts` reads the map into it; `EmissionMeter.ts` and
-  `shaders/emission-measure.*` measure how much a texture glows. `Glints.bind` uploads the selection, `shaders/include/glints.glsl` shades it.
 - `source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts` and `shaders/ssr-*`: the screen pass (depth
   pyramid, march, temporal pass, composite, write-back) and the picture liquids and glass read (`PrepareForwardMarch`,
   `bindForwardMarch`); `TransparentPass.MayMarchScreen` decides whether a frame needs that picture.
@@ -769,11 +726,11 @@ for the placement and assignment before them (the browser has not been measured 
   `include/ssr.glsl`; `include/ssr.glsl`: the forward march, which `brush-refract.frag` and `turbulent.frag` use.
 - `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
   `LiquidReflectance` resolve its strength.
-- `source/engine/client/renderer/scene/PlanarReflections.ts`: the planes of a frame, the mirrored views and their
-  pictures; `PlanarOcclusion.ts` and `shaders/occlusion-box.*` (the occlusion queries of the planes' boxes);
+- `source/engine/client/renderer/scene/PlanarReflections.ts`: the mirrored views of a frame and their pictures;
+  `PlanarSelection.ts` (which planes get one, and their fades); `PlanarOcclusion.ts` and `shaders/occlusion-box.*` (the occlusion queries of the planes' boxes);
   `Camera.BeginMirror`/`EndMirror` (the mirrored camera and the oblique near plane), `Visibility.MarkRevealed`,
   `R.RenderMirroredScene`; `shaders/planar-compose.*` and `include/planar-reflection.glsl` (the lookup and its level),
-  `include/reflection-cone.glsl` (the cone it shares with the forward march), `RenderTarget.generateMipmaps`;
+  `include/reflection-cone.glsl` (the cone it shares with the forward march), `planar-downsample.frag` (the picture's levels);
   `BrushModelRenderer.collectPlanarSurfaces` and `EntityPlane` (the surfaces that may have a picture, the planes of brush
   entities, the leafs and probes of their faces on each plane); the `mirrorDistort` key: `BaseMaterial.mirrorDistort`, `QSMatLoader`, `uReflectDistort` (`MaterialBinder`).
 - `source/engine/client/renderer/lighting/EnvProbeAmbient.ts` and `shaders/envprobe-ambient.*`: the ambient cube of a bake and

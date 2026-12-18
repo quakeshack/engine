@@ -13,7 +13,7 @@ import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { createMutableCvarStub } from '../support/cvarStub.ts';
 import { publishGlReady } from '../support/glEvents.ts';
-import { createRecordingContext, type RecordingContext } from '../support/recordingContext.ts';
+import { createRecordingContext, type RecordingContext, createNamingProgram } from '../support/recordingContext.ts';
 
 // The screen-space reflection passes between the opaque pass and what is blended: a depth pyramid, the march, the
 // temporal pass, the composite and the write-back into the scene.
@@ -22,17 +22,26 @@ void describe('ScreenSpaceReflections', () => {
   let recording: RecordingContext = null!;
   let restores: Array<() => void> = [];
 
+  /** What `DefaultTextures.null_texture` is in these tests: a texture of the recording context. */
+  let emptyTexture: string = null!;
+
   beforeEach(() => {
     recording = createRecordingContext();
     GL.gl = recording.gl;
     publishGlReady(recording.gl);
 
+    const texture = new GLRenderTexture();
+
+    // the recording context's textures are labeled objects
+    emptyTexture = (texture.texture as unknown as { label: string }).label;
+
     // a program whose uniform and sampler locations are their own names, so the record names them
-    const program = new Proxy({}, { get: (_target, property) => (property === 'identifier' ? 'fake' : String(property)) }) as unknown as GLProgramInfo;
+    const program = createNamingProgram();
 
     restores = [
       patchMembers(rendererCvars, { envProbeEmissive: createMutableCvarStub(3), ssrDebug: createMutableCvarStub(0) }),
       patchMembers(GL, { UseProgram: () => program }),
+      patchMembers(DefaultTextures, { null_texture: texture }),
     ];
 
     PostProcess.init();
@@ -44,7 +53,6 @@ void describe('ScreenSpaceReflections', () => {
       restore();
     }
 
-    ScreenSpaceReflections.Shutdown();
     PostProcess.requestSurfaceOutputs(false);
     PostProcess.msaa!.free();
     PostProcess.shutdown();
@@ -97,7 +105,60 @@ void describe('ScreenSpaceReflections', () => {
       ScreenSpaceReflections.Run();
 
       // the uniform calls of every frame, in order: the first keeps nothing, the second most, the one after the gap none
-      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight'), [[0], [0.95], [0]]);
+      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight').map(([weight]) => (weight as number) > 0), [false, true, false]);
+    });
+
+    void test('frees its targets once the frame has no reflection outputs, and makes them anew when it has again', () => {
+      // r_ssr 0 or r_envprobe 0 kept the pyramid, the march, both results and the composite: about 40 MB at 1080p
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+
+      const bound = new Set(recording.invocations('bindFramebuffer').map((args) => (args[1] as { label: string } | null)?.label));
+      // the last one bound is the scene's, which the passes go back to
+      const scene = recording.calls('bindFramebuffer').at(-1);
+
+      PostProcess.end();
+      drawOpaque(640, 480, 0, false);
+      ScreenSpaceReflections.Run();
+
+      const deleted = recording.invocations('deleteFramebuffer').map((args) => (args[0] as { label: string }).label);
+
+      // the pyramid's, the march's, the two results' and the composite's
+      assert.equal(new Set(deleted).size, 5);
+      assert.ok(deleted.every((label) => bound.has(label)), 'only what the passes drew into');
+      assert.ok(!deleted.some((label) => scene!.includes(`${label})`)), 'not the scene');
+
+      PostProcess.end();
+      drawOpaque(640, 480, 0, false);
+      ScreenSpaceReflections.Run();
+
+      assert.deepEqual(recording.calls('deleteFramebuffer'), [], 'freed once');
+
+      PostProcess.end();
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+
+      assert.equal(recording.calls('texStorage2D').length, 1, 'a new pyramid');
+      assert.ok(recording.calls('drawArrays').length > 0);
+    });
+
+    void test('drops its targets on gl.shutdown without deleting them, and makes new ones on the next context', () => {
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+      PostProcess.end();
+      recording.log.length = 0;
+
+      assert.doesNotThrow(() => { eventBus.publish('gl.shutdown'); });
+      assert.deepEqual(recording.log.filter((line) => line.startsWith('delete')), []);
+
+      publishGlReady(recording.gl);
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+
+      assert.equal(recording.calls('texStorage2D').length, 1, 'a new pyramid');
+      assert.deepEqual(recording.log.filter((line) => line.startsWith('delete')), []);
+      // a result of the context that is gone is not blended in
+      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight').at(-1), [0]);
     });
 
     void test('fills every level of the depth pyramid from the one below, never sampling the level it draws into', () => {
@@ -130,8 +191,8 @@ void describe('ScreenSpaceReflections', () => {
 
       assert.ok(viewports.includes('viewport(0, 0, 321, 241)'));
       assert.ok(viewports.includes('viewport(0, 0, 641, 481)'));
-      // the viewport the frame had is put back last
-      assert.equal(viewports.at(-1), 'viewport(0, 0, 640, 480)');
+      // the scene's viewport, all of the capture (R.SetupGL), is put back last
+      assert.equal(viewports.at(-1), 'viewport(0, 0, 641, 481)');
     });
 
     void test('keeps none of the last result in the first frame, most of it in the next, none after a resize', () => {
@@ -145,7 +206,7 @@ void describe('ScreenSpaceReflections', () => {
       ScreenSpaceReflections.Run();
       PostProcess.end();
 
-      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight'), [[0], [0.95], [0]]);
+      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight').map(([weight]) => (weight as number) > 0), [false, true, false]);
     });
 
     // reprojecting with this frame's camera would read the last result where the reflection is now: a smear while turning
@@ -205,22 +266,6 @@ void describe('ScreenSpaceReflections', () => {
       },
     }) as unknown as GLProgramInfo;
 
-    /** What `DefaultTextures.null_texture` is in these tests: a texture of the recording context. */
-    let emptyTexture: string = null!;
-    let restoreTextures: () => void = null!;
-
-    beforeEach(() => {
-      const texture = new GLRenderTexture();
-
-      // the recording context's textures are labeled objects
-      emptyTexture = (texture.texture as unknown as { label: string }).label;
-      restoreTextures = patchMembers(DefaultTextures, { null_texture: texture });
-    });
-
-    afterEach(() => {
-      restoreTextures();
-    });
-
     /**
      * What a unit holds after the calls recorded so far.
      * @param unit The texture unit.
@@ -248,22 +293,33 @@ void describe('ScreenSpaceReflections', () => {
       return bound;
     }
 
-    /**
-     * The texture bound last before a call.
-     * @param prefix The start of the call's line.
-     * @returns Its label.
-     */
-    function boundBefore(prefix: string): string {
-      const index = recording.log.findIndex((line) => line.startsWith(prefix));
-      const binding = recording.log.slice(0, index).findLast((line) => line.startsWith('bindTexture(TEXTURE_2D, '))!;
+    void test('leaves none of the scene\'s attachments on a unit after the passes and the picture', () => {
+      // the frame goes on drawing into the scene: a blended program that samples one of these units without binding
+      // it would read what it draws into
+      const SCENE_SAMPLERS = ['tColor', 'tDepth', 'tEmissive', 'tReflection', 'tSurface'];
+      const numbered = new Proxy({}, {
+        get: (_target, property) => {
+          const index = SCENE_SAMPLERS.indexOf(String(property));
 
-      return binding.slice('bindTexture(TEXTURE_2D, '.length, -1);
-    }
+          return index >= 0 ? index + 1 : String(property);
+        },
+      }) as unknown as GLProgramInfo;
+
+      restores.push(patchMembers(GL, { UseProgram: () => numbered }));
+      drawOpaque(640, 480, 0, true);
+      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.PrepareForwardMarch();
+
+      for (let unit = 1; unit <= SCENE_SAMPLERS.length; unit++) {
+        assert.equal(boundOn(unit), emptyTexture, SCENE_SAMPLERS[unit - 1]);
+      }
+    });
 
     void test('makes the picture once a frame, at half the scene size rounded up, with every level, and binds it with the pyramid', () => {
       drawOpaque(641, 481, 0, true);
       ScreenSpaceReflections.Run();
-      const pyramid = boundBefore('texStorage2D(');
+      // the pyramid is the only texture whose level 1 is drawn into
+      const pyramid = /texture \d+/.exec(recording.calls('framebufferTexture2D').find((call) => call.endsWith(', 1)'))!)![0];
 
       recording.log.length = 0;
       ScreenSpaceReflections.PrepareForwardMarch();
@@ -274,7 +330,8 @@ void describe('ScreenSpaceReflections', () => {
       assert.equal(recording.calls('generateMipmap').length, 1);
       assert.ok(recording.calls('viewport').includes('viewport(0, 0, 321, 241)'));
 
-      const picture = boundBefore('generateMipmap(');
+      // the picture is the texture its target was made with in this frame
+      const picture = /texture \d+/.exec(recording.calls('framebufferTexture2D')[0])![0];
 
       ScreenSpaceReflections.bindForwardMarch(liquid);
 

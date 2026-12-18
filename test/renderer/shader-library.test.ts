@@ -134,14 +134,29 @@ void describe('ShaderLibrary', () => {
       }
     });
 
-    // WebGL2 guarantees 16 fragment samplers; glslang's default limits would not catch a 17th.
-    void test('no fragment shader samples more than 16 textures', () => {
-      for (const identifier of realLibrary.programIdentifiers) {
-        const { fragment } = realLibrary.build(identifier);
-        const samplers = fragment.source.match(/^\s*uniform\s+(?:(?:highp|mediump|lowp)\s+)?sampler\w+\s+\w+/gm) ?? [];
+    // WebGL 2 guarantees 16 samplers to a stage (MAX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_TEXTURE_IMAGE_UNITS); a program past
+    // that links on one GPU and not on another, and glslang's default limits would not catch a 17th. Brush is at 16
+    // since it reads the planar picture (the `mirrorDistort` key), so a new sampler there has to free one.
+    void test('no stage samples more than 16 textures, arrays counted by their length', () => {
+      const offenders: string[] = [];
 
-        assert.ok(samplers.length <= 16, `${identifier} declares ${samplers.length} samplers`);
+      for (const identifier of realLibrary.programIdentifiers) {
+        const { vertex, fragment } = realLibrary.build(identifier);
+
+        for (const [stage, source] of [['vertex', vertex.source], ['fragment', fragment.source]]) {
+          let count = 0;
+
+          for (const match of source.matchAll(/^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?[iu]?sampler\w*\s+\w+(?:\[(\d+)\])?\s*;/gm)) {
+            count += match[1] !== undefined ? Number(match[1]) : 1;
+          }
+
+          if (count > 16) {
+            offenders.push(`${identifier} ${stage}: ${count}`);
+          }
+        }
       }
+
+      assert.deepEqual(offenders, []);
     });
 
     // WebGL2 guarantees 224 fragment uniform vectors; glslang's default limits would not catch more. Without the
