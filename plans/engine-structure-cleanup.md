@@ -1,0 +1,320 @@
+# Engine structure cleanup: the mechanical items of G1
+
+## Status
+
+Planned 2026-12-19, nothing implemented. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+"Mechanical cleanup" group: one phase per item, in the order of G1.
+
+- **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
+  one per plan). No game repo is touched by any phase here.
+- **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
+  dead id1 leftovers that plan's search found in the engine.
+- **Next:** Phase 1, console warnings and errors.
+- Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
+  its list against the tree before starting (`grep` lines are given) and notes what moved.
+
+## Context
+
+The old `.plan` and `deprecated-todo-triage.md` were audited against the code
+([plan-file-sync.md](plan-file-sync.md), sections C, D and G1). Six of the open items are
+mechanical: no design forks beyond small ones listed per phase, no change to the game contract.
+A seventh, the dead id1 leftovers, came from the search of game-entity-contract.md.
+They were broken out into this plan; the items with real design decisions each get a plan of
+their own ([game-entity-contract.md](game-entity-contract.md) first).
+
+Fixed on the branch before this plan (not part of it): the dedicated server's `COM.WriteFile` and
+`len` (`d236b66c`), the cheat gate on `eb_topics`/`eb_publish` (`7553df78`), and the end of a demo
+(`39dcb34c`). Those removed three of the TODO/FIXME comments the audit counted (53 → 50).
+
+## Goals
+
+1. Warnings and errors printed to the engine console also reach the platform's own channel for
+   them (`console.warn`/`console.error`, stderr on a dedicated server).
+2. No bare `throw new Error` in engine and shared code without a reason; every thrown error says
+   through its class whether the engine recovers from it.
+3. No character or key codes compared as bare numbers.
+4. `writeEntitiesToClient` has a linear free pass and a warning that names the method it is in.
+5. Every TODO/FIXME left in engine and shared code is true, and every one that names a feature
+   is tracked in a plan.
+6. The `// CR:` port comments that remain explain a deviation from Quake.
+7. No id1 data in the engine that nothing reads.
+
+## Non-goals (this pass)
+
+- The 182 `Con.Print*` call sites stay as they are; only where warnings and errors go changes.
+- Choosing what `writeEntitiesToClient` writes first when the packet is full (G1 design item 8),
+  and its per-entity allocations (`new ServerEntityState` per entity per client per frame): a
+  performance change needs a measurement first (CLAUDE.md).
+- Any TODO whose subject is a G1 design item: those stay until their plan resolves them.
+- The static client classes and `null` vs `undefined` (excluded from G1).
+
+## Design
+
+### A. Console warnings and errors (Phase 1)
+
+Where it is today:
+
+- `Console.PrintWarning` and `Console.PrintError` ([Console.ts:161-179](../source/engine/common/Console.ts#L161-L179))
+  only color the line; the TODOs at lines 167 and 177 ask for `console.warn` and `console.error`.
+- Every finished line goes out as `console.print-line` with the line alone
+  ([Console.ts:135](../source/engine/common/Console.ts#L135), typed in `EngineEvents.ts:92`,
+  documented in `docs/events.md:57`). The browser prints it with `console.info`
+  ([client/Sys.ts:333-337](../source/engine/client/Sys.ts#L333-L337)), the dedicated server with
+  `stdout.write` ([server/Sys.ts:111](../source/engine/server/Sys.ts#L111)). Workers print through
+  a delegate with one method per severity (`Console.useDelegate`: the server worker's
+  `ServerWorkerConsole`, [createServerWorker.ts:63](../source/engine/bootstrap/createServerWorker.ts#L63);
+  the other workers' `WorkerConsole`, [WorkerFramework.ts:88](../source/engine/common/WorkerFramework.ts#L88)),
+  so a warning from a worker should arrive on the page as a warning; check that it does.
+
+What to do: the severity has to reach the place that writes to the platform. Two ways; the phase
+asks the developer (it changes an event):
+
+1. **Recommended:** `console.print-line` gets a second argument, the severity (`'info' | 'warning' |
+   'error'`, or the existing color as a fallback). The browser picks `console.info`/`warn`/`error`,
+   the dedicated server stdout or stderr. One event, every realm. Follow `event-bus-docs-sync`.
+2. `PrintWarning`/`PrintError` call `console.warn`/`console.error` themselves. Simpler, but the
+   browser then prints each warning twice (once more through `console.print-line` as info), and
+   the dedicated server never reaches stderr.
+
+A line can be split over several `Print` calls; the severity is that of the call that ends the
+line.
+
+### B. Errors with a class (Phase 2)
+
+What decides behavior: `Host.HandleCrash` ([Host.ts:271](../source/engine/common/Host.ts#L271)) and
+`ServerWorkerRuntime` (lines 184 and 259) recover from a `HostError` and crash on anything else.
+Nothing else in engine or shared code dispatches on an error class. So a plain `Error` that
+becomes a `SysError` (or `ResourceError`, `NotImplementedError`, both subclasses) behaves the same;
+one that becomes a `HostError` now recovers instead of crashing, which is a behavior change the
+phase log must name. A new class is added to `Errors.ts` only where it says something a caller or
+a reader needs (for example a shader compile error).
+
+The 38 `throw new Error(` in engine and shared, grouped (`grep -rn "throw new Error(" source/engine source/shared`):
+
+| Group | Places | Suggested |
+| :-- | :-- | :-- |
+| Deliberate, keep | [Host.ts:327](../source/engine/common/Host.ts#L327) (`fatalerror` must crash, not recover), [DummyWorker.ts:28](../source/engine/server/DummyWorker.ts#L28) (test error) | keep, with a comment saying why |
+| Recursion guard | [Host.ts:131](../source/engine/common/Host.ts#L131) (`Host.Error` entered again) | `SysError` |
+| Missing platform pieces at startup | [Sys.ts:296](../source/engine/client/Sys.ts#L296), [VID.ts:56](../source/engine/client/VID.ts#L56), [VID.ts:64](../source/engine/client/VID.ts#L64), [Draw.ts:91](../source/engine/client/Draw.ts#L91), [GL.ts:510](../source/engine/client/GL.ts#L510), [GL.ts:512](../source/engine/client/GL.ts#L512), [W.ts:41](../source/engine/common/W.ts#L41), [BrowserImagePixels.ts:51](../source/engine/client/renderer/sprite/BrowserImagePixels.ts#L51), [WebCodecsSpriteDecoder.ts:23](../source/engine/client/renderer/sprite/WebCodecsSpriteDecoder.ts#L23) | `SysError` |
+| Shaders | [GL.ts:72](../source/engine/client/GL.ts#L72) (`requireValue`), [GL.ts:152](../source/engine/client/GL.ts#L152), [:161](../source/engine/client/GL.ts#L161), [:168](../source/engine/client/GL.ts#L168), [:183](../source/engine/client/GL.ts#L183), [:210](../source/engine/client/GL.ts#L210), [ShaderLibrary.ts:50](../source/engine/client/renderer/programs/ShaderLibrary.ts#L50), [ShaderPreprocessor.ts:113](../source/engine/client/renderer/programs/ShaderPreprocessor.ts#L113), [:124](../source/engine/client/renderer/programs/ShaderPreprocessor.ts#L124), [:128](../source/engine/client/renderer/programs/ShaderPreprocessor.ts#L128), [:134](../source/engine/client/renderer/programs/ShaderPreprocessor.ts#L134) | a new `ShaderError extends SysError`, or `SysError`; GL.ts:183 also concatenates strings |
+| Game module loading | [GameModule.ts:46](../source/engine/common/GameModule.ts#L46), [:95](../source/engine/common/GameModule.ts#L95), [:122](../source/engine/common/GameModule.ts#L122), [ClientLifecycle.ts:56](../source/engine/client/ClientLifecycle.ts#L56) | `SysError`; GameModule.ts:56-83 already throw `TypeError` for a malformed module, leave those |
+| Content | [Tools.ts:26](../source/engine/client/Tools.ts#L26) (wad entry), [SpriteAssets.ts:88](../source/engine/client/renderer/sprite/SpriteAssets.ts#L88) (not a sprite) | `CorruptedResourceError` |
+| Writing a file | [Navigation.ts:895](../source/engine/server/Navigation.ts#L895) | `SysError`, or a `ResourceError`; check what its caller expects |
+| Developer tools | [Tools.ts:67](../source/engine/client/Tools.ts#L67), [:81](../source/engine/client/Tools.ts#L81) (popup blocked) | `SysError` or keep; they only run from a console command |
+| Network and protocol | [ClientServerCommandHandlers.ts:492](../source/engine/client/ClientServerCommandHandlers.ts#L492) (bad temp entity type), [MSG.ts:31](../source/engine/network/MSG.ts#L31) (no deserializer), [SessionDiscovery.ts:120](../source/engine/client/menu/SessionDiscovery.ts#L120) (no signaling URL) | `ClientServerCommandHandlers.ts` raises its 17 other parse errors as `HostError`: making line 492 one too means a bad temp entity drops the connection instead of crashing the page (a behavior change, ask). `MSG.ts:31` is a programming error: `SysError`. `SessionDiscovery.ts:120`: check its caller |
+| Abstract method | [PostProcessEffect.ts:89](../source/engine/client/renderer/postprocess/PostProcessEffect.ts#L89) | `NotImplementedError` (code style rule) |
+| Internal state | [Lightmaps.ts:343](../source/engine/client/renderer/lighting/Lightmaps.ts#L343) (lightmap atlas full), [Sound.ts:852](../source/engine/client/Sound.ts#L852) (sound graph not initialized) | `SysError` |
+
+The two legacy `Host.Error` calls G1 names:
+
+- [Host.ts:273](../source/engine/common/Host.ts#L273): `HandleCrash` turns a thrown `HostError` into
+  `Host.Error(message)`. This is the recovery path itself, so "the call goes" means folding
+  `Host.Error` into `HandleCrash` (or renaming it to what it does: report and recover), not
+  removing the behavior.
+- [createBrowserClient.ts:147](../source/engine/bootstrap/createBrowserClient.ts#L147): the
+  server worker's `onError` calls `Host.Error(message)` directly. It could become
+  `Host.HandleCrash(new HostError(message))`, the same path as everything else.
+
+Decide both with the developer in the phase; `Host.Error` is also named in JSDoc
+(`GameInterfaces.ts:143`, `HostAlertEvent`) and in `docs/events.md` (the `host.alert` row).
+
+### C. Magic numbers (Phase 3)
+
+Bare character codes (`grep -rnE "charCodeAt\(.*\) *(===|!==|<=|>=) *[0-9]" source/engine source/shared`
+and the byte comparisons next to them). Of the 37 `charCodeAt` in engine and shared, these compare
+to a bare number:
+
+| Place | Code | Means |
+| :-- | :-- | :-- |
+| [Cmd.ts:284](../source/engine/common/Cmd.ts#L284), [:289](../source/engine/common/Cmd.ts#L289) | `character > 32 \|\| character === 10`, `=== 10` | space, line feed |
+| [Edict.ts:406](../source/engine/server/Edict.ts#L406), [:436](../source/engine/server/Edict.ts#L436) | `=== 125` | `}` |
+| [Console.ts:130](../source/engine/common/Console.ts#L130) | `=== 10` | line feed |
+| [Console.ts:112-120](../source/engine/common/Console.ts#L112-L120) | `<= 3`, `case 1`, `case 2`, `case 3` | legacy color codes at the start of a message (Quake's 1 and 2, QuakeShack's 3): name them |
+| [ServerHost.ts:916](../source/engine/server/ServerHost.ts#L916), [:925](../source/engine/server/ServerHost.ts#L925) | `!== 32` | space |
+| [ClientDemos.ts:163](../source/engine/client/ClientDemos.ts#L163), [:167](../source/engine/client/ClientDemos.ts#L167), [:170](../source/engine/client/ClientDemos.ts#L170) | `=== 10`, `=== 45`, `- 48` | line feed, `-`, `0` (bytes of the demo header, not `charCodeAt`) |
+| [LightStyles.ts:80](../source/engine/client/renderer/lighting/LightStyles.ts#L80), [:81](../source/engine/client/renderer/lighting/LightStyles.ts#L81), [:105](../source/engine/client/renderer/lighting/LightStyles.ts#L105) | `- 97` | `a` |
+| [MSG.ts:199](../source/engine/network/MSG.ts#L199) | `byte >= 32 && byte <= 126` | printable ASCII (a hex dump); fine to name or leave |
+
+[Com.ts:148-151](../source/engine/common/Com.ts#L148-L151) already names four codes as locals
+(`CHAR_SPACE`, `CHAR_QUOTE`, `CHAR_LINE_FEED`, `CHAR_SLASH`). One shared set of names (a
+`const enum` in `source/shared/`, its consumers are all TypeScript) replaces those locals and the
+numbers above. The rest of the 37 are byte encoding (`MSG.ts:180`, `Q.ts:36`, `ApngSpriteDecoder.ts:188`,
+`ClientDemos.ts:225`), key and character tables written with literals (`Key.ts`,
+`MenuItem.ts:734-735`, `'a'.charCodeAt(0)` style) or drawing (`Draw.ts`): leave them.
+
+Keys:
+
+- [MenuItem.ts:889](../source/engine/client/menu/MenuItem.ts#L889): `key !== 96 as K` with
+  `// FIXME: what’s 96?`. 96 is the backquote, the console key: binding capture must not take it.
+  Add `K.BACKQUOTE = 96` and use it.
+- [Keys.ts:8-10](../source/shared/Keys.ts#L8-L10): `// TODO: 96`, `// TODO: 110`, `// TODO: 121`.
+  110 and 121 are `n` and `y`; no engine or game code compares a key to them (checked in both
+  games), so only 96 gets a name, and the three TODOs go. Check that `K` stays a plain `enum`
+  (games read it at runtime).
+
+### D. `writeEntitiesToClient` (Phase 4)
+
+[ServerMessages.ts:715-798](../source/engine/server/ServerMessages.ts#L715-L798):
+
+- `const visedicts = [];` (line 726) collects the numbers written in the PVS pass, and the free
+  pass over every edict (lines 780-793) asks `visedicts.includes(ent.num)` for each: quadratic in
+  the number of edicts. A `Set<number>` makes it linear. Keep it per call (or a reused instance
+  cleared with `.clear()`; the method runs per client per frame).
+- The overflow warning (line 730) still says `SV.WriteEntitiesToClient`; name the method it is in
+  (`ServerMessages.writeEntitiesToClient`).
+- While there: `ent`/`cl` abbreviations in this method (code style), and the implicit `any[]` of
+  `visedicts` goes away with the `Set`.
+- Behavior to keep: after an overflow `break`, the entities the PVS pass did not reach get a free
+  delta in the second pass, so they vanish on the client for that frame. That is G1 design item 8,
+  not this phase; do not change it here, but write down in the phase log that it was seen.
+
+### E. TODO/FIXME sweep (Phase 5)
+
+50 TODO/FIXME in engine and shared (`grep -rnE "\b(TODO|FIXME)\b" source/engine source/shared --include='*.ts'`;
+none in shaders). For each: delete it when it is stale (the code already does it, or it no
+longer applies), keep it when it says something true about the code next to it, move it into a
+plan when it names a feature (and leave a short pointer to the plan in the code only if the
+place matters). Phases 1 to 4 resolve the ones marked so; the ones marked with a design item stay
+until that plan resolves them.
+
+| Place | Says | Note |
+| :-- | :-- | :-- |
+| [ClientMessages.ts:81](../source/engine/client/ClientMessages.ts#L81) | stateTime, parsecounttime | check |
+| [ClientEngineAPI.ts:679](../source/engine/client/ClientEngineAPI.ts#L679) | rename `time` to `localtime` | G1 design 2 (client API names), stays |
+| [MenuItem.ts:889](../source/engine/client/menu/MenuItem.ts#L889) | what's 96? | Phase 3 |
+| [ClientServerCommandHandlers.ts:625](../source/engine/client/ClientServerCommandHandlers.ts#L625) | optimize this | vague: delete or say what |
+| [ClientServerCommandHandlers.ts:736](../source/engine/client/ClientServerCommandHandlers.ts#L736) | better system for `\x03` prints | ties to Phase 3's color code names |
+| [ClientState.ts:206](../source/engine/client/ClientState.ts#L206) | rename `viewent` to `viewmodel` | rename or delete |
+| [MeshModelRenderer.ts:320](../source/engine/client/renderer/models/MeshModelRenderer.ts#L320) | texture loading for PNG, JPG | check whether mesh models load them by now |
+| [CL.ts:286](../source/engine/client/CL.ts#L286) | `CL.Draw` into `M`? | check |
+| [CL.ts:296](../source/engine/client/CL.ts#L296) | use the loading graphic | keep or plan |
+| [CL.ts:393](../source/engine/client/CL.ts#L393) | `AppendChatMessage`: "Client" | vague |
+| [ClientEntities.ts:214](../source/engine/client/ClientEntities.ts#L214) | `ClientEdict` extends `Protocol.EntityState` | check against client-entity-architecture.md |
+| [ClientEntities.ts:1247](../source/engine/client/ClientEntities.ts#L1247) | rework | vague |
+| [ClientEntities.ts:1283](../source/engine/client/ClientEntities.ts#L1283) | beam colors behind a feature flag | keep or plan |
+| [ClientEntities.ts:1612](../source/engine/client/ClientEntities.ts#L1612) | `#emitProjectiles`: implement | G1 design 9 (dead ends), stays |
+| [ClientHost.ts:892](../source/engine/client/ClientHost.ts#L892) | reimplement `reconnect` | plan or keep |
+| [Particles.ts:347](../source/engine/client/renderer/effects/Particles.ts#L347) | Particle class | plan-file-sync G2 (particles on the sprite path) |
+| [AliasModelRenderer.ts:355](../source/engine/client/renderer/models/AliasModelRenderer.ts#L355) | `prepareModel` not implemented | a `DPrint`, not a comment; check whether it still prints |
+| [Host.ts:270](../source/engine/common/Host.ts#L270) | `Sys.Init` can handle a crash now | check, probably stale |
+| [RendererCvars.ts:181](../source/engine/client/renderer/resources/RendererCvars.ts#L181) | fog cvars as cheats | keep (says why) or fog plan (G2) |
+| [FirstPersonView.ts:122](../source/engine/client/view/FirstPersonView.ts#L122) | `CalcRefdef`: "Client" | vague |
+| [W.ts:172](../source/engine/common/W.ts#L172), [:256](../source/engine/common/W.ts#L256) | lump types | keep or plan |
+| [Com.ts:282](../source/engine/common/Com.ts#L282) | `CheckRegistered`: patch out or flag | ask |
+| [Com.ts:324](../source/engine/common/Com.ts#L324) | `cmdline` string, then a Cvar | check |
+| [ServerArea.ts:234](../source/engine/server/physics/ServerArea.ts#L234) | `FL_ITEM` as a game feature flag | game entity contract, stays |
+| [Mod.ts:36](../source/engine/common/Mod.ts#L36) | remove the model class re-exports | count the importers, then do it or keep |
+| [Edict.ts:22](../source/engine/server/Edict.ts#L22) | the `BaseEntity` interface | game entity contract, stays |
+| [Console.ts:167](../source/engine/common/Console.ts#L167), [:177](../source/engine/common/Console.ts#L177) | `console.warn`/`console.error` | Phase 1 |
+| [Pmove.ts:861](../source/engine/common/Pmove.ts#L861), [:863](../source/engine/common/Pmove.ts#L863), [:1728](../source/engine/common/Pmove.ts#L1728) | view height "config" | `PmoveConfiguration` exists now: check |
+| [Pmove.ts:991](../source/engine/common/Pmove.ts#L991) | enable via entities | check |
+| [Cvar.ts:32](../source/engine/common/Cvar.ts#L32), [:121](../source/engine/common/Cvar.ts#L121), [:220](../source/engine/common/Cvar.ts#L220) | change hooks, `DEFERRED`, clamping | G1 design 4 (cvar system), stays |
+| [Navigation.ts:400](../source/engine/server/Navigation.ts#L400) | graphs per entity type | check against monster-chase-navigation.md (links per size shipped) |
+| [Keys.ts:8](../source/shared/Keys.ts#L8), [:9](../source/shared/Keys.ts#L9), [:10](../source/shared/Keys.ts#L10) | 96, 110, 121 | Phase 3 |
+| [ServerHost.ts:356](../source/engine/server/ServerHost.ts#L356) | `status`: add loss | keep or plan |
+| [ServerEngineAPI.ts:400](../source/engine/server/ServerEngineAPI.ts#L400) | turn it into yield | stale: `*FindAllByFieldAndValue` is the generator; delete |
+| [ServerEngineAPI.ts:407](../source/engine/server/ServerEngineAPI.ts#L407) | maps for classname, target, targetname | G1 design 7 (entity index), stays |
+| [ServerEngineAPI.ts:413](../source/engine/server/ServerEngineAPI.ts#L413), [:435](../source/engine/server/ServerEngineAPI.ts#L435) | `startEdictId` as an edict? | G1 design 2 (API names) |
+| [ServerEngineAPI.ts:625](../source/engine/server/ServerEngineAPI.ts#L625) | "unhappy about this" (beam event, `@deprecated`) | G1 design 9, or delete with the method if nothing calls it |
+| [ServerPhysics.ts:595](../source/engine/server/physics/ServerPhysics.ts#L595) | double check `waterlevel` | check against `Pmove`/`checkWater`, then delete or fix |
+| [Server.ts:394](../source/engine/server/Server.ts#L394) | `dropClient` into `ServerClient` | keep or do |
+| [Server.ts:429](../source/engine/server/Server.ts#L429) | consolidate into one message | check |
+| [Defs.ts:95](../source/shared/Defs.ts#L95) | `moveTypes` name | G1 design 2, or rename (game-facing: both games) |
+
+### F. `// CR:` port comments (Phase 6)
+
+29 in engine and shared (`grep -rn "// CR:" source/engine source/shared`). Keep the ones that
+explain a deviation from Quake or a non-obvious choice, rewrite the ones that do in a tone a
+reader can use, drop the rest. Notes are first impressions for the phase to confirm.
+
+| Place | Says | Note |
+| :-- | :-- | :-- |
+| [ClientServerCommandHandlers.ts:423](../source/engine/client/ClientServerCommandHandlers.ts#L423) | this model does not exist | check against ClientEntities.ts:914 |
+| [ConsoleOverlay.ts:44](../source/engine/client/ConsoleOverlay.ts#L44) | `// Key.edit_line = '';` | commented-out code: delete |
+| [EntityLighting.ts:29](../source/engine/client/renderer/lighting/EntityLighting.ts#L29) | boss in E1M7 pitch black | explains a deviation: keep, reword |
+| [ShadowMap.ts:709](../source/engine/client/renderer/lighting/ShadowMap.ts#L709) | submodel skip commented out | check for commented-out code |
+| [ClientEntities.ts:576](../source/engine/client/ClientEntities.ts#L576) | playing with fire | say what the risk is, or drop |
+| [ClientEntities.ts:914](../source/engine/client/ClientEntities.ts#L914) | `progs/beam.mdl` does not exist in Quake | keep (game content the engine names: see game-entity-contract.md) |
+| [GL.ts:1325](../source/engine/client/GL.ts#L1325), [:1327](../source/engine/client/GL.ts#L1327) | clear colors | plain comments, drop the prefix |
+| [RendererCvars.ts:170](../source/engine/client/renderer/resources/RendererCvars.ts#L170) | gamma 1 is too dark | deviation: keep |
+| [Host.ts:160](../source/engine/common/Host.ts#L160) | leftover from QuakeC VM times | check whether the cvar has readers; drop with it |
+| [Fog.ts:35](../source/engine/client/renderer/scene/Fog.ts#L35) | from Ironwail's `Fog_SetupFrame` | attribution: keep |
+| [Com.ts:292](../source/engine/common/Com.ts#L292) | fake `pop.lmp` | ties to the `CheckRegistered` TODO (Phase 5) |
+| [Com.ts:337](../source/engine/common/Com.ts#L337) | palette loaded early | says why: keep without prefix |
+| [BSP29Loader.ts:86](../source/engine/common/model/loaders/BSP29Loader.ts#L86) | submodels must be last | says why: keep without prefix |
+| [BSP29Loader.ts:139](../source/engine/common/model/loaders/BSP29Loader.ts#L139), [:252](../source/engine/common/model/loaders/BSP29Loader.ts#L252) | sky texture hack | keep, or a TODO if it should go |
+| [BSP29Loader.ts:282](../source/engine/common/model/loaders/BSP29Loader.ts#L282) | unique texture id | says why: keep without prefix |
+| [BSP29Loader.ts:892](../source/engine/common/model/loaders/BSP29Loader.ts#L892) | temporarily disabled | say what and why, or delete the dead code |
+| [Pmove.ts:544](../source/engine/common/Pmove.ts#L544) | crouch hull for BSP30 later | a TODO or drop |
+| [EntityHulls.ts:38](../source/engine/common/collision/EntityHulls.ts#L38) | "don't ask" | say why, or drop |
+| [ServerHost.ts:262](../source/engine/server/ServerHost.ts#L262), [:720](../source/engine/server/ServerHost.ts#L720), [:937](../source/engine/server/ServerHost.ts#L937) | changelevel, signon buffer, `give` | check each |
+| [GameModule.ts:23](../source/engine/common/GameModule.ts#L23) | do not optimize this `import.meta.glob` | warns a reader: keep, reword |
+| [Console.ts:111](../source/engine/common/Console.ts#L111) | legacy color codes | Phase 3 names them |
+| [ServerPhysics.ts:320](../source/engine/server/physics/ServerPhysics.ts#L320), [:677](../source/engine/server/physics/ServerPhysics.ts#L677) | why a move is skipped | deviations: keep without prefix |
+| [ServerMessages.ts:637](../source/engine/server/ServerMessages.ts#L637) | QuakeC may not have alpha | stale (no QuakeC VM since 2026-04): reword |
+| [server/Com.ts:97](../source/engine/server/Com.ts#L97) | sync `existsSync` | keep or drop |
+
+### G. Dead id1 leftovers (Phase 7)
+
+Found by the search of [game-entity-contract.md](game-entity-contract.md) ("Dead id1 leftovers"),
+at `39dcb34c`, from reading. Deletions only. The phase first greps `source/engine`, `source/shared`,
+`source/game/id1` and `source/game/hellwave` (checked out) for every name below, tests included, and
+keeps anything that turns out to have a reader.
+
+| Place | What | Note |
+| :-- | :-- | :-- |
+| [Def.ts:36-52](../source/engine/common/Def.ts#L36-L52) | `Def.stat` | only sizes `ClientState.stats`, which nothing fills |
+| [Def.ts:57-120](../source/engine/common/Def.ts#L57-L120) | `Def.it`, `Def.rit`, `Def.hit` | no readers |
+| [Defs.ts:228](../source/shared/Defs.ts#L228) | `clientStat` | no readers; game-facing file, so the games are grepped too |
+| [ClientState.ts:189-213](../source/engine/client/ClientState.ts#L189-L213) | `stats`, `items`, `item_gettime`, `faceanimtime`, `completed_time`, `gametype` | written (`FirstPersonView.ts:93`; `ClientServerCommandHandlers.ts:974`, `:983`, `:993`), never read; the writes go too |
+| [ServerMessages.ts:32-71](../source/engine/server/ServerMessages.ts#L32-L71) | `ServerMessageEntity`'s `ammo_*`, `armorvalue`, `currentammo`, `items`, `items2`, `weapon`, `weaponmodel` | declared, never read. If game-entity-contract.md Phase 1 runs first, it folds this shape into `ServerEntity` and leaves these members out, and this row is done |
+| [Protocol.ts:51-56](../source/engine/network/Protocol.ts#L51-L56), [:68](../source/engine/network/Protocol.ts#L68), [:92-93](../source/engine/network/Protocol.ts#L92-L93) | `su.items`, `su.armor`, `su.weapon`, `svc.updatestat`, `svc.killedmonster`, `svc.foundsecret` | nothing outside `Protocol.ts` uses them. Deleting a protocol constant leaves its number unused: keep the numbering (no renumbering, no protocol version change) |
+
+## Phasing
+
+Each phase is one session and one commit on `engine-structure`, with `npx eslint --fix` on what
+it touched, `npm run typecheck` at zero and `npm test` passing.
+
+1. **Console warnings and errors** (A). Ask the event question first.
+2. **Errors with a class** (B). Ask about the `HostError` behavior changes and the two
+   `Host.Error` calls first.
+3. **Magic numbers** (C).
+4. **`writeEntitiesToClient`** (D).
+5. **TODO/FIXME sweep** (E), after 1 to 4 so their TODOs are already gone.
+6. **`// CR:` comments** (F).
+7. **Dead id1 leftovers** (G).
+
+Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
+
+## Documentation
+
+- Phase 1: `docs/events.md` (`console.print-line` row) and `EngineEvents.ts` if the event gets a
+  severity (`event-bus-docs-sync`); `docs/console.md` if it describes where output goes.
+- Phase 2: a short rule for which error class to throw, in
+  `.github/instructions/code-style-guide.instructions.md` (it loads every session, so two lines at
+  most) or in `docs/`; the `HostAlertEvent` JSDoc and `docs/events.md` if `Host.Error` is renamed.
+- Phases 3 to 7: no docs affected. Phase 3 adds `K.BACKQUOTE`, a key games can read: JSDoc on it.
+
+## Testing
+
+- Phase 1: a test that a warning and an error reach the platform channel for them (a stubbed
+  `console.warn`/`console.error` or the `console.print-line` arguments), and that an ordinary line
+  does not. Browser: one look at the dev tools console during boot (ask before a run).
+- Phase 2: a test for each site that moves to `HostError` (the error is recovered from, not a
+  crash); existing tests that match on `Error` messages must still pass. No tests for pure class
+  changes between `Error` and `SysError`.
+- Phase 3: existing tests cover the parsers (`cmd.test.ts`, edict parsing, `Com.Parse`); add one
+  that binding capture skips the console key if none exists.
+- Phase 4: a test that an entity outside the PVS gets a free delta and one inside does not
+  (check `test/server/server-attachments.test.ts`, the only test calling the method today).
+- Phases 5 and 6: none (comments only, unless a TODO turns into a change).
+- Phase 7: none (deletions of things nothing reads; `npm run typecheck` with Hellwave checked out
+  is the check).
+
+## Open questions
+
+1. Phase 1: a severity argument on `console.print-line` (recommended) or direct `console.warn`/`error`?
+2. Phase 2: may a bad temp entity type (`ClientServerCommandHandlers.ts:492`) drop the connection
+   (`HostError`) instead of crashing the page? What replaces the two `Host.Error` calls?
+3. Phase 3: where the shared character code names live (a `const enum` in `source/shared/`, name
+   to pick).

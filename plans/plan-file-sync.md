@@ -16,13 +16,40 @@ Decided with the developer (2026-12-12):
 3. All of G1 is done on one branch of its own, created from `main` when the work starts.
 4. The first design item is the game entity contract.
 5. The resource links in `.plan` are dropped.
+6. (2026-12-19) A demo ends quietly: `ClientHost.EndGame` publishes no `host.alert` when a demo
+   ends, and id1 keeps showing every alert it gets. Nothing changed in id1.
+7. (2026-12-19) F9 is a fourth G1 bug: a client connected to a remote server follows that server's
+   `sv_cheats`.
+8. (2026-12-19) F10 is a G1 bug: the sell screen shows id1's help screen again. id1 registers the
+   console command `help` (opening its help page), as the menu rework had planned and parked
+   (`menu-rework.md`, "What's left of the command surface"). The engine keeps running `help` until
+   the data editions are redesigned (G1 design item 10).
+9. (2026-12-19) game-entity-contract.md: Q1 to Q5 and Q7 answered (its "Decisions"); Q6 waits for a
+   suggestion to discuss, written into that plan. The answers to Q7 add G1 design items 10 to 12
+   and Phase 7 of engine-structure-cleanup.md.
 
-Next, on the new branch: commit this file, delete `.plan` and `deprecated-todo-triage.md`, fix the
-three bugs in G1, then write the game entity contract plan (the stub
-[game-entity-contract.md](game-entity-contract.md) grows into it) and `engine-structure-cleanup.md`.
+**G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
+stays open for the rest of G1):
 
-Line references are as of `c831cc70`. The ones in sections C, F and G1 were re-checked by hand; the
-rest come from the read-only audit and were not re-verified one by one.
+- Committed: `1f5e778a` (this file), `232471af` (`.plan` and `deprecated-todo-triage.md` deleted,
+  section H corrected), and the three bugs, one commit each with a test that fails without the
+  fix: `d236b66c` (F7, `COM.WriteFile`), `7553df78` (F7, the cheat rule for `eb_topics` and
+  `eb_publish`), `39dcb34c` (F1, the end of a demo; checked in a browser on 2026-12-19: a recorded
+  demo played to its end, and `stopdemo` during one, bring the main menu back with no alert and no
+  world left on screen; a demo loop, ambient sounds and pointer lock after the end were not checked).
+  Last run before `39dcb34c`: `npm test` 3872 passing, `npm run typecheck` zero errors, ESLint clean.
+- Plans: the G1 notes in this file (F1, F7, F9, F10), [engine-structure-cleanup.md](engine-structure-cleanup.md)
+  (seven phases, every place listed at `39dcb34c`) and [game-entity-contract.md](game-entity-contract.md)
+  with the developer's answers of 2026-12-19 recorded (decisions 7 to 9 here, "Decisions" there).
+- Waiting for the developer: everything under "Open questions" at the end of this file.
+- Next: the two remaining G1 bugs (F9, F10), one commit each, then Phase 1 of the game entity
+  contract (engine only). The cleanup's phases can run before, after or between the contract's
+  phases, each in a fresh session (`ServerMessages.ts` is in both: cleanup Phases 4 and 7 and the
+  contract's field list; not in parallel).
+
+Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
+F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
+re-checked by hand; the rest come from the read-only audit and were not re-verified one by one.
 
 [reflections-structure.md](reflections-structure.md) (not started, moves renderer code only) is
 also waiting for a branch from `main`. It touches none of the files G1 does, so the order between
@@ -222,6 +249,13 @@ hand. Nothing was run and nothing was checked in a browser.
    `info` `host.alert` ([ClientHost.ts:323-333](../source/engine/client/ClientHost.ts#L323-L333)),
    and id1 opens its alert page for every `host.alert` regardless of severity
    ([id1 Menu.ts:177](../source/game/id1/client/Menu.ts#L177)), titled "Host.EndGame".
+   *Fixed 2026-12-19 (`39dcb34c`): the end of the file and `stopdemo` disconnect (a demo loop goes
+   on with the next demo), and `EndGame` publishes no alert at the end of a demo; id1 unchanged
+   (decided with the developer). One more path the audit missed: `demonum` is 0 at boot, so a
+   `playdemo` with the menu closed ended in `NextDemo`, which printed "No demos listed with
+   startdemos" and left the stale client until the end of the file, where it now disconnects
+   (from reading: no unit test takes this path, and the browser run had connected once, which sets
+   -1, so it did not either).*
 2. **A model precached during play never reaches connected clients.** Only sounds have a message
    for that (`svc.loadsound`, [ServerMessages.ts:197](../source/engine/server/ServerMessages.ts#L197));
    the client quietly falls back to no model (`model_precache[modelindex] || null`,
@@ -241,9 +275,39 @@ hand. Nothing was run and nothing was checked in a browser.
    The dedicated server's `COM.WriteFile` ignores `len` ([server/Com.ts:153](../source/engine/server/Com.ts#L153)),
    so a demo recorded there carries up to 16 KiB of zeros at its end. `eb_topics` and `eb_publish`
    have no cheat gate ([Host.ts:319-345](../source/engine/common/Host.ts#L319-L345)).
+   *Fixed 2026-12-19 (`d236b66c`, `7553df78`). No demo is recorded on a dedicated server (`record`
+   is a client command), so nothing hit the `len` bug yet; the override broke the contract for any
+   caller.*
 8. **The engine imports a game type:** [Edict.ts:2](../source/engine/server/Edict.ts#L2) imports id1's
    `WorldspawnEntity`, next to the `BaseEntity` FIXME at line 22. The engine is meant to stay
    game-agnostic ([game-entity-contract.md](game-entity-contract.md), a stub).
+   *Planned 2026-12-19: Phase 1 of game-entity-contract.md deletes the import; an experiment showed
+   nothing else depends on it.*
+9. **A client connected to a remote server ignores that server's `sv_cheats`** (found 2026-12-19,
+   from reading the code, not run against a remote server). The client tells the cheat rule
+   `isServerActive: () => clientStaticState.serverController.state.active`
+   ([ClientHost.ts:90](../source/engine/client/ClientHost.ts#L90)), and the server controller is the
+   *local* server (`WorkerServerController` or `InThreadServerController`). During a game on a
+   remote server no local server runs, so `Cvar.CheatsAllowed` answers true and every cheat
+   variable (`r_fullbright`, `r_drawentities`, `fov`, ...) and `eb_publish` can be changed there.
+   `reportedCheats` already carries the remote server's `sv_cheats` from its server info; the
+   rule just never asks it. *G1 bug, decided 2026-12-19 (decision 7).* The reset of cheat variables when a server turns `sv_cheats` off
+   ([ClientServerCommandHandlers.ts:362](../source/engine/client/ClientServerCommandHandlers.ts#L362))
+   does not help, since they can be set again right after.
+10. **The sell screen runs a console command that does not exist** (found 2026-12-19, from reading).
+    `svc.sellscreen` runs `Cmd.ExecuteString('help')`
+    ([ClientServerCommandHandlers.ts:1001-1003](../source/engine/client/ClientServerCommandHandlers.ts#L1001-L1003)),
+    and nothing registers a command `help` (id1 has a menu *page* of that name). id1 sends it at the
+    end of the shareware episode (`Player.ts:1711`), so the player gets `Unknown command "help"`.
+    Tied to how the engine detects Quake's data editions (game-entity-contract.md, Q7).
+    The engine used to register `help` itself (pushing the page); the menu rework (`d2a99ea2`)
+    deleted it, and its plan parked the id1 replacement, so `bind F1 "help"` (Hellwave's
+    `default.cfg`, Quake's) does nothing either. *G1 bug, decided 2026-12-19 (decision 8).*
+11. **No nail or gunshot impact sounds since the port** (found 2026-12-19). The client preloads
+    `weapons/tink1.wav` and `ric1-3.wav` and plays none of them: `te.spike`, `te.superspike` and
+    `te.gunshot` only spawn particles. Quake's client played `tink1` on four of five spike impacts
+    and a ricochet on the fifth (FTEQW `cl_tent.c:1243-1254`). *They come back, played by id1's own
+    code (decided 2026-12-19): game-entity-contract.md Phase 3.*
 
 ## G. Breaking it out
 
@@ -257,11 +321,26 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
 
 **Bugs, one commit each, no plan:**
 
-1. The dedicated server's `COM.WriteFile` and `len` (F7).
-2. The cheat gate on `eb_topics` and `eb_publish` (F7).
-3. Demo end cleanup and the id1 alert (F1).
+1. The dedicated server's `COM.WriteFile` and `len` (F7). *Done, `d236b66c`. Test:
+   `test/server/node-com.test.ts` writes 3 of 6 bytes into a temporary game directory and expects
+   a 3-byte file (6 without the fix).*
+2. The cheat gate on `eb_topics` and `eb_publish` (F7). *Done, `7553df78`. The commands act on
+   their own realm's bus and cannot forward to the server like the other cheat commands, so they
+   ask the rule cheat variables follow, now `Cvar.CheatsAllowed()` (documented in
+   `docs/console.md`). Test: `test/common/host-commands.test.ts`, refused with a message and no
+   event while a server runs with `sv_cheats 0`, working with `1` and with no server (2 of 5 fail
+   without the fix).*
+3. Demo end cleanup and the id1 alert (F1). *Done, `39dcb34c`, engine only (`CL.StopPlayback` is
+   gone). Tests: `test/client/client-demos.test.ts` (end of the file without a demo loop
+   disconnects and shuts the client game down; with a loop the next demo plays without a
+   disconnect; `stopdemo` disconnects) and `test/common/host-alert.test.ts` (no alert at the end
+   of a demo); 4 fail without the fix. Browser check in Status. Not covered: the boot path in F1's
+   note.*
+4. The client's cheat rule on a remote server (F9). *Decided 2026-12-19, one commit with a test.*
+5. The sell screen runs a command that does not exist (F10). *Decided 2026-12-19: id1 registers
+   `help` (decision 8), an id1 commit on its own branch `engine-structure` and a pointer bump.*
 
-**Mechanical cleanup, one plan (`engine-structure-cleanup`), a phase per item:**
+**Mechanical cleanup, one plan ([engine-structure-cleanup.md](engine-structure-cleanup.md), written 2026-12-19 with every place listed), a phase per item** (a seventh, the dead id1 leftovers, added 2026-12-19 from game-entity-contract.md decision 7):
 
 1. `Con.PrintWarning` and `Con.PrintError` also go to `console.warn` and `console.error`
    ([Console.ts:167](../source/engine/common/Console.ts#L167), [:177](../source/engine/common/Console.ts#L177)).
@@ -273,7 +352,7 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
    `K.BACKQUOTE` for the `96` at [MenuItem.ts:889](../source/engine/client/menu/MenuItem.ts#L889),
    the placeholder keycode comments in `Keys.ts`.
 4. `writeEntitiesToClient`: a `Set` for `visedicts`, the warning text (F4).
-5. A sweep of the 53 TODO/FIXME left in engine and shared: delete the stale ones (for example
+5. A sweep of the 53 TODO/FIXME (50 after the bug fixes) left in engine and shared: delete the stale ones (for example
    `FIXME: turn it into yield`, [ServerEngineAPI.ts:400](../source/engine/server/ServerEngineAPI.ts#L400)),
    move the rest into a plan.
 6. The 29 `// CR:` port comments: keep what still explains a deviation from Quake, drop the rest.
@@ -283,7 +362,10 @@ comes first; the order of the rest is open.
 
 1. **Game entity contract** ([game-entity-contract.md](game-entity-contract.md)): the id1 type the
    engine imports (F8), the `FL_ITEM` nudge in [ServerArea.ts:234](../source/engine/server/physics/ServerArea.ts#L234),
-   the ricochet sounds the engine plays but id1 precaches (`Weapons.ts:93`).
+   the ricochet sounds the engine plays but id1 precaches (`Weapons.ts:93`). *Plan written
+   2026-12-19; Q1 to Q5 and Q7 answered the same day, Q6 open. The ricochet item was described
+   wrong: the client preloads the sounds and plays none of them; the plan has the details and the
+   other game knowledge its search found in the engine.*
 2. **Client API names:** the `CL`, `SV`, `VID`, `SCR` namespaces in `ClientEngineAPI`, `ModForName`,
    `ModById`, `AllocDlight`, `CL.time` to `localtime`, `CL.intermission` next to
    `CL.intermissionState`, and a naming rule for generators (`*GetEntities`,
@@ -303,6 +385,14 @@ comes first; the order of the rest is open.
 9. **Dead ends, implement or delete:** the `#emitProjectiles` stub and the unused `svc.nails`
    ([ClientEntities.ts:1611](../source/engine/client/ClientEntities.ts#L1611)); the empty
    `WorkerCOM` ([WorkerFramework.ts:69](../source/engine/common/WorkerFramework.ts#L69)).
+10. **Quake's data editions** (added 2026-12-19, game-entity-contract.md decision 7):
+    `COM.CheckRegistered` and its `pop.lmp` checksum, `-rogue`/`-hipnotic`, `registered` and
+    `gameFlavors` for games, `ShowSellScreen` and the `help` the sell screen runs. Details in
+    game-entity-contract.md, "Bigger than this plan".
+11. **`teamplay`** (added 2026-12-19, same source): a game cvar the engine registers for `aim` and
+    `say_team` ([Server.ts:298](../source/engine/server/Server.ts#L298)).
+12. **Temp entities as client events** (added 2026-12-19, same source): the direction after
+    game-entity-contract.md Phase 3 (Q5 (c)); `DispatchBeamEvent` is already deprecated for it.
 
 ### G2. The other areas
 
@@ -365,3 +455,11 @@ sessions after that commit work from it, and the last of them deletes it.
 
 1. **Is `cl_areaportals` defaulting to `0` intentional?**
 2. **Is handling more than 1k NPCs still a goal?**
+3. **The game entity contract, Q6** (the physics code's `h2ohit1`/`dland2`): a suggestion to
+   discuss is at the end of [game-entity-contract.md](game-entity-contract.md). Its Phase 3 needs
+   the answer. (Its Q1 to Q5 and Q7 were answered 2026-12-19, decision 9.)
+4. **The cleanup**, three questions at the end of
+   [engine-structure-cleanup.md](engine-structure-cleanup.md), each needed only by its phase: Q1
+   (Phase 1) a severity argument on `console.print-line`; Q2 (Phase 2) `HostError` for a bad temp
+   entity type and what replaces the two `Host.Error` calls; Q3 (Phase 3) where the character code
+   names live.

@@ -1,54 +1,433 @@
 # One compiler-checked contract for entities between the engine and game modules
 
-Status: stub. Not started. It follows [game-module-contract.md](game-module-contract.md), which made
-the game API classes compiler-checked and left the entity side out on purpose. Nothing here is a
-decision yet; it records what was found so the design starts from facts.
+## Status
+
+Planned 2026-12-19, nothing implemented. The first design item of G1 in
+[plan-file-sync.md](plan-file-sync.md); it follows [game-module-contract.md](game-module-contract.md),
+which made the game API classes compiler-checked and left the entity side out on purpose.
+
+- **Branch:** `engine-structure` (all of G1 is on one branch, decided 2026-12-12). The id1 phases
+  also need a branch `engine-structure` in `source/game/id1` (`submodule-aware-commit`). Hellwave
+  only if a phase changes what it relies on (see "Hellwave" under Context).
+- **Decided 2026-12-19:** Q1 to Q5 and Q7 (see "Decisions" under Context). Q6 is open, with a
+  suggestion to discuss.
+- **Next:** Phase 1 (engine side only).
+- Line references are as of `39dcb34c` (engine) and the id1 commit checked out with it.
 
 ## Context
 
-Researched 2026-09-19 while writing `game-module-contract.md`.
+Researched 2026-09-19 (stub) and 2026-12-19 (this plan). Two experiments were run in a scratch
+worktree and thrown away; their results are below, marked as such.
+
+### The entity boundary today
 
 - The engine reaches a game's entities through `ServerEdict.entity`, typed as a hand-written
-  `BaseEntity` interface in [Edict.ts](../source/engine/server/Edict.ts). It carries a
-  `FIXME: we should improve this interface and make the actual BaseEntity implement it`.
-- The game's own `BaseEntity` class ([id1 BaseEntity.ts](../source/game/id1/entity/BaseEntity.ts))
-  declares no `implements`. The two are bridged by casts: `ServerGameAPI.prepareEntity` in
-  [id1 GameAPI.ts](../source/game/id1/GameAPI.ts) uses `edict.entity as unknown as BaseEntity`
-  and `edict as unknown as MutableServerEdict`.
-- The type graph leaks in both directions (type-only imports):
-  - engine → game: `Edict.ts` imports `WorldspawnEntity` from `game/id1/entity/Worldspawn.ts`, so
-    the engine names a concrete game. What the engine actually reads from the worldspawn entity is
-    small (`ServerMessages.ts` declares a local `WorldspawnMessageEntity` with `message` and
-    `sounds`).
-  - game → engine: `id1/entity/BaseEntity.ts` imports `ServerEdict` from `engine/server/Edict.ts`
-    and casts `this.edict! as RuntimeServerEdict` at several call sites.
-- The engine calls into entities (`think`, `touch`, `use`, `blocked`, `spawn`, ...) and reads or
-  writes plain fields (`origin`, `velocity`, `movetype`, `solid`, ...). That is what the engine-side
-  interface declares, without documenting who writes what or when.
-- Not yet looked at: whether the client-side entity handlers (`BaseClientEdictHandler`) have the
-  same kind of gap.
+  `BaseEntity` interface in [Edict.ts:22-94](../source/engine/server/Edict.ts#L22-L94) with
+  `// FIXME: we should improve this interface and make the actual BaseEntity implement it`.
+  It extends `SerializableEntity` (`GameInterfaces.ts:496`, an abstract class with a
+  `Symbol.hasInstance` marker).
+- The game's own class, [id1 BaseEntity.ts:64](../source/game/id1/entity/BaseEntity.ts#L64)
+  (`export default abstract class BaseEntity`), declares no `implements`.
+  **Experiment:** adding `implements` (the engine interface) to it gives zero type errors today.
+  The class already matches; the declaration is just missing.
+- Games get `ServerEdict` as `Readonly<…>` of the engine class through `GameInterfaces.ts:34`, so
+  `entity` is read-only on the game's side. id1 writes it anyway, in `prepareEntity`, through
+  `edict as unknown as MutableServerEdict` ([id1 GameAPI.ts:604](../source/game/id1/GameAPI.ts#L604),
+  type at line 70).
+- Everything the engine hands back as an entity is typed as the engine interface: `edict.entity`,
+  `GameTrace.entity` (`BaseEntity | ClientEdict | null`, [GameApiSupport.ts:43](../source/engine/common/GameApiSupport.ts#L43)),
+  the edicts of `FindByFieldAndValue`/`FindAllByFieldAndValue`. id1 casts those back to its class
+  with `as unknown as BaseEntity` in 10 places outside tests ([BaseEntity.ts:590](../source/game/id1/entity/BaseEntity.ts#L590),
+  [:811](../source/game/id1/entity/BaseEntity.ts#L811), [:825](../source/game/id1/entity/BaseEntity.ts#L825),
+  [:839](../source/game/id1/entity/BaseEntity.ts#L839), [GameAPI.ts:599](../source/game/id1/GameAPI.ts#L599),
+  [Player.ts:1010](../source/game/id1/entity/Player.ts#L1010), [AI.ts:667](../source/game/id1/helper/AI.ts#L667),
+  [BaseMonster.ts:201](../source/game/id1/entity/monster/BaseMonster.ts#L201),
+  [Weapons.ts:170](../source/game/id1/entity/Weapons.ts#L170), [:392](../source/game/id1/entity/Weapons.ts#L392)).
+  The `unknown` step is needed only because the two types are unrelated; with `implements` in
+  place, a downcast `as BaseEntity` (or an `instanceof` check) is enough.
 
-## Goals (draft)
+### Imports across the boundary
 
-1. What the engine expects of an entity lives in one shared interface under `source/shared/`,
-   with JSDoc saying who reads or writes each member and when.
-2. The game's `BaseEntity` declares `implements` on it, so `npm run typecheck` reports drift.
-3. No `as unknown as` at the boundary, no engine import of a concrete game's type, and no game
-   import of an engine file for edict types.
+- **Engine → game:** [Edict.ts:2](../source/engine/server/Edict.ts#L2) imports id1's
+  `WorldspawnEntity` type and re-exports it as an alias at line 96, which nothing reads.
+  **Experiment:** deleting both lines gives zero type errors, and afterwards nothing in
+  `source/engine/` or `source/shared/` imports from `source/game/`.
+- **Game → engine:** [id1 BaseEntity.ts:4](../source/game/id1/entity/BaseEntity.ts#L4) imports
+  `ServerEdict` from `engine/server/Edict.ts` and casts `this.edict! as RuntimeServerEdict` in five
+  calls (`StartSound`, `Traceline`, `equals`). **Experiment:** deleting the import and the five
+  casts gives zero type errors. It is the only engine import in id1 outside tests; Hellwave has none.
 
-## Non-goals (draft)
+### What the engine calls and reads on an entity
 
-- Redesigning the entity classes, changing runtime behavior, or touching the savegame format.
+- **Calls:** `think` ([ServerPhysics.ts:150](../source/engine/server/physics/ServerPhysics.ts#L150), [:499](../source/engine/server/physics/ServerPhysics.ts#L499)),
+  `touch` (ServerPhysics.ts:168, :172; [ServerArea.ts:164](../source/engine/server/physics/ServerArea.ts#L164)),
+  `blocked` (ServerPhysics.ts:455), `restoreSpawnParameters` ([Server.ts:470](../source/engine/server/Server.ts#L470)),
+  `serialize`/`deserialize` ([ServerSavegame.ts:66](../source/engine/server/ServerSavegame.ts#L66), [:182](../source/engine/server/ServerSavegame.ts#L182)),
+  `clear` ([Edict.ts:256](../source/engine/server/Edict.ts#L256)), `free` (Edict.ts:596), `equals`
+  (ServerPhysics.ts:382). `spawn`, `use`, `interact` and `assignInitialData` are declared; the
+  phase that writes the JSDoc checks who calls them.
+- **Fields:** the interface lists about 60 members without saying who writes which. Besides it,
+  the engine declares local entity shapes that widen it:
+  - `ServerMessageEntity` ([ServerMessages.ts:32-71](../source/engine/server/ServerMessages.ts#L32-L71))
+    adds Quake player fields. Of them the server reads `weaponframe` (lines 446, 493),
+    `dmg_take`/`dmg_save`/`dmg_inflictor` (804-814, and writes `dmg_take`/`dmg_save` back to 0),
+    `frags` (989); `ammo_*`, `armorvalue`, `currentammo`, `items`, `items2`, `weapon` and
+    `weaponmodel` are declared and never read.
+  - `WorldspawnMessageEntity` (ServerMessages.ts:27): `message` (the level name in `serverdata`,
+    line 296) and `sounds` (the CD track, line 318).
+  - `PlayerClientdataEntity` and `DynamicSpawnClientEntity` ([Server.ts:37-42](../source/engine/server/Server.ts#L37-L42)),
+    `ServerClientEntity` ([Client.ts:24-25](../source/engine/server/Client.ts#L24-L25)): the engine writes
+    `button0`, `button1`, `button2`, `v_angle` and `impulse` from every user command
+    ([Server.ts:665-672](../source/engine/server/Server.ts#L665-L672)) and reads `clientdataFields`.
+  - `ServerEntity` in [Navigation.ts:118](../source/engine/server/Navigation.ts#L118): `target`,
+    `targetname`, `spawnflags`.
 
-## Open questions
+  These are the protocol of a Quake-like game as much as one game's fields (`svc.damage`,
+  `svc.updatefrags`, the level name). The contract should declare them once, optional where a
+  game may not have them, with who writes them.
 
-- Where does the shared entity interface live: in `GameInterfaces.ts` or a file of its own?
-- How is `ServerEdict.entity` typed so both sides agree without the engine naming a game: a shared
-  interface, or a generic edict type?
-- Which of the optional hooks (`think?`, `touch?`, `use?`, `blocked?`) stay optional, and which
-  members does the engine really write?
-- Does the client-side entity handler boundary get the same treatment in this plan or its own?
+### Game knowledge in the engine (the three from the audit)
+
+1. **The id1 type import** (above): a deletion, no decision.
+2. **`FL_ITEM`** in [ServerArea.ts:230-238](../source/engine/server/physics/ServerArea.ts#L230-L238):
+   with the game capability `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK` (id1 declares it in
+   `main.ts:12`, Hellwave does not), every linked entity's absolute box grows by 1 unit on each
+   side, and an entity with `FL_ITEM` grows to 15 units horizontally and 0 vertically, Quake's
+   wider pick-up box for items. The `// TODO: should be a feature flag for the game` is half done:
+   the capability gates it, but the engine still knows what an item is and how much wider its box
+   is. `FL_ITEM` lives in `source/shared/Defs.ts:67` with the other `FL_*` bits.
+3. **Ricochet sounds.** The audit's description was wrong: the engine does not play them. The client
+   preloads `weapons/tink1.wav`, `ric1.wav`, `ric2.wav`, `ric3.wav` at startup
+   ([ClientEntities.ts:899-908](../source/engine/client/ClientEntities.ts#L899-L908), declared at
+   lines 59-67, called from `ClientLifecycle.ts:43`), and nothing reads them: `te.spike`,
+   `te.superspike` and `te.gunshot` only spawn particles
+   ([ClientServerCommandHandlers.ts:444-452](../source/engine/client/ClientServerCommandHandlers.ts#L444-L452)).
+   Quake's client played `tink1` on four of five spike impacts and a random ricochet on the fifth
+   (FTEQW still does, `engine/client/cl_tent.c:1243-1254`), so id1 players hear no nail impacts
+   here (tracked as F11 in plan-file-sync.md). On the game side, [id1 Weapons.ts:93-102](../source/game/id1/entity/Weapons.ts#L93-L102)
+   precaches them "(used in c code)" under `// FIXME: move “use in c code” precache commands back
+   to the engine`; that note is stale. Hellwave plays the ricochets itself with `StartSound`
+   (`hellwave/entity/Weapons.ts:10-14`, `:44`) and relies on id1's precache. The same preload also
+   holds the sounds the engine does play: `wizard/hit.wav` (`te.wizspike`), `hknight/hit.wav`
+   (`te.knightspike`, which id1 never sends: its knight spike uses `TE_SPIKE`) and
+   `weapons/r_exp3.wav` (the explosions); and the beam models `progs/bolt.mdl`, `bolt2.mdl`,
+   `bolt3.mdl` and `progs/beam.mdl`, which no Quake data has (lines 910-917). A game without these
+   files loses the sound or the beam silently; nothing crashes.
+
+### Game knowledge in the engine (found in this plan's search)
+
+A read-only sweep of `source/engine/` and `source/shared/` on 2026-12-19; every item below was
+checked against the source by hand except where marked. Sorted by what it would take.
+
+**Server gameplay sounds** (entity behavior, in this plan's scope):
+
+- [ServerPhysics.ts:582](../source/engine/server/physics/ServerPhysics.ts#L582), [:591](../source/engine/server/physics/ServerPhysics.ts#L591):
+  `misc/h2ohit1.wav` when a toss or step entity enters or leaves water.
+- [ServerPhysics.ts:717](../source/engine/server/physics/ServerPhysics.ts#L717): `demon/dland2.wav`,
+  the Fiend's landing sound, on every `MOVETYPE_STEP` landing, whatever the monster.
+- id1 precaches both ([Worldspawn.ts:109-110](../source/game/id1/entity/Worldspawn.ts#L109-L110));
+  a game that does not gets one "was not precached" print per map and a late `svc.loadsound`.
+
+**Classnames, key names and model names** (in scope):
+
+- Navigation links teleporters by Quake's rules: `trigger_teleport`, `target` → `targetname`,
+  spawnflag 1 as "players only", a `targetname` as "inactive until fired"
+  ([Navigation.ts:1717-1773](../source/engine/server/Navigation.ts#L1717-L1773), constant at :127-128),
+  and reads `centerPoint` (:1738), a getter of id1's class (`BaseEntity.ts:188`) that the engine
+  interface does not declare: a game whose teleporter lacks it fails the navigation build with a
+  `TypeError` (from reading).
+- `give` accepts only `item_*` and `weapon_*` classnames ([ServerHost.ts:957](../source/engine/server/ServerHost.ts#L957));
+  the `// CR:` at :937 says so.
+- The `viewmodel`, `viewframe`, `viewnext`, `viewprev` commands look for a `viewthing` entity
+  ([ServerHost.ts:227](../source/engine/server/ServerHost.ts#L227)), which id1 defines (`Misc.ts:77`).
+- The entity key `light` is renamed to `light_lev` while parsing ([Edict.ts:421-422](../source/engine/server/Edict.ts#L421-L422)),
+  QuakeC's field name clash; id1 reads `light_lev`.
+- `progs/player.mdl` is the only model that gets shirt and pants colors
+  ([AliasMDLLoader.ts:299](../source/engine/common/model/loaders/AliasMDLLoader.ts#L299), used in
+  `AliasModelRenderer.ts:121`, `:169`), and the only one that saves `PF_MODEL` in player updates
+  ([ServerMessages.ts:423](../source/engine/server/ServerMessages.ts#L423)). A game with a player
+  model of another name loses team colors.
+- `FL_MONSTER` widens missile traces against monsters ([ServerCollision.ts:796](../source/engine/server/physics/ServerCollision.ts#L796)),
+  Quake's `sv_world.c` behavior; a comment names id1's bosses. Convention, keep.
+- `'player'` and `'worldspawn'` are named by the engine on purpose (`docs/game-module-contract.md`),
+  as are its own renderer entities (`func_fog`, `env_cubemap`, `light` with `_color`). Keep.
+
+**Fields** (in scope, part of A): the local entity shapes listed under "What the engine calls and
+reads", and two members of the engine interface no engine code uses: `interact?` (id1's use key,
+`Player.ts:1471`) and `chain` ([Edict.ts:63](../source/engine/server/Edict.ts#L63), [:32](../source/engine/server/Edict.ts#L32)).
+
+**Dead id1 leftovers** (no decision, deletions; [engine-structure-cleanup.md](engine-structure-cleanup.md) Phase 7, decision 7):
+
+- `Def.stat` ([Def.ts:36-52](../source/engine/common/Def.ts#L36-L52)) only sizes an array nothing
+  fills (`ClientState.ts:39-40`, `:189`); `Def.it`, `Def.rit`, `Def.hit` (Def.ts:57-120) and
+  `clientStat` ([Defs.ts:228](../source/shared/Defs.ts#L228)) have no readers.
+- Client state that nothing reads ([ClientState.ts:189-213](../source/engine/client/ClientState.ts#L189-L213)):
+  `stats`, `items`, `item_gettime`, `faceanimtime` (written in `FirstPersonView.ts:93`),
+  `completed_time` (written in `ClientServerCommandHandlers.ts:974`, `:983`, `:993`), `gametype`.
+  None is exposed through `ClientEngineAPI`, and id1 reads none.
+- The `ammo_*`, `armorvalue`, `currentammo`, `items`, `items2`, `weapon`, `weaponmodel` members of
+  `ServerMessageEntity` (above).
+- Protocol constants nothing outside `Protocol.ts` uses: `su.items`, `su.armor`, `su.weapon`
+  (lines 51-56), `svc.updatestat`, `svc.killedmonster`, `svc.foundsecret` (lines 68, 92-93).
+
+**A bug found on the way** (no plan; tracked as F10 in plan-file-sync.md): `svc.sellscreen` runs the console command `help`
+([ClientServerCommandHandlers.ts:1001-1003](../source/engine/client/ClientServerCommandHandlers.ts#L1001-L1003)),
+which nothing registers (id1 has a menu *page* `help`). id1 sends it at the end of the shareware
+episode (`Player.ts:1711`), and the player gets `Unknown command "help"`.
+
+**Bigger than this plan** (G1 design items of their own, decision 7):
+
+- **Quake's data editions:** `COM.CheckRegistered` tests `gfx/pop.lmp` against Quake's checksum
+  ([Com.ts:282-300](../source/engine/common/Com.ts#L282-L300)), `-rogue`/`-hipnotic` add mission
+  pack directories (`Com.ts:309-315`, `:715-719`), and games get `registered` and `gameFlavors`
+  (`GameFlavors`, [GameApiSupport.ts:6-10](../source/engine/common/GameApiSupport.ts#L6-L10);
+  `ServerEngineAPI.ts:71-96`, `CommonEngineAPI.ts:25-50`) plus `ShowSellScreen`. Any data set
+  without Quake's `pop.lmp` is "shareware" to id1, which changes behavior on it (`Player.ts:1710`,
+  `Knights.ts:329`, `Weapons.ts:905`, `Triggers.ts:454`); Hellwave inherits that.
+- **`teamplay`** is registered by the engine ([Server.ts:298](../source/engine/server/Server.ts#L298):
+  "actually a game cvar, but we need it here") for QuakeC's `aim` (`Edict.ts:1038`, `:1062`) and
+  `say_team` (`ServerHost.ts:569`).
+- **Temp entities as a whole:** the `te.*` effects are Quake's protocol, with Quake's monster names
+  in it (`wizspike`, `knightspike`, `tarexplosion`); `ServerEngineAPI.DispatchBeamEvent` is already
+  `@deprecated use client events instead` (`ServerEngineAPI.ts:620-625`).
+- **Menu art and the start map:** `M.Init` awaits `gfx/menudot1-6.lmp` and fails without them
+  (`Menu.ts:580-587`, from the sweep); the default single player start runs `map start`
+  (`ClientLifecycle.ts:24-28`). Every Quake data set, LibreQuake too, has both.
+
+**Conventions, keep** (listed so they are not taken for leaks): the `te.*` numbers and particle
+effects, `svc.intermission`/`finale`/`cutscene`, `health <= 0` as dead in QuakeC ports
+(`checkclient`, `kill`, savegame), the QuakeC movement builtins (`ServerMovement.ts`, `aim`),
+`FL_GODMODE`/`FL_NOTARGET` toggled by `god`/`notarget`, the BSP29 ambient sounds
+(`Sound.ts:331`), UI assets (`gfx.wad`, `conback`, `palette.lmp`), `defaultGame = 'id1'`.
+
+### Client side
+
+`BaseClientEdictHandler` is a class in `source/shared/ClientEdict.ts` that a game's handlers
+extend, and `ClientGameConstructor.GetClientEdictHandler` returns `typeof BaseClientEdictHandler`
+(`GameInterfaces.ts:452`), so the client-side handler boundary is checked by `extends` already.
+`ClientEdict` itself is an engine class re-exported read-only (`GameInterfaces.ts:33`).
+
+### Hellwave
+
+Hellwave builds on id1: 19 of its non-test files import id1, and its items and monsters extend
+id1's classes (`HellwaveBackpackEntity extends Id1BackpackEntity`, `HellwaveDogMonsterEntity extends
+DogMonsterEntity`, ...), so a change to id1's `BaseEntity` reaches it. It is its own repository and
+is untracked in this one; a phase that changes a type Hellwave uses runs `npm run typecheck` with
+it checked out and says so in its log. Hellwave declares no capabilities (`main.ts:10`), so its
+items, which carry `FL_ITEM` from id1, get neither the 1-unit link epsilon nor the item widening
+(intended, the developer confirmed on 2026-12-19).
+
+### Decisions (with the developer, 2026-12-19)
+
+1. **(Q1)** The shared interface is `ServerEntity` in a file of its own, `source/shared/ServerEntity.ts`,
+   re-exported by `GameInterfaces.ts` so games keep importing from one place.
+2. **(Q2)** `prepareEntity` returns the entity (`null` to skip it, today's `false`) and the engine
+   assigns `edict.entity`. id1 moves with it (Hellwave inherits id1's `GameAPI`).
+3. **(Q3)** One narrowing helper per game (`instanceof` its `BaseEntity`) replaces the casts; the
+   engine types stay plain.
+4. **(Q4)** The capability `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK` goes. id1 widens the box per
+   entity; Hellwave's narrower item box is a deliberate choice and stays as it is.
+5. **(Q5)** (b) in this plan: the game names the sound and model of each temp entity type through
+   `ClientEngineAPI`, the engine keeps the particles. (c), temp entities as client events, is the
+   direction for later (a G1 design item of its own, decision 7). The nail and gunshot impact
+   sounds come back, played by id1's own code, not through the table.
+6. **(Q6)** Open: the developer asked for a suggestion to discuss first (see Open questions).
+7. **(Q7)** (a): this plan takes the entity-related items (H, the fields). The dead id1 leftovers
+   become Phase 7 of [engine-structure-cleanup.md](engine-structure-cleanup.md). The sell screen
+   bug gets its own commit (F10 in plan-file-sync.md). Quake's data editions, `teamplay` and temp
+   entities as client events become G1 design items of their own, after this plan.
+
+## Goals
+
+1. What the engine expects of an entity is one interface under `source/shared/`, with JSDoc
+   saying who reads or writes each member and when, including the fields the engine reads today
+   through local shapes (`ServerMessageEntity`, `PlayerClientdataEntity`, ...).
+2. id1's `BaseEntity` declares `implements` on it, so `npm run typecheck` reports drift.
+3. No `as unknown as` at the boundary, no engine import of a game, no game import of an engine
+   file.
+4. The engine stops knowing id1's notions that this plan takes on (items, temp entity assets,
+   gameplay sounds, the classnames and model names above), or keeps them behind an explicit,
+   documented switch a game opts into.
+
+## Non-goals (this pass)
+
+- Redesigning the entity classes, changing runtime behavior other than what goal 4 moves, or the
+  savegame format.
+- Renaming the Quake API namespaces of `ClientEngineAPI` (G1 design item 2).
+- Strong entity references with handles or generations (`owner`, `enemy` as `WeakRef`; plan-file-sync
+  section C).
+- The client entity architecture beyond typing (`client-entity-architecture.md`).
+
+## Design
+
+Each part names the decision it follows (see "Decisions" under Context).
+
+### A. The shared entity interface (decision 1)
+
+Move `BaseEntity` from `Edict.ts` into `source/shared/ServerEntity.ts` as the interface
+`ServerEntity`, with the members of the local shapes folded in (Navigation's local `ServerEntity`
+type goes with it). Every member gets a JSDoc line: written by the engine, by the game, or both;
+read by whom; when. Members only some games have stay optional. `GameInterfaces.ts` re-exports it.
+`Edict.ts` re-exports nothing of a game and types `ServerEdict.entity` with the shared interface.
+
+### B. Attaching an entity to an edict (decision 2)
+
+`prepareEntity(edict, classname, initialData)` returns the entity it created, or `null` when there
+is none for the classname, and the engine assigns `edict.entity`. The game no longer writes the
+read-only field through a cast. Callers today: `Edict.ts:491`, `ServerEngineAPI.ts:589`,
+`ServerHost.ts:759`, `ServerSavegame.ts:163`, `Server.ts:883`, `:971`. Engine and id1 change in one
+step, because it is a contract change.
+
+### C. Getting a game's own class back (decision 3)
+
+`edict.entity`, `trace.entity` and the lookups return the shared interface. With `implements` in
+place, the game narrows them in one helper of its own (`instanceof` its `BaseEntity`), not with
+casts spread over the code.
+
+### D. id1 implements it
+
+`implements` on id1's `BaseEntity`, the five `RuntimeServerEdict` casts and the import go, the
+`as unknown as` casts become the helper of C. Experiments say the type errors start at zero, so
+the work is in the helper and the JSDoc, not in reshaping the class.
+
+### E. Link box padding per entity (decision 4)
+
+The capability `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK` goes (`Defs.ts:239`, id1 `main.ts:12`,
+the two tests that name it), and with it the engine's `FL_ITEM` rule in `ServerArea.linkEdict`.
+An optional entity member, a padding the engine adds to the absolute box when linking (`null` or
+absent for none), replaces both. It is data, not a call, because `linkEdict` runs for every move.
+id1 sets the 1-unit epsilon on every entity and 15/15/0 on its items, exactly the boxes of today.
+Folding the epsilon into the same member is this plan's reading of "id1 widens per entity": the
+alternatives (the engine always adds 1 unit, or nobody does) would change Hellwave's or id1's boxes.
+
+Hellwave's entities extend id1's classes, so they would inherit id1's padding. Hellwave keeps its
+current boxes (no epsilon, no widening; decided). Phase 3 designs the opt-out: an id1 switch
+Hellwave's `GameAPI` sets, or overrides on Hellwave's side. A Hellwave change is its own commit in its
+own repository; the developer is told before it.
+
+### F. Temp entity assets and impact sounds (decision 5)
+
+The dead preloads go (`tink1`, `ric1-3`, `progs/beam.mdl`), and so do id1's "(used in c code)"
+notes. The game names the sound and model of each `te.*` type in a small table it gives
+`ClientEngineAPI` in `Init`. The engine keeps the particles and plays what the table names, or
+nothing. id1's table names today's assets (`wizard/hit.wav`, `hknight/hit.wav`,
+`weapons/r_exp3.wav`, the bolt models), so nothing changes in what it shows or sounds like.
+
+The nail and gunshot impact sounds come back in id1's own code, not in the table: `tink1` on four of
+five spike impacts, a random `ric1-3` on the fifth (Quake's rule). Phase 3 picks where id1 plays
+them: on the server with `StartSound` where it sends `te.spike`, `te.superspike`, `te.gunshot` (as
+Hellwave does for its ricochets), or in its client code if a temp entity reaches the client game
+by then. Either way, the precache in `Weapons.ts:93-102` stays and loses its stale FIXME.
+
+### G. Gameplay sounds of the physics code (Q6, open)
+
+`h2ohit1` and `dland2` are chosen by the game, with no change in what id1 sounds like. The
+suggestion under Q6 is waiting for the developer; Phase 3 needs it.
+
+### H. Names (no question)
+
+- Navigation computes a center the way id1's `centerPoint` does (`absmin`/`absmax` for a brush
+  entity, `origin` otherwise), from members the interface declares.
+  Which entities are teleporters, and their rules, come from the game (designed in the phase; the
+  simplest form is an optional entity member the navigation build reads, such as
+  `navigationTeleport: { destination, monsters }`).
+- `give` asks the game whether a classname may be given (or drops its own check and lets
+  `prepareEntity` refuse), `viewthing` and `light_lev` become documented conventions or move to
+  the game, and the player model check becomes a precache flag (`ModelPrecacheFlags` exists
+  already, protocol 43). Each is small; the phase writes down what it chose.
 
 ## Phasing
 
-To be written once the open questions are answered, following the `plan-first-workflow` skill.
+Fixed 2026-12-19, after the decisions. Each phase in a fresh session.
+
+1. **Engine side only:** delete the id1 import (F8), move the interface to
+   `source/shared/ServerEntity.ts` as `ServerEntity` with JSDoc (A), fold the local shapes in, type
+   `ServerEdict.entity` and `GameTrace.entity` with it, re-export it from `GameInterfaces.ts`. The
+   boundary test for engine and shared. No game change needed for the typecheck to pass
+   (experiments above), so it ships on its own.
+2. **Engine and id1, the contract change:** `prepareEntity` returns the entity (B), `implements`
+   on id1's `BaseEntity`, the helper of C, the casts and id1's engine import go (D), the boundary
+   test for games. id1 commit on its own `engine-structure` branch plus a pointer bump; Hellwave
+   typechecked with it checked out.
+3. **Behavior moves to the game:** link padding (E), the temp entity table and id1's impact sounds
+   (F), the physics sounds (G, needs Q6). id1 and Hellwave move with it.
+4. **Names (H):** teleporters in navigation, `give`, `viewthing`, `light_lev`, the player model flag.
+
+What else the sweep found went elsewhere (decision 7): the dead id1 leftovers to
+[engine-structure-cleanup.md](engine-structure-cleanup.md) Phase 7, the sell screen to its own
+commit, editions, `teamplay` and temp entities as client events to G1 in
+[plan-file-sync.md](plan-file-sync.md).
+
+## Documentation
+
+- Phase 1: JSDoc on the shared interface (the "who writes what"), `docs/game-module-contract.md`
+  ("What is not part of the contract" loses its "The entity side" item and gains a section on
+  entities, with a short who-writes-what table like the one for the game API).
+- Phase 3: the new API members in their JSDoc, the contract doc, and id1's own docs if a game-side
+  behavior is now configured by the game.
+- `docs/events.md`: not affected unless a phase turns a call into an event.
+
+## Testing
+
+- An invariant test in `test/common/engine-boundaries.test.ts`: nothing in `source/engine/` or
+  `source/shared/` imports from `source/game/`, and no game file outside tests imports from
+  `source/engine/` (Phases 1 and 2).
+- `npm run typecheck` is the main check: `implements` turns drift into an error.
+- Phase 3: the box is as wide as before for an id1 item and an ordinary id1 entity, and not
+  padded for an entity that does not ask (`test/physics/`), nor for Hellwave's; a temp entity plays
+  the sound the game named and none when it named none; id1 plays an impact sound on a spike and
+  gunshot impact; the physics code calls the water and landing callbacks where it played the
+  sounds, and plays nothing itself (if Q6 settles on callbacks).
+- Phase 4: navigation links a brush teleporter to a point destination with the centers id1's
+  getter gives today, for an entity without `centerPoint`.
+- Browser: Phase 3 changes what a player hears and can pick up (explosions, wizard and knight hits,
+  splashes, landings, item range): one pass on e1m1 with id1 (ask before running).
+
+## Open questions
+
+Q1 to Q5 and Q7 are settled (see "Decisions" under Context). One is left.
+
+6. **The physics code's gameplay sounds (`h2ohit1`, `dland2`).** The developer asked for a
+   suggestion to discuss first (2026-12-19). The options were: (a) optional entity callbacks,
+   (b) optional entity members naming the sound, (c) server game bus events.
+
+   **Suggestion for discussion: (a), two optional callbacks on `ServerEntity`. The engine calls
+   them where it plays the sounds today and plays nothing itself.**
+
+   - `waterTransition?(entered: boolean, contents: content): void`, called from
+     `ServerPhysics.checkWaterTransition` (`:569-594`) where the two `startSound` calls are:
+     `entered` is true going into a liquid and false coming out of it. `contents` is the liquid
+     entered or left, so a game could sound lava differently from water. Quake did not; id1
+     keeps playing `h2ohit1` for all three.
+   - `landed?(fallSpeed: number): void`, called from `physicsStep` (`:713-718`) under the same
+     condition as today: a `MOVETYPE_STEP` entity that was falling faster than the threshold and
+     is on the ground after the move. `fallSpeed` is the downward speed before the move (the
+     velocity is already cleared when it is called), so a game could scale the sound or deal
+     falling damage without a second hook.
+   - id1 implements both on its `BaseEntity`, with today's sound, channel, volume and
+     attenuation. Only toss and step entities get the calls, so nothing changes in what id1
+     sounds like, and Hellwave (which extends id1's classes) keeps the sounds as well. id1 moves
+     `dland2` to `BaseMonster` only if no other `MOVETYPE_STEP` entity of id1 lands (`Triggers.ts`
+     uses the move type, so the phase checks that first).
+   - The precache stays in id1's `Worldspawn.ts:109-110`. A game without the callbacks hears
+     nothing, and no longer gets the "was not precached" print and the late `svc.loadsound`.
+
+   Why not the others. With (b) the engine still decides that a landing or a splash makes a sound,
+   and one fixed sound per entity at that. Varying it by speed or liquid would take more members.
+   The callbacks match `touch` and `blocked`, which the same physics code already calls. A
+   transition is rare, so a call costs nothing that matters. (c) puts a per-entity path on the
+   bus, which `event-bus.instructions.md` rules out.
+
+   Points to discuss:
+   - **Names.** `waterTransition`/`landed` read like the existing `think`/`touch`/`blocked`. An
+     `on` prefix (`onWaterTransition`) would mark them as notifications, but no other entity
+     callback has one.
+   - **Toss entities landing.** `physicsToss` has no landing sound in Quake, so it gets no call.
+     A game that wants one (a grenade's bounce is id1's `touch` today) would ask for it later.
+   - **The player.** id1 plays the player's own water sounds in its game code (the player is
+     `MOVETYPE_WALK`, which never reaches `checkWaterTransition`). The callback could be called
+     for the player too, for one water-sound path in id1, but that changes the engine's movement
+     code and is not needed here.
+   - **Not in this item:** the `FIXME` on `waterlevel` at the end of `checkWaterTransition`, and
+     the comment "just walked into water" on the branch that leaves the water. Both go to the
+     TODO sweep (cleanup Phase 5).
