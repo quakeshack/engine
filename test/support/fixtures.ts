@@ -32,7 +32,7 @@ import { setBspTree } from './bspTree.ts';
 // ── Mock shapes ─────────────────────────────────────────────────────────────
 
 /** The members of the engine's entity interface that a mock entity has only when a test sets them. */
-type OptionalEntityMembers = Partial<Pick<ServerEntity, 'classname' | 'deadflag' | 'frame' | 'gravity' | 'waterlevel' | 'watertype' | 'view_ofs' | 'v_angle' | 'oldorigin' | 'ideal_yaw' | 'yaw_speed' | 'teleport_time' | 'enemy' | 'goalentity'>>;
+type OptionalEntityMembers = Partial<Pick<ServerEntity, 'classname' | 'deadflag' | 'frame' | 'gravity' | 'waterlevel' | 'watertype' | 'view_ofs' | 'v_angle' | 'oldorigin' | 'ideal_yaw' | 'yaw_speed' | 'teleport_time' | 'enemy' | 'goalentity' | 'linkPadding' | 'enteringWater' | 'leavingWater' | 'touchingLand'>>;
 
 /** A minimal entity for server physics tests; tests add the members their scenario needs. */
 export interface MockEntity extends OptionalEntityMembers {

@@ -18,8 +18,14 @@ which made the game API classes compiler-checked and left the entity side out on
   committed on `engine-structure` in both: id1 `b2fab5f`, then the engine with the pointer bump as
   "Engine: prepareEntity returns the entity, id1 implements ServerEntity (game-entity-contract Phase 2)".
   Not pushed, no PR.
-- **Next:** Phase 3 (behavior moves to the game: E, F, G), in a fresh session. id1 and Hellwave move with
-  it; a Hellwave change is its own commit in its own repository, and the developer is told before it.
+- **Phase 3 done 2026-12-19, as E and G only** (engine, id1 and Hellwave; see "What actually shipped in Phase 3"
+  at the end). Q8 to Q11 decided at its start. F was written as designed, then taken out again in the same session:
+  the developer chose temp entities as client events instead (Q12 to Q15), now Phase 4. Committed: id1 `a990c2e`
+  (and `04bd8d9`, id1 names no mod, decision 16) on `engine-structure`, Hellwave `7d85538` on `main`, then the engine
+  with the pointer bump as "Engine: link padding and physics sounds move to the game (game-entity-contract Phase 3)".
+  Not pushed, no PR. **Browser run parked by the developer** (they will do it): splashes, a monster landing, item
+  pick-up distance on e1m1 with id1.
+- **Next:** Phase 4 (temp entities as client events, the new F), in a fresh session. Then Phase 5 (names, H).
 - Line references are as of `39dcb34c` (engine) and the id1 commit checked out with it.
 
 ## Context
@@ -239,6 +245,7 @@ items, which carry `FL_ITEM` from id1, get neither the 1-unit link epsilon nor t
    `ClientEngineAPI`, the engine keeps the particles. (c), temp entities as client events, is the
    direction for later (a G1 design item of its own, decision 7). The nail and gunshot impact
    sounds come back, played by id1's own code, not through the table.
+   *Superseded by Q12 on 2026-12-19: (b) was built in Phase 3 and taken out again; (c) is this plan's Phase 4.*
 6. **(Q6)** Optional entity callbacks the physics code calls where it played `h2ohit1` and `dland2`,
    and plays nothing itself: the suggestion of 2026-12-19, accepted the same day with one change, names
    for what happens rather than for the sound. `enteringWater`, `leavingWater` and `touchingLand`
@@ -247,6 +254,31 @@ items, which carry `FL_ITEM` from id1, get neither the 1-unit link epsilon nor t
    become Phase 7 of [engine-structure-cleanup.md](engine-structure-cleanup.md). The sell screen
    bug gets its own commit (F10 in plan-file-sync.md). Quake's data editions, `teamplay` and temp
    entities as client events become G1 design items of their own, after this plan.
+8. **(Q8, Phase 3)** Hellwave opts out of id1's link padding with an id1 feature flag,
+   `'unpadded-link-boxes'` in `id1/featureFlags.ts`, which Hellwave pushes next to its other flags
+   (`hellwave/GameAPI.ts`). Overrides on Hellwave's side were ruled out: Hellwave registers all of id1's
+   entity classes, most of them without a subclass of its own.
+9. **(Q9, Phase 3)** id1 plays the nail impact sounds on the server, with `startSound` where `BaseSpike`
+   dispatches its temp entity, as Hellwave's ricochets do; no engine API for it.
+   *Superseded by Q15 on 2026-12-19.*
+10. **(Q10, Phase 3)** Only `te.spike` and `te.superspike` impacts sound, as in Quake (and FTEQW): `te.gunshot`
+    (shotgun pellets, the Laser) stays silent. The plan's "nail and gunshot" was wrong about Quake.
+11. **(Q11, Phase 3)** The game capability mechanism stays (`identification.capabilities`, its check in
+    `GameModule.ts`, `Server.gameCapabilities`) with an empty `gameCapabilities` enum; `CL.gameCapabilities`,
+    which nothing reads, goes.
+12. **(Q12, Phase 3, after the developer read the code of F)** Temp entities become client events, in this
+    plan, as its own phase (Phase 4, fresh session); (b) "sat between two worlds": the engine still knew Quake's
+    `te.*` types and their assets. Phase 3 ships E and G only. Names (H) move to Phase 5.
+13. **(Q13)** `svc.temp_entity`, `Protocol.te`, `ServerEngineAPI.DispatchTempEntityEvent` and `DispatchBeamEvent`
+    are removed, with a protocol bump and no aliases (as protocol 44 did). Demos of the old protocol stop playing.
+14. **(Q14)** The engine gives the client game generic primitives: a positional sound, its particle effects as a
+    library (a point burst with color and count, the explosion, the explosion with a color range, the blob explosion,
+    the lava splash, the teleport splash), and a beam (a key, a model, start and end) drawn with its segment renderer.
+    The game composes its effects from them; `AllocDlight`, `LoadSound` and `ModForName` exist already.
+15. **(Q15)** id1's client handler of the spike impact event plays `tink1` or a ricochet, picked on the client as
+    Quake's client did: no sound message per impact. Q10 holds: gunshots stay silent.
+16. **(Developer, 2026-12-19)** id1 never mentions Hellwave: not in code, comments, tests or docs. A mod is named
+    as "a mod", generically.
 
 ## Goals
 
@@ -316,19 +348,40 @@ current boxes (no epsilon, no widening; decided). Phase 3 designs the opt-out: a
 Hellwave's `GameAPI` sets, or overrides on Hellwave's side. A Hellwave change is its own commit in its
 own repository; the developer is told before it.
 
-### F. Temp entity assets and impact sounds (decision 5)
+### F. Temp entities as client events (decisions 12 to 15; replaces the table of decision 5)
 
-The dead preloads go (`tink1`, `ric1-3`, `progs/beam.mdl`), and so do id1's "(used in c code)"
-notes. The game names the sound and model of each `te.*` type in a small table it gives
-`ClientEngineAPI` in `Init`. The engine keeps the particles and plays what the table names, or
-nothing. id1's table names today's assets (`wizard/hit.wav`, `hknight/hit.wav`,
-`weapons/r_exp3.wav`, the bolt models), so nothing changes in what it shows or sounds like.
+The engine stops knowing temp entities. The game sends its effects as its own client events and draws them on the
+client from generic primitives the engine offers.
 
-The nail and gunshot impact sounds come back in id1's own code, not in the table: `tink1` on four of
-five spike impacts, a random `ric1-3` on the fifth (Quake's rule). Phase 3 picks where id1 plays
-them: on the server with `StartSound` where it sends `te.spike`, `te.superspike`, `te.gunshot` (as
-Hellwave does for its ricochets), or in its client code if a temp entity reaches the client game
-by then. Either way, the precache in `Weapons.ts:93-102` stays and loses its stale FIXME.
+- **Engine, removed (Q13):** the `svc.temp_entity` parser (`parseTemporaryEntity`, `parseBeam` in
+  `ClientServerCommandHandlers.ts`), `Protocol.te`, `svc.temp_entity` itself (the number stays unused), the preloads
+  and `tempEntitySounds`/`tempEntityModels` in `ClientEntities.ts` (with `initTempEntities`, its call in
+  `ClientLifecycle.init` and `keptClientModels` in `ClientHost.ts`, which then keeps the game's beam models some other
+  way, see below), `ServerEngineAPI.DispatchTempEntityEvent` and `DispatchBeamEvent`. Protocol version bump.
+- **Engine, added to `ClientEngineAPI` (Q14):** a positional sound (sfx from `LoadSound`, origin, volume,
+  attenuation; `S.StartSound` with entity -1 as the parser did, audible check included); the particle effects of
+  `Particles` the parser used (`RunParticleEffect`, `ParticleExplosion`, `ParticleExplosion2`, `BlobExplosion`,
+  `LavaSplash`, `TeleportSplash`), under names that say what they draw, not which `te` used them; a beam: a key (the
+  edict number the beam belongs to, so a new beam of the same key replaces the old one, as `parseBeam` did), a model,
+  start and end, drawn for 0.2 s with the segment renderer of `ClientEntities.beams`. The phase decides the shape
+  (methods or a namespace like `PostProcess`) and how a beam model stays loaded across maps (the game's `ModForName`
+  per map, or a keep flag).
+- **id1, server:** its 12 `DispatchTempEntityEvent`/`DispatchBeamEvent` calls become `BroadcastClientEvent` with
+  new `clientEvent` codes (one per kind of effect, carrying what the effect needs: origin; for beams the edict,
+  start and end), unreliable as the temp entities were. `tentType` in id1's `Defs.ts` goes. Hellwave re-exports
+  `tentType` (`hellwave/Defs.ts:24`) and must drop it: a Hellwave change, told to the developer first.
+- **id1, client:** handlers in `client/ClientAPI.ts` (or a helper of their own) draw each effect as the parser did:
+  the same particles, the explosion light (`AllocDlight`, radius 350, 0.5 s, decay 300), `wizard/hit.wav`,
+  `hknight/hit.wav`, `weapons/r_exp3.wav`, the bolt models. The spike impacts play `tink1` on four of five, otherwise
+  `ric1`/`ric2`/`ric3` as Quake's `rand() & 3` (Q15). Gunshots silent (Q10).
+- **id1's precache**: the "(used in c code)" notes and the FIXME in `Weapons.ts` `Precache` go; whether the server
+  still needs `tink1`/`ric1-3` precached is checked (the client loads its own sounds with `LoadSound`; a mod may still
+  play them on the server).
+- **Events docs:** id1's `docs/events.md` gets the new client events (`event-bus-docs-sync`); `docs/events.md` of the
+  engine is not affected.
+- **Found on the way, decide in the phase:** `BroadcastClientEvent(expedited, ...)` writes to `server.datagram` when
+  `expedited` is true and to `server.expedited_datagram` otherwise (`ServerEngineAPI.ts:674`), the opposite of
+  `DispatchClientEvent`. Check which buffer goes out first before choosing the flag for the effects.
 
 ### G. Gameplay sounds of the physics code (decision 6)
 
@@ -384,14 +437,17 @@ Fixed 2026-12-19, after the decisions. Each phase in a fresh session.
    on id1's `BaseEntity`, the helper of C, the casts and id1's engine import go (D), the boundary
    test for games. id1 commit on its own `engine-structure` branch plus a pointer bump; Hellwave
    typechecked with it checked out.
-3. **Behavior moves to the game:** link padding (E), the temp entity table and id1's impact sounds
-   (F), the physics sounds (G). id1 and Hellwave move with it.
-4. **Names (H):** teleporters in navigation, `give`, `viewthing`, `light_lev`, the player model flag.
+3. **Behavior moves to the game:** link padding (E), the physics sounds (G). id1 and Hellwave move with it.
+   (F was built here as the table of decision 5 and taken out again, Q12.)
+4. **Temp entities as client events (F):** the engine's primitives and the removal (protocol bump), id1's client
+   events on the server and their handlers on the client, the nail impact sounds. Hellwave drops its `tentType`
+   re-export.
+5. **Names (H):** teleporters in navigation, `give`, `viewthing`, `light_lev`, the player model flag.
 
 What else the sweep found went elsewhere (decision 7): the dead id1 leftovers to
 [engine-structure-cleanup.md](engine-structure-cleanup.md) Phase 7, the sell screen to its own
-commit, editions, `teamplay` and temp entities as client events to G1 in
-[plan-file-sync.md](plan-file-sync.md).
+commit, editions and `teamplay` to G1 in [plan-file-sync.md](plan-file-sync.md). Temp entities as client events
+went there too, then came back as Phase 4 (Q12).
 
 ## Documentation
 
@@ -400,8 +456,10 @@ commit, editions, `teamplay` and temp entities as client events to G1 in
   entities, with a short who-writes-what table like the one for the game API).
 - Phase 2 (done): `docs/game-module-contract.md` (who attaches the entity, how a game narrows), id1's `README.md` and
   `.github/instructions/game-logic-conventions.instructions.md` (`ServerEntity`, `BaseEntity.fromEngine`).
-- Phase 3: the new API members in their JSDoc, the contract doc, and id1's own docs if a game-side
-  behavior is now configured by the game.
+- Phase 3 (done): the new `ServerEntity` members in their JSDoc, the contract doc, id1's `README.md` (the feature flag).
+- Phase 4: JSDoc on the new `ClientEngineAPI` primitives, the contract doc (they and the removal), `docs/` pages that
+  name temp entities or `DispatchTempEntityEvent` (grep), the protocol history if one is kept, id1's `docs/events.md`
+  for its new client events (`event-bus-docs-sync`).
 - `docs/events.md`: not affected unless a phase turns a call into an event.
 
 ## Testing
@@ -410,15 +468,19 @@ commit, editions, `teamplay` and temp entities as client events to G1 in
   `source/shared/` imports from `source/game/`, and no game file outside tests imports from
   `source/engine/` (Phases 1 and 2).
 - `npm run typecheck` is the main check: `implements` turns drift into an error.
-- Phase 3: the box is as wide as before for an id1 item and an ordinary id1 entity, and not
-  padded for an entity that does not ask (`test/physics/`), nor for Hellwave's; a temp entity plays
-  the sound the game named and none when it named none; id1 plays an impact sound on a spike and
-  gunshot impact; the physics code calls the water and landing callbacks where it played the
-  sounds (`enteringWater`, `leavingWater`, `touchingLand`), and plays nothing itself.
-- Phase 4: navigation links a brush teleporter to a point destination with the centers id1's
+- Phase 3 (done): the box is as wide as before for an id1 item and an ordinary id1 entity, and not
+  padded for an entity that does not ask (`test/physics/`), nor for Hellwave's; the physics code calls the water
+  and landing callbacks where it played the sounds (`enteringWater`, `leavingWater`, `touchingLand`), and plays
+  nothing itself.
+- Phase 4: each engine primitive does what the parser did (particles, positional sound with the audible check, a
+  beam replaced by one of the same key); the client no longer accepts `svc.temp_entity`; id1 sends the event where it
+  sent the temp entity, and its handler draws the same particles, light and sound; a spike impact plays `tink1` or a
+  ricochet in Quake's proportions, a gunshot none.
+- Phase 5: navigation links a brush teleporter to a point destination with the centers id1's
   getter gives today, for an entity without `centerPoint`.
-- Browser: Phase 3 changes what a player hears and can pick up (explosions, wizard and knight hits,
-  splashes, landings, item range): one pass on e1m1 with id1 (ask before running).
+- Browser: Phase 3 changes what a player hears and can pick up (splashes, landings, item range), Phase 4 every
+  effect (explosions, wizard and knight hits, lightning, nail impacts, teleports): one pass on e1m1 with id1 after
+  each (ask before running).
 
 ## Open questions
 
@@ -566,3 +628,76 @@ pitfall: narrow with `BaseEntity.fromEngine`, never cast).
 
 - Hellwave could narrow with `instanceof` instead of its subclass downcasts; nothing requires it, its own repository.
 - Phase 3 as planned.
+
+### What actually shipped in Phase 3 (2026-12-19)
+
+**Shipped** (engine, tests, docs, id1 and Hellwave; committed, see Status). E and G;
+F was built and taken out again (see Deviations).
+
+- **E, link padding (Q4, Q8):** `ServerEntity.linkPadding?: Vector | null`, the padding `ServerArea.linkEdict`
+  takes off `absmin` and adds to `absmax`; no padding when absent or `null`. The engine's `FL_ITEM` rule and the
+  capability check are gone. `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK` is gone from `Defs.gameCapabilities`, which
+  is empty now (the mechanism stays, Q11); `CL.gameCapabilities`, never read, is gone. id1: `BaseEntity.linkPadding`
+  is a plain field (not `@serializable`: derived from the class) of (1, 1, 1), `BaseItemEntity` overrides it with
+  (15, 15, 0), the boxes of today (every item class calls `super.spawn()`, which sets `FL_ITEM`, so the class
+  stands for the flag). Both go through `BaseEntity._linkPadding(padding)`, which gives `null` with the new id1
+  feature flag `'unpadded-link-boxes'` (`featureFlags.ts`). It is read when an entity is constructed, so a mod sets
+  it at module load, as Hellwave does (`hellwave/GameAPI.ts`, next to its other flags). id1's `main.ts` declares
+  `capabilities: []`.
+- **G, physics callbacks (Q6):** `ServerEntity.enteringWater?(contents)`, `leavingWater?(contents)` and
+  `touchingLand?(fallSpeed)`. `checkWaterTransition` calls the first two where it played `misc/h2ohit1.wav`
+  (`contents`: the liquid entered, or the `watertype` left), `physicsStep` calls `touchingLand` where it played
+  `demon/dland2.wav`, under the same condition (falling faster than a tenth of `sv_gravity` before the move).
+  `fallSpeed` is the downward speed before the move. The engine plays nothing there now. id1: `BaseEntity`
+  implements the water pair with `misc/h2ohit1.wav` (`CHAN_AUTO`, volume 1, `ATTN_NORM`: what the engine sent,
+  255 and 1.0), `BaseMonster` implements `touchingLand` with `demon/dland2.wav`. Every `MOVETYPE_STEP` entity of id1 is
+  a `BaseMonster` (checked: `BaseMonster`, `Tarbaby` after its bounce, `OldOne`, `Boss`), so the plan's condition for
+  putting it there holds. A dead player turns `MOVETYPE_TOSS` and still splashes, as before.
+- **Cleanup on the way:** `CL.InitGame`, which nothing called, is gone.
+
+**Deviations** from the design:
+
+- **F taken out (Q12):** built as designed (a `TempEntityAssets` table through `ClientEngineAPI.SetTempEntityAssets`,
+  loaded after the game's `Init`; id1's table; `BaseSpike` playing `tink1`/`ric1-3` with `startSound` on the server,
+  Laser and gunshots silent), with tests, then reverted in the working tree with `git checkout` of the files that
+  held only F, at the developer's request: it left the engine knowing Quake's `te.*` types. Nothing of F is left: the
+  engine's client files, `Weapons.ts`, id1's client and their tests are as committed. Lessons for Phase 4, from
+  building it: `ClientLifecycle.init` loads the temp entity assets *before* `initGame`, so anything the game names in
+  `Init` needs loading after it; Hellwave's client tests drive `ClientGameAPI.Init` with id1's mock client engine
+  (`id1/test/client/fixtures.ts`), so a new `ClientEngineAPI` member id1 calls in `Init` goes into that mock too;
+  `BaseSpike._tentType` is typed `number | null`, which ESLint refuses to compare with the `tentType` enum.
+- **Gunshots stay silent** (Q10): the design said "nail and gunshot"; Quake played nothing on `te.gunshot`.
+
+**Tests** (each fails on the code before this phase):
+
+- Engine: `test/physics/server-collision.test.ts` ("linkEdict padding": the bare box without padding, `FL_ITEM` set or
+  not; (15, 15, 0) and (1, 1, 1) widen exactly as today's rule; the padding is not changed).
+  `test/physics/server-physics.test.ts`: the water tests now assert the callbacks with the liquid (slime in, lava out)
+  and no engine sound, plus "same medium calls nothing" and "no callbacks, no sound"; `physicsStep` calls
+  `touchingLand 100` and plays nothing, and a fall at exactly a tenth of gravity calls nothing. The pusher test that
+  set the capability gives both entities `linkPadding` (1, 1, 1) instead. `test/common/game-module.test.ts`: the old
+  capability is rejected when a module still declares it. `test/support/fixtures.ts`: the mock entity may carry the
+  four new members.
+- id1: `test/entity/items.test.ts` (padding (1, 1, 1) for a player, (15, 15, 0) for items, not serialized, `null`
+  with the flag), `test/entity/base-entity.test.ts` (splash on entering and leaving, the Fiend's landing for a dog).
+- Hellwave: `test/hellwave-game-api.test.ts` ("Hellwave link boxes": a Hellwave player, an id1 shell box and a
+  Hellwave backpack have no padding).
+- Last run (after taking F out): `npm run typecheck` 0 errors with Hellwave checked out; ESLint clean on every touched
+  file; `npm test` 3892 of 3892 (the F13 navigation race did not show); Hellwave's own tests 177 of 177.
+
+**Verification:** no browser run; parked by the developer, who will do it. What it should check on e1m1 with id1: a monster landing, a splash (a gib or a
+dead player into water), picking up items from the same distance as before, being able to walk onto a plat.
+
+**Docs:** `docs/game-module-contract.md` ("Identification and capabilities": the enum is empty; "Entities": rows for
+`linkPadding` and the three callbacks). JSDoc on the new `ServerEntity` members and `Defs.gameCapabilities`. id1:
+`README.md` (the flag `unpadded-link-boxes` in the feature list and in the type and default listing).
+
+**Left open:**
+
+- The browser run (parked, the developer's), see Status.
+- `Server.gameCapabilities` is now written and never read (kept with the mechanism, Q11).
+- The "just walked into water" comment on the branch that leaves the water, and the `FIXME` on `waterlevel`, are for
+  the TODO sweep (cleanup Phase 5), as planned.
+- Done on the way (decision 16): id1's comments, README and `docs/events.md` named Hellwave as the example of a mod in
+  nine places; they say "a mod" now (id1 `04bd8d9`).
+- Phase 4 (F as client events), then Phase 5 (H).

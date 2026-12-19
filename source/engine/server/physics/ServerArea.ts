@@ -222,14 +222,11 @@ export class ServerArea {
 
     this._computeEntityBounds(ent, absmin, absmax);
 
-    if (this.sv.server.gameCapabilities.includes(Defs.gameCapabilities.CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK)) {
-      absmin.add(new Vector(-1.0, -1.0, -1.0));
-      absmax.add(new Vector(1.0, 1.0, 1.0));
+    const padding = entity.linkPadding;
 
-      if ((entity.flags & Defs.flags.FL_ITEM) !== 0) { // TODO: should be a feature flag for the game
-        absmin.add(new Vector(-14.0, -14.0, 1.0));
-        absmax.add(new Vector(14.0, 14.0, -1.0));
-      }
+    if (padding) {
+      absmin.subtract(padding);
+      absmax.add(padding);
     }
 
     entity.absmin = entity.absmin.set(absmin);

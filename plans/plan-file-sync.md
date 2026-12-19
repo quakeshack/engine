@@ -330,7 +330,9 @@ hand. Nothing was run and nothing was checked in a browser.
     `weapons/tink1.wav` and `ric1-3.wav` and plays none of them: `te.spike`, `te.superspike` and
     `te.gunshot` only spawn particles. Quake's client played `tink1` on four of five spike impacts
     and a ricochet on the fifth (FTEQW `cl_tent.c:1243-1254`). *They come back, played by id1's own
-    code (decided 2026-12-19): game-entity-contract.md Phase 3.*
+    code (decided 2026-12-19): game-entity-contract.md Phase 4 (temp entities as client events; id1's
+    client handler plays them). Gunshots stay silent: Quake played nothing on `te.gunshot` (the title
+    was wrong about that; decision Q10 there).*
 
 12. **The dedicated server seems to drop `+sv_rcon_password` from its command line** (found
     2026-12-19 in the browser run, not investigated). `+sv_rcon_password testpw` had no effect: rcon
@@ -441,6 +443,7 @@ comes first; the order of the rest is open.
     `say_team` ([Server.ts:298](../source/engine/server/Server.ts#L298)).
 12. **Temp entities as client events** (added 2026-12-19, same source): the direction after
     game-entity-contract.md Phase 3 (Q5 (c)); `DispatchBeamEvent` is already deprecated for it.
+    *Moved into game-entity-contract.md as its Phase 4 (decided 2026-12-19 during Phase 3, Q12 there).*
 
 ### G2. The other areas
 

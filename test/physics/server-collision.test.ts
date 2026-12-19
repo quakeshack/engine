@@ -1586,6 +1586,63 @@ void describe('ServerArea', () => {
     assert.equal(touchedEntities[0].spawnflags, 1234);
     assert.equal(touchedEntities[0].other, subjectEntity);
   });
+
+  void describe('linkEdict padding', () => {
+    /**
+     * Links an entity of a 32 by 32 by 56 box at (100, 200, 300) and returns its absolute box.
+     * @param configure Sets the members the scenario needs.
+     * @returns The absolute box after linking, as plain arrays.
+     */
+    function linkedBox(configure: (entity: MockEntity) => void): { absmin: number[]; absmax: number[] } {
+      const area = new ServerArea(mockedSV(), mockedCollisionModelSource());
+      const entity = createMockEntity({
+        origin: new Vector(100, 200, 300),
+        mins: new Vector(0, 0, 0),
+        maxs: new Vector(32, 32, 56),
+        solidType: solid.SOLID_NOT,
+      });
+      configure(entity);
+      const edict = createMockEdict(entity, 1);
+
+      withMockEngine(defaultMockEngine({
+        server: {
+          edicts: [createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }), 0), edict],
+        },
+      }), () => {
+        area.linkEdict(edict);
+      });
+
+      return { absmin: [...entity.absmin], absmax: [...entity.absmax] };
+    }
+
+    void test('links the bare box of an entity that asks for no padding, an item flag notwithstanding', () => {
+      assert.deepEqual(linkedBox((entity) => {
+        entity.flags = flags.FL_ITEM;
+      }), { absmin: [100, 200, 300], absmax: [132, 232, 356] });
+      assert.deepEqual(linkedBox((entity) => {
+        entity.linkPadding = null;
+      }), { absmin: [100, 200, 300], absmax: [132, 232, 356] });
+    });
+
+    void test('widens the box by the padding the entity asks for on each side', () => {
+      assert.deepEqual(linkedBox((entity) => {
+        entity.linkPadding = new Vector(15, 15, 0);
+      }), { absmin: [85, 185, 300], absmax: [147, 247, 356] });
+      assert.deepEqual(linkedBox((entity) => {
+        entity.linkPadding = new Vector(1, 1, 1);
+      }), { absmin: [99, 199, 299], absmax: [133, 233, 357] });
+    });
+
+    void test('leaves the padding as it was, so the entity can share one', () => {
+      const padding = new Vector(1, 1, 1);
+
+      linkedBox((entity) => {
+        entity.linkPadding = padding;
+      });
+
+      assert.deepEqual([...padding], [1, 1, 1]);
+    });
+  });
 });
 
 void describe('BSP29Loader', () => {

@@ -62,6 +62,12 @@ export interface ServerEntity extends SerializableEntity {
   absmin: Vector;
   /** See `absmin`. */
   absmax: Vector;
+  /**
+   * How much wider the absolute box is made on each side when the engine links the entity: `absmin` minus it, `absmax`
+   * plus it, so triggers and touches reach the entity from this far. No padding when absent or `null`. Written by the
+   * game, read every time the entity is linked; collision against the entity still uses `mins` and `maxs`.
+   */
+  linkPadding?: Vector | null;
   /** Local time of a pusher (`MOVETYPE_PUSH`), read by the pusher physics to run its `think` on time. Written by the game. */
   ltime?: number;
   /** Server time of the next `think`. Written by the game; the engine clears it before calling `think`. */
@@ -191,4 +197,21 @@ export interface ServerEntity extends SerializableEntity {
   touch?(touchedByEntity: ServerEntity | null, pushVector?: Vector): void;
   /** Called by the pusher physics when another entity blocks this pusher. */
   blocked?(blockedByEntity: ServerEntity): void;
+  /**
+   * Called by the toss and step physics (`MOVETYPE_TOSS`, `MOVETYPE_BOUNCE`, `MOVETYPE_STEP`, ...) when the entity
+   * moves from the air into a liquid. "Water" stands for any liquid, as in `watertype`.
+   * @param contents The liquid entered (`Defs.content`).
+   */
+  enteringWater?(contents: Defs.content): void;
+  /**
+   * Called by the toss and step physics when the entity moves from a liquid into the air.
+   * @param contents The liquid left (`Defs.content`).
+   */
+  leavingWater?(contents: Defs.content): void;
+  /**
+   * Called by the step physics (`MOVETYPE_STEP`) when the entity was falling faster than a tenth of `sv_gravity` per
+   * second and is on the ground after the move.
+   * @param fallSpeed The downward speed before the move (positive); the physics has cleared the velocity by then.
+   */
+  touchingLand?(fallSpeed: number): void;
 }

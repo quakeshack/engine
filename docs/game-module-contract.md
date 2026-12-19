@@ -54,7 +54,7 @@ export class ClientGameAPI implements ClientGameInterface { /* ... */ }
 
 - `name` and `author` must be identical on client and server. The server announces them, and the client refuses to connect on a mismatch.
 - `version` is `[major, minor, patch]`. The client hands the server's version to `ClientGameAPI.IsServerCompatible`.
-- `capabilities` lists optional engine behaviors the game opts into, from the `gameCapabilities` enum in `source/shared/Defs.ts`. Unknown values are rejected when the module loads.
+- `capabilities` lists optional engine behaviors the game opts into, from the `gameCapabilities` enum in `source/shared/Defs.ts`. Unknown values are rejected when the module loads. The enum is empty at the moment, so every game declares `[]`: the last capability, `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK`, became the entity member `linkPadding` (see [Entities](#entities)).
 
 ## Lifecycle
 
@@ -133,6 +133,7 @@ does without. `GameTrace.entity` and the edicts the lookups return carry the sam
 | `origin`, `angles`, `velocity`, `avelocity`, `flags` | game and engine physics | engine | The physics moves entities and sets or clears `FL_ONGROUND` (with `groundentity`). |
 | `mins`, `maxs`, `size`, `model`, `modelindex` | engine (`setSize`, `setModel`) | engine | |
 | `absmin`, `absmax` | engine | engine | Every time an entity is linked into the world. |
+| `linkPadding` | game | engine | Optional. How much wider `absmin`/`absmax` are made on each side when the entity is linked, so triggers and touches reach it from that far (Quake: 1 unit, 15 horizontally for items). No padding when absent or `null`; collision still uses `mins`/`maxs`. |
 | `movetype`, `solid`, `gravity`, `nextthink`, `ltime`, `owner`, `goalentity`, `enemy`, `ideal_yaw`, `yaw_speed` | game | engine | The engine clears `nextthink` before calling `think`; the step movement writes `ideal_yaw`. |
 | `frame`, `skin`, `effects`, `alpha`, `colormap`, `sequence`, `animtime`, `framerate` | game | engine | Sent to clients. |
 | `health`, `takedamage`, `team`, `deadflag` | game | engine | `health <= 0` is dead to the engine (`checkclient`, `kill`, savegames). |
@@ -141,6 +142,7 @@ does without. `GameTrace.entity` and the edicts the lookups return carry the sam
 | Player: `view_ofs`, `punchangle`, `weaponframe`, `frags`, `dmg_take`, `dmg_save`, `dmg_inflictor`, `fixangle`, `clientdataFields` | game | engine | Sent to the client; the engine clears `dmg_take`, `dmg_save` and `fixangle` once sent. |
 | Worldspawn: `message`, `sounds` | game | engine | The level name and the CD track, sent when a client connects. |
 | `think`, `touch`, `blocked`, `saveSpawnParameters`, `restoreSpawnParameters`, `clear`, `free`, `equals` | game implements | engine calls | `touch` from a trigger gets the entity that entered (`null` once freed) and no push vector. |
+| `enteringWater(contents)`, `leavingWater(contents)`, `touchingLand(fallSpeed)` | game implements (optional) | engine calls | From the toss and step physics: a liquid entered or left (any liquid, `contents` says which), and a `MOVETYPE_STEP` entity landing after a fall faster than a tenth of `sv_gravity` (`fallSpeed`, the downward speed before the move). The engine plays no sound of its own there; Quake's splash and landing sounds are the game's (id1 plays them). |
 
 A game's entity class declares `implements ServerEntity`, so that `npm run typecheck` reports drift between the two (id1's
 `BaseEntity` does). The engine attaches an entity to its edict itself, from what `prepareEntity` returns, so a game never

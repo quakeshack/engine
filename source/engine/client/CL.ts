@@ -4,7 +4,7 @@ import * as Protocol from '../network/Protocol.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import type { PmovePlayer } from '../common/Pmove.ts';
 import { eventBus } from '../common/EventBus.ts';
-import { gameCapabilities, solid } from '../../shared/Defs.ts';
+import { solid } from '../../shared/Defs.ts';
 import ClientDemos from './ClientDemos.ts';
 import { ClientPlayerState } from './ClientMessages.ts';
 import VID from './VID.ts';
@@ -28,8 +28,6 @@ export default class CL {
   // the order modules load in matter.
   static #clientDemos: ClientDemos = null!;
   static #connection: ClientConnection = null!;
-
-  static gameCapabilities: gameCapabilities[] = [];
 
   // Read on use: this module is part of a cycle with the one that creates the state, so it must not touch it while it is being evaluated.
   static get cls(): typeof clientStaticState {
@@ -85,10 +83,6 @@ export default class CL {
     });
 
     return ClientLifecycle.init();
-  }
-
-  static InitGame(): void {
-    ClientLifecycle.initGame();
   }
 
   static SetConnectingStep(percentage: number | null, message: string | null): void {

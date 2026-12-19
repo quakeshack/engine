@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import Vector from '../../source/shared/Vector.ts';
-import { content, flags, gameCapabilities, moveType, moveTypes, solid, waterlevel } from '../../source/shared/Defs.ts';
+import { content, flags, moveType, moveTypes, solid, waterlevel } from '../../source/shared/Defs.ts';
 import { ServerArea } from '../../source/engine/server/physics/ServerArea.ts';
 import { ServerCollision } from '../../source/engine/server/physics/ServerCollision.ts';
 import { ServerPhysics } from '../../source/engine/server/physics/ServerPhysics.ts';
@@ -876,6 +876,8 @@ void describe('ServerPhysics', () => {
         solidType: solid.SOLID_BSP,
       });
       pusherEntity.modelindex = 1;
+      // Linked with Quake's padding, as id1 links its entities.
+      pusherEntity.linkPadding = new Vector(1, 1, 1);
       pusherEntity.blocked = (blockingEntity) => {
         blockedCalls.push(blockingEntity);
       };
@@ -891,6 +893,7 @@ void describe('ServerPhysics', () => {
         groundentity: pusherEntity,
       });
       riderEntity.classname = 'player';
+      riderEntity.linkPadding = new Vector(1, 1, 1);
       const riderEdict = createMockEdict(riderEntity, 2);
 
       withMockEngine(defaultMockEngine({
@@ -903,7 +906,6 @@ void describe('ServerPhysics', () => {
           num_edicts: 3,
           edicts: [worldEdict, pusherEdict, riderEdict],
           worldmodel: worldModel,
-          gameCapabilities: [gameCapabilities.CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK],
           gameAPI: { time: 0 },
         },
       }), () => {
@@ -1239,68 +1241,100 @@ void describe('ServerPhysics', () => {
   });
 
   void describe('checkWaterTransition', () => {
-    void test('plays a splash and marks waist-deep water when entering from air', () => {
+    /**
+     * Runs checkWaterTransition on an entity that records the liquid callbacks, with the world reporting the contents.
+     * @param entity The entity, with the callbacks it should have.
+     * @param contents What the world reports at the entity's origin.
+     * @returns The sounds the engine started itself.
+     */
+    function runTransition(entity: MockEntity, contents: content): unknown[][] {
       const serverPhysics = new ServerPhysics(mockedSV());
       const startSoundCalls: unknown[][] = [];
-      const entity = createMockEntity({
-        origin: new Vector(10, 20, 30),
+
+      withMockEngine(defaultMockEngine({
+        collision: {
+          pointContents() {
+            return contents;
+          },
+        },
+        messages: {
+          startSound(...args) {
+            startSoundCalls.push(args);
+          },
+        },
+      }), () => {
+        serverPhysics.checkWaterTransition(createMockEdict(entity));
       });
+
+      return startSoundCalls;
+    }
+
+    void test('tells the entity which liquid it entered from air, marks it waist-deep and plays nothing itself', () => {
+      const calls: string[] = [];
+      const entity = createMockEntity({ origin: new Vector(10, 20, 30) });
       entity.watertype = content.CONTENT_EMPTY;
       entity.waterlevel = 0;
-      const edict = createMockEdict(entity);
+      entity.enteringWater = (contents) => {
+        calls.push(`entering ${contents}`);
+      };
+      entity.leavingWater = (contents) => {
+        calls.push(`leaving ${contents}`);
+      };
 
-      withMockEngine(defaultMockEngine({
-        collision: {
-          pointContents() {
-            return content.CONTENT_WATER;
-          },
-        },
-        messages: {
-          startSound(...args) {
-            startSoundCalls.push(args);
-          },
-        },
-      }), () => {
-        serverPhysics.checkWaterTransition(edict);
-      });
+      const sounds = runTransition(entity, content.CONTENT_SLIME);
 
-      assert.equal(startSoundCalls.length, 1);
-      assert.equal(startSoundCalls[0][0], edict);
-      assert.equal(startSoundCalls[0][2], 'misc/h2ohit1.wav');
-      assert.equal(entity.watertype, content.CONTENT_WATER);
-      assert.equal(entity.waterlevel, 2);
+      assert.deepEqual(calls, [`entering ${content.CONTENT_SLIME}`]);
+      assert.deepEqual(sounds, []);
+      assert.equal(entity.watertype, content.CONTENT_SLIME);
+      assert.equal(entity.waterlevel, waterlevel.WATERLEVEL_WAIST);
     });
 
-    void test('plays a splash and clears watertype when leaving water', () => {
-      const serverPhysics = new ServerPhysics(mockedSV());
-      const startSoundCalls: unknown[][] = [];
-      const entity = createMockEntity({
-        origin: new Vector(5, 6, 7),
-      });
-      entity.watertype = content.CONTENT_WATER;
+    void test('tells the entity which liquid it left, clears watertype and plays nothing itself', () => {
+      const calls: string[] = [];
+      const entity = createMockEntity({ origin: new Vector(5, 6, 7) });
+      entity.watertype = content.CONTENT_LAVA;
       entity.waterlevel = 2;
-      const edict = createMockEdict(entity);
+      entity.enteringWater = (contents) => {
+        calls.push(`entering ${contents}`);
+      };
+      entity.leavingWater = (contents) => {
+        calls.push(`leaving ${contents}`);
+      };
 
-      withMockEngine(defaultMockEngine({
-        collision: {
-          pointContents() {
-            return content.CONTENT_EMPTY;
-          },
-        },
-        messages: {
-          startSound(...args) {
-            startSoundCalls.push(args);
-          },
-        },
-      }), () => {
-        serverPhysics.checkWaterTransition(edict);
-      });
+      const sounds = runTransition(entity, content.CONTENT_EMPTY);
 
-      assert.equal(startSoundCalls.length, 1);
-      assert.equal(startSoundCalls[0][0], edict);
-      assert.equal(startSoundCalls[0][2], 'misc/h2ohit1.wav');
+      assert.deepEqual(calls, [`leaving ${content.CONTENT_LAVA}`]);
+      assert.deepEqual(sounds, []);
       assert.equal(entity.watertype, content.CONTENT_EMPTY);
       assert.equal(entity.waterlevel, waterlevel.WATERLEVEL_NONE);
+    });
+
+    void test('calls nothing while the entity stays in the same medium', () => {
+      const calls: string[] = [];
+      const entity = createMockEntity();
+      entity.watertype = content.CONTENT_WATER;
+      entity.waterlevel = 2;
+      entity.enteringWater = () => {
+        calls.push('entering');
+      };
+
+      runTransition(entity, content.CONTENT_WATER);
+      entity.watertype = content.CONTENT_EMPTY;
+      entity.leavingWater = () => {
+        calls.push('leaving');
+      };
+      runTransition(entity, content.CONTENT_EMPTY);
+
+      assert.deepEqual(calls, []);
+    });
+
+    void test('an entity without the callbacks crosses into water and out without a sound', () => {
+      const entity = createMockEntity();
+      entity.watertype = content.CONTENT_EMPTY;
+
+      assert.deepEqual(runTransition(entity, content.CONTENT_WATER), []);
+      assert.deepEqual(runTransition(entity, content.CONTENT_EMPTY), []);
+      assert.equal(entity.watertype, content.CONTENT_EMPTY);
     });
   });
 
@@ -1449,7 +1483,7 @@ void describe('ServerPhysics', () => {
   });
 
   void describe('physicsStep', () => {
-    void test('applies airborne step movement, links, and plays the landing sound', () => {
+    void test('applies airborne step movement, links, and tells the entity how fast it landed', () => {
       const serverPhysics = new ServerPhysics(mockedSV());
       const soundCalls: unknown[][] = [];
       const linkCalls: Array<{ linkedEdict: ServerEdict; touchTriggers: boolean | undefined }> = [];
@@ -1460,6 +1494,9 @@ void describe('ServerPhysics', () => {
         movetype: moveType.MOVETYPE_STEP,
         solidType: solid.SOLID_BBOX,
       });
+      entity.touchingLand = (fallSpeed) => {
+        sequence.push(`touchingLand ${fallSpeed}`);
+      };
       const edict = createMockEdict(entity);
 
       withMockEngine({
@@ -1500,12 +1537,42 @@ void describe('ServerPhysics', () => {
         serverPhysics.physicsStep(edict);
       });
 
-      assert.deepEqual(sequence, ['gravity', 'checkVelocity', 'flyMove', 'runThink', 'checkWaterTransition']);
+      assert.deepEqual(sequence, ['gravity', 'checkVelocity', 'flyMove', 'touchingLand 100', 'runThink', 'checkWaterTransition']);
       assert.equal(linkCalls.length, 1);
       assert.equal(linkCalls[0].linkedEdict, edict);
       assert.equal(linkCalls[0].touchTriggers, true);
-      assert.equal(soundCalls.length, 1);
-      assert.equal(soundCalls[0][2], 'demon/dland2.wav');
+      assert.deepEqual(soundCalls, [], 'the engine plays no landing sound of its own');
+    });
+
+    void test('does not call touchingLand for a fall no faster than a tenth of gravity, as Quake played no sound for it', () => {
+      const serverPhysics = new ServerPhysics(mockedSV());
+      const landings: number[] = [];
+      const entity = createMockEntity({
+        velocity: new Vector(0, 0, -80),
+        movetype: moveType.MOVETYPE_STEP,
+        solidType: solid.SOLID_BBOX,
+      });
+      entity.touchingLand = (fallSpeed) => {
+        landings.push(fallSpeed);
+      };
+
+      withMockEngine({
+        ...defaultMockEngine({ gravity: { value: 800 }, area: { linkEdict() {} } }),
+        Host: { frametime: 0.1 },
+      }, () => {
+        serverPhysics.addGravity = () => {};
+        serverPhysics.checkVelocity = () => {};
+        serverPhysics.flyMove = () => {
+          entity.flags |= flags.FL_ONGROUND;
+          return { blocked: 0, steptrace: null };
+        };
+        serverPhysics.runThink = () => true;
+        serverPhysics.checkWaterTransition = () => {};
+
+        serverPhysics.physicsStep(createMockEdict(entity));
+      });
+
+      assert.deepEqual(landings, []);
     });
 
     void test('still runs think and water transition while already grounded', () => {

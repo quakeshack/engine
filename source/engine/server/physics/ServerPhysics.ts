@@ -565,7 +565,8 @@ export class ServerPhysics {
   }
 
   /**
-   * Emits splash sounds when transitioning between water and air.
+   * Updates `watertype` and `waterlevel` of a toss or step entity, and tells the entity when it enters or leaves a
+   * liquid (`enteringWater`, `leavingWater`).
    */
   checkWaterTransition(ent: ServerEdict): void {
     const entity = ent.entity!;
@@ -579,7 +580,7 @@ export class ServerPhysics {
 
     if (cont <= Defs.content.CONTENT_WATER) {
       if (entity.watertype === Defs.content.CONTENT_EMPTY) {
-        this.sv.messages.startSound(ent, 0, 'misc/h2ohit1.wav', 255, 1.0);
+        entity.enteringWater?.(cont);
       }
       entity.watertype = cont;
       entity.waterlevel = Defs.waterlevel.WATERLEVEL_WAIST;
@@ -588,7 +589,7 @@ export class ServerPhysics {
 
     if (entity.watertype !== Defs.content.CONTENT_EMPTY) {
       // just walked into water
-      this.sv.messages.startSound(ent, 0, 'misc/h2ohit1.wav', 255, 1.0);
+      entity.leavingWater?.(entity.watertype);
     }
 
     entity.watertype = Defs.content.CONTENT_EMPTY;
@@ -708,13 +709,14 @@ export class ServerPhysics {
   physicsStep(ent: ServerEdict): void {
     const entity = ent.entity!;
     if ((entity.flags & (Defs.flags.FL_ONGROUND | Defs.flags.FL_FLY | Defs.flags.FL_SWIM)) === 0) {
-      const hitsound = entity.velocity[2] < (this.sv.gravity!.value * -PhysicsMath.VELOCITY_EPSILON);
+      const fallSpeed = -entity.velocity[2];
+      const fallingFast = fallSpeed > (this.sv.gravity!.value * PhysicsMath.VELOCITY_EPSILON);
       this.addGravity(ent);
       this.checkVelocity(ent);
       this.flyMove(ent, this.sv.server.frametime);
       this.sv.area.linkEdict(ent, true);
-      if ((entity.flags & Defs.flags.FL_ONGROUND) !== 0 && hitsound) {
-        this.sv.messages.startSound(ent, 0, 'demon/dland2.wav', 255, 1.0);
+      if ((entity.flags & Defs.flags.FL_ONGROUND) !== 0 && fallingFast) {
+        entity.touchingLand?.(fallSpeed);
       }
     }
     this.runThink(ent);

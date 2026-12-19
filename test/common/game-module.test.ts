@@ -61,17 +61,21 @@ void describe('validateGameModuleContract', () => {
     );
   });
 
-  void test('accepts a game module that opts into supported optional capabilities', () => {
+  void test('rejects the link box capability, so a game relying on it learns that it moved to ServerEntity.linkPadding', () => {
     const gameModule = createGameModule({
       identification: {
         name: 'Test Game',
         author: 'test',
         version: [1, 0, 0],
-        capabilities: [gameCapabilities.CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK],
+        capabilities: ['CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK'],
       },
     });
 
-    assert.equal(validateGameModuleContract(gameModule), gameModule);
+    assert.deepEqual(Object.values(gameCapabilities), []);
+    assert.throws(
+      () => validateGameModuleContract(gameModule),
+      /unsupported capabilities: CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK/,
+    );
   });
 
   void test('rejects a game module that still exports removed capabilities', () => {
