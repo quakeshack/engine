@@ -32,6 +32,8 @@ export type ServerEngineAPI = Readonly<ServerEngineApiValue>;
 export type CommonEngineAPI = Readonly<CommonEngineApiValue>;
 export type ClientEdict = Readonly<ClientEdictValue>;
 export type ServerEdict = Readonly<ServerEdictValue>;
+/** What the engine expects of a game's server entity (`ServerEdict.entity`); declared in its own file. */
+export type { ServerEntity } from './ServerEntity.ts';
 
 export type GLTexture = GLTextureValue;
 export type SpritePlayback = SpritePlaybackValue;

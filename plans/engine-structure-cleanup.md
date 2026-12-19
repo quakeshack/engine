@@ -267,7 +267,7 @@ keeps anything that turns out to have a reader.
 | [Def.ts:57-120](../source/engine/common/Def.ts#L57-L120) | `Def.it`, `Def.rit`, `Def.hit` | no readers |
 | [Defs.ts:228](../source/shared/Defs.ts#L228) | `clientStat` | no readers; game-facing file, so the games are grepped too |
 | [ClientState.ts:189-213](../source/engine/client/ClientState.ts#L189-L213) | `stats`, `items`, `item_gettime`, `faceanimtime`, `completed_time`, `gametype` | written (`FirstPersonView.ts:93`; `ClientServerCommandHandlers.ts:974`, `:983`, `:993`), never read; the writes go too |
-| [ServerMessages.ts:32-71](../source/engine/server/ServerMessages.ts#L32-L71) | `ServerMessageEntity`'s `ammo_*`, `armorvalue`, `currentammo`, `items`, `items2`, `weapon`, `weaponmodel` | declared, never read. If game-entity-contract.md Phase 1 runs first, it folds this shape into `ServerEntity` and leaves these members out, and this row is done |
+| [ServerMessages.ts:32-71](../source/engine/server/ServerMessages.ts#L32-L71) | `ServerMessageEntity`'s `ammo_*`, `armorvalue`, `currentammo`, `items`, `items2`, `weapon`, `weaponmodel` | declared, never read. *Done 2026-12-19 by game-entity-contract.md Phase 1: the shape is gone, `ServerEntity` does not have these members* |
 | [Protocol.ts:51-56](../source/engine/network/Protocol.ts#L51-L56), [:68](../source/engine/network/Protocol.ts#L68), [:92-93](../source/engine/network/Protocol.ts#L92-L93) | `su.items`, `su.armor`, `su.weapon`, `svc.updatestat`, `svc.killedmonster`, `svc.foundsecret` | nothing outside `Protocol.ts` uses them. Deleting a protocol constant leaves its number unused: keep the numbering (no renumbering, no protocol version change) |
 
 ## Phasing

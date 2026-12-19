@@ -1,5 +1,5 @@
-import { SerializableEntity, type EdictData } from '../../shared/GameInterfaces.ts';
-import type { WorldspawnEntity as WorldspawnEntityValue } from '../../game/id1/entity/Worldspawn.ts';
+import type { EdictData } from '../../shared/GameInterfaces.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import type { OctreeNode } from '../../shared/Octree.ts';
 import type { Visibility } from '../common/model/BSP.ts';
 import type { ServerClient } from './Client.ts';
@@ -19,82 +19,6 @@ import COM from '../common/Com.ts';
 import { MAX_ATTACHMENT_DEPTH } from '../common/AttachmentTransform.ts';
 import { ServerAttachments } from './ServerAttachments.ts';
 
-// FIXME: we should improve this interface and make the actual BaseEntity implement it
-export interface BaseEntity extends SerializableEntity {
-  classname: string;
-  alpha: number;
-  angles: Vector;
-  avelocity: Vector;
-  absmax: Vector;
-  absmin: Vector;
-  assignInitialData(initialData: EdictData): void;
-  blocked?(blockedByEntity: BaseEntity): void;
-  chain?: BaseEntity | ServerEdict | null;
-  clear(): void;
-  colormap: number;
-  deadflag?: number;
-  readonly edict?: ServerEdict | null;
-  enemy?: BaseEntity | ServerEdict | null;
-  equals(otherEntity: BaseEntity | ServerEdict | null): boolean;
-  effects: number;
-  flags: number;
-  frame: number;
-  /**
-   * The sequence a sequenced model plays (image sprites, skeletal models), -1 for none, which is also what an entity
-   * that does not declare it has: the model then follows `frame`. See `docs/skeletal-models.md`.
-   */
-  sequence?: number;
-  /**
-   * Server time at which the sequence started. Setting it to `now` restarts it, to `now - elapsed` resumes it.
-   * `null` or `undefined`, the default, says the game sets none: the client then stamps its own when the model or the
-   * sequence changes. A game that declares it with a number sends that number, 0 included.
-   */
-  animtime?: number | null;
-  /** Playback speed multiplier of the sequence, 1 when not declared. */
-  framerate?: number;
-  free(): void;
-  goalentity?: BaseEntity | ServerEdict | null;
-  gravity?: number | null;
-  groundentity: BaseEntity | null;
-  health: number;
-  ideal_yaw?: number;
-  idealpitch?: number;
-  fixangle?: boolean;
-  interact?(interactingEntity: BaseEntity): void;
-  ltime?: number;
-  mins: Vector;
-  maxs: Vector;
-  model: string | null;
-  modelindex: number;
-  movetype: Defs.moveType;
-  netname?: string | null;
-  nextthink?: number;
-  oldorigin?: Vector;
-  origin: Vector;
-  owner?: BaseEntity | ServerEdict | null;
-  punchangle: Vector;
-  size: Vector;
-  skin: number;
-  solid: Defs.solid;
-  spawn(): void;
-  takedamage: Defs.damage;
-  team: number;
-  teleport_time?: number;
-  think?(): void;
-  touch?(touchedByEntity: BaseEntity, pushVector: Vector): void;
-  use?(usedByEntity: BaseEntity): void;
-  velocity: Vector;
-  view_ofs: Vector;
-  v_angle: Vector;
-  waterlevel?: Defs.waterlevel;
-  watertype?: Defs.content;
-  yaw_speed?: number;
-  readonly edictId: number | undefined;
-  restoreSpawnParameters?(data: string | null): void;
-}
-
-export type WorldspawnEntity = WorldspawnEntityValue;
-
 /** fields to hide from console output */
 const NON_PRINTABLE_ENTITY_FIELDS = new Set(['edict', 'engine', 'game']);
 
@@ -102,7 +26,7 @@ const NON_PRINTABLE_ENTITY_FIELDS = new Set(['edict', 'engine', 'game']);
  * Collects the field names worth printing for a live entity.
  * @returns Sorted entity field names suitable for debug output.
  */
-function getPrintableEntityFieldNames(entity: BaseEntity): string[] {
+function getPrintableEntityFieldNames(entity: ServerEntity): string[] {
   const fieldNames = new Set<string>();
 
   for (const fieldName of Object.keys(entity)) {
@@ -571,7 +495,7 @@ export class ServerEdict {
   octreeNode: OctreeNode<ServerEdict> | null;
   leafnums: number[];
   freetime: number;
-  entity: BaseEntity | null;
+  entity: ServerEntity | null;
 
   /** Symbol-keyed like the server, so it stays out of the way of game code and does not make the type nominal. */
   readonly [ATTACHMENT]: AttachmentState = { parent: null, tagName: null, tagReported: false, children: new Set() };

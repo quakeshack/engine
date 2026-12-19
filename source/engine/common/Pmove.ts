@@ -17,7 +17,7 @@ import Cvar from './Cvar.ts';
 import Q from '../../shared/Q.ts';
 import { PmoveConfiguration } from '../../shared/Pmove.ts';
 import type { ClientEdict } from '../client/ClientEntities.ts';
-import type { BaseEntity } from '../server/Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import { BoxHull, DIST_EPSILON, Hull } from './collision/Hull.ts';
 import { BrushTrace } from './collision/BrushTrace.ts';
 import { shouldUseHullTangentFallback } from './collision/BrushHullCompatibility.ts';
@@ -2260,7 +2260,7 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
    * @param model - brush model to use for SOLID_BSP-style entities
    * @returns this pmove instance
    */
-  addEntity(entity: BaseEntity | ClientEdict, model: BrushModel | null = null): this {
+  addEntity(entity: ServerEntity | ClientEdict, model: BrushModel | null = null): this {
     const pe = new PhysEnt(this);
 
     console.assert(model === null || model instanceof BrushModel, 'no model or brush model required');

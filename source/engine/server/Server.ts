@@ -9,6 +9,7 @@ import * as Protocol from '../network/Protocol.ts';
 import * as Def from './../common/Def.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ED, ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import { eventBus, type ServerGameEventMap } from '../common/EventBus.ts';
 import { Scope } from '../common/Scope.ts';
 import { serverGameEventFamilies, serverGameEventNames } from '../../shared/EngineEvents.ts';
@@ -34,12 +35,6 @@ type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
 type ScheduledGameCommand = () => void;
 type ServerClientSpawnParameters = ServerClient['spawn_parms'];
 type ServerModel = BaseModel | null | Promise<BaseModel | null>;
-type DynamicSpawnClientEntity = ServerClient['entity'] & {
-  restoreSpawnParameters(data: string | null): void;
-};
-type PlayerClientdataEntity = ServerClient['entity'] & {
-  clientdataFields: string[];
-} & Record<string, unknown>;
 
 interface ClientEntityFieldConfig {
   fields: string[];
@@ -465,9 +460,9 @@ export default class Server {
     client.state = ServerClient.STATE.CONNECTING;
     client.old_frags = Infinity;
 
-    const entity = client.entity as DynamicSpawnClientEntity;
-    console.assert(typeof entity.restoreSpawnParameters === 'function', 'player entity must implement restoreSpawnParameters');
-    entity.restoreSpawnParameters(typeof oldSpawnParms === 'string' ? oldSpawnParms : null);
+    const entity = client.entity;
+    console.assert(entity.restoreSpawnParameters !== undefined, 'player entity must implement restoreSpawnParameters');
+    entity.restoreSpawnParameters!(typeof oldSpawnParms === 'string' ? oldSpawnParms : null);
 
     this.messages.sendServerData(client);
   }
@@ -660,7 +655,7 @@ export default class Server {
 
     console.assert(client.edict.entity !== null, 'ServerClient.entity requires a linked edict entity');
 
-    const entity = client.edict.entity as PlayerClientdataEntity;
+    const entity = client.edict.entity!;
 
     entity.button0 = (cmd.buttons & Protocol.button.attack) === 1;
     entity.button1 = ((cmd.buttons & Protocol.button.use) >> 2) === 1;
@@ -907,8 +902,7 @@ export default class Server {
     console.assert(playerEntity !== null, 'GameModule player entity must exist');
     console.assert(playerEntity !== null && 'clientdataFields' in playerEntity, 'GameModule player entity must expose clientdataFields');
 
-    const typedPlayerEntity = playerEntity as PlayerClientdataEntity;
-    const fields = typedPlayerEntity.clientdataFields;
+    const fields = playerEntity!.clientdataFields!;
 
     console.assert(fields instanceof Array, 'clientdataFields must be an array');
 
@@ -925,7 +919,8 @@ export default class Server {
     }
 
     for (const field of fields) {
-      console.assert(typedPlayerEntity[field] !== undefined, `Undefined clientdata field ${field}`);
+      // The game names the fields, so they are read by name.
+      console.assert((playerEntity as ServerEntity & Record<string, unknown>)[field] !== undefined, `Undefined clientdata field ${field}`);
     }
 
     this.con.DPrint('Clientdata fields setup complete\n');

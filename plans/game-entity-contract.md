@@ -11,7 +11,12 @@ which made the game API classes compiler-checked and left the entity side out on
   only if a phase changes what it relies on (see "Hellwave" under Context).
 - **Decided 2026-12-19:** Q1 to Q5 and Q7 (see "Decisions" under Context). Q6 is open, with a
   suggestion to discuss.
-- **Next:** Phase 1 (engine side only).
+- **Phase 1 done 2026-12-19** (engine side only; see "What actually shipped in Phase 1" at the end),
+  committed on `engine-structure` as "Engine: ServerEntity, the shared entity contract
+  (game-entity-contract Phase 1)", the code, docs and plans together. Not pushed, no PR.
+- **Next:** Phase 2 (engine and id1, the contract change), in a fresh session. It needs the id1 branch
+  `engine-structure`, which exists since the F10 fix (`d583f12`, see plan-file-sync.md). Phase 3
+  needs the answer to Q6 first.
 - Line references are as of `39dcb34c` (engine) and the id1 commit checked out with it.
 
 ## Context
@@ -431,3 +436,76 @@ Q1 to Q5 and Q7 are settled (see "Decisions" under Context). One is left.
    - **Not in this item:** the `FIXME` on `waterlevel` at the end of `checkWaterTransition`, and
      the comment "just walked into water" on the branch that leaves the water. Both go to the
      TODO sweep (cleanup Phase 5).
+
+## Phase log
+
+### What actually shipped in Phase 1 (2026-12-19)
+
+**Shipped** (engine and docs only, no game file changed; committed on `engine-structure`, see Status):
+
+- `source/shared/ServerEntity.ts`, new: the interface `ServerEntity`, with a JSDoc line per member on who
+  writes it and what the engine does with it, grouped (identity, position and movement, what clients see,
+  gameplay state, map keys, player, worldspawn, callbacks). Re-exported by `GameInterfaces.ts`.
+- `Edict.ts`: the hand-written `BaseEntity` interface, its FIXME, the import of id1's `WorldspawnEntity` and
+  the unread alias are gone (F8). `ServerEdict.entity` is `ServerEntity | null`. Its runtime import of
+  `GameInterfaces.ts` became a type import (`SerializableEntity` was only used by the interface).
+- Folded in and deleted: `ServerMessageEntity`, `WorldspawnMessageEntity`, `DamageInflictorEntityLike`
+  (`ServerMessages.ts`), `DynamicSpawnClientEntity`, `PlayerClientdataEntity` (`Server.ts`),
+  `ServerClientEntity`, `DynamicSpawnClientEntity` (`Client.ts`). New optional members: `weaponframe`,
+  `dmg_take`, `dmg_save`, `dmg_inflictor`, `frags`, `clientdataFields`, `button0`-`button2`, `impulse`,
+  `saveSpawnParameters`, `message`, `sounds`, `target`, `targetname`, `spawnflags`. The never-read
+  `ammo_*`, `armorvalue`, `currentammo`, `items`, `items2`, `weapon`, `weaponmodel` were left out, so
+  that row of engine-structure-cleanup.md Phase 7 is done.
+- `GameTrace.entity` (`GameApiSupport.ts`), `Pmove.addEntity`, `ServerMovement`, `ServerArea`,
+  `ServerEngineAPI.SpawnEntity`, `Client.entity` use `ServerEntity`.
+- Navigation's local shape is `NavigationEntity` (`ServerEntity` plus id1's `centerPoint`), with a TODO for
+  Phase 4.
+- Reads of members that became optional: `?? 0` for `dmg_take`/`dmg_save`/`frags`/`waterlevel`, and
+  `idealpitch` (an entity without it no longer sets `su.idealpitch`, which used to send `undefined`); `!`
+  where a bit already says the member is there (`weaponframe`, `idealpitch`).
+
+**Deviations** from the design:
+
+- **Left out of the contract:** `use`, `interact`, `assignInitialData`, `chain`. No engine code calls or
+  reads them (checked 2026-12-19), and nothing in id1 or Hellwave needed them on the engine type.
+- **`spawn` stays in it**, with a TODO: the engine never calls it, but id1's `spawnPreparedEntity` calls
+  `edict.entity.spawn()` through the engine type. Phase 2's helper (decision 3) lets id1 call its own class,
+  then `spawn` leaves the contract.
+- **`button0`-`button2` are `boolean | number`**, with a TODO: the engine writes booleans only, but id1
+  declares `ButtonState = boolean | number` (`Player.ts:17`), and `boolean` alone makes id1's
+  `PlayerEntity` not assignable, which turns every `instanceof PlayerEntity` on an engine-typed entity
+  into `never`. Phase 2 narrows id1's type to `boolean`, then the contract's.
+- **`touch` is `touch?(touchedByEntity: ServerEntity | null, pushVector?: Vector)`**: linking an entity
+  into a trigger calls it with one argument, `null` when the entity was freed (`ServerArea.touchLinks`),
+  which a cast there hid. id1's handlers stay assignable (method parameters are bivariant).
+- **Kept for Phase 4:** `centerPoint` in Navigation (the plan's H).
+
+**Tests:**
+
+- `test/common/engine-boundaries.test.ts`: "neither the engine nor its shared code imports anything of a
+  game" (type imports included). Its pattern matches the id1 import `Edict.ts` had at `73e73885`.
+- Changed to the new type, no behavior change: `test/support/fixtures.ts`,
+  `test/physics/server-movement.test.ts`, `test/physics/server-client-physics.test.ts`,
+  `test/physics/server-edict.test.ts` (no `assignInitialData` on its stand-in).
+- Last run: `npm run typecheck` 0 errors, Hellwave checked out and included (55 files); ESLint clean on
+  every touched file; `npm test` 3879 of 3880 passing. The one failure is
+  `test/physics/navigation.test.ts` as a file, a race in an existing test (F13 in plan-file-sync.md),
+  seen before this phase too; the file passes alone (40 of 40, three runs).
+
+**Verification:** no browser run. The phase changes server types; the two runtime changes are the
+`idealpitch` bit for an entity without the member and the trigger `touch` call (the same call without
+`Function.call`). id1 has every member, so nothing changes for it.
+
+**Docs:** `docs/game-module-contract.md` (a section "Entities" with the who-writes-what table; "What is not
+part of the contract" lists the game-only members instead of "The entity side"; `BaseEntity` → `ServerEntity`
+in the `sequence` note), `docs/traceline.md` (`GameTrace.entity`), `docs/client-entities.md` (the naming
+note).
+
+**Left open** (Phase 2 does these first):
+
+- Narrow id1's `ButtonState` to `boolean`, then `button0`-`button2` to `boolean` in the contract.
+- Take `spawn` out of the contract once id1 narrows to its own class.
+- The Q2 change (`prepareEntity` returns the entity) and `implements ServerEntity` on id1's `BaseEntity`:
+  expect drift the interface now shows, such as members id1 declares with a different type.
+- The boundary test for games (no game file outside tests imports `source/engine/`).
+

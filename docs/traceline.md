@@ -81,7 +81,7 @@ Both APIs return the same gameplay-oriented trace object shape:
     inWater: boolean,
   },
   point: Vector,
-  entity: BaseEntity | null,
+  entity: ServerEntity | ClientEdict | null,
 }
 ```
 

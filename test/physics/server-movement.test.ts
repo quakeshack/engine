@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 
 import Vector from '../../source/shared/Vector.ts';
 import { content, flags, solid } from '../../source/shared/Defs.ts';
-import type { BaseEntity, ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import { ServerMovement } from '../../source/engine/server/physics/ServerMovement.ts';
 
 import { createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, type RecordedMove } from '../support/fixtures.ts';
@@ -196,8 +197,8 @@ void describe('ServerMovement', () => {
       const enemy = createMockEdict(createMockEntity());
       enemy.isWorld = () => false;
 
-      actor.entity.goalentity = { edict: goal } as unknown as BaseEntity;
-      actor.entity.enemy = { edict: enemy } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: goal } as unknown as ServerEntity;
+      actor.entity.enemy = { edict: enemy } as unknown as ServerEntity;
 
       movement.closeEnough = () => true;
       movement.stepDirection = () => {
@@ -224,7 +225,7 @@ void describe('ServerMovement', () => {
       }));
       actor.entity.yaw_speed = 360;
       actor.entity.ideal_yaw = 90;
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(10, 120, 30) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(10, 120, 30) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
 
       const groundEntity = createMockEntity({ solidType: solid.SOLID_BSP });
@@ -292,7 +293,7 @@ void describe('ServerMovement', () => {
       const actor = createMockEdict(createMockEntity({ flagsValue: flags.FL_ONGROUND }));
       const steps: number[] = [];
 
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(0, 500, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(0, 500, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
       actor.entity.ideal_yaw = 90;
 
@@ -321,7 +322,7 @@ void describe('ServerMovement', () => {
       const target = new Vector(0, -64, 0);
       const chased: Vector[] = [];
 
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(500, 0, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(500, 0, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
 
       movement.stepDirection = () => false;
@@ -339,7 +340,7 @@ void describe('ServerMovement', () => {
       const actor = createMockEdict(createMockEntity({ flagsValue: flags.FL_ONGROUND }));
       const chased: Vector[] = [];
 
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 50, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 50, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
       actor.entity.ideal_yaw = 90;
 
@@ -376,7 +377,7 @@ void describe('ServerMovement', () => {
       }));
       actor.entity.yaw_speed = 360;
       actor.entity.ideal_yaw = 180;
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 100, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 100, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
 
       const groundEntity = createMockEntity({ solidType: solid.SOLID_BSP });

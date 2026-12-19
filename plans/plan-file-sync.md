@@ -38,14 +38,20 @@ stays open for the rest of G1):
   demo played to its end, and `stopdemo` during one, bring the main menu back with no alert and no
   world left on screen; a demo loop, ambient sounds and pointer lock after the end were not checked).
   Last run before `39dcb34c`: `npm test` 3872 passing, `npm run typecheck` zero errors, ESLint clean.
-- Plans: the G1 notes in this file (F1, F7, F9, F10), [engine-structure-cleanup.md](engine-structure-cleanup.md)
-  (seven phases, every place listed at `39dcb34c`) and [game-entity-contract.md](game-entity-contract.md)
-  with the developer's answers of 2026-12-19 recorded (decisions 7 to 9 here, "Decisions" there).
+- Committed 2026-12-19 (second session): `8ecb7621` (the three plans with the developer's answers:
+  decisions 7 to 9 here, "Decisions" in game-entity-contract.md, cleanup Phase 7), `4d3c7068` (F9),
+  `73e73885` (F10: id1 pointer bump to `d583f12` on id1's new branch `engine-structure`, and
+  `docs/menu-system.md`). Checked in one browser run on 2026-12-19: `help` opens id1's help page and
+  Escape closes it; on a local dedicated server, `r_fullbright 1` is refused with `sv_cheats 0` and
+  accepted with `sv_cheats 1` (two connections: switching `sv_cheats` during one connection was not
+  checked, because the run could not reach the server's console, see F12).
+- Game entity contract Phase 1 (engine only) done and committed the same day (see that plan's
+  Status and phase log). Last run: `npm run typecheck` 0 errors, `npm test` 3879 of 3880 (the failure is F13,
+  not this work), ESLint clean.
 - Waiting for the developer: everything under "Open questions" at the end of this file.
-- Next: the two remaining G1 bugs (F9, F10), one commit each, then Phase 1 of the game entity
-  contract (engine only). The cleanup's phases can run before, after or between the contract's
-  phases, each in a fresh session (`ServerMessages.ts` is in both: cleanup Phases 4 and 7 and the
-  contract's field list; not in parallel).
+- Next: Phase 2 of the game entity contract (engine and id1), in a fresh session. The cleanup's phases
+  can run before, after or between the contract's phases, each in a fresh session (`ServerMessages.ts`
+  is in both: cleanup Phase 4 and the contract's fields; not in parallel).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -281,8 +287,8 @@ hand. Nothing was run and nothing was checked in a browser.
 8. **The engine imports a game type:** [Edict.ts:2](../source/engine/server/Edict.ts#L2) imports id1's
    `WorldspawnEntity`, next to the `BaseEntity` FIXME at line 22. The engine is meant to stay
    game-agnostic ([game-entity-contract.md](game-entity-contract.md), a stub).
-   *Planned 2026-12-19: Phase 1 of game-entity-contract.md deletes the import; an experiment showed
-   nothing else depends on it.*
+   *Fixed 2026-12-19 by Phase 1 of game-entity-contract.md; `test/common/engine-boundaries.test.ts`
+   now fails on any import of a game from engine or shared code.*
 9. **A client connected to a remote server ignores that server's `sv_cheats`** (found 2026-12-19,
    from reading the code, not run against a remote server). The client tells the cheat rule
    `isServerActive: () => clientStaticState.serverController.state.active`
@@ -291,7 +297,10 @@ hand. Nothing was run and nothing was checked in a browser.
    remote server no local server runs, so `Cvar.CheatsAllowed` answers true and every cheat
    variable (`r_fullbright`, `r_drawentities`, `fov`, ...) and `eb_publish` can be changed there.
    `reportedCheats` already carries the remote server's `sv_cheats` from its server info; the
-   rule just never asks it. *G1 bug, decided 2026-12-19 (decision 7).* The reset of cheat variables when a server turns `sv_cheats` off
+   rule just never asks it. *G1 bug, decided 2026-12-19 (decision 7). Fixed 2026-12-19 (`4d3c7068`):
+   being connected, not to a demo, counts as a running server. A client's own `sv_cheats` (the variable
+   of its local server code) still reads `0` on a remote server with cheats on; the rule reads the
+   remote value from `serverInfo` first, so that is only confusing to look at.* The reset of cheat variables when a server turns `sv_cheats` off
    ([ClientServerCommandHandlers.ts:362](../source/engine/client/ClientServerCommandHandlers.ts#L362))
    does not help, since they can be set again right after.
 10. **The sell screen runs a console command that does not exist** (found 2026-12-19, from reading).
@@ -302,12 +311,31 @@ hand. Nothing was run and nothing was checked in a browser.
     Tied to how the engine detects Quake's data editions (game-entity-contract.md, Q7).
     The engine used to register `help` itself (pushing the page); the menu rework (`d2a99ea2`)
     deleted it, and its plan parked the id1 replacement, so `bind F1 "help"` (Hellwave's
-    `default.cfg`, Quake's) does nothing either. *G1 bug, decided 2026-12-19 (decision 8).*
+    `default.cfg`, Quake's) does nothing either. *G1 bug, decided 2026-12-19 (decision 8). Fixed
+    2026-12-19: id1 `d583f12` registers `help` with its classic front end, pointer bump `73e73885`.
+    Hellwave builds no help page, so its `bind F1 "help"` still gets `Unknown command "help"`: for
+    Hellwave to decide (drop the bind, or a help page of its own).*
 11. **No nail or gunshot impact sounds since the port** (found 2026-12-19). The client preloads
     `weapons/tink1.wav` and `ric1-3.wav` and plays none of them: `te.spike`, `te.superspike` and
     `te.gunshot` only spawn particles. Quake's client played `tink1` on four of five spike impacts
     and a ricochet on the fifth (FTEQW `cl_tent.c:1243-1254`). *They come back, played by id1's own
     code (decided 2026-12-19): game-entity-contract.md Phase 3.*
+
+12. **The dedicated server seems to drop `+sv_rcon_password` from its command line** (found
+    2026-12-19 in the browser run, not investigated). `+sv_rcon_password testpw` had no effect: rcon
+    was refused, and the server logged the line it prints only for an empty password
+    ([Server.ts:701](../source/engine/server/Server.ts#L701)). `+sv_cheats 1` did work. A likely
+    cause, from reading: the dedicated host runs `better-quake.rc`
+    ([DedicatedHost.ts:107](../source/engine/bootstrap/DedicatedHost.ts#L107)), which execs
+    `config.cfg` with `seta "sv_rcon_password" ""` (`data/id1/config.cfg:6`), after the `+` arguments.
+    `sv_cheats` is not archived, so it survives. If that is it, every archived variable set on a
+    dedicated server's command line is lost.
+13. **`test/physics/navigation.test.ts` fails now and then in a full `npm test`** (found 2026-12-19).
+    The test "a monster gets no path through a teleporter that only works once it was fired" leaves
+    async work running after it ends, which throws `TypeError: Cannot read properties of null
+    (reading 'value')`. Node reports it as an uncaught exception of the whole file. Three of seven full
+    runs on 2026-12-19 failed this way; the file alone passed all four times it ran. Cause not investigated. A deploy runs
+    `npm test`, so it can fail a deploy.
 
 ## G. Breaking it out
 
@@ -336,9 +364,13 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
    disconnect; `stopdemo` disconnects) and `test/common/host-alert.test.ts` (no alert at the end
    of a demo); 4 fail without the fix. Browser check in Status. Not covered: the boot path in F1's
    note.*
-4. The client's cheat rule on a remote server (F9). *Decided 2026-12-19, one commit with a test.*
-5. The sell screen runs a command that does not exist (F10). *Decided 2026-12-19: id1 registers
-   `help` (decision 8), an id1 commit on its own branch `engine-structure` and a pointer bump.*
+4. The client's cheat rule on a remote server (F9). *Done, `4d3c7068`. Test:
+   `test/client/client-host.test.ts`, "cheat rule" (a remote server's `sv_cheats 0` blocks cheats
+   with no local server running; fails without the fix); browser check in Status.*
+5. The sell screen runs a command that does not exist (F10). *Done: id1 `d583f12` registers `help`
+   (decision 8), pointer bump and `docs/menu-system.md` in `73e73885`. Test: id1's
+   `test/client/menu.test.ts` (the command opens the help page; fails without the fix; none without
+   the classic front end); browser check in Status.*
 
 **Mechanical cleanup, one plan ([engine-structure-cleanup.md](engine-structure-cleanup.md), written 2026-12-19 with every place listed), a phase per item** (a seventh, the dead id1 leftovers, added 2026-12-19 from game-entity-contract.md decision 7):
 
@@ -463,3 +495,5 @@ sessions after that commit work from it, and the last of them deletes it.
    (Phase 1) a severity argument on `console.print-line`; Q2 (Phase 2) `HostError` for a bad temp
    entity type and what replaces the two `Host.Error` calls; Q3 (Phase 3) where the character code
    names live.
+5. **F12 and F13** (found 2026-12-19): G1 bugs, one commit each like the others, or elsewhere? F13 can
+   fail a deploy.

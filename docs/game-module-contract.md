@@ -121,6 +121,30 @@ Every `serverdata` message starts this sequence, on connect and after every `cha
 | `ClientGameInterface.calcView(input, result)` | game | engine | Optional. Calculates the first-person view in place of the engine's: the eye and the weapon go into `result`. `ClientEngineAPI.View.calculateDefault(input, result)` is the engine's own, for a game that adjusts it. The engine does the pitch drift before, and the weapon's model and frame, `updateRefDef` and the chase camera after. |
 | `ClientGameInterface.hudReservedHeight(viewsize)` | game | engine | Optional. Pixels at the bottom of the screen that the HUD keeps, so the 3D view is drawn above them. Without it the view has the whole height. |
 
+## Entities
+
+A game's server entities are its own classes. What the engine expects of one, the object on `ServerEdict.entity`, is
+the interface `ServerEntity` in `source/shared/ServerEntity.ts`, re-exported by `GameInterfaces.ts`. Each member's JSDoc
+says who writes it and what the engine does with it. Optional members are ones a game may leave out: the engine then
+does without. `GameTrace.entity` and the edicts the lookups return carry the same interface.
+
+| Members | Written by | Read by | Notes |
+| :--- | :--- | :--- | :--- |
+| `origin`, `angles`, `velocity`, `avelocity`, `flags` | game and engine physics | engine | The physics moves entities and sets or clears `FL_ONGROUND` (with `groundentity`). |
+| `mins`, `maxs`, `size`, `model`, `modelindex` | engine (`setSize`, `setModel`) | engine | |
+| `absmin`, `absmax` | engine | engine | Every time an entity is linked into the world. |
+| `movetype`, `solid`, `gravity`, `nextthink`, `ltime`, `owner`, `goalentity`, `enemy`, `ideal_yaw`, `yaw_speed` | game | engine | The engine clears `nextthink` before calling `think`; the step movement writes `ideal_yaw`. |
+| `frame`, `skin`, `effects`, `alpha`, `colormap`, `sequence`, `animtime`, `framerate` | game | engine | Sent to clients. |
+| `health`, `takedamage`, `team`, `deadflag` | game | engine | `health <= 0` is dead to the engine (`checkclient`, `kill`, savegames). |
+| `target`, `targetname`, `spawnflags` | game | engine | Read by the navigation build. |
+| Player: `netname`, `v_angle`, `button0`-`button2`, `impulse` | engine | game | From the client and every user command. |
+| Player: `view_ofs`, `punchangle`, `weaponframe`, `frags`, `dmg_take`, `dmg_save`, `dmg_inflictor`, `fixangle`, `clientdataFields` | game | engine | Sent to the client; the engine clears `dmg_take`, `dmg_save` and `fixangle` once sent. |
+| Worldspawn: `message`, `sounds` | game | engine | The level name and the CD track, sent when a client connects. |
+| `think`, `touch`, `blocked`, `saveSpawnParameters`, `restoreSpawnParameters`, `clear`, `free`, `equals` | game implements | engine calls | `touch` from a trigger gets the entity that entered (`null` once freed) and no push vector. |
+
+A game's entity class declares `implements ServerEntity`, so that `npm run typecheck` reports drift between the two. id1's
+does not yet ([`plans/game-entity-contract.md`](../plans/game-entity-contract.md), Phase 2).
+
 ## Player movement
 
 Server and client run the same movement code (`Pmove`) on the same commands and have to get the same result, so a game tunes it in
@@ -137,7 +161,7 @@ two places and the engine carries both to the client:
 
 - **Static helpers a game adds for its own use**, such as lists of maps or start-server entries for its menus. The engine never calls them, so they can be named and shaped freely.
 - **The static `Shutdown` hooks.** Both constructors declare them, but the engine has no module-unload path yet and never calls them.
-- **The entity side.** The engine also calls methods on the entity objects attached to edicts (`think`, `touch`, `use`, ...). That boundary is a hand-written interface in `source/engine/server/Edict.ts` and is not yet checked against a game's entity classes. See [`plans/game-entity-contract.md`](../plans/game-entity-contract.md).
+- **Entity members only the game uses**, such as `use` or `interact`: the engine never calls them, so they are not in `ServerEntity`. `spawn` still is, because id1 calls it through the engine's type until its own class comes back (Phase 2 of the plan above).
 
 ## Current behavior worth knowing
 
@@ -151,7 +175,7 @@ two places and the engine carries both to the client:
 - **`ClientEngineAPI.SetEntityJointAngles(entity, jointName, angles)`, `ClearEntityJointAngles(entity)` and `SetEntityPitchesBody(entity, pitchesBody)`** let a game's client handler turn joints of an entity's skeletal model on top of its animation (a spine that bends with the look pitch) and keep the body from tilting with the pitch as well. They work from client state only, with no wire traffic; the weapon on a tag follows. `SetEntityJointAngles` returns `false` for a model or joint that is not there, which is how a game falls back for an alias model. See [Skeletal models](skeletal-models.md#joint-rotations-bending-a-model-with-the-game).
 - **`ClientEngineAPI.GetMuzzleFlashOrigin(entity, outOrigin)`** gives the place of the muzzle flash of an entity with `EF_MUZZLEFLASH`: its own `tag_flash`, else the `tag_flash` of an entity attached to it (the weapon a player holds), as drawn this frame; `false` when there is none and the game uses its own place. The engine's default handler uses it, and so should a game's own handler that allocates the light (id1's player handler does).
 - **`ServerEdict.setAttachment(parent, tagName)` and `clearAttachment()`, and `ClientEdict.setAttachment(parent, tagName)` and `clearAttachment()`** attach an entity to a tag of another (or to its origin with `null`) so that it follows it: the child's `origin` and `angles` become its offset in the tag's space, it is sent and drawn exactly when its parent is, and it is let go of, where it was in the world, when the server frees the parent. The entity update word carries it with `u.attachment` since protocol 45, and savegames keep it. `GetEntityTag` answers for attached entities through their parents. See [Skeletal models](skeletal-models.md#attachments).
-- **Entities may declare `sequence`, `animtime` and `framerate`** (all optional in `BaseEntity`): which sequence a model plays (-1, the default, none: the model follows `frame`), the server time it started and a speed multiplier (default 1). The engine reads them for every entity it sends. A game that declares none sends nothing extra; one that declares `animtime` has it sent and used (`animtime = game.time` restarts, `game.time - elapsed` resumes), one that leaves it `null` (or undefined) gets the client's own stamp from the moment the model or the sequence changes. A static entity (`makeStatic()`) takes the members it has along. The entity update flag word is 32 bits wide since protocol 44, with one bit (`u.sequence`) for these.
+- **Entities may declare `sequence`, `animtime` and `framerate`** (all optional in `ServerEntity`): which sequence a model plays (-1, the default, none: the model follows `frame`), the server time it started and a speed multiplier (default 1). The engine reads them for every entity it sends. A game that declares none sends nothing extra; one that declares `animtime` has it sent and used (`animtime = game.time` restarts, `game.time - elapsed` resumes), one that leaves it `null` (or undefined) gets the client's own stamp from the moment the model or the sequence changes. A static entity (`makeStatic()`) takes the members it has along. The entity update flag word is 32 bits wide since protocol 44, with one bit (`u.sequence`) for these.
 - **`ClientEngineAPI.LoadSprite(filename, options?)` and `DrawSprite(x, y, playback, options?)`** draw a sprite file on the screen (a HUD element, a screen effect). `LoadSprite` returns a `SpritePlayback`, one handle per element over images that are loaded once per file and kept for the page; the game never constructs one (`SpritePlayback` is re-exported from `GameInterfaces.ts` as a type). `DrawSprite` takes `scale`, `region` (a name from the sprite's settings file or Aseprite slices), `tint` and `alpha`. See [Sprites](sprites.md#on-the-screen-hud-elements-and-screen-effects).
 
 ## Changing the contract

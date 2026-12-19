@@ -1,6 +1,7 @@
 import type { PlayerEntitySpawnParamsDynamic, SerializableType } from '../../shared/GameInterfaces.ts';
 import type { QSocket } from '../network/NetworkDrivers.ts';
-import type { BaseEntity, ServerEdict } from './Edict.ts';
+import type { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 
 import Vector from '../../shared/Vector.ts';
 import { SzBuffer } from '../network/MSG.ts';
@@ -21,8 +22,6 @@ export enum ServerClientState {
 }
 
 export type ServerClientSpawnParameters = ReturnType<PlayerEntitySpawnParamsDynamic['saveSpawnParameters']> | null;
-type ServerClientEntity = BaseEntity & { netname?: string | null };
-type DynamicSpawnClientEntity = ServerClientEntity & PlayerEntitySpawnParamsDynamic;
 
 /**
  * Runtime state for one connected or connectable server client slot.
@@ -114,12 +113,12 @@ export class ServerClient {
    * Returns the game entity owned by this client slot.
    * @returns The linked game entity.
    */
-  get entity(): ServerClientEntity {
+  get entity(): ServerEntity {
     const entity = this.edict.entity;
 
     console.assert(entity !== null, 'ServerClient.entity requires a linked edict entity');
 
-    return entity as ServerClientEntity;
+    return entity!;
   }
 
   clear(): void {
@@ -206,7 +205,11 @@ export class ServerClient {
   }
 
   saveSpawnparms(): void {
-    this.spawn_parms = (this.entity as DynamicSpawnClientEntity).saveSpawnParameters();
+    const entity = this.entity;
+
+    console.assert(entity.saveSpawnParameters !== undefined, 'player entity must implement saveSpawnParameters');
+
+    this.spawn_parms = entity.saveSpawnParameters!();
   }
 
   /**

@@ -1,4 +1,4 @@
-import type { BaseEntity } from '../server/Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import type { ClientEdict } from '../client/ClientEntities.ts';
 import type Vector from '../../shared/Vector.ts';
 
@@ -44,7 +44,7 @@ export interface GameTrace {
     readonly inWater: boolean;
   };
   readonly point: Vector;
-  readonly entity: BaseEntity | ClientEdict | null;
+  readonly entity: ServerEntity | ClientEdict | null;
   /**
    * The joint of the entity's skeletal model that was hit, -1 for none. Only a skeletal entity traced as its triangles
    * (`SOLID_MESH`) reports one; the index is the model's, as `GetTagIndex` gives it, so a game can look its joints up once
@@ -66,7 +66,7 @@ export interface InternalTraceLike {
   readonly inwater: boolean;
   readonly endpos: Vector;
   readonly ent: {
-    readonly entity: BaseEntity | ClientEdict;
+    readonly entity: ServerEntity | ClientEdict;
   } | null;
   /** The skeletal joint hit, set by the server's triangle collision; traces that cannot hit a joint leave it out. */
   readonly joint?: number;

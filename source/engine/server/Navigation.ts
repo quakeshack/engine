@@ -13,7 +13,7 @@ import type { Face } from '../common/model/BaseModel.ts';
 import type PlatformWorker from '../common/PlatformWorker.ts';
 import WorkerManager from '../common/WorkerManager.ts';
 import { eventBus } from '../common/EventBus.ts';
-import type { BaseEntity } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import type { CollisionTrace } from './physics/ServerCollisionSupport.ts';
 import { GroundSupport, type GroundProbe } from './physics/GroundSupport.ts';
 import type Server from './Server.ts';
@@ -115,13 +115,9 @@ interface DebugPoint {
   readonly surface: WalkableSurface;
 }
 
-interface ServerEntity extends BaseEntity {
+// TODO: id1's `centerPoint` getter is not part of the contract; game-entity-contract.md Phase 4 computes the center here.
+interface NavigationEntity extends ServerEntity {
   readonly centerPoint: Vector;
-  readonly model: string | null;
-  readonly modelindex: number;
-  target?: string | null;
-  targetname?: string | null;
-  spawnflags?: number;
 }
 
 /** Quake's `trigger_teleport` spawnflag that leaves everyone but players where they are. */
@@ -1717,7 +1713,7 @@ export class Navigation {
   #buildTeleporterLinks(): void {
     // looking for teleporters
     for (const teleporterEdict of this.sv.engineAPI.FindAllByFieldAndValue('classname', 'trigger_teleport')) {
-      const source = teleporterEdict.entity as ServerEntity | null;
+      const source = teleporterEdict.entity as NavigationEntity | null;
 
       if (!source) {
         continue;
@@ -1728,7 +1724,7 @@ export class Navigation {
       }
 
       const destinationEdict = Array.from(this.sv.engineAPI.FindAllByFieldAndValue('targetname', source.target))[0];
-      const destination = destinationEdict?.entity as ServerEntity | null;
+      const destination = destinationEdict?.entity as NavigationEntity | null;
 
       if (!destination) {
         this.con.PrintWarning(`Navigation: teleporter without a valid target: ${source.classname}\n`);
@@ -1798,7 +1794,7 @@ export class Navigation {
     this.#moverLinks.clear();
 
     for (const moverEdict of this.sv.engineAPI.FindAllByFieldAndValue('movetype', Def.moveType.MOVETYPE_PUSH)) {
-      const mover = moverEdict.entity as ServerEntity | null;
+      const mover = moverEdict.entity as NavigationEntity | null;
 
       if (mover === null || mover.solid !== Def.solid.SOLID_BSP || !mover.model?.startsWith('*')) {
         continue;
@@ -1816,7 +1812,7 @@ export class Navigation {
    * Finds the links a mover's model cuts at the position the map draws it in.
    * @returns Node id and link index of every cut link, flattened.
    */
-  #linksCutBy(mover: ServerEntity): number[] {
+  #linksCutBy(mover: NavigationEntity): number[] {
     const nodes = this.graph.nodes;
     const center = mover.mins.copy().add(mover.maxs).multiply(0.5);
     // a cut link starts within its length (128 at most) plus the large box of the model

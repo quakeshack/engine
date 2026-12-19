@@ -6,7 +6,7 @@ QuakeShack lets a game create **client-only entities**: cosmetic things that exi
 
 This document describes what a game module can rely on. The reasoning behind it, and a log of how it was built, is in [plans/client-entity-architecture.md](../plans/client-entity-architecture.md).
 
-A word on names: an **edict** is the engine's record of an entity (`ServerEdict` on the server, `ClientEdict` on the client): number, model, origin, links. An **entity** is what a game thinks of as the thing: on the server a `BaseEntity` attached to its edict, on the client the handler that drives its `ClientEdict`. APIs such as `SpawnClientEntity()` say "entity" because that is what the game asks for, and hand back the `ClientEdict`.
+A word on names: an **edict** is the engine's record of an entity (`ServerEdict` on the server, `ClientEdict` on the client): number, model, origin, links. An **entity** is what a game thinks of as the thing: on the server an object of the game's entity class attached to its edict (a `ServerEntity`, `source/shared/ServerEntity.ts`), on the client the handler that drives its `ClientEdict`. APIs such as `SpawnClientEntity()` say "entity" because that is what the game asks for, and hand back the `ClientEdict`.
 
 ## Compared to WinQuake
 

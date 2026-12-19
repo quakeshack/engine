@@ -24,7 +24,6 @@ function createTestEntity(): ServerEdict['entity'] {
     avelocity: new Vector(),
     absmax: new Vector(),
     absmin: new Vector(),
-    assignInitialData() {},
     clear() {},
     colormap: 0,
     effects: 0,

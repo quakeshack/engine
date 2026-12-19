@@ -1,7 +1,8 @@
 import type { Visibility } from '../common/model/BSP.ts';
 import type { SerializableType } from '../../shared/GameInterfaces.ts';
 import Vector from '../../shared/Vector.ts';
-import type { BaseEntity, ServerEdict } from './Edict.ts';
+import type { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
@@ -18,80 +19,28 @@ import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
 type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
 type DynamicEntityFieldValue = SerializableType | undefined;
 
-interface DamageInflictorEntityLike {
-  edict?: ServerEdict;
-  isFree(): boolean;
-  entity: ServerMessageEntity;
-}
-
-interface WorldspawnMessageEntity {
-  message?: string | null;
-  sounds?: number;
-}
-
-interface ServerMessageEntity extends BaseEntity {
-  alpha: number;
-  ammo_cells: number;
-  ammo_nails: number;
-  ammo_rockets: number;
-  ammo_shells: number;
-  armorvalue: number;
-  classname: string;
-  colormap: number;
-  currentammo: number;
-  dmg_inflictor: DamageInflictorEntityLike | ServerEdict | null;
-  dmg_save: number;
-  dmg_take: number;
-  effects: number;
-  fixangle: boolean;
-  flags: number;
-  frame: number;
-  frags: number;
-  health: number;
-  idealpitch: number;
-  items: number;
-  items2?: number;
-  message?: string | null;
-  mins: Vector;
-  maxs: Vector;
-  model: string | null;
-  modelindex: number;
-  nextthink?: number;
-  origin: Vector;
-  punchangle: Vector;
-  skin: number;
-  solid: number;
-  sounds?: number;
-  velocity: Vector;
-  view_ofs: Vector;
-  waterlevel: Defs.waterlevel;
-  weapon: number;
-  weaponframe: number;
-  weaponmodel: string | null;
-}
-
 /**
  * Returns a live entity view for an edict.
  * @returns The typed entity bound to the edict.
  */
-function requireEntity(edict: ServerEdict): ServerMessageEntity {
+function requireEntity(edict: ServerEdict): ServerEntity {
   const entity = edict.entity;
 
   console.assert(entity !== null, 'ServerMessages requires a live edict entity');
 
-  return entity as ServerMessageEntity;
+  return entity!;
 }
 
 /**
  * Returns the initialized worldspawn entity.
  * @returns The current worldspawn entity.
  */
-function requireWorldspawnEntity(sv: Server): WorldspawnMessageEntity {
+function requireWorldspawnEntity(sv: Server): ServerEntity {
   const entity = sv.server.edicts[0]?.entity;
 
   console.assert(entity !== null, 'ServerMessages requires a worldspawn entity');
 
-  return entity as WorldspawnMessageEntity;
+  return entity!;
 }
 
 /**
@@ -490,7 +439,7 @@ export class ServerMessages {
       }
 
       if (pflags & Protocol.pf.PF_WEAPONFRAME) {
-        msg.writeByte(playerEntity.weaponframe);
+        msg.writeByte(playerEntity.weaponframe!);
       }
 
       changes = true;
@@ -757,7 +706,7 @@ export class ServerMessages {
       if (this.sv.server.clientEntityFields[entity.classname]) {
         const entityFields = this.sv.server.clientEntityFields[entity.classname];
         const fields = entityFields.fields;
-        const serializableEntity = entity as ServerMessageEntity & Record<string, DynamicEntityFieldValue>;
+        const serializableEntity = entity as ServerEntity & Record<string, DynamicEntityFieldValue>;
 
         for (const field of fields) {
           const value = serializableEntity[field];
@@ -803,12 +752,13 @@ export class ServerMessages {
 
     if ((clientEntity.dmg_take || clientEntity.dmg_save) && clientEntity.dmg_inflictor) {
       const inflictor = clientEntity.dmg_inflictor;
-      const other = 'edict' in inflictor && inflictor.edict ? inflictor.edict : inflictor;
-      const otherEntity = requireEntity(other as ServerEdict);
+      // The game hands over the inflicting entity or its edict; a live entity always has its edict.
+      const other = ('edict' in inflictor && inflictor.edict ? inflictor.edict : inflictor) as ServerEdict;
+      const otherEntity = requireEntity(other);
       const vec = !other.isFree() ? otherEntity.origin.copy().add(otherEntity.mins.copy().add(otherEntity.maxs).multiply(0.5)) : clientEntity.origin;
       msg.writeByte(Protocol.svc.damage);
-      msg.writeByte(Math.min(255, clientEntity.dmg_save));
-      msg.writeByte(Math.min(255, clientEntity.dmg_take));
+      msg.writeByte(Math.min(255, clientEntity.dmg_save ?? 0));
+      msg.writeByte(Math.min(255, clientEntity.dmg_take ?? 0));
       msg.writeCoordVector(vec);
       clientEntity.dmg_take = 0.0;
       clientEntity.dmg_save = 0.0;
@@ -824,14 +774,14 @@ export class ServerMessages {
     if (clientEntity.view_ofs[2] !== Protocol.default_viewheight) {
       bits |= Protocol.su.viewheight;
     }
-    if (clientEntity.idealpitch !== 0.0) {
+    if ((clientEntity.idealpitch ?? 0.0) !== 0.0) {
       bits |= Protocol.su.idealpitch;
     }
 
     if (clientEntity.flags & Defs.flags.FL_ONGROUND) {
       bits |= Protocol.su.onground;
     }
-    if (clientEntity.waterlevel >= Defs.waterlevel.WATERLEVEL_WAIST) {
+    if ((clientEntity.waterlevel ?? Defs.waterlevel.WATERLEVEL_NONE) >= Defs.waterlevel.WATERLEVEL_WAIST) {
       bits |= Protocol.su.inwater;
     }
 
@@ -853,7 +803,7 @@ export class ServerMessages {
       msg.writeChar(clientEntity.view_ofs[2]);
     }
     if ((bits & Protocol.su.idealpitch) !== 0) {
-      msg.writeChar(clientEntity.idealpitch);
+      msg.writeChar(clientEntity.idealpitch!);
     }
 
     if ((bits & Protocol.su.punch1) !== 0) {
@@ -885,7 +835,7 @@ export class ServerMessages {
     let fieldbits = 0;
     const values = [];
     const clientdataSnapshot = client.clientdataSnapshot;
-    const serializableEntity = clientEntity as ServerMessageEntity & Record<string, DynamicEntityFieldValue>;
+    const serializableEntity = clientEntity as ServerEntity & Record<string, DynamicEntityFieldValue>;
 
     for (let i = 0; i < clientdataFields.length; i++) {
       const field = clientdataFields[i];
@@ -986,7 +936,7 @@ export class ServerMessages {
   updateToReliableMessages(): void {
     for (let i = 0; i < this.sv.svs.maxclients; i++) {
       const currentClient = this.sv.svs.clients[i];
-      const frags = currentClient.edict.entity ? requireEntity(currentClient.edict).frags | 0 : 0;
+      const frags = currentClient.edict.entity ? (requireEntity(currentClient.edict).frags ?? 0) | 0 : 0;
       if (currentClient.old_frags === frags) {
         continue;
       }

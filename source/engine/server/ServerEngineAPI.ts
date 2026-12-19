@@ -17,7 +17,8 @@ import type { ModelLoadOptions } from '../common/model/ModelLoadContext.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { HostError } from '../common/Errors.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
-import { type BaseEntity, ServerEdict } from './Edict.ts';
+import { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import { Navigation, type NavigationBox } from './Navigation.ts';
 
 type ServerEntityFilter = ((entity: ServerEdict) => boolean) | null;
@@ -394,7 +395,7 @@ export class ServerEngineAPI {
       }
 
       const entity = ent.entity!;
-      const entityFields = entity as BaseEntity & Record<string, EdictValueType | undefined>;
+      const entityFields = entity as ServerEntity & Record<string, EdictValueType | undefined>;
 
       if (entityFields[field] === value) {
         return ent; // FIXME: turn it into yield
@@ -419,7 +420,7 @@ export class ServerEngineAPI {
       }
 
       const entity = ent.entity!;
-      const entityFields = entity as BaseEntity & Record<string, EdictValueType | undefined>;
+      const entityFields = entity as ServerEntity & Record<string, EdictValueType | undefined>;
 
       if (entityFields[field] === value) {
         yield ent;
@@ -578,7 +579,7 @@ export class ServerEngineAPI {
    * Spawn an Edict, not an entity.
    * @returns The spawned edict, or `null` on failure.
    */
-  SpawnEntity<T = BaseEntity>(classname: string, initialData: Record<string, EdictValueType> = {}): (Omit<ServerEdict, 'entity'> & { entity: T }) | null {
+  SpawnEntity<T = ServerEntity>(classname: string, initialData: Record<string, EdictValueType> = {}): (Omit<ServerEdict, 'entity'> & { entity: T }) | null {
     const edict = this.#sv.ed.Alloc();
     const normalizedInitialData = normalizeEntityInitialData(initialData);
 

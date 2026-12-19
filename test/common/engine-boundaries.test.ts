@@ -106,6 +106,16 @@ void describe('engine boundaries', () => {
 
   });
 
+  void describe('game modules', () => {
+    // The engine stays game-agnostic: it reaches a game through the contract in source/shared/GameInterfaces.ts and
+    // loads it by path at run time, never by an import. A type import counts as well, it ties the contract to one game.
+    void test('neither the engine nor its shared code imports anything of a game', () => {
+      const importsGame = /from\s+'(?:\.\.\/)+game\//;
+
+      assert.deepEqual([...filesMatching('.', importsGame), ...filesMatching('../shared', importsGame)], []);
+    });
+  });
+
   void describe('network layer', () => {
     void test('does not import client or server code', () => {
       assert.deepEqual(filesMatching('network', /from\s+'(?:\.\.\/)+(?:client|server)\//), []);

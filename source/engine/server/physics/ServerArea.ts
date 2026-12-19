@@ -1,4 +1,4 @@
-import type { BaseEntity, ServerEdict } from '../Edict.ts';
+import type { ServerEdict } from '../Edict.ts';
 
 import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
@@ -152,19 +152,14 @@ export class ServerArea {
         continue;
       }
 
-      const touchEntity = touch.entity as (BaseEntity & {
-        solid: Defs.solid;
-        touch?: (this: BaseEntity, other: BaseEntity | null) => void;
-      }) | null;
+      const touchEntity = touch.entity;
 
       if (touchEntity === null || !touchEntity.touch || touchEntity.solid !== Defs.solid.SOLID_TRIGGER) {
         continue;
       }
 
-      const touchFn = touchEntity.touch;
-
       gameAPI.time = this.sv.server.time;
-      touchFn.call(touchEntity, !ent.isFree() ? ent.entity : null);
+      touchEntity.touch(!ent.isFree() ? ent.entity : null);
     }
   }
 
@@ -192,7 +187,7 @@ export class ServerArea {
     }
 
     console.assert(ent.entity !== null);
-    const entity = ent.entity! as BaseEntity;
+    const entity = ent.entity!;
     const nodes = worldmodel.nodeTable;
 
     const sides = Vector.boxOnPlaneSide(entity.absmin, entity.absmax, worldmodel.planes[nodes.planeNums[reference]]);
@@ -218,7 +213,7 @@ export class ServerArea {
     }
 
     console.assert(ent.entity !== null);
-    const entity = ent.entity! as BaseEntity;
+    const entity = ent.entity!;
 
     this.unlinkEdict(ent);
 
