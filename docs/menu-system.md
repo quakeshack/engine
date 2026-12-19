@@ -283,7 +283,8 @@ even here. Every id1-specific command that used to exist (`menu_main`, `menu_sin
 `menu_options`, `menu_keys`, `menu_quit`, ...) was deleted along with the engine-owned pages they
 pointed at. If a mod wants that console/bind compatibility back, it registers its own commands via
 `ClientEngineAPI.RegisterCommand`/`UnregisterCommand`, pointed at `ClientEngineAPI.Menu.Open(...)`
-calls — nothing currently does this by default.
+calls. id1, for example, registers `help` next to its help page: Quake's `default.cfg` binds it to
+F1, and the engine runs it when the server sends `svc.sellscreen`.
 
 ## `ClientEngineAPI.Menu` — the game-facing API
 
