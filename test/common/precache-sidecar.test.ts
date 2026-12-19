@@ -120,9 +120,9 @@ void describe('PrecacheModel with a sidecar hint', () => {
 
     mod.Init({ files, con: createSilentConsole(), loadRenderData: false });
 
-    await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false });
-    const full = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: true });
-    const again = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false });
+    await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false, playerColors: false });
+    const full = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: true, playerColors: false });
+    const again = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false, playerColors: false });
 
     assert.equal(imageWidth(full), 16);
     assert.equal(imageWidth(again), 16, 'a request that skips the sidecar does not replace the model that has it');

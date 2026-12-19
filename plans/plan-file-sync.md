@@ -57,7 +57,9 @@ stays open for the rest of G1):
 - Waiting for the developer: everything under "Open questions" at the end of this file.
 - Decided after Phase 1 (decisions 10 to 13): Q6 of the contract, F12 and F13 as G1 bugs, area
   portals to be redone, more than 1k NPCs a target. Recorded in the plans; F12 and F13 not fixed yet.
-- Next: F12 and F13, one commit each, and Phase 2 of the game entity contract (engine and id1) in a
+- Game entity contract Phases 2 to 5 done and committed 2026-12-19/20 (see that plan's Status): the
+  contract is finished. F13 now also fails `navigation.test.ts` run alone (2 of 11), since Phase 5 added three box-world builds.
+- Next: F12 and F13, one commit each (F13 first: it now trips single-file runs too), then the next G1 design item in a
   fresh session. The cleanup's phases
   can run before, after or between the contract's phases, each in a fresh session (`ServerMessages.ts`
   is in both: cleanup Phase 4 and the contract's fields; not in parallel).

@@ -38,10 +38,12 @@ spans, for example. Players still get it.
 middle. `ServerMovement.checkBottom` calls it on the live world, the builder on the static world. Change the rule there
 and both follow.
 
-**Teleporters** add a node at the trigger, one-way links to it from the nodes around it and from it to the node at the
-destination, free of cost. Players take every teleporter. Monster paths take one only when it teleports monsters: not
-when it is player-only (Quake's `trigger_teleport` spawnflag 1), and not when it has a `targetname`, since then it only
-works once it was fired. The large hull takes it when the node at the other end has a large-hull origin.
+**Teleporters** are the entities the game gives a `navigationTeleport()` (`ServerEntity`), which says where one sends
+and whether monsters use it. Each adds a node at the teleporter (its `origin`, or the middle of its absolute box when it
+sits at the world origin, as a brush trigger does), one-way links to it from the nodes around it and from it to the node
+at the destination, free of cost. Players take every teleporter, monster paths only one that takes monsters. id1's
+`trigger_teleport` takes none when it is player-only (spawnflag 1) or has a `targetname`, since then it only works once
+it was fired, which a monster can't know. The large hull takes it when the node at the other end has a large-hull origin.
 
 **Movers** (doors, plats, trains: brush entities with `MOVETYPE_PUSH` and `SOLID_BSP`) aren't in the static world, so
 every doorway is linked as if its door were open. The builder records, per mover, the links its model cuts where the

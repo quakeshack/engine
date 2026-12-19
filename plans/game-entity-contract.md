@@ -29,7 +29,12 @@ which made the game API classes compiler-checked and left the entity side out on
   Q19 decided at its start. One headless browser run done (see the phase log). Committed after the developer's review:
   id1 `19b06f9` on `engine-structure`, Hellwave `977c18b` on `main`, then the engine with the pointer bump as "Engine:
   temp entities become client events of the game (game-entity-contract Phase 4)". Not pushed, no PR.
-- **Next:** Phase 5 (names, H), in a fresh session.
+- **Phase 5 done 2026-12-20** (engine, id1; Hellwave unchanged; see "What actually shipped in Phase 5" at the end). Q20 to
+  Q22 decided at its start. One headless browser run done. Committed with the developer's go-ahead: id1 `607a292` on
+  `engine-structure`, then the engine with the pointer bump as "Engine: names move to the game, player colors become a
+  precache flag (game-entity-contract Phase 5)". Not pushed, no PR.
+- **Next:** none in this plan: all five phases are done. The branch carries all of G1 so far; the PR waits for the rest of G1
+  ([plan-file-sync.md](plan-file-sync.md)). F13 (the navigation test race) fires more often since this phase, see its log.
 - Line references are as of `39dcb34c` (engine) and the id1 commit checked out with it.
 
 ## Context
@@ -295,6 +300,15 @@ items, which carry `FL_ITEM` from id1, get neither the 1-unit link epsilon nor t
     since it was written. Callers keep their values, which read right under that meaning (id1's and a mod's stats and
     obituaries expedited; gibs, decals, bubbles not), so on the wire those swap places. The new effect events pass
     `false`, which puts them after the entity updates, where `svc.temp_entity` went. Both buffers stay unreliable.
+20. **(Q20, Phase 5)** Teleporters: an optional `ServerEntity` method `navigationTeleport?()` returning the destination
+    point and whether monsters use it, or `null`. id1's `trigger_teleport` resolves its own target and rules; the engine
+    walks the edicts, takes the source center from `absmin`/`absmax`, and drops the classname, the `target` lookup and the
+    spawnflag.
+21. **(Q21, Phase 5)** `give`: an optional `ServerGameInterface` method `canGive?(classname)`. id1 keeps its `item_*`/`weapon_*`
+    rule there; a game without the hook gets `give` refused with a message.
+22. **(Q22, Phase 5)** The engine drops the `light` → `light_lev` rename; id1's light class takes the map key `light` into its
+    saved field `light_lev` (savegames unchanged). `viewthing` stays engine-named, documented with `player` and `worldspawn`.
+    The player model check becomes the precache flag as H says, without a question.
 
 ## Goals
 
@@ -478,6 +492,8 @@ went there too, then came back as Phase 4 (Q12).
 - Phase 4 (done): JSDoc on the new `ClientEngineAPI` primitives and on both client event functions, the contract doc (they
   and the removal), `docs/client-entities.md`, `docs/skeletal-models.md` (the pages that named temp entities; no protocol
   history page exists, the contract doc names the protocol at each change), id1's `docs/events.md` and `README.md`.
+- Phase 5 (done): `docs/game-module-contract.md` (`canGive`, `navigationTeleport`, the names the engine knows, the player colors
+  flag), `docs/navigation.md` (teleporters), JSDoc on the new members, id1's `README.md` (`canGive`).
 - `docs/events.md`: not affected unless a phase turns a call into an event.
 
 ## Testing
@@ -494,7 +510,7 @@ went there too, then came back as Phase 4 (Q12).
   beam replaced by one of the same key); the client no longer accepts `svc.temp_entity`; id1 sends the event where it
   sent the temp entity, and its handler draws the same particles, light and sound; a spike impact plays `tink1` or a
   ricochet in Quake's proportions, a gunshot none.
-- Phase 5: navigation links a brush teleporter to a point destination with the centers id1's
+- Phase 5 (done): navigation links a brush teleporter to a point destination with the centers id1's
   getter gives today, for an entity without `centerPoint`.
 - Browser: Phase 3 changes what a player hears and can pick up (splashes, landings, item range), Phase 4 every
   effect (explosions, wizard and knight hits, lightning, nail impacts, teleports): one pass on e1m1 with id1 after
@@ -502,7 +518,7 @@ went there too, then came back as Phase 4 (Q12).
 
 ## Open questions
 
-None. Q1 to Q7 were settled on 2026-12-19 (see "Decisions" under Context).
+None. Q1 to Q7 were settled on 2026-12-19, Q8 to Q22 at the start of the phases that needed them (see "Decisions" under Context).
 
 ## Phase log
 
@@ -801,3 +817,82 @@ event functions), `docs/client-entities.md`, `docs/skeletal-models.md`. id1: `do
 
 - `RocketTrail` and `PlaceDecal` are still flat beside `Effects` (Q17; G1 design item 2).
 - Phase 5 (H).
+
+### What actually shipped in Phase 5 (2026-12-20)
+
+**Shipped** (engine, tests, docs and id1; committed, see Status):
+
+- **Teleporters (Q20):** `ServerEntity.navigationTeleport?(): NavigationTeleport | null` with `NavigationTeleport { destination,
+  monsters }` (`source/shared/ServerEntity.ts`, re-exported by `GameInterfaces.ts`). `Navigation.#buildTeleporterLinks` walks
+  the edicts and asks every entity that has the method; the source node sits at `#centerOf(entity)`, id1's `centerPoint` rule
+  (`origin`, or the middle of `absmin`/`absmax` at the world origin). Gone from the engine: the classname, the `target` →
+  `targetname` lookup, `TELEPORT_PLAYER_ONLY`, `NavigationEntity` and its TODO (the mover code takes `ServerEntity`). `target`,
+  `targetname` and `spawnflags` left the contract: nothing else in the engine reads them. id1: `TeleportTriggerEntity.navigationTeleport()`
+  finds its target, returns its origin and `monsters` false for spawnflag 1 or a `targetname` (the engine's comment moved with it),
+  `null` without a destination.
+- **`give` (Q21):** `ServerGameInterface.canGive?(classname)`; `ServerHost.give` prints `Cannot give <classname>` when the game says
+  no or has no hook. The `// CR:` note is gone, a JSDoc took its place. id1: `ServerGameAPI.canGive` keeps `item_*`/`weapon_*`;
+  a mod built on it inherits that.
+- **`light` (Q22):** `ED.ParseEdict` no longer renames `light` to `light_lev`. id1's `BaseLightEntity.assignInitialData` takes
+  `light` into its saved `light_lev` (savegames unchanged). Nothing in id1 reads `light_lev`; without the mapping every map light
+  would have warned "invalid key".
+- **`viewthing` (Q22):** stays engine-named; documented, and the `classname` JSDoc of `ServerEntity` names it.
+- **Player colors (H):** `ModelPrecacheFlags.playerColors` (1 << 1), `PrecacheModelOptions.playerColors`, `ModelLoadOptions.playerColors`
+  (required, like the other two). `AliasModel.player` became `playerColors`, set from the load option instead of the name
+  `progs/player.mdl` (`AliasMDLLoader`); the renderer reads it. `BaseModel.hasPlayerColors` (true for every other type, which has
+  nothing to translate, as `hasCollisionGeometry` does) lets `Mod` reload a model cached without colors and refuse to replace one
+  with colors by one without (`LoadModelAsync`, `RegisterModel`, the pending key). The client passes the flag from `serverdata`
+  into the load. `ServerMessages.writePlayersToClient` leaves out `PF_MODEL` for a model with the flag instead of comparing the
+  name. The flag is part of protocol 46, which only this branch has (main is at 45): no bump. id1's `PlayerEntity._precache`
+  passes `{ playerColors: true }` for `_modelPlayer`.
+- **Fixed on the way:** `ServerEngineAPI.PrecacheModel` reloaded a model with only the later precache's options, so asking for
+  more of one thing dropped what an earlier precache had (the cache then kept the earlier model, without what was asked now).
+  The reload now merges: geometry kept, sidecar and colors from every precache; `#precacheFlagsOf` builds the flags.
+
+**Deviations** from the design:
+
+- **The destination is a point, not an entity:** the game resolves its target itself, so a teleport train as the target works
+  without the engine knowing it.
+- **A teleporter without a target warns now** (`teleporter without a valid target`); it was skipped silently before, but only
+  one whose target was missing warned. id1 asserts a target on every `trigger_teleport`.
+- **`PF_MODEL` stays a hint nobody reads:** no client code reads `ClientPlayerState.modelindex` (checked 2026-12-20). Hellwave's
+  `progs/player.iqm` now carries the flag through id1's precache, so its player updates leave the byte out too; the IQM loader
+  ignores the colors, so it looks as before.
+
+**Tests:**
+
+- Engine: `test/physics/navigation.test.ts` (the teleporter fixtures carry `navigationTeleport` on edicts instead of `centerPoint`
+  and map keys; new: the node of a brush teleporter is the middle of its box, a teleporter away from the world origin has its node
+  at its origin, one without a destination links nothing). `test/common/server-host.test.ts` ("give": allowed, refused, no hook).
+  `test/common/alias-collision-geometry.test.ts` ("Mod with player colors": a colors load replaces a plain one and a plain load
+  never replaces it back; `PrecacheModel`: colors whatever the name, flag for the clients; asking for colors later keeps the
+  geometry, which fails on the code before). Load option literals in four test files got `playerColors: false`.
+- id1: `test/entity/triggers.test.ts` (`navigationTeleport`: destination and monsters, player-only, fired-only, no destination),
+  `test/entity/misc.test.ts` (`light` lands in `light_lev`), `test/core/game-api.test.ts` (`canGive`),
+  `test/entity/player-lifecycle.test.ts` (the player model is precached with colors).
+- Last run: `npm run typecheck` 0 errors with Hellwave checked out; ESLint clean on every touched file; `npm test` 3925 of 3926,
+  the failure `test/physics/navigation.test.ts` as a file, F13 ("asynchronous activity after the test ended ... reading 'value'"
+  of a cvar a later test set to `null`). **It now also fails when the file runs alone**, 2 of 11 runs: the three new box-world
+  builds give the race more chances. Every test in the file passes. Hellwave's own tests 177 of 177.
+
+**Verification:** one headless Chromium run (SwiftShader), development build of this working tree, id1, 2026-12-20, in a Sonnet
+subagent. e1m1: no "invalid key" warning for `light` (only the known `style` on `trigger_once` and `sounds` on `item_key1`);
+`color 4 12` with `chase_active 1` shows a red shirt and yellow pants, `color 0 0` white and grey (Quake's palette rows, so the
+translation works); `give item_shells` spawns a box, `give monster_army` prints `Cannot give monster_army`. e1m2 loads its cached
+`.nav` and builds nothing; with the mesh served out of date (a Playwright route, `data/` untouched) the rebuild printed four
+`found teleporter` lines with their links, one `destination has no nearby navnode` (a destination high up), and saved. No page
+exception, TypeError, "not precached" or "Unknown server message". On `dm6rmx` worldspawn warns `invalid key ... light`: it warned
+`light_lev` before (id1's worldspawn never had the field), so only the name in the warning changed. **Not checked:** other players'
+colors in multiplayer, `PF_MODEL` on the wire, monsters actually taking a teleporter, the ammo count after `give`.
+
+**Docs:** see `## Documentation`, Phase 5.
+
+**Left open:**
+
+- F13 (G1 bug 7, plan-file-sync.md) fires more often now; worth taking next.
+- A worldspawn `light` key (a light compiler's minimum light) warns as an unknown key in id1, as it did under its old name.
+- `ClientPlayerState.modelindex` is written and never read; `PF_MODEL` could go with it (a protocol change, not this plan's).
+- In `PrecacheModel`, a model still loading counts as without geometry when the merge is built, so a precache arriving before
+  an earlier geometry load finished reloads without it; the cache keeps the model with geometry, so the entry resolves to the
+  model without what the later precache asked for. Needs both precaches of one model in one frame, one with mesh collision;
+  id1 has none (its player model is never precached with mesh collision). Not changed.

@@ -34,7 +34,7 @@ export type CommonEngineAPI = Readonly<CommonEngineApiValue>;
 export type ClientEdict = Readonly<ClientEdictValue>;
 export type ServerEdict = Readonly<ServerEdictValue>;
 /** What the engine expects of a game's server entity (`ServerEdict.entity`); declared in its own file. */
-export type { ServerEntity } from './ServerEntity.ts';
+export type { NavigationTeleport, ServerEntity } from './ServerEntity.ts';
 
 export type GLTexture = GLTextureValue;
 export type SpritePlayback = SpritePlaybackValue;
@@ -611,6 +611,12 @@ export interface ServerGameInterface {
    * Optional. Called when a client finished loading and enters the game (the `begin` command).
    */
   ClientBegin?(clientEdict: ServerEdict): void;
+
+  /**
+   * Optional. Whether the `give` cheat may spawn an entity of this class in front of a player. Without it `give` gives
+   * nothing.
+   */
+  canGive?(classname: string): boolean;
 
   /**
    * Maps an entity classname to the field names the engine replicates to clients for that class.

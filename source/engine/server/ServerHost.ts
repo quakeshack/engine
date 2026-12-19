@@ -934,10 +934,11 @@ export default class ServerHost {
     this.sv.dropClient(targetClient, false, dropReason);
   }
 
+  /**
+   * The `give` cheat: spawns an entity of the class in front of the player, when the game allows it
+   * (`ServerGameInterface.canGive`).
+   */
   give(command: ConsoleCommand, classname?: string): void {
-    // CR: unsure if I want a “give item_shells” approach or if I want to push
-    // this piece of code into the game module and let the game handle this instead.
-
     if (command.forward() || this.cheatsDisabled(command)) {
       return;
     }
@@ -955,8 +956,8 @@ export default class ServerHost {
 
     const player = client.edict;
 
-    if (!classname.startsWith('item_') && !classname.startsWith('weapon_')) {
-      this.sv.clientPrint(client, 'Only entity classes item_* and weapon_* are allowed!\n');
+    if (this.sv.server.gameAPI?.canGive?.(classname) !== true) {
+      this.sv.clientPrint(client, `Cannot give ${classname}\n`);
       return;
     }
 

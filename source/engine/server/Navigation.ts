@@ -115,14 +115,6 @@ interface DebugPoint {
   readonly surface: WalkableSurface;
 }
 
-// TODO: id1's `centerPoint` getter is not part of the contract; game-entity-contract.md Phase 4 computes the center here.
-interface NavigationEntity extends ServerEntity {
-  readonly centerPoint: Vector;
-}
-
-/** Quake's `trigger_teleport` spawnflag that leaves everyone but players where they are. */
-const TELEPORT_PLAYER_ONLY = 1;
-
 /**
  * Converts a vector to a serializable tuple.
  * @returns The vector components as a tuple.
@@ -1710,28 +1702,27 @@ export class Navigation {
     this.#recordMoverLinks();
   }
 
+  /**
+   * Links every teleporter the game names (`ServerEntity.navigationTeleport`): a node of its own at the teleporter,
+   * linked one way from the nodes around it and on to the node nearest its destination.
+   */
   #buildTeleporterLinks(): void {
-    // looking for teleporters
-    for (const teleporterEdict of this.sv.engineAPI.FindAllByFieldAndValue('classname', 'trigger_teleport')) {
-      const source = teleporterEdict.entity as NavigationEntity | null;
+    for (let index = 0; index < this.sv.server.num_edicts; index++) {
+      const edict = this.sv.server.edicts[index];
 
-      if (!source) {
+      if (edict.isFree() || edict.entity?.navigationTeleport === undefined) {
         continue;
       }
 
-      if (!source.target) {
-        continue;
-      }
+      const source = edict.entity;
+      const teleport = source.navigationTeleport!();
 
-      const destinationEdict = Array.from(this.sv.engineAPI.FindAllByFieldAndValue('targetname', source.target))[0];
-      const destination = destinationEdict?.entity as NavigationEntity | null;
-
-      if (!destination) {
+      if (teleport === null) {
         this.con.PrintWarning(`Navigation: teleporter without a valid target: ${source.classname}\n`);
         continue;
       }
 
-      const sp = source.centerPoint.copy(), dp = destination.centerPoint.copy();
+      const sp = Navigation.#centerOf(source), dp = teleport.destination.copy();
 
       this.con.DPrint(`Navigation: found teleporter [${sp}] --> [${dp}]\n`);
 
@@ -1743,9 +1734,6 @@ export class Navigation {
       }
 
       const cost = 0; // no cost for teleporters, since traveling is instant
-      // A player-only teleporter ignores monsters, and one with a targetname only teleports once it was fired, which
-      // a monster can't know: monster paths into either end in front of a trigger that does nothing.
-      const monstersUse = ((source.spawnflags ?? 0) & TELEPORT_PLAYER_ONLY) === 0 && !source.targetname;
 
       // insert a new node here to smooth out the path to the teleporter trigger
       const sourceNode = new Node(this.graph.nodes.length, sp);
@@ -1757,15 +1745,24 @@ export class Navigation {
       // link the new node to its neighbors
       for (const sourceNodeNeighbor of this.#findNearestNodes(sp, 64)) {
         this.con.DPrint(`Navigation: linking teleporter nodes ${sourceNodeNeighbor.id} --> ${sourceNode.id}\n`);
-        sourceNodeNeighbor.neighbors.push([sourceNode.id, cost, 0, Navigation.#teleporterLinkFlags(sourceNodeNeighbor, monstersUse)]); // one-way link
+        sourceNodeNeighbor.neighbors.push([sourceNode.id, cost, 0, Navigation.#teleporterLinkFlags(sourceNodeNeighbor, teleport.monsters)]); // one-way link
         // this.graph.edges.push([ sourceNodeNeighbor.id, sourceNode.id, cost ]);
       }
 
       // link the new node to the destination node
       this.con.DPrint(`Navigation: linking teleporter nodes ${sourceNode.id} --> ${destNode.id}\n`);
-      sourceNode.neighbors.push([destNode.id, cost, 0, Navigation.#teleporterLinkFlags(destNode, monstersUse)]); // one-way link
+      sourceNode.neighbors.push([destNode.id, cost, 0, Navigation.#teleporterLinkFlags(destNode, teleport.monsters)]); // one-way link
       // this.graph.edges.push([ sourceNode.id, destNode.id, cost ]);
     }
+  }
+
+  /**
+   * The point navigation takes for an entity: its `origin`, or the middle of its absolute box when it sits at the world
+   * origin, as a brush entity of the map does.
+   * @returns A new vector.
+   */
+  static #centerOf(entity: ServerEntity): Vector {
+    return entity.origin.isOrigin() ? entity.absmin.copy().add(entity.absmax).multiply(0.5) : entity.origin.copy();
   }
 
   /**
@@ -1794,7 +1791,7 @@ export class Navigation {
     this.#moverLinks.clear();
 
     for (const moverEdict of this.sv.engineAPI.FindAllByFieldAndValue('movetype', Def.moveType.MOVETYPE_PUSH)) {
-      const mover = moverEdict.entity as NavigationEntity | null;
+      const mover = moverEdict.entity;
 
       if (mover === null || mover.solid !== Def.solid.SOLID_BSP || !mover.model?.startsWith('*')) {
         continue;
@@ -1812,7 +1809,7 @@ export class Navigation {
    * Finds the links a mover's model cuts at the position the map draws it in.
    * @returns Node id and link index of every cut link, flattened.
    */
-  #linksCutBy(mover: NavigationEntity): number[] {
+  #linksCutBy(mover: ServerEntity): number[] {
     const nodes = this.graph.nodes;
     const center = mover.mins.copy().add(mover.maxs).multiply(0.5);
     // a cut link starts within its length (128 at most) plus the large box of the model

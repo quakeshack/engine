@@ -15,6 +15,7 @@ import { ServerEntityState } from './ServerEntityState.ts';
 import { PmovePlayer } from '../common/Pmove.ts';
 import type Server from './Server.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
+import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 
 type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
 type DynamicEntityFieldValue = SerializableType | undefined;
@@ -369,7 +370,9 @@ export class ServerMessages {
 
       let pflags = Protocol.pf.PF_MSEC | Protocol.pf.PF_COMMAND;
 
-      if (playerEntity.model !== 'progs/player.mdl') {
+      // QuakeWorld's player updates take a player as wearing the player model unless they say otherwise; here that is
+      // any model the game precached as one players wear. No client reads the index today.
+      if ((this.sv.server.modelPrecacheFlags[playerEntity.modelindex] & ModelPrecacheFlags.playerColors) === 0) {
         pflags |= Protocol.pf.PF_MODEL;
       }
 

@@ -198,6 +198,15 @@ export class BaseModel {
     return true;
   }
 
+  /**
+   * False when an alias model was loaded without the shirt and pants translation of its skins
+   * (`ModelLoadOptions.playerColors`). Every other type has nothing to translate, so nothing is missing.
+   * @returns True when a load asking for player colors can reuse this model.
+   */
+  get hasPlayerColors(): boolean {
+    return true;
+  }
+
   constructor(name: string) {
     this.name = name;
     this.type = null;

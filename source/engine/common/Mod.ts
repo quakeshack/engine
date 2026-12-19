@@ -233,14 +233,15 @@ export class Mod {
 
   /**
    * Registers a model in the shared cache. Replacing a model drops the scoped views of the old one, so
-   * nobody keeps resolving it, but a model with less collision geometry never replaces one with more:
-   * two loads of the same name with different options may finish in either order.
+   * nobody keeps resolving it, but a model with less (collision geometry, sidecar, player colors) never
+   * replaces one with more: two loads of the same name with different options may finish in either order.
    */
   RegisterModel(model: BaseModel): void {
     const existing = this.known[model.name];
 
     if (existing !== undefined && existing !== model) {
-      if ((existing.hasCollisionGeometry && !model.hasCollisionGeometry) || (!existing.sidecarSkipped && model.sidecarSkipped)) {
+      if ((existing.hasCollisionGeometry && !model.hasCollisionGeometry) || (!existing.sidecarSkipped && model.sidecarSkipped)
+        || (existing.hasPlayerColors && !model.hasPlayerColors)) {
         return;
       }
 
@@ -266,18 +267,19 @@ export class Mod {
 
   /**
    * Loads a named model into the shared cache and returns the scoped instance. A model that is cached
-   * without the collision geometry the options ask for is loaded again.
+   * without what the options ask for (collision geometry, its sidecar, player colors) is loaded again.
    * @returns The scoped model instance, or `null` when the load fails without crashing.
    */
   async LoadModelAsync(name: string, crash: boolean, scope: ModelScope = ModelScope.shared, options: ModelLoadOptions = DEFAULT_MODEL_LOAD_OPTIONS): Promise<BaseModel | null> {
     const scopedModel = this.ResolveScopedModel(name, scope);
 
-    if (scopedModel !== null && (!options.collisionGeometry || scopedModel.hasCollisionGeometry) && (!options.sidecar || !scopedModel.sidecarSkipped)) {
+    if (scopedModel !== null && (!options.collisionGeometry || scopedModel.hasCollisionGeometry) && (!options.sidecar || !scopedModel.sidecarSkipped)
+      && (!options.playerColors || scopedModel.hasPlayerColors)) {
       return scopedModel;
     }
 
-    // A load with collision geometry, or one that skips the sidecar, is a different load than the plain one, so they must not share a pending promise.
-    const pendingKey = `${name}${options.collisionGeometry ? '?collision' : ''}${options.sidecar ? '' : '?nosidecar'}`;
+    // A load with collision geometry, one that skips the sidecar or one with player colors is a different load than the plain one, so they must not share a pending promise.
+    const pendingKey = `${name}${options.collisionGeometry ? '?collision' : ''}${options.sidecar ? '' : '?nosidecar'}${options.playerColors ? '?colors' : ''}`;
 
     if (this.pendingLoads[pendingKey] === undefined) {
       this.pendingLoads[pendingKey] = (async () => {

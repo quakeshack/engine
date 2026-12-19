@@ -35,6 +35,11 @@ export interface PrecacheModelOptions {
    * request for each file that is not there). Leaving it out keeps "drop in a sidecar and it works".
    */
   readonly sidecar?: boolean;
+  /**
+   * A model players wear: its skins get each player's shirt and pants colors on the clients, and player updates leave
+   * out its index (`ModelPrecacheFlags.playerColors`). Leaving it out draws the model as it is.
+   */
+  readonly playerColors?: boolean;
 }
 
 /**
@@ -480,36 +485,54 @@ export class ServerEngineAPI {
    * otherwise: an entity that is solid as `SOLID_MESH` is traced against the model's triangles (an MDL's, an OBJ's or
    * a skeletal model's posed ones), so whoever precaches its model has to pass `{ meshCollision: true }`. Precaching a model again with the option reloads
    * it with its geometry. A `SOLID_MESH` entity whose model was precached without it falls back to its
-   * bounding box and the server prints a warning.
+   * bounding box and the server prints a warning. A model players wear passes `{ playerColors: true }`.
    */
   PrecacheModel(modelName: string, options: PrecacheModelOptions = {}): void {
     console.assert(typeof modelName === 'string', 'modelName must be a string');
 
-    const loadOptions: ModelLoadOptions = { collisionGeometry: options.meshCollision === true, sidecar: options.sidecar !== false };
-    const flags = loadOptions.sidecar ? ModelPrecacheFlags.none : ModelPrecacheFlags.noSidecar;
+    const loadOptions: ModelLoadOptions = {
+      collisionGeometry: options.meshCollision === true,
+      sidecar: options.sidecar !== false,
+      playerColors: options.playerColors === true,
+    };
     const index = this.#sv.server.modelPrecache.indexOf(modelName);
 
     if (index === -1) {
       this.#sv.server.modelPrecache.push(modelName);
-      this.#sv.server.modelPrecacheFlags[this.#sv.server.modelPrecache.length - 1] = flags;
+      this.#sv.server.modelPrecacheFlags[this.#sv.server.modelPrecache.length - 1] = ServerEngineAPI.#precacheFlagsOf(loadOptions);
       this.#storeLoadingModel(this.#sv.server.modelPrecache.length - 1, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, loadOptions));
       return;
     }
 
-    // Already precached, possibly without its geometry or without looking for its sidecar: it is loaded again only
-    // when that is the case, and a later precache that wants more wins over an earlier one that wanted less. A model
-    // that is still loading may be loading without what is asked now, so it is asked for again (the cache shares the load).
+    // Already precached, possibly with less than is asked now: it is loaded again only when that is the case, with
+    // what every precache of it asked for, so a later precache that wants more wins over an earlier one that wanted
+    // less and keeps what that one wanted. A model that is still loading may be loading without what is asked now, so
+    // it is asked for again (the cache shares the load).
     const current = this.#sv.server.models[index];
     const hasGeometry = current !== null && !(current instanceof Promise) && current.hasCollisionGeometry;
-    const hadSidecarSkipped = (this.#sv.server.modelPrecacheFlags[index] & ModelPrecacheFlags.noSidecar) !== 0;
+    const flags = this.#sv.server.modelPrecacheFlags[index];
+    const hadSidecarSkipped = (flags & ModelPrecacheFlags.noSidecar) !== 0;
+    const hadPlayerColors = (flags & ModelPrecacheFlags.playerColors) !== 0;
 
-    if ((loadOptions.collisionGeometry && !hasGeometry) || (loadOptions.sidecar && hadSidecarSkipped)) {
-      if (loadOptions.sidecar) {
-        this.#sv.server.modelPrecacheFlags[index] &= ~ModelPrecacheFlags.noSidecar;
-      }
+    if ((loadOptions.collisionGeometry && !hasGeometry) || (loadOptions.sidecar && hadSidecarSkipped) || (loadOptions.playerColors && !hadPlayerColors)) {
+      const mergedOptions: ModelLoadOptions = {
+        collisionGeometry: loadOptions.collisionGeometry || hasGeometry,
+        sidecar: loadOptions.sidecar || !hadSidecarSkipped,
+        playerColors: loadOptions.playerColors || hadPlayerColors,
+      };
 
-      this.#storeLoadingModel(index, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, loadOptions));
+      this.#sv.server.modelPrecacheFlags[index] = ServerEngineAPI.#precacheFlagsOf(mergedOptions);
+      this.#storeLoadingModel(index, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, mergedOptions));
     }
+  }
+
+  /**
+   * The hints the clients get with a model of the precache list.
+   * @returns The flags for these load options.
+   */
+  static #precacheFlagsOf(loadOptions: ModelLoadOptions): ModelPrecacheFlags {
+    return (loadOptions.sidecar ? ModelPrecacheFlags.none : ModelPrecacheFlags.noSidecar)
+      | (loadOptions.playerColors ? ModelPrecacheFlags.playerColors : ModelPrecacheFlags.none);
   }
 
   /**

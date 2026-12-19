@@ -341,10 +341,6 @@ export class ED {
       } else {
         keyname = parsedKey.token;
         anglehack = false;
-
-        if (keyname === 'light') {
-          keyname = 'light_lev';
-        }
       }
 
       keyname = keyname.trimEnd();

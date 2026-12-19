@@ -86,6 +86,7 @@ export class ClientGameAPI implements ClientGameInterface { /* ... */ }
 2. When the client reports that it finished loading, the optional `ClientBegin(edict)` runs.
 3. The `kill` command calls `ClientKill(edict)`.
 4. When a spawned client leaves and the engine can still talk to it (it disconnected, was kicked, or the server shut down), `ClientDisconnect(edict)` runs. It is not called for a client dropped because its connection failed.
+5. The `give` cheat (with `sv_cheats`) asks the optional `canGive(classname)` before it spawns an entity of the class in front of the player. Without the hook it gives nothing; id1 allows `item_*` and `weapon_*`.
 
 ### Changing level and shutting down
 
@@ -137,11 +138,11 @@ does without. `GameTrace.entity` and the edicts the lookups return carry the sam
 | `movetype`, `solid`, `gravity`, `nextthink`, `ltime`, `owner`, `goalentity`, `enemy`, `ideal_yaw`, `yaw_speed` | game | engine | The engine clears `nextthink` before calling `think`; the step movement writes `ideal_yaw`. |
 | `frame`, `skin`, `effects`, `alpha`, `colormap`, `sequence`, `animtime`, `framerate` | game | engine | Sent to clients. |
 | `health`, `takedamage`, `team`, `deadflag` | game | engine | `health <= 0` is dead to the engine (`checkclient`, `kill`, savegames). |
-| `target`, `targetname`, `spawnflags` | game | engine | Read by the navigation build. |
 | Player: `netname`, `v_angle`, `button0`-`button2`, `impulse` | engine | game | From the client and every user command. |
 | Player: `view_ofs`, `punchangle`, `weaponframe`, `frags`, `dmg_take`, `dmg_save`, `dmg_inflictor`, `fixangle`, `clientdataFields` | game | engine | Sent to the client; the engine clears `dmg_take`, `dmg_save` and `fixangle` once sent. |
 | Worldspawn: `message`, `sounds` | game | engine | The level name and the CD track, sent when a client connects. |
 | `think`, `touch`, `blocked`, `saveSpawnParameters`, `restoreSpawnParameters`, `clear`, `free`, `equals` | game implements | engine calls | `touch` from a trigger gets the entity that entered (`null` once freed) and no push vector. |
+| `navigationTeleport()` | game implements (optional) | engine calls | Once per map, by the navigation build: a teleporter returns its `destination` and whether `monsters` use it, `null` when it sends nobody. The engine links the nodes around the entity's box to the destination ([Navigation](navigation.md)); which entities teleport, where to and whom is the game's (id1's `trigger_teleport`). |
 | `enteringWater(contents)`, `leavingWater(contents)`, `touchingLand(fallSpeed)` | game implements (optional) | engine calls | From the toss and step physics: a liquid entered or left (any liquid, `contents` says which), and a `MOVETYPE_STEP` entity landing after a fall faster than a tenth of `sv_gravity` (`fallSpeed`, the downward speed before the move). The engine plays no sound of its own there; Quake's splash and landing sounds are the game's (id1 plays them). |
 
 A game's entity class declares `implements ServerEntity`, so that `npm run typecheck` reports drift between the two (id1's
@@ -149,6 +150,11 @@ A game's entity class declares `implements ServerEntity`, so that `npm run typec
 writes `edict.entity`, which it sees read-only. What the engine hands back is typed as `ServerEntity`; a game narrows it to
 its own class in one place, with `instanceof` its base class (id1: `BaseEntity.fromEngine`), not with casts. A game's
 code outside its tests imports nothing from `source/engine/` (`test/common/engine-boundaries.test.ts`).
+
+**Names the engine knows.** Three classnames: `player` (every client slot) and `worldspawn` (edict 0) are created by the
+engine, and the `view*` development commands act on the first `viewthing` on the map, so a game that wants them defines
+one. Map keys reach `prepareEntity` as the map spells them, except `angle`, which becomes `angles` (yaw only). Quake's
+`light` key is the game's to store: id1 keeps it as `light_lev`, the name QuakeC had to give it.
 
 ## Player movement
 
@@ -175,6 +181,7 @@ two places and the engine carries both to the client:
 - `ClientDisconnect` is skipped for clients whose connection failed, so a game cannot rely on it to clean up after every departing player.
 - **The server keeps only the bounds of a model it precaches**, which is all `setModel` reads. An alias model's triangles and poses (about 70 times larger in memory than in the file) are only kept when the game says so: `ServerEngineAPI.PrecacheModel(name, { meshCollision: true })`. Every entity that is solid as `SOLID_MESH` needs its model precached that way, from `_precache` or from `setModel` while loading (set `solid` first). Without it the entity is traced as its bounding box and the server prints a warning once per model. Precaching a model again with the option reloads it with its geometry, so the order of calls does not matter. Brush and mesh (`.obj`) models are not affected. A skeletal model (IQM) works the same way, and a trace that hits one reports the joint it hit in `GameTrace.joint` (-1 otherwise; `docs/skeletal-models.md`, "Collision").
 - **`PrecacheModel(name, { sidecar: false })` says an image sprite has no settings file** (`<name>.json`), which saves the lookup on the server and, as a flags byte after each model name in `serverdata` (`ModelPrecacheFlags`, protocol 43), on every client. Leaving it out looks for the file, and precaching the model again without it loads the file after all. See [Sprites](sprites.md).
+- **`PrecacheModel(name, { playerColors: true })` marks a model players wear** (`ModelPrecacheFlags.playerColors`, protocol 46): the clients build the shirt and pants translation of its skins (an alias model's; other types ignore it) and draw it in each player's colors, and player updates leave out the model index of a player wearing it (`PF_MODEL`). The engine used to give the colors to `progs/player.mdl` by name. Precaching a model again with more options reloads it with what every precache asked for. id1 precaches its player model this way.
 - **`GetSequenceDuration(modelName, sequence)` and `GetSequenceIndex(modelName, name)`** exist on both `ServerEngineAPI` and `ClientEngineAPI`: how long a sequence plays (so an effect can remove itself when it is over), and the number of a named sequence. They answer for every model that has sequences, image sprites and skeletal models (a Quake `.spr` has none, and its number is its `frame`); they replaced `GetSpriteSequenceDuration` and `GetSpriteSequenceIndex` in protocol 44, without aliases. The model has to be precached; on the server it also has to have finished loading, so ask while the map runs. See [Sprites](sprites.md) and [Skeletal models](skeletal-models.md#sequences).
 - **`GetTagIndex(modelName, tagName)` on both engine APIs and `GetEntityTag(entity, tagName, outOrigin, outAngles)` on `ClientEngineAPI`** find a tag of a model (every joint of a skeletal model is one) and where it is in the world for the pose the entity is drawn in this frame, so a game can put an effect on a muzzle or a hand without copying the animation. `GetEntityTag` fills the two vectors and returns `false` when the entity has no model with that tag; the angles are in the convention of an entity's `angles`. See [Skeletal models](skeletal-models.md#tags).
 - **`ClientEngineAPI.SetEntityJointAngles(entity, jointName, angles)`, `ClearEntityJointAngles(entity)` and `SetEntityPitchesBody(entity, pitchesBody)`** let a game's client handler turn joints of an entity's skeletal model on top of its animation (a spine that bends with the look pitch) and keep the body from tilting with the pitch as well. They work from client state only, with no wire traffic; the weapon on a tag follows. `SetEntityJointAngles` returns `false` for a model or joint that is not there, which is how a game falls back for an alias model. See [Skeletal models](skeletal-models.md#joint-rotations-bending-a-model-with-the-game).

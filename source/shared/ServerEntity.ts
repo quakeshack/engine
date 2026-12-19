@@ -3,6 +3,14 @@ import type { SerializableEntity } from './GameInterfaces.ts';
 import type Vector from './Vector.ts';
 import type * as Defs from './Defs.ts';
 
+/** Where a teleporter sends whoever touches it, as the navigation build needs to know (`ServerEntity.navigationTeleport`). */
+export interface NavigationTeleport {
+  /** Where the teleporter puts whoever it takes. */
+  readonly destination: Vector;
+  /** Whether monsters use it; players use every teleporter. */
+  readonly monsters: boolean;
+}
+
 /**
  * What the engine expects of a game's server entity, the object a game puts on `ServerEdict.entity`.
  *
@@ -17,7 +25,7 @@ import type * as Defs from './Defs.ts';
 export interface ServerEntity extends SerializableEntity {
   // --- identity ---
 
-  /** Set by the game when the entity is created. The engine prints it, saves it and names a few by it (`player`, `worldspawn`). */
+  /** Set by the game when the entity is created. The engine prints it, saves it and names a few by it (`player`, `worldspawn`, `viewthing`). */
   classname: string;
   /** The number of the edict this entity is on, read by collision and prediction to tell entities apart. */
   readonly edictId: number | undefined;
@@ -128,15 +136,6 @@ export interface ServerEntity extends SerializableEntity {
   /** Non-zero when the player is dying or dead: the player physics stops turning it. Written by the game. */
   deadflag?: number;
 
-  // --- map keys the engine reads ---
-
-  /** The `targetname` this entity fires. Read by the navigation build to link a teleporter to its destination. Written by the game from the map. */
-  target?: string | null;
-  /** The name others target this entity by. Read by the navigation build (teleporter destinations, a teleporter inactive until fired). Written by the game from the map. */
-  targetname?: string | null;
-  /** Map spawnflags. Read by the navigation build (Quake's `trigger_teleport` flag for players only). Written by the game from the map. */
-  spawnflags?: number;
-
   // --- player ---
 
   /** Player: the name, written by the engine when the client sets it. */
@@ -214,4 +213,11 @@ export interface ServerEntity extends SerializableEntity {
    * @param fallSpeed The downward speed before the move (positive); the physics has cleared the velocity by then.
    */
   touchingLand?(fallSpeed: number): void;
+  /**
+   * Called by the navigation build once per map, after every entity spawned, on every entity that has it. A teleporter
+   * says where it sends whoever touches it; the build links the nodes around the entity's box (`absmin`, `absmax`; its
+   * `origin` when that is not the world origin) to the node nearest the destination.
+   * @returns Where it teleports to, `null` when it takes nobody (no destination).
+   */
+  navigationTeleport?(): NavigationTeleport | null;
 }

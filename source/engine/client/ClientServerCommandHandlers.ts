@@ -213,6 +213,7 @@ function parseServerData() {
       const loadedModels = await Promise.all(model_precache.slice(modelStart, modelStart + chunksize).map((m, offset) => Mod.ForNameAsync(m, false, ModelScope.client, {
         collisionGeometry: false,
         sidecar: (modelPrecacheFlags[modelStart + offset] & ModelPrecacheFlags.noSidecar) === 0,
+        playerColors: (modelPrecacheFlags[modelStart + offset] & ModelPrecacheFlags.playerColors) !== 0,
       })));
       storeLoadedSlice(models, modelStart, loadedModels);
 

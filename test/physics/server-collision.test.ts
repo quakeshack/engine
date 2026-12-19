@@ -221,7 +221,7 @@ function assertMonsterTouchUsesMeshHullFallback({
  */
 async function loadServerIqm(buffer: ArrayBuffer, collisionGeometry: boolean): Promise<IQMModel> {
   return await new IQMLoader(createModelLoadContext({ loadRenderData: false }))
-    .load(buffer, 'progs/skeletal-wall.iqm', { collisionGeometry, sidecar: true });
+    .load(buffer, 'progs/skeletal-wall.iqm', { collisionGeometry, sidecar: true, playerColors: false });
 }
 
 /**

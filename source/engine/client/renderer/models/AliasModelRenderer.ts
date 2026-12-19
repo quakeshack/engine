@@ -118,7 +118,7 @@ export class AliasModelRenderer extends ModelRenderer {
 
     // Select shader program (player vs normal)
     let program;
-    if (e.colormap !== 0 && clmodel.player && rendererCvars.nocolors.value === 0) {
+    if (e.colormap !== 0 && clmodel.playerColors && rendererCvars.nocolors.value === 0) {
       program = GL.UseProgram('player');
 
       // Set player color uniforms
@@ -166,7 +166,7 @@ export class AliasModelRenderer extends ModelRenderer {
     const skin = this._selectSkin(clmodel, e);
     skin.texturenum!.bind(program!.tTexture!);
     (skin.luminanceTexture || DefaultTextures.blacktexture).bind(program!.tLuminance!);
-    if (clmodel.player) {
+    if (clmodel.playerColors) {
       skin.playertexture!.bind(program!.tPlayer!);
     }
 
