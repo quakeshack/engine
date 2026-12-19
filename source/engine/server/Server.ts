@@ -875,11 +875,15 @@ export default class Server {
     for (let i = 0; i < this.svs.maxclients; i++) {
       const ent = this.server.edicts[i + 1] as ServerEdict;
 
-      if (!gameAPI.prepareEntity(ent, 'player')) {
+      const entity = gameAPI.prepareEntity(ent, 'player');
+
+      if (entity === null) {
         this.con.PrintWarning('SV.SpawnServer: Cannot start server, because game does not know what a player entity is.\n');
         this.server.active = false;
         return false;
       }
+
+      ent.entity = entity;
     }
 
     this.con.DPrint('Player entities setup complete\n');
@@ -963,17 +967,20 @@ export default class Server {
     console.assert(this.server.gameAPI !== null, 'SV.server.gameAPI is initialized');
     const gameAPI = this.server.gameAPI!;
 
-    if (!gameAPI.prepareEntity(ent, 'worldspawn', {
+    const entity = gameAPI.prepareEntity(ent, 'worldspawn', {
       model: worldmodel.name,
       modelindex: 1,
       solid: Defs.solid.SOLID_BSP,
       movetype: Defs.moveType.MOVETYPE_PUSH,
-    })) {
+    });
+
+    if (entity === null) {
       this.con.PrintWarning('SV.SpawnServer: Cannot start server, because the game does not know what a worldspawn entity is.\n');
       this.server.active = false;
       return false;
     }
 
+    ent.entity = entity;
     gameAPI.spawnPreparedEntity(ent);
     this.con.DPrint('Worldspawn entity spawned\n');
     return true;

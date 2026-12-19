@@ -42,7 +42,6 @@ function createTestEntity(): ServerEdict['entity'] {
     size: new Vector(),
     skin: 0,
     solid: 0,
-    spawn() {},
     takedamage: 0,
     team: 0,
     velocity: new Vector(),

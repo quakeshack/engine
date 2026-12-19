@@ -219,7 +219,7 @@ interface MockSerializableGame {
   _serializer: { serialize(): unknown; deserialize(data: unknown): void };
   serialize(): unknown;
   deserialize(data: unknown): void;
-  prepareEntity(edict: MockSaveEdict, classname: string): boolean;
+  prepareEntity(edict: MockSaveEdict, classname: string): MockSaveEdict['entity'];
 }
 
 /**
@@ -248,14 +248,14 @@ function createSerializableGameAPI(edicts: Array<MockSaveEdict | undefined>, { w
     },
     prepareEntity(edict: MockSaveEdict, classname: string) {
       callOrder.push(`prepare:${edict.num}:${classname}`);
-      edict.entity = createMockEntity({
+      // Returned, not attached: the engine attaches it, which the restore tests rely on.
+      return createMockEntity({
         classname,
         edictId: edict.num,
         onDeserialize() {
           callOrder.push(`entity-deserialize:${edict.num}`);
         },
       });
-      return true;
     },
   } as MockSerializableGame;
 
@@ -1093,14 +1093,15 @@ void describe('Host.save/load integration', () => {
         saveGameAPI.frametime = 0.1;
         saveGameAPI.nextmap = 'e1m2';
 
-        assert.equal(saveGameAPI.prepareEntity(saveEdicts[0], 'worldspawn', {}), true);
-        assert.equal(saveGameAPI.prepareEntity(saveEdicts[1], 'player', {}), true);
-
-        const saveWorldspawn = saveEdicts[0].entity;
-        const savePlayer = saveEdicts[1].entity;
+        const saveWorldspawn = saveGameAPI.prepareEntity(saveEdicts[0], 'worldspawn', {});
+        const savePlayer = saveGameAPI.prepareEntity(saveEdicts[1], 'player', {});
 
         assert.ok(saveWorldspawn instanceof WorldspawnEntity);
         assert.ok(savePlayer instanceof PlayerEntity);
+
+        // What the engine does with what prepareEntity returns.
+        saveEdicts[0].entity = saveWorldspawn;
+        saveEdicts[1].entity = savePlayer;
 
         saveWorldspawn.sounds = 1;
         saveWorldspawn.worldtype = 0;

@@ -114,6 +114,19 @@ void describe('engine boundaries', () => {
 
       assert.deepEqual([...filesMatching('.', importsGame), ...filesMatching('../shared', importsGame)], []);
     });
+
+    // A game gets the engine only through the API it is handed and the types of source/shared/GameInterfaces.ts.
+    // Its tests may build engine objects; whatever game repositories are checked out are checked.
+    void test('no game file outside its tests imports anything of the engine', () => {
+      const gamesRoot = resolve(ENGINE_ROOT, '../game');
+      const gameFiles = listSourceFiles(gamesRoot)
+        .filter((path) => !/\/(?:test|node_modules)\//.test(relative(gamesRoot, path).replace(/^[^/]+/, '')));
+      const importsEngine = gameFiles.filter((path) => [...readCode(path).matchAll(/(?:from\s+|import\s*\(\s*)'(\.[^']*)'/g)]
+        .some(([, specifier]) => resolve(dirname(path), specifier).startsWith(ENGINE_ROOT)));
+
+      assert.ok(gameFiles.length > 0, 'the games are checked out');
+      assert.deepEqual(importsEngine.map((path) => relative(gamesRoot, path)), []);
+    });
   });
 
   void describe('network layer', () => {

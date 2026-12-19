@@ -756,21 +756,22 @@ export default class ServerHost {
         return;
       }
 
-      gameAPI.prepareEntity(entity, 'player', {
+      const playerEntity = gameAPI.prepareEntity(entity, 'player', {
         netname: client.name,
         colormap: entity.num, // the num, not the entity
         team: (client.colors & 15) + 1,
       });
 
-      const playerEntity = entity.entity;
       console.assert(
-        playerEntity !== null && typeof playerEntity.restoreSpawnParameters === 'function',
+        playerEntity?.restoreSpawnParameters !== undefined,
         'spawn requires a prepared player entity with restoreSpawnParameters',
       );
 
-      if (playerEntity === null || typeof playerEntity.restoreSpawnParameters !== 'function') {
+      if (playerEntity?.restoreSpawnParameters === undefined) {
         return;
       }
+
+      entity.entity = playerEntity;
 
       playerEntity.restoreSpawnParameters(typeof client.spawn_parms === 'string' ? client.spawn_parms : null);
 

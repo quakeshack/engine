@@ -72,7 +72,7 @@ export class ClientGameAPI implements ClientGameInterface { /* ... */ }
 2. The engine calls `prepareEntity(edict, 'player')` for every player slot and asks `getClientEntityFields()`.
 3. `init(mapname, serverflags)` runs.
 4. The worldspawn entity is created with `prepareEntity` followed by `spawnPreparedEntity`.
-5. Every entity in the map's entity lump gets the same two calls. `prepareEntity` returns `false` to skip an entity. `ServerEngineAPI.SpawnEntity` uses the same pair when the game spawns entities at runtime.
+5. Every entity in the map's entity lump gets the same two calls. `prepareEntity` returns the entity it created (or reused) and the engine attaches it to the edict (`edict.entity`) before `spawnPreparedEntity`; `null` skips the entity. `ServerEngineAPI.SpawnEntity` uses the same pair when the game spawns entities at runtime.
 
 ### Server, every frame
 
@@ -142,8 +142,11 @@ does without. `GameTrace.entity` and the edicts the lookups return carry the sam
 | Worldspawn: `message`, `sounds` | game | engine | The level name and the CD track, sent when a client connects. |
 | `think`, `touch`, `blocked`, `saveSpawnParameters`, `restoreSpawnParameters`, `clear`, `free`, `equals` | game implements | engine calls | `touch` from a trigger gets the entity that entered (`null` once freed) and no push vector. |
 
-A game's entity class declares `implements ServerEntity`, so that `npm run typecheck` reports drift between the two. id1's
-does not yet ([`plans/game-entity-contract.md`](../plans/game-entity-contract.md), Phase 2).
+A game's entity class declares `implements ServerEntity`, so that `npm run typecheck` reports drift between the two (id1's
+`BaseEntity` does). The engine attaches an entity to its edict itself, from what `prepareEntity` returns, so a game never
+writes `edict.entity`, which it sees read-only. What the engine hands back is typed as `ServerEntity`; a game narrows it to
+its own class in one place, with `instanceof` its base class (id1: `BaseEntity.fromEngine`), not with casts. A game's
+code outside its tests imports nothing from `source/engine/` (`test/common/engine-boundaries.test.ts`).
 
 ## Player movement
 
@@ -161,7 +164,7 @@ two places and the engine carries both to the client:
 
 - **Static helpers a game adds for its own use**, such as lists of maps or start-server entries for its menus. The engine never calls them, so they can be named and shaped freely.
 - **The static `Shutdown` hooks.** Both constructors declare them, but the engine has no module-unload path yet and never calls them.
-- **Entity members only the game uses**, such as `use` or `interact`: the engine never calls them, so they are not in `ServerEntity`. `spawn` still is, because id1 calls it through the engine's type until its own class comes back (Phase 2 of the plan above).
+- **Entity members only the game uses**, such as `spawn`, `use` or `interact`: the engine never calls them, so they are not in `ServerEntity`. A game calls `spawn` from its own `spawnPreparedEntity`.
 
 ## Current behavior worth knowing
 

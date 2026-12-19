@@ -587,10 +587,19 @@ export class ServerEngineAPI {
       const gameAPI = this.#sv.server.gameAPI;
       console.assert(gameAPI !== null, 'server gameAPI must exist before spawning entities');
 
-      if (gameAPI === null || !gameAPI.prepareEntity(edict, classname, normalizedInitialData)) {
+      if (gameAPI === null) {
         edict.freeEdict();
         return null;
       }
+
+      const entity = gameAPI.prepareEntity(edict, classname, normalizedInitialData);
+
+      if (entity === null) {
+        edict.freeEdict();
+        return null;
+      }
+
+      edict.entity = entity;
 
       if (!gameAPI.spawnPreparedEntity(edict)) {
         edict.freeEdict();

@@ -147,14 +147,12 @@ export interface ServerEntity extends SerializableEntity {
   fixangle?: boolean;
   /** Player: until this server time the player physics leaves the velocity alone (after a teleport). Written by the game. */
   teleport_time?: number;
-  // TODO: the engine writes booleans only; `number` is there because id1 declares its buttons as `boolean | number`.
-  // game-entity-contract.md Phase 2 narrows id1's type, then these.
   /** Player: whether the attack button was down in the last user command, written by the engine. */
-  button0?: boolean | number;
+  button0?: boolean;
   /** Player: whether the use button was down in the last user command, written by the engine. */
-  button1?: boolean | number;
+  button1?: boolean;
   /** Player: whether the jump button was down in the last user command, written by the engine. */
-  button2?: boolean | number;
+  button2?: boolean;
   /** Player: the impulse of the last user command that had one, written by the engine. The game clears it once used. */
   impulse?: number;
   /** Player: frame of the view model, written by the game, sent to the client. */
@@ -182,11 +180,6 @@ export interface ServerEntity extends SerializableEntity {
   sounds?: number;
 
   // --- callbacks ---
-
-  // TODO: the engine never calls `spawn` (the game's `spawnPreparedEntity` does); id1 calls it through this type.
-  // game-entity-contract.md Phase 2 gives id1 its own class back (decision 3), then `spawn` leaves the contract.
-  /** Runs the entity's spawn logic. Called by the game itself, after `prepareEntity`, not by the engine. */
-  spawn(): void;
 
   /** Called by the engine when `nextthink` is due. */
   think?(): void;

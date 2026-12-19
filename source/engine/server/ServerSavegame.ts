@@ -160,7 +160,10 @@ export default class ServerSavegame {
       }
 
       const [classname] = savedEdict;
-      console.assert(gameAPI.prepareEntity(edict, classname), 'no entity for classname');
+      // Not inside console.assert: production builds strip the assertion with its arguments.
+      const entity = gameAPI.prepareEntity(edict, classname);
+      console.assert(entity !== null, 'no entity for classname', classname);
+      edict.entity = entity;
     }
 
     for (let index = 0; index < edicts.length; index++) {

@@ -2,7 +2,7 @@
 
 ## Status
 
-Planned 2026-12-19, nothing implemented. The first design item of G1 in
+Planned 2026-12-19. The first design item of G1 in
 [plan-file-sync.md](plan-file-sync.md); it follows [game-module-contract.md](game-module-contract.md),
 which made the game API classes compiler-checked and left the entity side out on purpose.
 
@@ -14,9 +14,12 @@ which made the game API classes compiler-checked and left the entity side out on
 - **Phase 1 done 2026-12-19** (engine side only; see "What actually shipped in Phase 1" at the end),
   committed on `engine-structure` as "Engine: ServerEntity, the shared entity contract
   (game-entity-contract Phase 1)", the code, docs and plans together. Not pushed, no PR.
-- **Next:** Phase 2 (engine and id1, the contract change), in a fresh session. It needs the id1 branch
-  `engine-structure`, which exists since the F10 fix (`d583f12`, see plan-file-sync.md). Nothing
-  blocks Phase 3 any more.
+- **Phase 2 done 2026-12-19** (engine and id1; see "What actually shipped in Phase 2" at the end),
+  committed on `engine-structure` in both: id1 `b2fab5f`, then the engine with the pointer bump as
+  "Engine: prepareEntity returns the entity, id1 implements ServerEntity (game-entity-contract Phase 2)".
+  Not pushed, no PR.
+- **Next:** Phase 3 (behavior moves to the game: E, F, G), in a fresh session. id1 and Hellwave move with
+  it; a Hellwave change is its own commit in its own repository, and the developer is told before it.
 - Line references are as of `39dcb34c` (engine) and the id1 commit checked out with it.
 
 ## Context
@@ -395,6 +398,8 @@ commit, editions, `teamplay` and temp entities as client events to G1 in
 - Phase 1: JSDoc on the shared interface (the "who writes what"), `docs/game-module-contract.md`
   ("What is not part of the contract" loses its "The entity side" item and gains a section on
   entities, with a short who-writes-what table like the one for the game API).
+- Phase 2 (done): `docs/game-module-contract.md` (who attaches the entity, how a game narrows), id1's `README.md` and
+  `.github/instructions/game-logic-conventions.instructions.md` (`ServerEntity`, `BaseEntity.fromEngine`).
 - Phase 3: the new API members in their JSDoc, the contract doc, and id1's own docs if a game-side
   behavior is now configured by the game.
 - `docs/events.md`: not affected unless a phase turns a call into an event.
@@ -491,3 +496,73 @@ note).
   expect drift the interface now shows, such as members id1 declares with a different type.
 - The boundary test for games (no game file outside tests imports `source/engine/`).
 
+### What actually shipped in Phase 2 (2026-12-19)
+
+**Shipped** (engine, tests, docs and id1; committed, see Status):
+
+- **The contract (B):** `ServerGameInterface.prepareEntity` returns `ServerEntity | null` (was `boolean`), with JSDoc
+  saying that the engine attaches the entity once the call returns, so nothing in it may call the edict's methods that
+  work on its entity (`setOrigin`, `setModel`, `setSize`, linking: `ServerEdict` reads `this.entity!` there). Checked
+  before the change: no `_initComponents`, `_precache`, `assignInitialData` or constructor in id1 or Hellwave touches
+  the edict. `ServerEdict.entity` got a JSDoc line.
+- **The engine attaches** at all six call sites: `ED.LoadFromFile` (`Edict.ts`), `ServerEngineAPI.SpawnEntity`,
+  `ServerSavegame.#applyEdicts`, `Server.#setupPlayerEntities` and the worldspawn setup (`Server.ts`), the `spawn`
+  command (`ServerHost.ts`, where the `typeof ... === 'function'` probing became `?.restoreSpawnParameters ===
+  undefined`, same behavior).
+- **A bug fixed on the way:** `ServerSavegame` called `prepareEntity` inside `console.assert`, which production builds
+  strip with its arguments (`@rollup/plugin-strip` in both Vite configs), so loading a savegame in a production build
+  never prepared the entities. The call is outside the assertion now, with a comment.
+- **`ServerEntity`:** `spawn` left the contract (Phase 1's TODO), `button0`-`button2` are `boolean` (id1's
+  `ButtonState = boolean | number` is gone; id1 writes booleans only).
+- **id1 (C, D):** `BaseEntity implements ServerEntity`; the import of `engine/server/Edict.ts` and the five
+  `RuntimeServerEdict` casts are gone. The helper is `static BaseEntity.fromEngine(entity: ServerEntity | ClientEdict |
+  null): BaseEntity | null`, an `instanceof` with a `console.assert` that anything else is `null`, no cast. It takes
+  `ClientEdict` because `GameTrace.entity` does. It replaces the boundary casts in `BaseEntity` (`equals`, the three
+  lookups, `getNextBestClient`), `GameAPI` (`prepareEntity` reuse, `spawnPreparedEntity`), `Player.ts` (the trace of
+  the debug impulse), `AI.ts`, `BaseMonster.ts` and nine plain `as BaseEntity | null` downcasts in `Weapons.ts` that the
+  plan had not listed. `GameAPI.prepareEntity` returns the entity and no longer writes `edict.entity`
+  (`MutableServerEdict` is gone); `spawnPreparedEntity`'s error message names itself now (it said `prepareEntity`).
+
+**Deviations** from the design:
+
+- **`Weapons.ts:170` and `:392` keep their `as unknown as`:** the plan listed them as boundary casts, but they cast
+  the component's own `_entity` to reach `_runState` (protected) and `DamageReceiverEntity`, nothing the engine hands
+  back. Not this plan's.
+- **Subclass downcasts stay:** `backpackEdict?.entity as BackpackEntity` (`Player.ts`, followed by an `instanceof`
+  assertion) and Hellwave's twelve `clientEdict.entity as HellwavePlayer` and similar (`GameAPI.ts`,
+  `GameManager.ts`) compile as plain downcasts now that `BaseEntity` implements the contract. Decision 3 asked for one
+  helper narrowing to the game's base class; narrowing to a subclass stays with the caller.
+- **id1's docs were updated in this phase** although `## Documentation` listed none for it: they described the old
+  boundary (below).
+
+**Tests:**
+
+- `test/common/engine-boundaries.test.ts`: "no game file outside its tests imports anything of the engine". It resolves
+  every relative import (type imports and `import()` included) of every checked-out game and fails on one that lands
+  under `source/engine/`; checked against id1's committed `BaseEntity.ts`, it reports `../../../engine/server/Edict.ts`.
+- `test/common/game-apis.test.ts`: `SpawnEntity` attaches the entity the game returns.
+- `test/common/savegame.test.ts`: the mock game returns its entity instead of attaching it, so the restore tests now
+  fail if the engine stops attaching; the e1m1 round trip attaches what id1's `prepareEntity` returns, as the engine does.
+- `source/game/id1/test/core/game-api.test.ts`: `prepareEntity` returns the prepared entity and leaves `edict.entity`
+  alone. `test/physics/server-edict.test.ts`: no `spawn` on its stand-in.
+- Last run: `npm run typecheck` 0 errors with Hellwave checked out and included (55 files); ESLint clean on every
+  touched file; `npm test` 3880 of 3880 passing (the F13 navigation race did not show this time); Hellwave's own tests
+  84 of 84 (`node --import tsx --test` on its `test/`, which `npm test` does not run).
+
+**Verification:** one headless Chromium run (software GL) on a development build of this working tree, id1: `map e1m1`
+loads and renders, the player moves, four shots fire, `save p2test` then `load p2test` brings the level back with the
+player at the same origin. No "no entity for classname", no "Cannot start server", no TypeError or page exception.
+Seen and unrelated to this phase: `BaseEntity.assignInitialData: invalid key ... style` for e1m1's `trigger_once`
+entities (a map key id1's class does not declare; `assignInitialData` is unchanged), three 404s, an unknown command
+`menu_multiplayer`. Not checked: monsters, doors, item pickups, a production build (where the savegame fix shows).
+
+**Docs:** `docs/game-module-contract.md` (the per-map lifecycle says the engine attaches what `prepareEntity` returns;
+"Entities" says id1 implements the contract, how a game narrows, and the boundary test; `spawn` joins `use` and
+`interact` under "What is not part of the contract"). id1: `README.md` ("Server Entities", "The contract") and
+`.github/instructions/game-logic-conventions.instructions.md` (the `override` pitfall names `ServerEntity`; a new
+pitfall: narrow with `BaseEntity.fromEngine`, never cast).
+
+**Left open:**
+
+- Hellwave could narrow with `instanceof` instead of its subclass downcasts; nothing requires it, its own repository.
+- Phase 3 as planned.

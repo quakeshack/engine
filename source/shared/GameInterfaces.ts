@@ -15,6 +15,7 @@ import type { MenuPic as MenuPicValue } from '../engine/client/Menu.ts';
 import type { SFX as SFXValue } from '../engine/client/Sound.ts';
 import type CvarValue from '../engine/common/Cvar.ts';
 import type Vector from './Vector.ts';
+import type { ServerEntity } from './ServerEntity.ts';
 import type { gameCapabilities } from './Defs.ts';
 import type { PmoveConfiguration as PmoveConfigurationValue, PmoveQuake2Configuration as PmoveQuake2ConfigurationValue } from '../shared/Pmove.ts';
 import type { BaseModel } from '../engine/common/model/BaseModel.ts';
@@ -617,11 +618,13 @@ export interface ServerGameInterface {
   getClientEntityFields(): Record<string, string[]>;
 
   /**
-   * First half of entity creation: attaches a game entity of the given class to the edict and
-   * applies the initial data.
-   * @returns False when the class is unknown or must not exist in the current game mode.
+   * First half of entity creation: creates a game entity of the given class for the edict (or reuses the one it holds
+   * when that is of the same class) and applies the initial data. The engine attaches the returned entity to the edict
+   * (`edict.entity`) once this returns, so nothing here may call the edict's methods that work on its entity
+   * (`setOrigin`, `setModel`, `setSize`, linking).
+   * @returns The entity, or `null` when the class is unknown or must not exist in the current game mode.
    */
-  prepareEntity(edict: ServerEdict, classname: string, initialData?: EdictData): boolean;
+  prepareEntity(edict: ServerEdict, classname: string, initialData?: EdictData): ServerEntity | null;
 
   /**
    * Second half of entity creation: runs the spawn logic of an entity set up by `prepareEntity`.

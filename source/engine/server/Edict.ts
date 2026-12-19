@@ -412,13 +412,15 @@ export class ED {
         continue;
       }
 
-      const maySpawn = this.#sv.server.gameAPI!.prepareEntity(ent, initialData.classname as string, initialData);
+      const entity = this.#sv.server.gameAPI!.prepareEntity(ent, initialData.classname as string, initialData);
 
-      if (!maySpawn) {
+      if (entity === null) {
         this.Free(ent);
         inhibit++;
         continue;
       }
+
+      ent.entity = entity;
 
       await this.#sv.WaitForPrecachedResources();
 
@@ -495,6 +497,7 @@ export class ServerEdict {
   octreeNode: OctreeNode<ServerEdict> | null;
   leafnums: number[];
   freetime: number;
+  /** The game's entity on this edict, attached by the engine from what the game's `prepareEntity` returns; `null` when there is none. */
   entity: ServerEntity | null;
 
   /** Symbol-keyed like the server, so it stays out of the way of game code and does not make the type nominal. */

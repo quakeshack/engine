@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import Vector from '../../source/shared/Vector.ts';
 import { moveTypes, solid } from '../../source/shared/Defs.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import ClientEntities, { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import GameModule from '../../source/engine/common/GameModule.ts';
 import { createClientEngineApi } from '../support/clientEngineApi.ts';
@@ -198,6 +199,8 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
     // Only the class name of the owner is read.
     const ownerEntity = { classname: 'player' } as unknown as ServerEdict['entity'];
     let capturedInitialData = null;
+    // Only what SpawnEntity hands on is checked: the engine attaches whatever the game returns.
+    const preparedEntity = { classname: 'test_entity' } as unknown as ServerEntity;
 
     ownerEdict.entity = ownerEntity;
 
@@ -216,7 +219,7 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
         gameAPI: {
           prepareEntity(_edict, _classname, initialData) {
             capturedInitialData = initialData;
-            return true;
+            return preparedEntity;
           },
           spawnPreparedEntity() {
             return true;
@@ -227,6 +230,7 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
       const result = serverEngineAPI.SpawnEntity('test_entity', { owner: ownerEdict });
 
       assert.equal(result, spawnedEdict);
+      assert.equal(spawnedEdict.entity, preparedEntity);
     });
 
     assert.equal(capturedInitialData!.owner, ownerEntity);
