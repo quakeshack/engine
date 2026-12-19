@@ -27,6 +27,12 @@ Decided with the developer (2026-12-12):
 9. (2026-12-19) game-entity-contract.md: Q1 to Q5 and Q7 answered (its "Decisions"); Q6 waits for a
    suggestion to discuss, written into that plan. The answers to Q7 add G1 design items 10 to 12
    and Phase 7 of engine-structure-cleanup.md.
+10. (2026-12-19) game-entity-contract.md Q6: entity callbacks, named for what happens
+    (`enteringWater`, `leavingWater`, `touchingLand`), not for the sounds.
+11. (2026-12-19) F12 and F13 are G1 bugs, one commit each (G1 bugs 6 and 7).
+12. (2026-12-19) `cl_areaportals` stays `0` for now: area portals are an unfinished prototype, buggy as
+    the developer remembers them, and have to be redone properly before they are turned on (F5, G2).
+13. (2026-12-19) More than 1k NPCs is still a target (section C, G2).
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -49,7 +55,10 @@ stays open for the rest of G1):
   Status and phase log). Last run: `npm run typecheck` 0 errors, `npm test` 3879 of 3880 (the failure is F13,
   not this work), ESLint clean.
 - Waiting for the developer: everything under "Open questions" at the end of this file.
-- Next: Phase 2 of the game entity contract (engine and id1), in a fresh session. The cleanup's phases
+- Decided after Phase 1 (decisions 10 to 13): Q6 of the contract, F12 and F13 as G1 bugs, area
+  portals to be redone, more than 1k NPCs a target. Recorded in the plans; F12 and F13 not fixed yet.
+- Next: F12 and F13, one commit each, and Phase 2 of the game entity contract (engine and id1) in a
+  fresh session. The cleanup's phases
   can run before, after or between the contract's phases, each in a fresh session (`ServerMessages.ts`
   is in both: cleanup Phase 4 and the contract's fields; not in parallel).
 
@@ -200,11 +209,12 @@ hand. Nothing was run and nothing was checked in a browser.
   `SetNavigationBlocked`).
 - **PVS and PHS areas** (log 2026-05-16): BSP38 loads its native areas, BSP29 builds them by a
   heuristic from door bounds and the PVS, `func_areaportal` and doors toggle portals. Only the
-  client uses areas, behind `cl_areaportals`, which defaults to `0`
+  client uses areas, behind `cl_areaportals`, which defaults to `0` (on purpose for now: the feature
+  is an unfinished prototype that has to be redone first, decision 12)
   ([ClientCvars.ts:59](../source/engine/client/ClientCvars.ts#L59)). The server sends entities by
   the plain fat PVS ([ServerMessages.ts:718](../source/engine/server/ServerMessages.ts#L718)) and
   leaves sound occlusion to the client ([:217](../source/engine/server/ServerMessages.ts#L217)).
-- **More than 1k NPCs:** nothing targets it. Commit `c63619ae`'s "stable sharding" is about CDN
+- **More than 1k NPCs** (still a target, decision 13): nothing targets it yet. Commit `c63619ae`'s "stable sharding" is about CDN
   hosts. `Edict.Alloc` scans every slot for a free one ([Edict.ts:217](../source/engine/server/Edict.ts#L217)),
   and `Def.limits.entities` is defined but unused.
 
@@ -271,7 +281,8 @@ hand. Nothing was run and nothing was checked in a browser.
 4. **`writeEntitiesToClient`:** the overflow warning still says `SV.WriteEntitiesToClient`, and the
    quadratic `visedicts.includes` could be a `Set` (section C).
 5. **`cl_areaportals` defaults to `0`**, so area portal culling is off for everyone unless they
-   turn it on. Intentional or not is an open question.
+   turn it on. *Answered 2026-12-19 (decision 12): area portals are an unfinished prototype, buggy as
+   the developer remembers them; they are redone properly (a G2 plan) before the default changes.*
 6. **Stale plan text:** [nav-dynamic-mover-awareness.md](nav-dynamic-mover-awareness.md) says
    "not started" though its door slice shipped as chase-navigation Phase 5;
    [client-entity-architecture.md](client-entity-architecture.md) names `source/shared/PhysicsMath.ts`
@@ -329,13 +340,13 @@ hand. Nothing was run and nothing was checked in a browser.
     ([DedicatedHost.ts:107](../source/engine/bootstrap/DedicatedHost.ts#L107)), which execs
     `config.cfg` with `seta "sv_rcon_password" ""` (`data/id1/config.cfg:6`), after the `+` arguments.
     `sv_cheats` is not archived, so it survives. If that is it, every archived variable set on a
-    dedicated server's command line is lost.
+    dedicated server's command line is lost. *G1 bug 6 (decision 11).*
 13. **`test/physics/navigation.test.ts` fails now and then in a full `npm test`** (found 2026-12-19).
     The test "a monster gets no path through a teleporter that only works once it was fired" leaves
     async work running after it ends, which throws `TypeError: Cannot read properties of null
     (reading 'value')`. Node reports it as an uncaught exception of the whole file. Three of seven full
     runs on 2026-12-19 failed this way; the file alone passed all four times it ran. Cause not investigated. A deploy runs
-    `npm test`, so it can fail a deploy.
+    `npm test`, so it can fail a deploy. *G1 bug 7 (decision 11).*
 
 ## G. Breaking it out
 
@@ -371,6 +382,11 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
    (decision 8), pointer bump and `docs/menu-system.md` in `73e73885`. Test: id1's
    `test/client/menu.test.ts` (the command opens the help page; fails without the fix; none without
    the classic front end); browser check in Status.*
+6. The dedicated server and `+` arguments for archived variables (F12). *Decided 2026-12-19, one commit
+   with a test. Confirm the cause first: it is a guess from reading.*
+7. The navigation test that leaves async work behind (F13). *Decided 2026-12-19, one commit. Find the
+   async work first; the fix may be in `Navigation` (work a build should await or cancel) or in the
+   test.*
 
 **Mechanical cleanup, one plan ([engine-structure-cleanup.md](engine-structure-cleanup.md), written 2026-12-19 with every place listed), a phase per item** (a seventh, the dead id1 leftovers, added 2026-12-19 from game-entity-contract.md decision 7):
 
@@ -440,7 +456,12 @@ A proposal to discuss, not decisions.
 - **Runtime fog API:** game code changes global fog and `func_fog` volumes, with transitions.
 - **Join passwords:** server cvar, check at connect, a dialog in both games, session list flag.
 - **Touch input:** menu navigation and escape, gameplay controls, look input, a virtual keyboard.
-- **Server-side areas:** areas in entity sends and sound filtering, and the `cl_areaportals` default.
+- **Area portals, redone** (decision 12): the client's areas are an unfinished prototype (BSP29 areas
+  built by a heuristic, `cl_areaportals` off because it is buggy). Redo them properly first, then areas
+  on the server (entity sends and sound filtering), then the `cl_areaportals` default.
+- **More than 1k NPCs** (a target, decision 13): measure first (CLAUDE.md), starting with what section C
+  lists (`Edict.Alloc` scanning every slot, the unused `Def.limits.entities`, the per-entity
+  allocations of `writeEntitiesToClient`).
 - **Particles on the sprite path.**
 - **Quake 2 assets:** PCX, `colormap.pcx`, MD2 (the `README.md` Roadmap already lists them).
 
@@ -457,7 +478,7 @@ Phases 3 and 4, [skeletal-models.md](skeletal-models.md) Phases 9 and 10c,
 
 **Candidates to drop or keep parked:** VitePress, voice chat, physics libraries, Doom WAD loading
 (already a non-goal), QuakeC VM, `SharedArrayBuffer`, the reliable/unreliable split (WebRTC uses
-it), more than 1k NPCs (unless it is a goal), idle kick, avatars.
+it), idle kick, avatars.
 
 ## H. Retiring `.plan`
 
@@ -485,15 +506,11 @@ sessions after that commit work from it, and the last of them deletes it.
 
 ## Open questions
 
-1. **Is `cl_areaportals` defaulting to `0` intentional?**
-2. **Is handling more than 1k NPCs still a goal?**
-3. **The game entity contract, Q6** (the physics code's `h2ohit1`/`dland2`): a suggestion to
-   discuss is at the end of [game-entity-contract.md](game-entity-contract.md). Its Phase 3 needs
-   the answer. (Its Q1 to Q5 and Q7 were answered 2026-12-19, decision 9.)
-4. **The cleanup**, three questions at the end of
+1. **The cleanup**, three questions at the end of
    [engine-structure-cleanup.md](engine-structure-cleanup.md), each needed only by its phase: Q1
    (Phase 1) a severity argument on `console.print-line`; Q2 (Phase 2) `HostError` for a bad temp
    entity type and what replaces the two `Host.Error` calls; Q3 (Phase 3) where the character code
    names live.
-5. **F12 and F13** (found 2026-12-19): G1 bugs, one commit each like the others, or elsewhere? F13 can
-   fail a deploy.
+
+Answered 2026-12-19: `cl_areaportals` (decision 12), more than 1k NPCs (13), the contract's Q6 (10),
+F12 and F13 (11).

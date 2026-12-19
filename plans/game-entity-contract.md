@@ -9,14 +9,14 @@ which made the game API classes compiler-checked and left the entity side out on
 - **Branch:** `engine-structure` (all of G1 is on one branch, decided 2026-12-12). The id1 phases
   also need a branch `engine-structure` in `source/game/id1` (`submodule-aware-commit`). Hellwave
   only if a phase changes what it relies on (see "Hellwave" under Context).
-- **Decided 2026-12-19:** Q1 to Q5 and Q7 (see "Decisions" under Context). Q6 is open, with a
-  suggestion to discuss.
+- **Decided 2026-12-19:** Q1 to Q7, all of them (see "Decisions" under Context; Q6 after the session
+  that shipped Phase 1, with the callbacks named after what happens).
 - **Phase 1 done 2026-12-19** (engine side only; see "What actually shipped in Phase 1" at the end),
   committed on `engine-structure` as "Engine: ServerEntity, the shared entity contract
   (game-entity-contract Phase 1)", the code, docs and plans together. Not pushed, no PR.
 - **Next:** Phase 2 (engine and id1, the contract change), in a fresh session. It needs the id1 branch
-  `engine-structure`, which exists since the F10 fix (`d583f12`, see plan-file-sync.md). Phase 3
-  needs the answer to Q6 first.
+  `engine-structure`, which exists since the F10 fix (`d583f12`, see plan-file-sync.md). Nothing
+  blocks Phase 3 any more.
 - Line references are as of `39dcb34c` (engine) and the id1 commit checked out with it.
 
 ## Context
@@ -236,7 +236,10 @@ items, which carry `FL_ITEM` from id1, get neither the 1-unit link epsilon nor t
    `ClientEngineAPI`, the engine keeps the particles. (c), temp entities as client events, is the
    direction for later (a G1 design item of its own, decision 7). The nail and gunshot impact
    sounds come back, played by id1's own code, not through the table.
-6. **(Q6)** Open: the developer asked for a suggestion to discuss first (see Open questions).
+6. **(Q6)** Optional entity callbacks the physics code calls where it played `h2ohit1` and `dland2`,
+   and plays nothing itself: the suggestion of 2026-12-19, accepted the same day with one change, names
+   for what happens rather than for the sound. `enteringWater`, `leavingWater` and `touchingLand`
+   (Design G); id1 plays today's sounds in them.
 7. **(Q7)** (a): this plan takes the entity-related items (H, the fields). The dead id1 leftovers
    become Phase 7 of [engine-structure-cleanup.md](engine-structure-cleanup.md). The sell screen
    bug gets its own commit (F10 in plan-file-sync.md). Quake's data editions, `teamplay` and temp
@@ -324,10 +327,34 @@ them: on the server with `StartSound` where it sends `te.spike`, `te.superspike`
 Hellwave does for its ricochets), or in its client code if a temp entity reaches the client game
 by then. Either way, the precache in `Weapons.ts:93-102` stays and loses its stale FIXME.
 
-### G. Gameplay sounds of the physics code (Q6, open)
+### G. Gameplay sounds of the physics code (decision 6)
 
-`h2ohit1` and `dland2` are chosen by the game, with no change in what id1 sounds like. The
-suggestion under Q6 is waiting for the developer; Phase 3 needs it.
+The physics code calls optional callbacks on `ServerEntity` where it plays `misc/h2ohit1.wav` and
+`demon/dland2.wav` today, and plays nothing itself:
+
+- `enteringWater?(contents: Defs.content): void` and `leavingWater?(contents: Defs.content): void`, from
+  `ServerPhysics.checkWaterTransition` (`:569-594`), where the two `startSound` calls are. "Water" stands
+  for any liquid, as in `watertype`: `contents` is the liquid entered or left, so a game could sound lava
+  differently from water (Quake did not).
+- `touchingLand?(fallSpeed: number): void`, from `physicsStep` (`:713-718`), under the same condition as
+  today: a `MOVETYPE_STEP` entity that was falling faster than the threshold is on the ground after the
+  move. `fallSpeed` is the downward speed before the move (the velocity is cleared by then), so a game
+  could scale the sound or deal falling damage without another hook.
+- id1 implements them on its `BaseEntity` with today's sound, channel, volume and attenuation. Only toss
+  and step entities get the calls, so nothing changes in what id1 sounds like, and Hellwave (which extends
+  id1's classes) keeps the sounds too. id1 moves `touchingLand` to `BaseMonster` only if no other
+  `MOVETYPE_STEP` entity of id1 lands (`Triggers.ts` uses the move type: the phase checks first).
+- The precache stays in id1's `Worldspawn.ts:109-110`. A game without the callbacks hears nothing, and no
+  longer gets the "was not precached" print and the late `svc.loadsound`.
+
+Why callbacks: with sound names as members, the engine would still decide that a splash or a landing
+makes a sound, one fixed sound per entity at that. The callbacks match `touch` and `blocked`, which the
+same physics code already calls, and a transition is rare, so a call costs nothing that matters. Server
+bus events were ruled out (a per-entity path, `event-bus.instructions.md`). Not done here: the toss
+physics gets no landing call (Quake has no landing sound there); the player (`MOVETYPE_WALK`, whose
+water sounds id1 plays itself) gets none either. The `FIXME` on `waterlevel` at the end of
+`checkWaterTransition` and the comment "just walked into water" on the branch that leaves the water go
+to the TODO sweep (cleanup Phase 5).
 
 ### H. Names (no question)
 
@@ -355,7 +382,7 @@ Fixed 2026-12-19, after the decisions. Each phase in a fresh session.
    test for games. id1 commit on its own `engine-structure` branch plus a pointer bump; Hellwave
    typechecked with it checked out.
 3. **Behavior moves to the game:** link padding (E), the temp entity table and id1's impact sounds
-   (F), the physics sounds (G, needs Q6). id1 and Hellwave move with it.
+   (F), the physics sounds (G). id1 and Hellwave move with it.
 4. **Names (H):** teleporters in navigation, `give`, `viewthing`, `light_lev`, the player model flag.
 
 What else the sweep found went elsewhere (decision 7): the dead id1 leftovers to
@@ -382,7 +409,7 @@ commit, editions, `teamplay` and temp entities as client events to G1 in
   padded for an entity that does not ask (`test/physics/`), nor for Hellwave's; a temp entity plays
   the sound the game named and none when it named none; id1 plays an impact sound on a spike and
   gunshot impact; the physics code calls the water and landing callbacks where it played the
-  sounds, and plays nothing itself (if Q6 settles on callbacks).
+  sounds (`enteringWater`, `leavingWater`, `touchingLand`), and plays nothing itself.
 - Phase 4: navigation links a brush teleporter to a point destination with the centers id1's
   getter gives today, for an entity without `centerPoint`.
 - Browser: Phase 3 changes what a player hears and can pick up (explosions, wizard and knight hits,
@@ -390,52 +417,7 @@ commit, editions, `teamplay` and temp entities as client events to G1 in
 
 ## Open questions
 
-Q1 to Q5 and Q7 are settled (see "Decisions" under Context). One is left.
-
-6. **The physics code's gameplay sounds (`h2ohit1`, `dland2`).** The developer asked for a
-   suggestion to discuss first (2026-12-19). The options were: (a) optional entity callbacks,
-   (b) optional entity members naming the sound, (c) server game bus events.
-
-   **Suggestion for discussion: (a), two optional callbacks on `ServerEntity`. The engine calls
-   them where it plays the sounds today and plays nothing itself.**
-
-   - `waterTransition?(entered: boolean, contents: content): void`, called from
-     `ServerPhysics.checkWaterTransition` (`:569-594`) where the two `startSound` calls are:
-     `entered` is true going into a liquid and false coming out of it. `contents` is the liquid
-     entered or left, so a game could sound lava differently from water. Quake did not; id1
-     keeps playing `h2ohit1` for all three.
-   - `landed?(fallSpeed: number): void`, called from `physicsStep` (`:713-718`) under the same
-     condition as today: a `MOVETYPE_STEP` entity that was falling faster than the threshold and
-     is on the ground after the move. `fallSpeed` is the downward speed before the move (the
-     velocity is already cleared when it is called), so a game could scale the sound or deal
-     falling damage without a second hook.
-   - id1 implements both on its `BaseEntity`, with today's sound, channel, volume and
-     attenuation. Only toss and step entities get the calls, so nothing changes in what id1
-     sounds like, and Hellwave (which extends id1's classes) keeps the sounds as well. id1 moves
-     `dland2` to `BaseMonster` only if no other `MOVETYPE_STEP` entity of id1 lands (`Triggers.ts`
-     uses the move type, so the phase checks that first).
-   - The precache stays in id1's `Worldspawn.ts:109-110`. A game without the callbacks hears
-     nothing, and no longer gets the "was not precached" print and the late `svc.loadsound`.
-
-   Why not the others. With (b) the engine still decides that a landing or a splash makes a sound,
-   and one fixed sound per entity at that. Varying it by speed or liquid would take more members.
-   The callbacks match `touch` and `blocked`, which the same physics code already calls. A
-   transition is rare, so a call costs nothing that matters. (c) puts a per-entity path on the
-   bus, which `event-bus.instructions.md` rules out.
-
-   Points to discuss:
-   - **Names.** `waterTransition`/`landed` read like the existing `think`/`touch`/`blocked`. An
-     `on` prefix (`onWaterTransition`) would mark them as notifications, but no other entity
-     callback has one.
-   - **Toss entities landing.** `physicsToss` has no landing sound in Quake, so it gets no call.
-     A game that wants one (a grenade's bounce is id1's `touch` today) would ask for it later.
-   - **The player.** id1 plays the player's own water sounds in its game code (the player is
-     `MOVETYPE_WALK`, which never reaches `checkWaterTransition`). The callback could be called
-     for the player too, for one water-sound path in id1, but that changes the engine's movement
-     code and is not needed here.
-   - **Not in this item:** the `FIXME` on `waterlevel` at the end of `checkWaterTransition`, and
-     the comment "just walked into water" on the branch that leaves the water. Both go to the
-     TODO sweep (cleanup Phase 5).
+None. Q1 to Q7 were settled on 2026-12-19 (see "Decisions" under Context).
 
 ## Phase log
 
