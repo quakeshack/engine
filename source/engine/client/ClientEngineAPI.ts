@@ -299,7 +299,23 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Load a sound effect. Can be used with PlaySound.
+   * Play a sound effect at a place in the world, for one that belongs to no entity (an impact, an explosion). It is
+   * left out when the listener cannot hear the place (outside its potentially hearable set).
+   * @param sfx A sound from `LoadSound`.
+   * @param origin Where it is heard from.
+   * @param volume From 0 to 1.
+   * @param attenuation How fast it fades with distance, an `attn` value (1, `ATTN_NORM`: normal).
+   */
+  PlaySoundAt(sfx: SFXValue, origin: Vector, volume = 1.0, attenuation = 1.0): void {
+    if (!S.IsPositionAudible(origin)) {
+      return;
+    }
+
+    S.StartSound(-1, 0, sfx, origin, volume, attenuation);
+  }
+
+  /**
+   * Load a sound effect. Can be used with PlaySound and PlaySoundAt.
    * @returns The loaded sound effect.
    */
   LoadSound(sfxName: string): SFXValue {
@@ -794,6 +810,74 @@ export class ClientEngineAPI extends CommonEngineAPI {
      */
     calculateDefault(input: ViewInput, result: ViewResult): void {
       FirstPersonView.Calculate(input, result);
+    },
+  };
+
+  /**
+   * Effects in the world that a game composes its own from, such as the impacts and explosions of its client events.
+   * Each draws once, where it is told to; a dynamic light (`AllocDlight`) and a sound (`PlaySoundAt`) go with it.
+   */
+  readonly Effects = {
+    /**
+     * A small burst of particles that sink slowly and are gone within 0.6 s, as an impact throws up.
+     * @param origin Where it bursts.
+     * @param color A palette index; the particles take the 8 colors of its row (the index rounded down to a multiple of 8).
+     * @param count How many particles.
+     */
+    particleBurst(origin: Vector, color: number, count: number): void {
+      Particles.RunParticleEffect(origin, Vector.origin, color, count);
+    },
+
+    /**
+     * A rocket's explosion: a large ball of fire-colored particles thrown out in every direction.
+     */
+    explosion(origin: Vector): void {
+      Particles.ParticleExplosion(origin);
+    },
+
+    /**
+     * An explosion in palette colors of the game's choice, gone after 0.3 s.
+     * @param origin Where it explodes.
+     * @param colorStart The first palette index of the colors.
+     * @param colorLength How many palette indices from `colorStart` on it uses.
+     */
+    colorExplosion(origin: Vector, colorStart: number, colorLength: number): void {
+      Particles.ParticleExplosion2(origin, colorStart, colorLength);
+    },
+
+    /**
+     * A spawn's explosion (Quake's tarbaby): particles in the palette colors 66 to 72 and 150 to 156 that slow down
+     * and last about a second.
+     */
+    blobExplosion(origin: Vector): void {
+      Particles.BlobExplosion(origin);
+    },
+
+    /**
+     * A wide fountain of lava-colored particles rising around a point and falling back, for about two seconds.
+     */
+    lavaSplash(origin: Vector): void {
+      Particles.LavaSplash(origin);
+    },
+
+    /**
+     * A box of grey particles that fly apart for a fifth of a second, as at a teleporter's destination.
+     */
+    teleportSplash(origin: Vector): void {
+      Particles.TeleportSplash(origin);
+    },
+
+    /**
+     * A beam from an entity to a point, drawn for 0.2 s as segments of a model 30 units apart, each with a light. A new
+     * beam of the same entity replaces the last one, so sending one every 0.1 s keeps it on.
+     * @param entityNum The entity the beam comes from (its edict number). The beam starts at its muzzle, when its
+     * model or the weapon it holds has a `tag_flash`, else at `start`; the local player's own beam starts at its origin.
+     * @param model The model of a segment, from `ModForName`: the server precaches it.
+     * @param start Where the beam starts without a muzzle.
+     * @param end Where it ends.
+     */
+    beam(entityNum: number, model: BaseModel, start: Vector, end: Vector): void {
+      clientRuntimeState.clientEntities.startBeam(entityNum, model, start, end);
     },
   };
 

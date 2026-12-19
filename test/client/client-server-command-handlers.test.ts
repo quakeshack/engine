@@ -125,6 +125,21 @@ void describe('parseServerMessage', () => {
   });
 });
 
+void describe('svc 23', () => {
+  // svc.temp_entity until protocol 45: a game sends its effects as client events now.
+  void test('is refused as an unknown server message', () => {
+    const mockedRegistry = createMockClientRegistry();
+    const { message } = mockedRegistry.NET;
+
+    message.writeByte(23);
+    message.writeByte(3);
+
+    void withMockClientRegistry(mockedRegistry, () => {
+      assert.throws(() => { parseServerMessage(); }, /Unknown server message 23/);
+    });
+  });
+});
+
 void describe('svc.cvar', () => {
   void test('sets the movement variables prediction uses from the server cvars', () => {
     const mockedRegistry = createMockClientRegistry({ CL: { cls: { state: Def.clientConnectionState.connected, signon: 4, serverInfo: {} } } });

@@ -35,13 +35,12 @@ export class DefaultStartGameFunctions implements StartGameInterface {
 export default class ClientLifecycle {
   static startGame: StartGameInterface | null = null;
 
-  static async init(): Promise<void> {
+  static init(): void {
     CL.ClearState();
     ClientInput.Init();
     clientPmove.movevars = new MoveVars();
     clientCvars.register();
     this.#registerCommands();
-    await clientRuntimeState.clientEntities.initTempEntities();
     CL.ConfigureConnectionIdentity({ name: clientCvars.name, color: clientCvars.color, rcon_password: clientCvars.rcon_password });
     this.initGame();
   }

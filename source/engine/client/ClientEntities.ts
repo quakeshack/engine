@@ -1,9 +1,8 @@
 import type { ClientEventValue, SerializedData } from '../../shared/GameInterfaces.ts';
 import type { GameTrace } from '../common/GameApiSupport.ts';
-import type { SFX } from './Sound.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
 import type { JointAdjustments } from '../common/model/JointAdjustments.ts';
-import { ModelScope, type BrushModel } from '../common/Mod.ts';
+import type { BrushModel } from '../common/Mod.ts';
 import type { Pmove } from '../common/Pmove.ts';
 
 import Vector, { Quaternion } from '../../shared/Vector.ts';
@@ -18,12 +17,10 @@ import GameModule from '../common/GameModule.ts';
 import { engineApi } from './PageServices.ts';
 import { revealedVisibility, type Visibility } from '../common/model/BSP.ts';
 import Con from '../common/Console.ts';
-import Mod from '../common/Mod.ts';
 import { clientRuntimeState } from './ClientState.ts';
 import clientCvars from './ClientCvars.ts';
 import rendererCvars from './renderer/resources/RendererCvars.ts';
 import Host from '../common/Host.ts';
-import S from './Sound.ts';
 import Camera from './renderer/scene/Camera.ts';
 import { EntityAttachments } from './EntityAttachments.ts';
 import { EntityTags } from './EntityTags.ts';
@@ -54,16 +51,6 @@ interface ClientEntityLerpState {
    * resolved for an attached one, which never becomes angles on the way.
    */
   readonly rotationMatrix: number[];
-}
-
-interface TempEntitySounds {
-  wizhit: SFX | null;
-  knighthit: SFX | null;
-  tink1: SFX | null;
-  ric1: SFX | null;
-  ric2: SFX | null;
-  ric3: SFX | null;
-  explosion: SFX | null;
 }
 
 /**
@@ -879,42 +866,50 @@ export default class ClientEntities {
    */
   readonly #hiddenBodyEntities: ClientEdict[] = [];
 
-  tempEntitySounds: TempEntitySounds = {
-    wizhit: null,
-    knighthit: null,
-    tink1: null,
-    ric1: null,
-    ric2: null,
-    ric3: null,
-    explosion: null,
-  };
-
-  /** available tent models, initialized in initTempEntities */
-  tempEntityModels: Record<string, BaseModel | null> = {};
-
   constructor() {
     this.clear();
   }
 
-  async initTempEntities(): Promise<void> {
-    this.tempEntitySounds = {
-      wizhit: S.PrecacheSound('wizard/hit.wav'),
-      knighthit: S.PrecacheSound('hknight/hit.wav'),
-      tink1: S.PrecacheSound('weapons/tink1.wav'),
-      ric1: S.PrecacheSound('weapons/ric1.wav'),
-      ric2: S.PrecacheSound('weapons/ric2.wav'),
-      ric3: S.PrecacheSound('weapons/ric3.wav'),
-      explosion: S.PrecacheSound('weapons/r_exp3.wav'),
-    };
+  /**
+   * Starts a beam, or moves the one of the same entity: a new beam of an entity replaces its last one. It is drawn for
+   * 0.2 s as segments of `model` 30 units apart, each with a light.
+   * @param entityNum The entity the beam comes from. The beam starts at its muzzle when its model has one, see `#beamStart`.
+   * @param model The model of one segment.
+   * @param start Where the beam starts when the entity has no muzzle.
+   * @param end Where the beam ends.
+   */
+  startBeam(entityNum: number, model: BaseModel, start: Vector, end: Vector): void {
+    const beam = this.#findBeamSlot(entityNum);
 
-    for (const { model, name } of await Promise.all([
-      'progs/bolt.mdl',
-      'progs/bolt2.mdl',
-      'progs/bolt3.mdl',
-      'progs/beam.mdl', // CR: does not exist in Quake
-    ].map((model) => Mod.ForNameAsync(model, false, ModelScope.client).then((loadedModel) => ({ model: loadedModel, name: model }))))) {
-      this.tempEntityModels[name] = model;
+    if (beam === null) {
+      Con.PrintWarning('beam list overflow!\n');
+      return;
     }
+
+    beam.entity = entityNum;
+    beam.model = model;
+    beam.endtime = clientRuntimeState.time + 0.2;
+    beam.start.set(start);
+    beam.end.set(end);
+  }
+
+  /**
+   * @returns The beam of the entity, else a slot that is unused or whose beam is over, `null` when every slot is busy.
+   */
+  #findBeamSlot(entityNum: number): ClientBeam | null {
+    for (const beam of this.beams) {
+      if (beam.entity === entityNum) {
+        return beam;
+      }
+    }
+
+    for (const beam of this.beams) {
+      if (beam.model === null || beam.endtime < clientRuntimeState.time) {
+        return beam;
+      }
+    }
+
+    return null;
   }
 
   /**

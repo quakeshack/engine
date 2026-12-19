@@ -53,8 +53,6 @@ export interface ModDependencies {
   readonly spriteImages?: SpriteImageDecoding | null;
   /** Creates the textures of skeletal models. Only a realm that draws has one. */
   readonly textures?: ModelTextures | null;
-  /** Names of client models that outlive a clear of the client scope (the models effects spawn at runtime). */
-  readonly keptClientModels?: () => string[];
 }
 
 /**
@@ -63,7 +61,6 @@ export interface ModDependencies {
  */
 export class Mod {
   #files: ModelFiles | null = null;
-  #keptClientModels: () => string[] = () => [];
 
   known: ModelCache = {};
   clientKnown: ModelCache = {};
@@ -127,7 +124,6 @@ export class Mod {
     };
 
     this.#files = dependencies.files;
-    this.#keptClientModels = dependencies.keptClientModels ?? (() => []);
 
     this.modelLoaderRegistry.clear();
     this.modelLoaderRegistry.register(new BSP38Loader(context));
@@ -213,16 +209,10 @@ export class Mod {
       return;
     }
 
-    const tempEnts = scope === ModelScope.client ? this.#keptClientModels() : [];
-
     const scopedCache = this.GetScopeCache(scope);
 
     for (const name of Object.keys(scopedCache)) {
       const model = scopedCache[name];
-
-      if (tempEnts.includes(name)) {
-        continue;
-      }
 
       model.cleanupScopedView();
       delete scopedCache[name];

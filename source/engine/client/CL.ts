@@ -69,7 +69,7 @@ export default class CL {
     CL.#clientDemos.playNext();
   }
 
-  static async Init(): Promise<void> {
+  static Init(): void {
     CL.#clientDemos = new ClientDemos();
     CL.#connection = new ClientConnection({ clientDemos: CL.#clientDemos });
     CL.cls.bindClientDemos(CL.#clientDemos);
@@ -82,7 +82,7 @@ export default class CL {
       CL.SetConnectingStep(3, 'Spawning server');
     });
 
-    return ClientLifecycle.init();
+    ClientLifecycle.init();
   }
 
   static SetConnectingStep(percentage: number | null, message: string | null): void {

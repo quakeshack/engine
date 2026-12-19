@@ -8,6 +8,9 @@ import rendererCvars from '../../source/engine/client/renderer/resources/Rendere
 import type Cvar from '../../source/engine/common/Cvar.ts';
 import { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import Vector from '../../source/shared/Vector.ts';
+import * as Def from '../../source/engine/common/Def.ts';
+import { assertNear } from '../support/assertions.ts';
+import '../support/consoleBridge.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 import { createFlashModel } from '../support/skeletalModels.ts';
@@ -212,5 +215,76 @@ void describe('where a beam starts', () => {
     // the muzzle is 10 units ahead along the shooter's own X, which a yaw of 90 turns onto +Y
     assert.deepEqual(frames[1]!.light, [160, 210, 300]);
     assert.deepEqual(frames[1]!.segment, [160, 210, 300]);
+  });
+});
+
+void describe('ClientEntities.startBeam', () => {
+  /**
+   * Starts beams at client time 5 on fresh client entities.
+   * @param start Starts the beams of the test.
+   * @returns The client entities, and the warnings printed meanwhile.
+   */
+  function startBeams(start: (clientEntities: ClientEntities) => void): { clientEntities: ClientEntities; warnings: string[] } {
+    const clientEntities = new ClientEntities();
+    const warnings: string[] = [];
+    const restore = patchMembers(clientRuntimeState, { time: 5 });
+
+    try {
+      withEngineMocks({ Con: { PrintWarning(message: string): void { warnings.push(message); } } }, () => { start(clientEntities); });
+    } finally {
+      restore();
+    }
+
+    return { clientEntities, warnings };
+  }
+
+  /**
+   * @returns The slots that hold a beam of the entity.
+   */
+  function beamsOf(clientEntities: ClientEntities, entityNum: number): ClientBeam[] {
+    return clientEntities.beams.filter((beam) => beam.model !== null && beam.entity === entityNum);
+  }
+
+  const bolt = new BaseModel('progs/bolt2.mdl');
+
+  void test('a new beam of an entity replaces its last one, so a beam that is sent again keeps one slot', () => {
+    const { clientEntities } = startBeams((entities) => {
+      entities.startBeam(3, bolt, new Vector(0, 0, 0), new Vector(100, 0, 0));
+      entities.startBeam(3, bolt, new Vector(10, 0, 0), new Vector(0, 100, 0));
+    });
+
+    const beams = beamsOf(clientEntities, 3);
+
+    assert.equal(beams.length, 1);
+    assert.deepEqual(Array.from(beams[0]!.start), [10, 0, 0]);
+    assert.deepEqual(Array.from(beams[0]!.end), [0, 100, 0]);
+    assertNear(beams[0]!.endtime, 5.2);
+  });
+
+  void test('copies the points, so the sender may reuse its vectors', () => {
+    const end = new Vector(100, 0, 0);
+    const { clientEntities } = startBeams((entities) => {
+      entities.startBeam(3, bolt, new Vector(), end);
+    });
+
+    end.setTo(0, 0, 0);
+
+    assert.deepEqual(Array.from(beamsOf(clientEntities, 3)[0]!.end), [100, 0, 0]);
+  });
+
+  void test('takes a slot whose beam is over, and drops a beam with a warning when every slot is busy', () => {
+    const { clientEntities, warnings } = startBeams((entities) => {
+      for (let entityNum = 1; entityNum <= Def.limits.beams; entityNum++) {
+        entities.startBeam(entityNum, bolt, new Vector(), new Vector(100, 0, 0));
+      }
+
+      entities.startBeam(100, bolt, new Vector(), new Vector(100, 0, 0));
+      entities.beams[4]!.endtime = 4;
+      entities.startBeam(101, bolt, new Vector(), new Vector(100, 0, 0));
+    });
+
+    assert.deepEqual(warnings, ['beam list overflow!\n']);
+    assert.equal(beamsOf(clientEntities, 100).length, 0);
+    assert.equal(clientEntities.beams[4]!.entity, 101);
   });
 });

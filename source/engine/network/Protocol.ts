@@ -1,6 +1,6 @@
 import Vector from '../../shared/Vector.ts';
 
-export const version = 45;
+export const version = 46;
 
 export const update_backup = 64;
 export const update_mask = update_backup - 1;
@@ -85,7 +85,7 @@ export const svc = Object.freeze({
   spawnstatic: 20,
   spawnbinary: 21,
   spawnbaseline: 22,
-  temp_entity: 23,
+  // 23 was temp_entity until protocol 45; a game sends its effects as client events and draws them with `ClientEngineAPI.Effects`.
   setpause: 24,
   signonnum: 25,
   centerprint: 26,
@@ -155,23 +155,6 @@ export const serializableTypes = Object.freeze({
   short: 9,
   byte: 10,
 } as const);
-
-export enum te {
-  spike = 0,
-  superspike = 1,
-  gunshot = 2,
-  explosion = 3,
-  tarexplosion = 4,
-  lightning1 = 5,
-  lightning2 = 6,
-  wizspike = 7,
-  knightspike = 8,
-  lightning3 = 9,
-  lavasplash = 10,
-  teleport = 11,
-  explosion2 = 12,
-  beam = 13,
-}
 
 export enum button {
   attack = 1,

@@ -190,7 +190,6 @@ export default class ClientHost {
         maxBytes: rendererCvars.spriteMemory.value * 1048576,
       })),
       textures: { loadImage: (filename) => GLTexture.FromImageFile(filename, true) },
-      keptClientModels: () => Object.keys(clientRuntimeState.clientEntities.tempEntityModels),
     });
     net.Init();
     Pmove.Init();
@@ -203,7 +202,7 @@ export default class ClientHost {
     await R.Init();
     await M.Init();
     await SaveSlots.refresh();
-    await CL.Init();
+    CL.Init();
     ScreenFrame.Init();
     CDAudio.Init();
     IN.Init();

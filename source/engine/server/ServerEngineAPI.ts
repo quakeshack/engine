@@ -618,28 +618,6 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Dispatch a temporary entity protocol event.
-   * @deprecated use client events instead
-   */
-  DispatchTempEntityEvent(tempEntityId: number, origin: Vector): void {
-    this.#sv.server.datagram.writeByte(Protocol.svc.temp_entity);
-    this.#sv.server.datagram.writeByte(tempEntityId);
-    this.#sv.server.datagram.writeCoordVector(origin);
-  }
-
-  /**
-   * Dispatch a beam protocol event.
-   * @deprecated use client events instead
-   */
-  DispatchBeamEvent(beamId: number, edictId: number, startOrigin: Vector, endOrigin: Vector): void {
-    this.#sv.server.datagram.writeByte(Protocol.svc.temp_entity); // FIXME: unhappy about this
-    this.#sv.server.datagram.writeByte(beamId);
-    this.#sv.server.datagram.writeShort(edictId);
-    this.#sv.server.datagram.writeCoordVector(startOrigin);
-    this.#sv.server.datagram.writeCoordVector(endOrigin);
-  }
-
-  /**
    * Make all clients play the specified audio track.
    */
   PlayTrack(track: number): void {
@@ -668,14 +646,24 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Dispatch a client event to everyone.
+   * Dispatch a client event to everyone, unreliably: it arrives at most once, in the next message of this frame.
+   * @param expedited True puts it in front of the entity updates of that message, where it takes the room first; false
+   * after them, where it is the first thing dropped from a full message (what an effect wants: as `svc.temp_entity` was
+   * sent).
+   * @param eventCode The game's opcode, which its client game handles.
+   * @param args What the event carries.
    */
   BroadcastClientEvent(expedited: boolean, eventCode: number, ...args: SerializableType[]): void {
-    this.#DispatchClientEventOnDestination(expedited ? this.#sv.server.datagram : this.#sv.server.expedited_datagram, eventCode, ...args);
+    this.#DispatchClientEventOnDestination(expedited ? this.#sv.server.expedited_datagram : this.#sv.server.datagram, eventCode, ...args);
   }
 
   /**
-   * Dispatch a client event to the specified receiver.
+   * Dispatch a client event to one player.
+   * @param receiverPlayerEdict The edict of a connected player.
+   * @param expedited True sends it unreliably, in front of the entity updates of the next message; false reliably, so it
+   * arrives once, in order, maybe a message later.
+   * @param eventCode The game's opcode, which its client game handles.
+   * @param args What the event carries.
    */
   DispatchClientEvent(receiverPlayerEdict: ServerEdict, expedited: boolean, eventCode: number, ...args: SerializableType[]): void {
     console.assert(receiverPlayerEdict instanceof ServerEdict && receiverPlayerEdict.isClient(), 'emitterEdict must be a ServerEdict connected to a client');

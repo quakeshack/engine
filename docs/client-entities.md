@@ -150,7 +150,7 @@ Leave out a shot that is not fresh: an entity that was out of view counts shots 
 
 ### Other client API a handler can use
 
-`CL.time`, `CL.frametime` and `CL.gravity` for timing and physics, `Traceline()` for the world, `DetermineStaticWorldContents()` for water and the like, `AllocDlight()` for dynamic lights, `RocketTrail()` for trails.
+`CL.time`, `CL.frametime` and `CL.gravity` for timing and physics, `Traceline()` for the world, `DetermineStaticWorldContents()` for water and the like, `AllocDlight()` for dynamic lights, `RocketTrail()` for trails, `Effects` for particle effects and beams, `PlaySoundAt()` for a sound at a place.
 
 ## Save games
 

@@ -2,7 +2,6 @@ import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Cmd from '../common/Cmd.ts';
 import { HostError } from '../common/Errors.ts';
-import Vector from '../../shared/Vector.ts';
 import { effect } from '../../shared/Defs.ts';
 import GameModule from '../common/GameModule.ts';
 import { engineApi } from './PageServices.ts';
@@ -363,133 +362,6 @@ function parseServerCvars() {
     if (name === 'sv_cheats' && value === '0') {
       CL.ResetCheatCvars();
     }
-  }
-}
-
-/**
- * Parses beam-style temporary entities.
- * @param {BaseModel | null | undefined} model Model to attach to the beam.
- */
-function parseBeam(model: BaseModel | null | undefined) {
-  const ent = net.message.readShort();
-  const start = net.message.readCoordVector();
-  const end = net.message.readCoordVector();
-  if (!model) {
-    return;
-  }
-  for (let i = 0; i < Def.limits.beams; i++) {
-    const beam = clientRuntimeState.clientEntities.beams[i];
-    if (beam.entity !== ent) {
-      continue;
-    }
-    beam.model = model;
-    beam.endtime = clientRuntimeState.time + 0.2;
-    beam.start = start.copy();
-    beam.end = end.copy();
-    return;
-  }
-  for (let i = 0; i < Def.limits.beams; i++) {
-    const beam = clientRuntimeState.clientEntities.beams[i];
-    if ((beam.model !== null) && (beam.endtime >= clientRuntimeState.time)) {
-      continue;
-    }
-    beam.entity = ent;
-    beam.model = model;
-    beam.endtime = clientRuntimeState.time + 0.2;
-    beam.start = start.copy();
-    beam.end = end.copy();
-    return;
-  }
-  Con.PrintWarning('beam list overflow!\n');
-}
-
-/**
- * Decodes temporary entities (explosions, splashes, etc.).
- */
-function parseTemporaryEntity() {
-  const type = net.message.readByte() as Protocol.te;
-  console.assert(Object.values(Protocol.te).includes(type), `CL.ParseTEnt: invalid temp entity type ${type}`);
-
-  switch (type) {
-    case Protocol.te.lightning1:
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/bolt.mdl']);
-      return;
-    case Protocol.te.lightning2:
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/bolt2.mdl']);
-      return;
-    case Protocol.te.lightning3:
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/bolt3.mdl']);
-      return;
-    case Protocol.te.beam: // CR: this model does not exist
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/beam.mdl']);
-      return;
-  }
-
-  const pos = net.message.readCoordVector();
-  const sounds = clientRuntimeState.clientEntities.tempEntitySounds;
-
-  switch (type) {
-    case Protocol.te.wizspike:
-      Particles.RunParticleEffect(pos, Vector.origin, 20, 20);
-      if (sounds.wizhit !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.wizhit, pos, 1.0, 1.0);
-      }
-      return;
-    case Protocol.te.knightspike:
-      Particles.RunParticleEffect(pos, Vector.origin, 226, 20);
-      if (sounds.knighthit !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.knighthit, pos, 1.0, 1.0);
-      }
-      return;
-    case Protocol.te.spike:
-      Particles.RunParticleEffect(pos, Vector.origin, 0, 10);
-      return;
-    case Protocol.te.superspike:
-      Particles.RunParticleEffect(pos, Vector.origin, 0, 20);
-      return;
-    case Protocol.te.gunshot:
-      Particles.RunParticleEffect(pos, Vector.origin, 0, 20);
-      return;
-    case Protocol.te.explosion: {
-      Particles.ParticleExplosion(pos);
-      const dl = clientRuntimeState.clientEntities.allocateDynamicLight(0);
-      dl.origin = pos.copy();
-      dl.radius = 350.0;
-      dl.die = clientRuntimeState.time + 0.5;
-      dl.decay = 300.0;
-      if (sounds.explosion !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.explosion, pos, 1.0, 1.0);
-      }
-    }
-      return;
-    case Protocol.te.tarexplosion:
-      Particles.BlobExplosion(pos);
-      if (sounds.explosion !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.explosion, pos, 1.0, 1.0);
-      }
-      return;
-    case Protocol.te.lavasplash:
-      Particles.LavaSplash(pos);
-      return;
-    case Protocol.te.teleport:
-      Particles.TeleportSplash(pos);
-      return;
-    case Protocol.te.explosion2: {
-      const colorStart = net.message.readByte();
-      const colorLength = net.message.readByte();
-      Particles.ParticleExplosion2(pos, colorStart, colorLength);
-      const dl = clientRuntimeState.clientEntities.allocateDynamicLight(0);
-      dl.origin = pos.copy();
-      dl.radius = 350.0;
-      dl.die = clientRuntimeState.time + 0.5;
-      dl.decay = 300.0;
-      if (sounds.explosion !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.explosion, pos, 1.0, 1.0);
-      }
-    }
-      return;
-    default:
-      throw new Error(`CL.ParseTEnt: bad type ${type}`);
   }
 }
 
@@ -913,13 +785,6 @@ function handleSpawnStatic() {
 }
 
 /**
- * Parses temporary entities such as explosions and beam effects.
- */
-function handleTempEntity() {
-  parseTemporaryEntity();
-}
-
-/**
  * Toggles the paused state and publishes pause events.
  */
 function handleSetPause() {
@@ -1072,7 +937,6 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.particle]: handleParticle,
   [Protocol.svc.spawnbaseline]: handleSpawnBaseline,
   [Protocol.svc.spawnstatic]: handleSpawnStatic,
-  [Protocol.svc.temp_entity]: handleTempEntity,
   [Protocol.svc.setpause]: handleSetPause,
   [Protocol.svc.signonnum]: handleSignonNum,
   [Protocol.svc.spawnstaticsound]: handleSpawnStaticSound,

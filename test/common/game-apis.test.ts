@@ -12,6 +12,9 @@ import { ServerArea } from '../../source/engine/server/physics/ServerArea.ts';
 import { ServerCollision } from '../../source/engine/server/physics/ServerCollision.ts';
 import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
 import { defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource } from '../support/fixtures.ts';
+import { SzBuffer } from '../../source/engine/network/MSG.ts';
+import { withEngineMocks } from '../support/withEngineMocks.ts';
+import * as Protocol from '../../source/engine/network/Protocol.ts';
 
 const engineApi = createClientEngineApi();
 
@@ -237,6 +240,42 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
   });
 });
 
+/**
+ * Broadcasts one client event and says which of the two broadcast buffers it went into.
+ * @param expedited The flag the game passes.
+ * @returns The buffers that hold an event afterwards, by name.
+ */
+function broadcastBuffers(expedited: boolean): string[] {
+  const datagram = new SzBuffer(64, 'test datagram');
+  const expeditedDatagram = new SzBuffer(64, 'test expedited datagram');
+
+  withMockEngine(defaultMockEngine({ server: { datagram, expedited_datagram: expeditedDatagram } }), () => {
+    serverEngineAPI.BroadcastClientEvent(expedited, 14, new Vector(1, 2, 3));
+  });
+
+  const filled: string[] = [];
+
+  for (const [name, buffer] of [['datagram', datagram], ['expedited_datagram', expeditedDatagram]] as const) {
+    if (buffer.cursize > 0) {
+      assert.equal(new Uint8Array(buffer.data)[0], Protocol.svc.clientevent);
+      filled.push(name);
+    }
+  }
+
+  return filled;
+}
+
+void describe('ServerEngineAPI.BroadcastClientEvent', () => {
+  // The flag was inverted from the start (3fb3325b): `true` went behind the entity updates.
+  void test('an expedited event goes into the buffer sent before the entity updates', () => {
+    assert.deepEqual(broadcastBuffers(true), ['expedited_datagram']);
+  });
+
+  void test('any other event goes into the buffer sent after them, where svc.temp_entity went', () => {
+    assert.deepEqual(broadcastBuffers(false), ['datagram']);
+  });
+});
+
 void describe('ServerEngineAPI.Navigate', () => {
   void test('passes through a missing synchronous path as null', () => {
     withMockEngine(defaultMockEngine({
@@ -311,6 +350,39 @@ void describe('ClientEngineAPI.SpawnClientEntity', () => {
 
       assert.equal(entity.persistent, false);
     });
+  });
+});
+
+void describe('ClientEngineAPI.PlaySoundAt', () => {
+  /**
+   * Plays a sound at a place while the sound system says whether the place is audible.
+   * @returns What reached `S.StartSound`: entity, channel, origin, volume, attenuation.
+   */
+  function playAt(audible: boolean): Array<[number, number, number[], number, number]> {
+    const started: Array<[number, number, number[], number, number]> = [];
+    // The sound is only handed on, never read.
+    const sfx = { name: 'weapons/tink1.wav' } as unknown as Parameters<typeof engineApi.PlaySoundAt>[0];
+
+    withEngineMocks({
+      S: {
+        IsPositionAudible: () => audible,
+        StartSound(entityNum: number, channel: number, _sfx: unknown, origin: Vector, volume: number, attenuation: number): void {
+          started.push([entityNum, channel, Array.from(origin), volume, attenuation]);
+        },
+      },
+    }, () => {
+      engineApi.PlaySoundAt(sfx, new Vector(1, 2, 3), 0.5, 2);
+    });
+
+    return started;
+  }
+
+  void test('plays a sound that belongs to no entity where it is heard from', () => {
+    assert.deepEqual(playAt(true), [[-1, 0, [1, 2, 3], 0.5, 2]]);
+  });
+
+  void test('leaves out a sound the listener cannot hear', () => {
+    assert.deepEqual(playAt(false), []);
   });
 });
 

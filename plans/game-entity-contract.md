@@ -25,7 +25,11 @@ which made the game API classes compiler-checked and left the entity side out on
   with the pointer bump as "Engine: link padding and physics sounds move to the game (game-entity-contract Phase 3)".
   Not pushed, no PR. **Browser run parked by the developer** (they will do it): splashes, a monster landing, item
   pick-up distance on e1m1 with id1.
-- **Next:** Phase 4 (temp entities as client events, the new F), in a fresh session. Then Phase 5 (names, H).
+- **Phase 4 done 2026-12-20** (engine, id1 and Hellwave; see "What actually shipped in Phase 4" at the end). Q17 to
+  Q19 decided at its start. One headless browser run done (see the phase log). Committed after the developer's review:
+  id1 `19b06f9` on `engine-structure`, Hellwave `977c18b` on `main`, then the engine with the pointer bump as "Engine:
+  temp entities become client events of the game (game-entity-contract Phase 4)". Not pushed, no PR.
+- **Next:** Phase 5 (names, H), in a fresh session.
 - Line references are as of `39dcb34c` (engine) and the id1 commit checked out with it.
 
 ## Context
@@ -279,6 +283,18 @@ items, which carry `FL_ITEM` from id1, get neither the 1-unit link epsilon nor t
     Quake's client did: no sound message per impact. Q10 holds: gunshots stay silent.
 16. **(Developer, 2026-12-19)** id1 never mentions Hellwave: not in code, comments, tests or docs. A mod is named
     as "a mod", generically.
+17. **(Q17, Phase 4)** The particle effects and the beam are a namespace `Effects` on `ClientEngineAPI`, camelCase like
+    `View` and `PostProcess`: `particleBurst`, `explosion`, `colorExplosion`, `blobExplosion`, `lavaSplash`,
+    `teleportSplash`, `beam`. The positional sound is flat, `PlaySoundAt`, next to `PlaySound` and `LoadSound`.
+    `RocketTrail` and `PlaceDecal` stay flat (moving them changes game callers; G1 design item 2).
+18. **(Q18, Phase 4)** A beam model is the game's `ModForName` when the event arrives, as id1's gib and bubble handlers
+    do: a game precaches its beam models on the server (Quake's convention; id1 does, `Weapons.ts`, `Shambler.ts`,
+    `Worldspawn.ts`). Nothing is kept across maps: `ModDependencies.keptClientModels` and its use in `ClientHost` go.
+19. **(Q19, Phase 4)** `BroadcastClientEvent`'s flag is fixed to what its first JSDoc (3fb3325b) said and
+    `DispatchClientEvent` does: `true` writes to `expedited_datagram`, sent before the entity updates. It was inverted
+    since it was written. Callers keep their values, which read right under that meaning (id1's and a mod's stats and
+    obituaries expedited; gibs, decals, bubbles not), so on the wire those swap places. The new effect events pass
+    `false`, which puts them after the entity updates, where `svc.temp_entity` went. Both buffers stay unreliable.
 
 ## Goals
 
@@ -379,9 +395,11 @@ client from generic primitives the engine offers.
   play them on the server).
 - **Events docs:** id1's `docs/events.md` gets the new client events (`event-bus-docs-sync`); `docs/events.md` of the
   engine is not affected.
-- **Found on the way, decide in the phase:** `BroadcastClientEvent(expedited, ...)` writes to `server.datagram` when
-  `expedited` is true and to `server.expedited_datagram` otherwise (`ServerEngineAPI.ts:674`), the opposite of
-  `DispatchClientEvent`. Check which buffer goes out first before choosing the flag for the effects.
+- **Found on the way:** `BroadcastClientEvent(expedited, ...)` wrote to `server.datagram` when `expedited` was true and
+  to `server.expedited_datagram` otherwise (`ServerEngineAPI.ts:674`), the opposite of `DispatchClientEvent`. Fixed
+  (Q19); the effects pass `false`.
+- **Shapes settled at the start of Phase 4:** the `Effects` namespace and `PlaySoundAt` (Q17), beam models through
+  `ModForName` with nothing kept across maps (Q18).
 
 ### G. Gameplay sounds of the physics code (decision 6)
 
@@ -457,9 +475,9 @@ went there too, then came back as Phase 4 (Q12).
 - Phase 2 (done): `docs/game-module-contract.md` (who attaches the entity, how a game narrows), id1's `README.md` and
   `.github/instructions/game-logic-conventions.instructions.md` (`ServerEntity`, `BaseEntity.fromEngine`).
 - Phase 3 (done): the new `ServerEntity` members in their JSDoc, the contract doc, id1's `README.md` (the feature flag).
-- Phase 4: JSDoc on the new `ClientEngineAPI` primitives, the contract doc (they and the removal), `docs/` pages that
-  name temp entities or `DispatchTempEntityEvent` (grep), the protocol history if one is kept, id1's `docs/events.md`
-  for its new client events (`event-bus-docs-sync`).
+- Phase 4 (done): JSDoc on the new `ClientEngineAPI` primitives and on both client event functions, the contract doc (they
+  and the removal), `docs/client-entities.md`, `docs/skeletal-models.md` (the pages that named temp entities; no protocol
+  history page exists, the contract doc names the protocol at each change), id1's `docs/events.md` and `README.md`.
 - `docs/events.md`: not affected unless a phase turns a call into an event.
 
 ## Testing
@@ -701,3 +719,85 @@ dead player into water), picking up items from the same distance as before, bein
 - Done on the way (decision 16): id1's comments, README and `docs/events.md` named Hellwave as the example of a mod in
   nine places; they say "a mod" now (id1 `04bd8d9`).
 - Phase 4 (F as client events), then Phase 5 (H).
+
+### What actually shipped in Phase 4 (2026-12-20)
+
+**Shipped** (engine, tests, docs, id1 and Hellwave; committed, see Status):
+
+- **Engine, removed (Q13):** `parseTemporaryEntity`, `parseBeam` and `handleTempEntity` (`ClientServerCommandHandlers.ts`),
+  `svc.temp_entity` (23 stays unused, with a comment; the client refuses it as an unknown message), `Protocol.te`,
+  `ServerEngineAPI.DispatchTempEntityEvent` and `DispatchBeamEvent`. In `ClientEntities.ts`: `TempEntitySounds`,
+  `tempEntitySounds`, `tempEntityModels`, `initTempEntities`. `ModDependencies.keptClientModels` and the keep list in
+  `Mod.ClearAll` are gone, and so is its use in `ClientHost` (Q18). Protocol 46.
+- **Engine, added (Q14, Q17):** `ClientEngineAPI.Effects` (`particleBurst`, `explosion`, `colorExplosion`, `blobExplosion`,
+  `lavaSplash`, `teleportSplash`, `beam`), `ClientEngineAPI.PlaySoundAt(sfx, origin, volume = 1, attenuation = 1)`, with
+  the audible check the parser had. `ClientEntities.startBeam(entityNum, model, start, end)` holds `parseBeam`'s slot logic
+  (the same entity's beam is replaced, else a free or finished slot, else "beam list overflow!"); it copies the points.
+- **Engine, the flag (Q19):** `BroadcastClientEvent(true, ...)` writes to `expedited_datagram` now. JSDoc on it and on
+  `DispatchClientEvent` says what each value does, including that `DispatchClientEvent(false)` is reliable.
+- **`ClientLifecycle.init` and `CL.Init` are synchronous:** they were async only to await the temp entity preload.
+- **id1, server:** nine new opcodes, 14 to 22: `EMIT_EXPLOSION`, `EMIT_TAR_EXPLOSION`, `EMIT_SPIKE_IMPACT`,
+  `EMIT_SUPERSPIKE_IMPACT`, `EMIT_GUNSHOT`, `EMIT_WIZARD_SPIKE_IMPACT`, `EMIT_LAVA_SPLASH`, `EMIT_TELEPORT_SPLASH`,
+  `EMIT_BEAM` (shooter edict, model name, start, end), declared in `Defs.ts` and `Events.ts`. The 12 calls are
+  `BroadcastClientEvent(false, ...)` (`Weapons.ts` explosion, gunshot, beam, spike impact; `Misc.ts`, `Items.ts`,
+  `OldOne.ts` teleport; `Boss.ts` lava ×2 and its lightning; `Tarbaby.ts`). `BaseSpike._tentType` is
+  `_impactEvent: clientEvent | null`; `DamageInflictor.dispatchBeamEvent` takes the model name (the Shambler
+  `progs/bolt.mdl`, the lightning gun `bolt2`, Chthon's lightning `bolt3`). `tentType` is gone.
+- **id1, client:** `client/EffectEvents.ts`, constructed by `ClientGameAPI` (`effectEvents`) and `init()`ed from its
+  `init()`: loads `tink1`, `ric1-3`, `r_exp3`, `wizard/hit` with `LoadSound` and draws each event as the parser did (the
+  same particle colors and counts, the explosion light 350/0.5 s/decay 300 through `AllocDlight(0)`). Spike and superspike
+  impacts play `tink1` when `floor(random * 5) !== 0`, else by `floor(random * 4)`: 1 `ric1`, 2 `ric2`, otherwise `ric3`
+  (Quake's `rand() % 5`, `rand() & 3`; Q15). Gunshots silent (Q10). The beam's model is `ModForName` per event (Q18).
+- **id1, precache:** the FIXME and the "(used in c code)" notes in `Weapons.ts` `Precache` are gone. The server keeps
+  precaching `tink1` and `ric1-3`: the precache list makes the client load them with the map, and a mod may still play
+  them on the server (Hellwave's ricochets do).
+- **Hellwave:** `Defs.ts` no longer re-exports `tentType`; `test/hellwave-entities.test.ts` stubs `BroadcastClientEvent`
+  instead of `DispatchTempEntityEvent`; `test/client/client-api.test.ts` compares only its own `phase/` sounds (it compared
+  every sound loaded, and id1's `init()` loads six more now).
+
+**Deviations** from the design:
+
+- **No knight spike event:** id1 never sent `te.knightspike` (its knight spike uses the plain spike impact), so there is no
+  opcode for it and `hknight/hit.wav` is not loaded on the client. `Knights.ts` still precaches it on the server, as before.
+- **The beam event names its model** instead of a beam type, as `EMIT_GIB` does: a mod can send any precached model
+  without a new opcode in id1.
+- **`particleBurst` has no direction:** the parser always passed none (`Vector.origin`).
+- **One more Hellwave change than planned**, the sound list in its client test (above).
+
+**Tests:**
+
+- Engine: `test/common/game-apis.test.ts` ("ServerEngineAPI.BroadcastClientEvent": which buffer each flag value fills;
+  "ClientEngineAPI.PlaySoundAt": entity -1 and channel 0 when audible, nothing when not). `test/client/beam-start.test.ts`
+  ("ClientEntities.startBeam": a beam sent again keeps one slot with the new points and end time, the points are copied, a
+  finished slot is taken again and a full list drops the beam with the warning). `test/client/client-server-command-handlers.test.ts`
+  ("svc 23" is refused). `test/common/protocol.test.ts` at 46. The `Effects` pass-throughs to `Particles` have no tests of
+  their own (they would copy the source).
+- id1: `test/client/effect-events.test.ts` (the impact sounds over every pair of draws: 16 tink, 1 ric1, 1 ric2, 2 ric3
+  of 20; superspike particles and sound; gunshot silent; explosion light, particles and sound; tar explosion; beam with
+  the named model). `test/client/client.test.ts` (`init()` subscribes the effects). `test/entity/weapons.test.ts` (a
+  spike, a superspike and a laser broadcast their impact event, not expedited, where they hit). Boss, items, shambler and
+  tarbaby tests assert the client events instead of the temp entities; the other stubs became `BroadcastClientEvent`.
+  `test/client/fixtures.ts`: the mock engine records `Effects` calls (`effectCalls`) and `PlaySoundAt` (`soundsAt`).
+- Last run: `npm run typecheck` 0 errors with Hellwave checked out; ESLint clean on every touched file; `npm test` 3910 of
+  3911, the one failure `test/physics/navigation.test.ts` as a file (F13, the known race; 40 of 40 alone); Hellwave's own
+  tests 177 of 177.
+
+**Verification:** one headless Chromium run (SwiftShader), development build of this working tree, id1, 2026-12-20.
+Seen on e1m1: grey particle bursts at the wall from nail impacts, a large fire-colored particle explosion from a rocket,
+the segmented lightning beam from the weapon. After `map e1m2` the beam slot held a live `progs/bolt2.mdl` beam refreshed
+while firing (the model comes from the precache after the client cache was cleared); on screen it showed only as a short
+segment, judged a few-FPS artifact, not compared with HEAD. Sounds through a wrapped `S.StartSound` with entity -1: nail
+impacts `tink1` many times and `ric1` now and then, explosions `r_exp3`. No page exception, no "not precached", no
+"Unknown server message", no "beam list overflow". Unrelated and seen before: two 404s (`conback.png`,
+`concharslarge.png`), `assignInitialData: invalid key`, `Unknown command "menu_multiplayer"`. **Not checked:** real
+audio; how bright and how long the explosion light is (dim screenshots); that a shotgun impact is silent on its own (the
+sound log mixed all weapons); the grenade and super nailgun screenshots were taken but not looked at; the Shambler's
+lightning, a scrag's spit, a spawn's explosion, a teleport splash, Chthon's lava and lightning (none on e1m1).
+
+**Docs:** `docs/game-module-contract.md` (effects from client events, the removal, protocol 46; the flag of both client
+event functions), `docs/client-entities.md`, `docs/skeletal-models.md`. id1: `docs/events.md` (opcodes 14 to 22), `README.md`.
+
+**Left open:**
+
+- `RocketTrail` and `PlaceDecal` are still flat beside `Effects` (Q17; G1 design item 2).
+- Phase 5 (H).
