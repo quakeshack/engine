@@ -87,7 +87,9 @@ export default class ClientHost {
     // What the shared console and variables need to know about the server this client is connected to.
     Cmd.forwardToServer = (command) => ClientHost.ForwardToServer(command);
     Cvar.serverState = {
-      isServerActive: () => clientStaticState.serverController.state.active,
+      // A remote server runs no local server controller: being connected to it counts as well. A demo is no server.
+      isServerActive: () => clientStaticState.serverController.state.active
+        || (clientStaticState.state === Def.clientConnectionState.connected && !clientStaticState.demoplayback),
       reportedCheats: () => clientStaticState.serverInfo?.sv_cheats,
     };
 

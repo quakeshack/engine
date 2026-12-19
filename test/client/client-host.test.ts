@@ -13,6 +13,7 @@ import { eventBus } from '../../source/engine/common/EventBus.ts';
 import '../support/consoleBridge.ts';
 import { clientStaticState } from '../../source/engine/client/ClientState.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
+import Cvar from '../../source/engine/common/Cvar.ts';
 
 /** What {@link createClientRuntime} is told about the client and the local server. */
 interface ClientRuntimeOptions {
@@ -26,6 +27,8 @@ interface ClientRuntimeOptions {
   changelevelResult?: boolean;
   state?: number;
   demoplayback?: boolean;
+  /** The server cvars the connected server reported. */
+  serverInfo?: Record<string, string>;
 }
 
 /** The registry members {@link createClientRuntime} builds. */
@@ -45,7 +48,7 @@ interface ClientRuntimeMock {
  * @param options mock shape
  * @returns registry members to install
  */
-function createClientRuntime({ calls, scheduled, serverActive = true, mapname = 'e1m1', startResult = true, changelevelResult = true, state = Def.clientConnectionState.connected, demoplayback = false }: ClientRuntimeOptions): ClientRuntimeMock {
+function createClientRuntime({ calls, scheduled, serverActive = true, mapname = 'e1m1', startResult = true, changelevelResult = true, state = Def.clientConnectionState.connected, demoplayback = false, serverInfo = {} }: ClientRuntimeOptions): ClientRuntimeMock {
   const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
 
   const serverController = {
@@ -59,7 +62,7 @@ function createClientRuntime({ calls, scheduled, serverActive = true, mapname = 
   };
 
   const CL = {
-    cls: { state, signon: 4, demonum: 3, demoplayback, spawnparms: '', changelevel: false },
+    cls: { state, signon: 4, demonum: 3, demoplayback, serverInfo, spawnparms: '', changelevel: false },
     state: { clientEntities: { emit: record('emit') } },
     serverController,
     CheckConnectingState: record('CheckConnectingState'),
@@ -462,6 +465,51 @@ void describe('ClientHost', () => {
       });
 
       assert.equal(calls.some(([name]) => name === 'Disconnect'), false);
+    });
+  });
+
+  void describe('cheat rule', () => {
+    /**
+     * Installs the client's cheat rule for a client in the given situation and asks it.
+     * @param options What the client is doing, and what the local server and the connected server say.
+     * @returns Whether the rule allows cheats.
+     */
+    async function cheatsAllowedFor(options: Omit<ClientRuntimeOptions, 'calls' | 'scheduled'>): Promise<boolean> {
+      const runtime = createClientRuntime({ calls: [], scheduled: [], ...options });
+      let allowed = true;
+
+      runtime.CL.name = { string: 'Ranger' };
+
+      await withRegistryMembers(runtime, () => {
+        const previousServerState = Cvar.serverState;
+
+        try {
+          ClientHost.Init();
+          allowed = Cvar.CheatsAllowed();
+        } finally {
+          Cvar.serverState = previousServerState;
+        }
+      });
+
+      return allowed;
+    }
+
+    // F9 in plans/plan-file-sync.md: the rule asked only the local server, so a remote game allowed every cheat.
+    void test('follows the sv_cheats of a remote server, with no local server running', async () => {
+      assert.equal(await cheatsAllowedFor({ serverActive: false, serverInfo: { sv_cheats: '0' } }), false);
+      assert.equal(await cheatsAllowedFor({ serverActive: false, serverInfo: { sv_cheats: '1' } }), true);
+    });
+
+    void test('follows the sv_cheats of the local server it plays on', async () => {
+      assert.equal(await cheatsAllowedFor({ serverActive: true, serverInfo: { sv_cheats: '0' } }), false);
+    });
+
+    void test('allows cheats during demo playback, where no server is played on', async () => {
+      assert.equal(await cheatsAllowedFor({ serverActive: false, demoplayback: true, serverInfo: { sv_cheats: '0' } }), true);
+    });
+
+    void test('allows cheats while disconnected', async () => {
+      assert.equal(await cheatsAllowedFor({ serverActive: false, state: Def.clientConnectionState.disconnected }), true);
     });
   });
 });
