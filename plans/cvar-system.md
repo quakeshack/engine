@@ -5,16 +5,19 @@
 Planned 2026-12-20. G1 design item 4 in [plan-file-sync.md](plan-file-sync.md) (picked by the developer as the next
 design item after collision-to-common.md and engine-structure-cleanup.md, 2026-12-20).
 
-- **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3). Phase 4 touches both
-  games: `source/game/id1` already has a branch `engine-structure` (id1 `d583f12`, G1 bug 5); Hellwave (its own
-  repo, on `main` today) gets a branch `engine-structure` when Phase 4 starts (`submodule-aware-commit`).
+- **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3), and the same branch in
+  both games: `source/game/id1` (since id1 `d583f12`, G1 bug 5) and Hellwave (its own repo, created from its `main` at
+  `977c18b` when Phase 4 started).
 - **Decided 2026-12-20:** Q1 to Q4, D1 and D2 (confirmed by the developer), and Q5 (Hellwave's `hw_rounds` minimum is
   2). See "Decisions".
 - **Done:** Phase 1 (2026-12-20, run in the plan's session at the developer's request), see "What actually shipped
   in Phase 1". Plan committed as `0745e054`, Phase 1 as `bc7f1f33`, both on `engine-structure`. Phase 2 (2026-12-20,
   its own session), see "What actually shipped in Phase 2", committed as `48baba01` on `engine-structure`. Phase 3
   (2026-12-20, its own session), see "What actually shipped in Phase 3", committed as `56e5dc9f` on `engine-structure`.
-- **Next:** Phase 4, "The games", in a fresh session: id1 and Hellwave on their `engine-structure` branches.
+  Phase 4 (2026-12-20, its own session), see "What actually shipped in Phase 4", committed as id1 `cfcd494`, Hellwave
+  `2d14848` and, in the outer repo, the commit that carries its log (with the id1 pointer), all on `engine-structure`.
+- **The plan is done**: all four phases shipped, G1 item 4 in plan-file-sync.md is marked done. No PR of its own:
+  `engine-structure` carries all of G1. Nothing left open in this plan.
 - Line references in Context and Design are as of `2c59217b`; `Cvar.ts:121` and `CvarServerState` are gone since
   Phase 2.
 
@@ -589,6 +592,77 @@ Not checked: sound output (only the values), the other ranged `r_*` variables be
 
 **Left open:** nothing for Phase 4 to do first. Phase 4 drops id1's slider limits that equal the variable's range:
 `Slider` already takes `min`/`max` from its variable when the config gives none (Phase 1).
+
+## What actually shipped in Phase 4 (2026-12-20)
+
+Run in a fresh session; the tree matched the plan at `c507a072` (Phase 3 in `56e5dc9f`; id1 on `engine-structure` at
+`607a292`, later G1 commits on top of `d583f12`; Hellwave clean on `main` at `977c18b`, its `engine-structure` branch
+created from there).
+
+**Shipped** (committed on `engine-structure`: id1 `cfcd494`, Hellwave `2d14848`, and the outer repo's commit that
+carries this log, the id1 pointer and plan-file-sync.md):
+
+- **id1** ([GameAPI.ts](../source/game/id1/GameAPI.ts)): `skill` registers with `{ min: 0, max: 3, integer: true }`;
+  the clamp in `init()` is gone, the coop rule next to it stays. [client/Menu.ts](../source/game/id1/client/Menu.ts):
+  the `viewsize`, `gamma`, `bgmvolume` and `volume` sliders lost their `min`/`max` (`Slider` takes the variable's);
+  `sensitivity` keeps 1..11.
+- **Hellwave** ([GameAPI.ts](../source/game/hellwave/GameAPI.ts)): `hw_rounds` registers with `SERVER | LATCH` and
+  `{ min: 2, max: 12, integer: true }`, `hw_quiet_time` with `{ min: 30, max: 120 }`; their descriptions lost the
+  numbers and "Must be set before the map starts" (the printout says both). `GameManager.configure()` takes
+  `game.rounds` as it is. [NewGameSettingsMenu.ts](../source/game/hellwave/client/menu/NewGameSettingsMenu.ts): the
+  `ROUNDS_*` and `QUIET_TIME_*` constants are gone; `onEnter` copies `min`/`max` of `hw_rounds` and `hw_quiet_time`
+  onto the two `NumberInput`s and loads their values through `#nextGameValue` (the pending value if there is one).
+  `hw_maxplayers` keeps its cap by map.
+
+**Deviations:**
+
+- **The menu shows `hw_rounds`'s pending value**, not only the value in effect (`#nextGameValue`). Without it, a
+  `hw_rounds 4` typed during a game showed 10 on the New Game page, and Start without a change left 4 waiting, so the
+  next game had 4 rounds while the page had said 10.
+- **No fallback when `hw_rounds` or `hw_quiet_time` is missing**: the defaults (`ROUNDS_DEFAULT`,
+  `QUIET_TIME_DEFAULT`) were constants of the same kind. The game registers both at boot in every realm
+  (`ClientHost.Boot` runs `GameModule.Init` for an in-thread server, or starts the worker and calls `attachConsole()`
+  before the menus are used), so the page reads them with `!`. The `sv_public` and `hw_maxplayers` fallbacks were left
+  as they were.
+- **Behavior change from the latch, as Q2 decided**: a `hw_rounds` set in a map while it waits for players used to
+  be taken by the game started on that map (`#initGame` calls `configure()`); now it waits for the next map, as the
+  New Game page does it anyway (`disconnect`, then `map`).
+- id1's client test mock (`test/client/fixtures.ts`): `MockCvar` has `min`, `max` and `pending`, and `RegisterCvar`
+  takes the options, for Hellwave's menu test.
+
+**Tests:** id1 `test/core/game-api.test.ts`: "init normalizes guaranteed cvars in place" is now "init lets coop win
+over deathmatch" (the skill part went with the clamp); new "ServerGameAPI.Init" runs the real `Init` with a real
+`Cvar` and sets `skill` to `7`, `-1`, `2.9` (ends `3`, `0`, `2`). Hellwave `test/hellwave-game-api.test.ts`: new
+"Hellwave ServerGameAPI.Init" (real `Init` and `Cvar`, a map running: `hw_rounds 1` waits as `2` and `configure()`
+keeps 10; after `ApplyLatched()` `configure()` takes 2); the lifecycle test takes the round limit from `hw_rounds` (6)
+instead of expecting a clamp. `test/client/menu/new-game-settings-menu.test.ts`: the rig registers both variables with
+their ranges as the game does at boot; new "keep to the range their variables declare" (ranges that are not the
+game's, 3..7 and 45..75) and "shows the rounds waiting for the next map"; removed "defaults to 10 rounds ... when the
+cvars have never been set" (a missing variable cannot happen at boot, see above) and "Quiet Time field is bounded to
+30-120 seconds" (replaced). Each new test fails without what it covers (by reading; not run against the old code). Last run:
+`npm run typecheck` 0 errors, `npm test` 3969 of 3969, ESLint clean on every changed file.
+
+**Verification:** two browser runs (`browser-ui-verification`, headless Chromium, software GL), both verified:
+
+- **id1** (its own production build and dedicated server in a scratch folder, since the running watch build is baked
+  for Hellwave): the options sliders reach both ends by keyboard (`viewsize` 30 and 120, `gamma` 1 and 0.5 inverted,
+  `sensitivity` 1 and 11, `bgmvolume` and `volume` 0 and 1). On e1m1, `skill 7`, `skill 1.7`, `skill -2` end `3`, `1`,
+  `0` with the warning; `skill` prints `- Takes 0 to 3, whole numbers.`
+- **Hellwave** (the running watch build, current with the tree): on the New Game settings page Rounds stops at 2 and
+  12, Quiet Seconds at 30 and 120. Without a map `hw_rounds 1` and `20` end `2` and `12` with the warning, the printout
+  has the range and `- New values wait for the next map.`, `hw_quiet_time 10` ends `30`. In a map `hw_rounds 4`
+  shows `"10", "4" on the next map` and `cvarlist hw_` `L` and `10 -> 4`; the New Game page then shows 4, and after
+  Start without a change the new map has `hw_rounds` 4 with no pending value.
+
+Not checked: mouse clicks and drags on the sliders and number fields (keyboard only; pointer input is not real in
+headless Chromium), typing digits into a number field, a `skill` given on the command line before the server starts,
+Hellwave multiplayer (the master server was not running).
+
+**Docs:** none in the games: neither id1's `README.md` nor Hellwave's `docs/` documents `RegisterCvar` or the menu
+limits (checked). JSDoc of `NewGameSettingsMenu.build` (the fields' range comes from the variables) and
+`#nextGameValue`.
+
+**Left open:** nothing in this plan.
 
 ## Open questions
 
