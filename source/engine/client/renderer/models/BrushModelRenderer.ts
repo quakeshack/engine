@@ -68,14 +68,6 @@ const TURBULENT_FALLBACK_FLOOR_FRACTION = 0.55;
 const TURBULENT_FALLBACK_DEFAULT_FLOOR = 0.4;
 
 /**
- * @param strength Requested brush bloom contribution strength.
- * @returns Sanitized non-negative bloom contribution strength.
- */
-export function resolveBrushBloomContributionStrength(strength: number): number {
-  return Number.isFinite(strength) && strength > 0.0 ? strength : 0.0;
-}
-
-/**
  * Whether a brush draw adds its dynamic light, highlight and reflection to the emissive output: only while bloom, the
  * one reader that wants them, is on, and never in a probe bake or a mirrored view. The bake, the mirrored view's
  * picture (`planar-compose`) and screen-space reflections (`ssr-march`, `ssr-source`) add the emissive output back at
@@ -92,7 +84,7 @@ function brushBloomTermsWritten(): boolean {
  * @returns The `uBloomDlightScale` of a brush draw.
  */
 export function brushBloomDlightScale(): number {
-  return brushBloomTermsWritten() ? resolveBrushBloomContributionStrength(rendererCvars.bloomDlightStrength.value) : 0.0;
+  return brushBloomTermsWritten() ? rendererCvars.bloomDlightStrength.value : 0.0;
 }
 
 /**
@@ -101,7 +93,7 @@ export function brushBloomDlightScale(): number {
  * @returns The `uBloomSpecularScale` of a brush draw.
  */
 export function brushBloomSpecularScale(): number {
-  return brushBloomTermsWritten() ? resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength.value) : 0.0;
+  return brushBloomTermsWritten() ? rendererCvars.bloomSpecularStrength.value : 0.0;
 }
 
 /** Faces drawn as one chain or batch, with the plane they share (`null` where the plane does not matter). */
@@ -745,7 +737,7 @@ export class BrushModelRenderer extends ModelRenderer {
     this.#liquidRefraction = active
       ? BrushModelRenderer.ResolveLiquidRefraction(worldmodel.worldspawnInfo._qs_waterrefraction, rendererCvars.refraction.value)
       : 0.0;
-    this.#refractionScale = active ? Math.max(0.0, rendererCvars.refraction.value) : 0.0;
+    this.#refractionScale = active ? rendererCvars.refraction.value : 0.0;
     this.#refractionFade = 1.0;
   }
 

@@ -163,7 +163,7 @@ export default class Cvar {
 
   /**
    * Changes the value. A numeric variable keeps whole numbers if it declares so and stays within its range, and
-   * refuses a value that is not a number (the value stays). Quiet: the console warns about what it typed itself.
+   * refuses a value that is not a finite number (the value stays). Quiet: the console warns about what it typed itself.
    * When the value changed, the owner's `onChange` is called, then `cvar.changed` and `cvar.changed.<name>` are
    * published.
    *
@@ -293,7 +293,7 @@ export default class Cvar {
 
   /**
    * Applies the declared range to a value.
-   * @returns The value the variable keeps, `null` when a numeric variable is given something that is not a number.
+   * @returns The value the variable keeps, `null` when a numeric variable is given something that is not a finite number.
    */
   #constrain(value: string): string | null {
     if (!this.numeric) {
@@ -302,7 +302,7 @@ export default class Cvar {
 
     let number = Q.atof(value);
 
-    if (Number.isNaN(number)) {
+    if (!Number.isFinite(number)) {
       return null;
     }
 
@@ -448,7 +448,7 @@ export default class Cvar {
     const number = Q.atof(typed);
     const kept = variable.pending ?? variable.string;
 
-    if (Number.isNaN(number)) {
+    if (!Number.isFinite(number)) {
       Con.PrintWarning(`"${variable.name}" takes a number, stays "${kept}"\n`);
       return;
     }

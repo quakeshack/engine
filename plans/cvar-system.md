@@ -12,9 +12,10 @@ design item after collision-to-common.md and engine-structure-cleanup.md, 2026-1
   2). See "Decisions".
 - **Done:** Phase 1 (2026-12-20, run in the plan's session at the developer's request), see "What actually shipped
   in Phase 1". Plan committed as `0745e054`, Phase 1 as `bc7f1f33`, both on `engine-structure`. Phase 2 (2026-12-20,
-  its own session), see "What actually shipped in Phase 2", committed as `48baba01` on `engine-structure`.
-- **Next:** Phase 3, "The engine's variables", in a fresh session. Its browser pass also covers what Phase 2 could not
-  test without a map (see Phase 2's "Verification").
+  its own session), see "What actually shipped in Phase 2", committed as `48baba01` on `engine-structure`. Phase 3
+  (2026-12-20, its own session), see "What actually shipped in Phase 3", not committed yet (in the working tree of
+  `engine-structure`).
+- **Next:** Phase 4, "The games", in a fresh session: id1 and Hellwave on their `engine-structure` branches.
 - Line references in Context and Design are as of `2c59217b`; `Cvar.ts:121` and `CvarServerState` are gone since
   Phase 2.
 
@@ -519,6 +520,76 @@ which must show the pending value and take effect after `map e1m2`. `cvarlist r_
 `cvarFlags.LATCH`.
 
 **Left open:** nothing for Phase 3 to do first. Phase 4 flags `hw_rounds` with `LATCH` (Design E).
+
+## What actually shipped in Phase 3 (2026-12-20)
+
+Run in a fresh session; the tree matched the plan at `0dc45442` (Phase 2 in `48baba01`, nothing uncommitted but
+Hellwave, which the outer repo does not track).
+
+**Shipped** (not committed yet, in the working tree of `engine-structure`):
+
+- Declarations ([RendererCvars.ts](../source/engine/client/renderer/resources/RendererCvars.ts),
+  [ViewCvars.ts](../source/engine/client/view/ViewCvars.ts), [Sound.ts](../source/engine/client/Sound.ts)):
+  `volume`, `bgmvolume` 0..1; `gamma` 0.5..1; `viewsize` 30..120; `fov` 10..170; `r_envprobe_occlusion`, `_ambient`,
+  `_probelight` 0..1; `r_envprobe_blend_distance` ≥ 0; `r_envprobe_faces` 1..6, `_variants` 1..8, `_size` 32..256, all
+  integer; `r_refraction` ≥ 0; `r_bloom_sky_strength`, `_dlight_strength`, `_specular_strength` ≥ 0;
+  `r_bloom_downsample` 1..8 integer; `r_refractreflect_scale` 0.125..1; `r_planar_reflections` 0..4 integer.
+- **The `r_*` debug and mode variables with an integer range**, each from its description or enum: `r_fog_mode` -1..2,
+  `r_speeds` 0..3 (`SpeedsMode`), `r_bloom_debug` 0..4, `r_ssr_debug` 0..3, `r_envprobe_debug` 0..5,
+  `r_planar_reflections_debug` 0..1. On/off switches (`r_bloom`, `r_ssr`, `r_envprobe_parallax`, `r_interpolation`, ...)
+  stay free-form.
+- Hand clamps gone: the every-frame write-backs in `Sound.Update`, `CDAudio.Update`, `FrameUniforms.Upload` and
+  `Viewport.Recalculate`; the inline guards in `EnvProbes` (blend distance, occlusion, ambient), `MaterialBinder`
+  (`#cvarInRange`), `EnvProbeBaker` (faces, variants), `BrushModelRenderer` (refraction), `ScreenSpaceReflections`
+  (`>> 0`). Removed with them: `MIN_SIZE`/`MAX_SIZE` and `MAX_VARIANTS` (`EnvProbeBaker`), `MIN_SCALE`/`MAX_SCALE` and
+  `#scaleOf` (`PlanarReflections`), `MAX_PLANAR_REFLECTIONS` and `PlanarSelection.Budget`, `resolveBloomDownsample`
+  and `resolveBloomDebugMode` (`BloomEffect`; `getBloomBufferSize` and `getBloomDebugPreviewItems` take the value as
+  it is), `resolveBrushBloomContributionStrength` (`BrushModelRenderer`), `resolveSkyBloomEmissiveScale` (`Sky`).
+  `EnvProbeBaker.SizeOf` keeps only the power-of-two rounding.
+- Descriptions dropped the numbers the printout shows (`r_bloom_downsample`, `r_planar_reflections`,
+  `r_refractreflect_scale`, `r_envprobe_size`, `_variants`, `_occlusion`, `_ambient`, `_probelight`).
+- `host_refreshrate` unchanged, as Design D says. No ranged variable is registered by both realms (checked), so no
+  shared declarations had to be made to agree.
+
+**Deviations:**
+
+- `Cvar.set()` on a numeric variable now refuses any value that is not finite, not only `NaN` (`1e999` and `Infinity`
+  parse to `Infinity`, which a variable with only a lower limit kept). The `r_bloom_*_strength` readers guarded
+  against it; without this their guards could not go. `Command_f` warns `takes a number` for it as for `NaN`.
+  `docs/console.md` says so.
+- `resolveBloomDownsample` was meant to shrink (Design D), but it did nothing besides the clamp, so it went entirely.
+
+**Tests:** removed the tests of the removed helpers and hand clamps (`bloom-effect`, `brush-model-renderer`, `sky`,
+`planar-selection`, `env-probes`, `frame-uniforms`, `viewport`); `env-probe-baker`'s `SizeOf` test checks the
+rounding only, `material-binder`'s probe-light test no longer feeds an out-of-range value. Added three tests that drive
+the real registration and set out-of-range values: `test/client/viewport.test.ts` "the view variables" (`fov`,
+`viewsize` through `viewCvars.register()`), `test/renderer/renderer-init.test.ts` (`gamma` after `R.Init()`),
+`test/client/sound.test.ts` "Sound.Init" (`volume`, `bgmvolume`; Node has no `AudioContext`, so `Init` registers and
+returns). Each fails if its declaration is lost, now that no reader clamps (by reading; not run against a tree without
+the declarations). Last run: `npm run typecheck` 0 errors, `npm test` 3967 of 3967, ESLint clean on every changed file.
+
+**Verification:** one browser run (`browser-ui-verification`, headless Chromium, software GL, id1 e1m1), verified:
+
+- `fov 200`, `gamma 2`, `volume 5` and `viewsize 10` end 170, 1, 1 and 30, each with the warning (`"fov" set to "170",
+  it takes 10 to 170`). The view at size 30 is drawn correctly. `fov foo` warns `takes a number, stays "90"`.
+- `r_bloom_downsample 0`, `r_planar_reflections 9` and `r_speeds 7` end 1, 4 and 3 with the warning. The printout has
+  `- Takes 1 to 8, whole numbers.`
+- id1's options sliders reach both ends: `viewsize` 30..120, `gamma` 0.5..1 (inverted), `bgmvolume` and `volume` 0..1.
+- `gl_clear 1` (Phase 1): the GL clear color reads `1,0,1,1` and the border around a size-30 view is magenta;
+  `gl_clear 0` goes back to black. Outside the map with noclip the void stayed black. That was not pursued: the clear
+  color itself is right.
+- The latch (Phase 2 leftover): during the map, `r_envprobe_max 64` prints `"r_envprobe_max" is "128", "64" on the
+  next map` and `- New values wait for the next map.`, and `cvarlist r_envprobe` shows `L` and `128 -> 64`. After
+  `map e1m2` it is `64` with no pending value, so the client's `ApplyLatched()` before `R.NewMap()` works.
+
+Not checked: sound output (only the values), the other ranged `r_*` variables beyond those named, real-GPU look.
+
+**Docs:** `docs/console.md` ("Ranges": a value that is not a finite number is refused); JSDoc of `Cvar.set`,
+`EnvProbeBaker.SizeOf`, `getBloomBufferSize`, `Viewport.Recalculate`, the `budget` parameters in `PlanarSelection` and
+`PlanarReflections`. The plan's Documentation section lists nothing else for this phase.
+
+**Left open:** nothing for Phase 4 to do first. Phase 4 drops id1's slider limits that equal the variable's range:
+`Slider` already takes `min`/`max` from its variable when the config gives none (Phase 1).
 
 ## Open questions
 

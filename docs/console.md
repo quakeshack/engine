@@ -93,10 +93,10 @@ this.planarReflections = new Cvar('r_planar_reflections', '1', Cvar.FLAG.ARCHIVE
 
 A variable with `min`, `max` or `integer` is numeric. Every `set()` keeps it so, whoever calls it (the console, the
 configuration, code, the worker sync, a savegame): a value outside the range becomes the limit, `integer` drops the
-fraction toward zero, and something that is not a number is refused, the value stays. `set()` itself is quiet; the
+fraction toward zero, and something that is not a finite number (`foo`, `1e999`) is refused, the value stays. `set()` itself is quiet; the
 console warns when it typed a value that was not kept as typed. The registration value must lie in the range. The
 console prints the range with the variable, and a menu `Slider` without `min`/`max` spans it. So code that reads the
-variable needs no clamp and no `NaN` guard of its own; a limit that depends on something else (the hardware, the map,
+variable needs no clamp and no `NaN` or `Infinity` guard of its own; a limit that depends on something else (the hardware, the map,
 another variable) stays with the code that knows it.
 
 ### The latch

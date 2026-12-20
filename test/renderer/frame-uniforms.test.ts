@@ -177,20 +177,6 @@ void describe('FrameUniforms.Upload', () => {
     ]);
   });
 
-  void test('clamps the gamma cvar before it is uploaded', () => {
-    GL.programs = [fakeProgram('uGamma')];
-
-    rendererCvars.gamma = fakeCvar(0.2);
-    FrameUniforms.Upload();
-    assert.equal(rendererCvars.gamma.value, 0.5);
-    assert.deepEqual(calls.at(-1), ['uniform1f', 'uGamma', 0.5]);
-
-    rendererCvars.gamma = fakeCvar(3.0);
-    FrameUniforms.Upload();
-    assert.equal(rendererCvars.gamma.value, 1.0);
-    assert.deepEqual(calls.at(-1), ['uniform1f', 'uGamma', 1.0]);
-  });
-
   void test('turns the fog color cvar into the 0 to 1 range', () => {
     GL.programs = [fakeProgram('uFogColor')];
 

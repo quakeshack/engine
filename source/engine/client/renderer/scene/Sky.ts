@@ -17,14 +17,6 @@ eventBus.subscribe('gl.shutdown', () => {
 });
 
 /**
- * @param strength Requested sky bloom strength.
- * @returns Sanitized sky bloom strength.
- */
-export function resolveSkyBloomEmissiveScale(strength: number): number {
-  return Number.isFinite(strength) && strength > 0.0 ? strength : 0.0;
-}
-
-/**
  * What a sky renderer reads of the frame it draws in. `SkyBox` builds it per draw, so the renderers need nothing of
  * the camera, the visibility or the lighting systems themselves, and run in a realm that has none of them.
  */
@@ -236,7 +228,7 @@ export class Quake1Sky extends SkyRenderer {
     const program = GL.UseProgram('sky')!;
     // Two scrolling layers at different speeds for parallax effect
     gl.uniform2f(program.uTime!, (Host.realtime * 0.125) % 1.0, (Host.realtime * 0.03125) % 1.0);
-    gl.uniform1f(program.uBloomEmissiveScale!, resolveSkyBloomEmissiveScale(context.bloomSkyStrength));
+    gl.uniform1f(program.uBloomEmissiveScale!, context.bloomSkyStrength);
     this.#solidskytexture.bind(program.tSolid!); // Base sky layer
     this.#alphaskytexture.bind(program.tAlpha!); // Overlay layer (e.g., clouds)
 
@@ -483,7 +475,7 @@ export class SimpleSkyBox extends SkyRenderer {
     gl.uniform3f(program.uDynamicShadeLight!, 0.0, 0.0, 0.0);
     gl.uniform3f(program.uLightVec!, 0.0, 0.0, 1.0);
     gl.uniform1f(program.uAlpha!, 1.0);
-    gl.uniform1f(program.uBloomEmissiveScale!, resolveSkyBloomEmissiveScale(context.bloomSkyStrength));
+    gl.uniform1f(program.uBloomEmissiveScale!, context.bloomSkyStrength);
 
     if (program.tShadowMap !== undefined && context.shadowTexture) {
       context.shadowTexture.bind(program.tShadowMap);

@@ -534,7 +534,7 @@ export default class ScreenSpaceReflections {
     PostProcess.surfaceTexture!.bind(program.tSurface!);
     resolved.colorTexture(0).bind(program.tResolved!);
     march.colorTexture(1).bind(program.tRay!);
-    gl.uniform1i(program.uDebug!, rendererCvars.ssrDebug.value >> 0);
+    gl.uniform1i(program.uDebug!, rendererCvars.ssrDebug.value);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 

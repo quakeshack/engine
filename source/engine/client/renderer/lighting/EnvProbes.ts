@@ -141,7 +141,7 @@ export class EnvProbes {
     const world = new BrushEnvProbeWorld(worldmodel, collision);
     const entities = [...COM.ParseEntityLump(worldmodel.entities)];
     const sites = EnvProbePlacement.Sites(world, entities, rendererCvars.envProbeSpacing.value, rendererCvars.envProbeMax.value, MAX_PROBE_LAYERS);
-    const blendDistance = Math.max(rendererCvars.envProbeBlendDistance.value, 0);
+    const blendDistance = rendererCvars.envProbeBlendDistance.value;
 
     const { anchors, primary, boxes, influence, rank } = EnvProbePlacement.Assign(world, sites, PROJECTION_REACH, blendDistance);
 
@@ -268,7 +268,7 @@ export class EnvProbes {
     }
 
     gl.uniform1i(program.uEnvProbeDebug!, rendererCvars.envProbeDebug.value);
-    gl.uniform1f(program.uEnvProbeOcclusion!, Math.min(Math.max(rendererCvars.envProbeOcclusion.value, 0), 1));
+    gl.uniform1f(program.uEnvProbeOcclusion!, rendererCvars.envProbeOcclusion.value);
     gl.uniform1f(program.uEnvProbeBlendDistance!, EnvProbes.#blendDistance);
     // LDR probes have no distances in their alpha
     gl.uniform1i(program.uEnvProbeParallax!, rendererCvars.envProbeParallax.value !== 0 && EnvProbeBaker.isHDR ? 1 : 0);
@@ -318,7 +318,7 @@ export class EnvProbes {
     }
 
     gl.uniform1f(program.uEnvProbeEntities!, rendererCvars.envProbeEntities.value);
-    gl.uniform1f(program.uEnvProbeAmbient!, Math.min(Math.max(rendererCvars.envProbeAmbient.value, 0), 1));
+    gl.uniform1f(program.uEnvProbeAmbient!, rendererCvars.envProbeAmbient.value);
   }
 
   /**

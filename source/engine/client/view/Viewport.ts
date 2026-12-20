@@ -63,17 +63,10 @@ export default class Viewport {
   }
 
   /**
-   * Recalculates the 3D viewport rectangle and the field of view from the current variables, and keeps the
-   * variables inside what makes sense (a view size of 30 to 120, a field of view of 10 to 170).
+   * Recalculates the 3D viewport rectangle and the field of view from the current variables.
    */
   static Recalculate(): void {
     Viewport.invalidated = false;
-
-    if (viewCvars.viewsize.value < 30) {
-      Cvar.Set('viewsize', '30');
-    } else if (viewCvars.viewsize.value > 120) {
-      Cvar.Set('viewsize', '120');
-    }
 
     let size = 0.0, full = false;
     if (clientRuntimeState.intermission !== 0) {
@@ -109,12 +102,6 @@ export default class Viewport {
       vrect.y = 0;
     } else {
       vrect.y = (VID.height - Viewport.hudReservedHeight - vrect.height) / 2;
-    }
-
-    if (viewCvars.fov.value < 10) {
-      Cvar.Set('fov', '10');
-    } else if (viewCvars.fov.value > 170) {
-      Cvar.Set('fov', '170');
     }
 
     const fov = viewCvars.fov.value;

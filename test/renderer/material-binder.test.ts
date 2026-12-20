@@ -170,8 +170,8 @@ void describe('MaterialBinder', () => {
       }
     });
 
-    void test('takes probeLight of a material without the key from the cvar, clamped to 0..1', () => {
-      for (const [cvarValue, expected] of [[0.5, 0.5], [7, 1]]) {
+    void test('takes probeLight of a material without the key from the cvar', () => {
+      for (const [cvarValue, expected] of [[0.5, 0.5], [0, 0]]) {
         const restore = patchMembers(rendererCvars, { envProbeProbeLight: createCvarStub(cvarValue) });
 
         try {

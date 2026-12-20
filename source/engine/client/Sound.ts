@@ -303,9 +303,9 @@ export default class Sound {
     Cmd.AddCommand('soundlist', Sound.SoundList_f.bind(Sound));
 
     Sound._nosound = new Cvar('nosound', com.CheckParm('-nosound') ? '1' : '0', Cvar.FLAG.READONLY);
-    Sound.volume = new Cvar('volume', '0.7', Cvar.FLAG.ARCHIVE);
+    Sound.volume = new Cvar('volume', '0.7', Cvar.FLAG.ARCHIVE, null, { min: 0, max: 1 });
     Sound._precache = new Cvar('s_precache', '1', Cvar.FLAG.NONE, '0 = only load sounds when played, 1 = load all sounds at level start');
-    Sound.bgmvolume = new Cvar('bgmvolume', '1', Cvar.FLAG.ARCHIVE);
+    Sound.bgmvolume = new Cvar('bgmvolume', '1', Cvar.FLAG.ARCHIVE, null, { min: 0, max: 1 });
     Sound._ambientLevel = new Cvar('ambient_level', '0.3');
     Sound._ambientFade = new Cvar('ambient_fade', '100');
 
@@ -731,12 +731,6 @@ export default class Sound {
     Sound._listenerLeaf = clientRuntimeState.worldmodel
       ? clientRuntimeState.worldmodel.getLeafIndexForPoint(origin)
       : null;
-
-    if (Sound.volume.value < 0) {
-      Cvar.Set('volume', 0);
-    } else if (Sound.volume.value > 1) {
-      Cvar.Set('volume', 1);
-    }
 
     // Underwater muffling via single lowpass toggle, written only when it changes, see Channel.updateVol
     const frequency = underwater ? 800 : 11025;

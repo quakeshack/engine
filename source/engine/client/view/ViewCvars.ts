@@ -81,8 +81,8 @@ export class ViewCvars {
    * for everything that can ask for them, an in-thread server included.
    */
   register(): void {
-    this.fov = new Cvar('fov', '90', Cvar.FLAG.CHEAT);
-    this.viewsize = new Cvar('viewsize', '120', Cvar.FLAG.ARCHIVE);
+    this.fov = new Cvar('fov', '90', Cvar.FLAG.CHEAT, null, { min: 10, max: 170 });
+    this.viewsize = new Cvar('viewsize', '120', Cvar.FLAG.ARCHIVE, null, { min: 30, max: 120 });
     this.centermove = new Cvar('v_centermove', '0.15');
     this.centerspeed = new Cvar('v_centerspeed', '500');
     this.iyaw_cycle = new Cvar('v_iyaw_cycle', '2');

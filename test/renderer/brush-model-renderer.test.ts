@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 
 import Vector from '../../source/shared/Vector.ts';
-import { BrushModelRenderer, type EntityGlassPlane, brushBloomDlightScale, brushBloomSpecularScale, resolveBrushBloomContributionStrength } from '../../source/engine/client/renderer/models/BrushModelRenderer.ts';
+import { BrushModelRenderer, type EntityGlassPlane, brushBloomDlightScale, brushBloomSpecularScale } from '../../source/engine/client/renderer/models/BrushModelRenderer.ts';
 import { SimpleSkyBox } from '../../source/engine/client/renderer/scene/Sky.ts';
 import { createRenderedWorld } from '../support/bspTree.ts';
 import { WorldRenderState } from '../../source/engine/common/model/WorldRenderState.ts';
@@ -56,19 +56,6 @@ function createFlatFace(texture: number, plane: Plane | number, planeBack: boole
   } as unknown as Face;
 }
 
-void describe('resolveBrushBloomContributionStrength', () => {
-  void test('clamps invalid contribution strengths to zero', () => {
-    assert.equal(resolveBrushBloomContributionStrength(-1), 0.0);
-    assert.equal(resolveBrushBloomContributionStrength(0), 0.0);
-    assert.equal(resolveBrushBloomContributionStrength(Number.NaN), 0.0);
-  });
-
-  void test('preserves positive contribution strengths', () => {
-    assert.equal(resolveBrushBloomContributionStrength(0.33), 0.33);
-    assert.equal(resolveBrushBloomContributionStrength(1.0), 1.0);
-  });
-});
-
 void describe('brush bloom terms in the emissive output', () => {
   let restoreContext: () => void = () => undefined;
   let recording = createRecordingContext();
@@ -109,13 +96,6 @@ void describe('brush bloom terms in the emissive output', () => {
     assert.equal(brushBloomDlightScale(), 0.33);
     assert.equal(brushBloomSpecularScale(), 0.5);
     assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0.33, 0.5]);
-  });
-
-  void test('a negative or nonsense strength writes 0 for both, the shader never sees it', () => {
-    restores.push(patchMembers(rendererCvars, { bloomDlightStrength: { value: -1 }, bloomSpecularStrength: { value: Number.NaN } }));
-
-    assert.equal(brushBloomDlightScale(), 0);
-    assert.equal(brushBloomSpecularScale(), 0);
   });
 
   void test('inside a bake a draw writes 0, so the bake does not boost highlights as glow', () => {
