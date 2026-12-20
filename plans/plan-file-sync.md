@@ -466,8 +466,8 @@ comes first; the order of the rest is open.
    they belong in `common/collision/`. *Plan written 2026-12-20, [collision-to-common.md](collision-to-common.md):
    the shared files move, `ServerCollision` splits into a shared `EntityCollision` (narrow phase and static world,
    which also replaces the client's duplicate of it) and a server broad phase, and a `CollisionEdict` contract
-   removes the client's cast to `ServerEdict`. Three phases, Q1 and Q2 decided.* *Done 2026-12-20, all three phases;
-   decision 6 of that plan (tests that reach into `_` members) is its open follow-up.*
+   removes the client's cast to `ServerEdict`. Three phases, Q1 and Q2 decided.* *Done 2026-12-20, all four phases
+   (Phase 4 was decision 6 of that plan: tests no longer reach into `_` members of the collision classes).*
 4. **Cvar system:** change hooks, `DEFERRED` (prints "applied on the next map" but applies at
    once), min/max clamping ([Cvar.ts:32](../source/engine/common/Cvar.ts#L32), [:121](../source/engine/common/Cvar.ts#L121), [:220](../source/engine/common/Cvar.ts#L220); triage Tier 4).
 5. **Timers bound to scopes:** 16 raw `setTimeout`/`setInterval` in the engine (7 in
