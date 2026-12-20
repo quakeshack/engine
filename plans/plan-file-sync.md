@@ -92,7 +92,7 @@ stays open for the rest of G1):
   `ApplyLatched()` at both map starts, across the worker), committed as `48baba01`. Last run: `npm test`
   3980 of 3980, `npm run typecheck` 0 errors, ESLint clean.
 - [cvar-system.md](cvar-system.md) Phase 3 done 2026-12-20 (the engine's variables declare their ranges, the hand
-  clamps and their helpers gone, browser pass verified), not committed yet. Last run: `npm test` 3967 of 3967,
+  clamps and their helpers gone, browser pass verified), committed as `56e5dc9f`. Last run: `npm test` 3967 of 3967,
   `npm run typecheck` 0 errors, ESLint clean.
 - Next: Phase 4 of [cvar-system.md](cvar-system.md) (the games) in a fresh session.
 

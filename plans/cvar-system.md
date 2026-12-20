@@ -13,8 +13,7 @@ design item after collision-to-common.md and engine-structure-cleanup.md, 2026-1
 - **Done:** Phase 1 (2026-12-20, run in the plan's session at the developer's request), see "What actually shipped
   in Phase 1". Plan committed as `0745e054`, Phase 1 as `bc7f1f33`, both on `engine-structure`. Phase 2 (2026-12-20,
   its own session), see "What actually shipped in Phase 2", committed as `48baba01` on `engine-structure`. Phase 3
-  (2026-12-20, its own session), see "What actually shipped in Phase 3", not committed yet (in the working tree of
-  `engine-structure`).
+  (2026-12-20, its own session), see "What actually shipped in Phase 3", committed as `56e5dc9f` on `engine-structure`.
 - **Next:** Phase 4, "The games", in a fresh session: id1 and Hellwave on their `engine-structure` branches.
 - Line references in Context and Design are as of `2c59217b`; `Cvar.ts:121` and `CvarServerState` are gone since
   Phase 2.
@@ -526,7 +525,7 @@ which must show the pending value and take effect after `map e1m2`. `cvarlist r_
 Run in a fresh session; the tree matched the plan at `0dc45442` (Phase 2 in `48baba01`, nothing uncommitted but
 Hellwave, which the outer repo does not track).
 
-**Shipped** (not committed yet, in the working tree of `engine-structure`):
+**Shipped** (committed as `56e5dc9f` on `engine-structure`):
 
 - Declarations ([RendererCvars.ts](../source/engine/client/renderer/resources/RendererCvars.ts),
   [ViewCvars.ts](../source/engine/client/view/ViewCvars.ts), [Sound.ts](../source/engine/client/Sound.ts)):
