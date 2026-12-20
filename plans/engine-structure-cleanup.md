@@ -11,8 +11,8 @@ Planned 2026-12-19. All seven phases done 2026-12-20. Part of G1 in [plan-file-s
   dead id1 leftovers that plan's search found in the engine.
 - **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class), Phase 3 (magic numbers),
   Phase 4 (`writeEntitiesToClient`), Phase 5 (TODO/FIXME sweep), Phase 6 (`// CR:` comments) and Phase 7 (dead id1
-  leftovers), 2026-12-20; see their logs below. Phases 1 to 6 are committed on `engine-structure` (Phase 5: `c3c410dd`,
-  Phase 6: `3d44eab9`); Phase 7 is uncommitted in the working tree until the developer confirms.
+  leftovers), 2026-12-20; see their logs below. All seven are committed on `engine-structure` (Phase 5: `c3c410dd`,
+  Phase 6: `3d44eab9`, Phase 7: `b2f0dd20`).
 - **Next:** nothing left in this plan. The PR from `engine-structure` to `main`, or the next G1 plan first, as the
   developer decides (the branch holds all of G1, decided 2026-12-12).
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
@@ -635,7 +635,7 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
 
 ### What actually shipped in Phase 7 (2026-12-20)
 
-- **Shipped** (uncommitted in the working tree on `engine-structure`, waiting for the developer's yes). Each name was
+- **Shipped** (committed on `engine-structure`, `b2f0dd20`). Each name was
   grepped in `source/engine`, `source/shared`, `source/game/id1`, `source/game/hellwave` (checked out), `test/`,
   `scripts/` and the docs first; none had a reader beyond the ones listed here, which went with it.
   - `source/engine/common/Def.ts`: `stat`, `it`, `rit`, `hit` gone (89 lines).
