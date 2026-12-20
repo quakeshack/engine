@@ -147,9 +147,16 @@ stays open for the rest of G1):
   - Last run: `npm test` 4035 of 4035, `npm run typecheck` 0 errors, ESLint clean on every changed file. No browser
     run. Worth checking in the next one: `quit` on a Hellwave map with the menu's session list open (no reconnect
     lines, no `changelevel` message), and quitting mid-load, not run in a browser again since its fix.
-- 2026-12-21: the developer picked G1 design item 6 (model precache during play, F2) as the next design item. Its
-  plan is written in a session of its own; no code changed.
-- Next: the plan for G1 design item 6.
+- 2026-12-21: the developer picked G1 design item 6 (model precache during play, F2) as the next design item. Plan
+  written: [model-precache-in-play.md](model-precache-in-play.md), its Q1 to Q7 decided, each as recommended (one
+  `svc.precache` in the FTE/DarkPlaces shape replacing `svc.loadsound`, protocol 47; the entity shows nothing until
+  its model has loaded and is filled in then; sounds in the same plan; brush models refused during play; savegames
+  remap `modelindex` by name; `ClientEngineAPI.FindModel`; unit tests only for the model path). Three phases,
+  engine only. Found while researching it: sounds precached during play are broken today (id1's `startSound`
+  precaches first, so `svc.loadsound` never goes out, and where it does it is unreliable and arrives after the
+  sound; that plan's Phase 1), and F14 below. No code changed.
+- Next: [model-precache-in-play.md](model-precache-in-play.md) Phase 1 (the message, and sounds), in a fresh
+  session.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -439,6 +446,13 @@ hand. Nothing was run and nothing was checked in a browser.
     (reading 'value')`. Node reports it as an uncaught exception of the whole file. Three of seven full
     runs on 2026-12-19 failed this way; the file alone passed all four times it ran. Cause not investigated. A deploy runs
     `npm test`, so it can fail a deploy. *G1 bug 7 (decision 11). Cause found and fixed 2026-12-20, see G1 bug 7.*
+14. **Static entities and ambient sounds made during play reach only clients that connect later** (found
+    2026-12-21, from reading, while planning G1 design item 6). `Edict.makeStatic`
+    ([Edict.ts:804](../source/engine/server/Edict.ts#L804)) and `ServerEngineAPI.SpawnAmbientSound`
+    ([ServerEngineAPI.ts:91](../source/engine/server/ServerEngineAPI.ts#L91)) write to `server.signon`, which a
+    client reads once while connecting. Neither checks `IsLoading()`, so one made while the map runs is silently
+    missing on every connected client. Not in model-precache-in-play.md (a non-goal there); not decided yet whether
+    it is a G1 bug or a refusal during play.
 
 ## G. Breaking it out
 
@@ -553,7 +567,10 @@ comes first; the order of the rest is open.
    the leaks belonged to a socket, the WebRTC driver and the page; the rule (a raw timer needs an owner that clears
    it) is in the code style guide.*
 6. **Model precache during play** (F2): a protocol message like `svc.loadsound`, client loading,
-   what an entity shows until the model arrives.
+   what an entity shows until the model arrives. *Plan written 2026-12-21, [model-precache-in-play.md](model-precache-in-play.md):
+   one `svc.precache` (FTE/DarkPlaces shape) for models and sounds, sent reliably when a precache happens while the
+   map runs; the client loads the model without blocking and fills it in on the entities that already have its
+   index; sounds precached during play, broken today, are fixed in its Phase 1. Three phases, Q1 to Q7 decided.*
 7. **Entity index** (triage Tier 2a): finish `EntityIndexWIP` and back the server lookups with it,
    or remove the stub.
 8. **`writeEntitiesToClient` on overflow:** what is written first when the packet is full.
@@ -669,6 +686,8 @@ sessions after that commit work from it, and the last of them deletes it.
 1. **The cleanup**, one question left at the end of
    [engine-structure-cleanup.md](engine-structure-cleanup.md): Q3 (Phase 3) where the character code
    names live. Q1 and Q2 were answered in Phases 1 and 2.
+2. **F14** (static entities and ambient sounds made during play): a G1 bug, sending them to the connected clients
+   as well (one commit), or refused while the map runs (`HostError`, like brush models in model-precache-in-play.md)?
 
 Answered 2026-12-19: `cl_areaportals` (decision 12), more than 1k NPCs (13), the contract's Q6 (10),
 F12 and F13 (11).
