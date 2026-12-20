@@ -22,12 +22,14 @@ export interface CvarOptions {
   readonly onChange?: (cvar: Cvar) => void;
 }
 
-/** What a realm tells the variables about the server it talks to, which is what the cheat rule needs. */
-export interface CvarServerState {
+/** What a realm tells the variables about the server it talks to and the map it runs: the cheat rule and the latch need it. */
+export interface CvarRealmState {
   /** Whether a server is running that this realm is part of or connected to. */
   isServerActive(): boolean;
   /** The value of `sv_cheats` as the server this realm is connected to reports it, `undefined` when this realm knows no other than its own. */
   reportedCheats(): string | undefined;
+  /** Whether this realm runs a map now: a server that is active, a client that has a world (a demo counts). A variable with `LATCH` then keeps a new value for the next map. */
+  isMapRunning(): boolean;
 }
 
 /**
@@ -35,21 +37,26 @@ export interface CvarServerState {
  *
  * A variable that declares `min`, `max` or `integer` (see {@link CvarOptions}) is numeric: every `set()` keeps it a
  * number within its range, whoever calls it (console, configuration, code, the worker sync, a savegame).
+ *
+ * A variable with {@link Cvar.FLAG}`.LATCH` is read when a map starts: while its realm runs a map, `set()` keeps the
+ * new value as {@link Cvar.pending} and the value in effect stays until {@link Cvar.ApplyLatched} at the next map.
  */
 export default class Cvar {
   static _vars: Record<string, Cvar> = {};
 
   /**
-   * Tells the cheat rule about the server this realm talks to. Installed by the composition root of the
-   * realm: a client reads its server controller, a server reads itself. Without it nothing is treated as a cheat.
+   * Tells the cheat rule about the server this realm talks to and the latch whether a map runs. Installed by the
+   * composition root of the realm: a client reads its server controller and its world, a server reads itself. Without
+   * it nothing is treated as a cheat and nothing latches.
    */
-  static serverState: CvarServerState | null = null;
+  static realmState: CvarRealmState | null = null;
 
   static FLAG = cvarFlags;
 
   #currentValue: string;
   #numberValue: number;
   #originalValue: string;
+  #pending: string | null = null;
   #name: string;
   readonly #min: number | null;
   readonly #max: number | null;
@@ -69,6 +76,11 @@ export default class Cvar {
 
   get value(): number {
     return this.#numberValue;
+  }
+
+  /** @returns The value waiting for the next map (see {@link Cvar.FLAG}`.LATCH`), `null` when none waits. */
+  get pending(): string | null {
+    return this.#pending;
   }
 
   /** @returns The smallest value the variable keeps, `null` when it has no lower limit. */
@@ -154,25 +166,107 @@ export default class Cvar {
    * refuses a value that is not a number (the value stays). Quiet: the console warns about what it typed itself.
    * When the value changed, the owner's `onChange` is called, then `cvar.changed` and `cvar.changed.<name>` are
    * published.
+   *
+   * A variable with `LATCH` whose realm runs a map keeps the value as {@link Cvar.pending} instead (none when it equals
+   * the value in effect) and publishes `cvar.latched` when that changed; {@link Cvar.ApplyLatched} applies it. Without a
+   * map, a value set directly replaces whatever waited.
    * @returns This variable.
    */
   set(value: CvarValue): this {
     const nextValue = this.#constrain(Cvar.#stringOf(value));
 
-    // TODO: implement Cvar.FLAG.DEFERRED
-
-    if (nextValue === null || nextValue === this.#currentValue) {
+    if (nextValue === null) {
       return this;
     }
 
-    this.#currentValue = nextValue;
-    this.#numberValue = nextValue === '' ? 0 : Q.atof(nextValue);
+    if (this.#latches()) {
+      this.#latch(nextValue);
+    } else {
+      this.#apply(nextValue);
+    }
+
+    return this;
+  }
+
+  /**
+   * Puts the value and the pending value the owner of this variable decided on in another realm, as they are: no
+   * range, no latch. Meant for a mirror of a variable another realm owns (`ServerCvarMirror`). Announces a change of
+   * the value as `set()` does, a change of the pending value alone with `cvar.latched`.
+   * @param value The value in effect.
+   * @param pending The value waiting for the next map, `null` for none.
+   */
+  mirror(value: string, pending: string | null): void {
+    const pendingChanged = pending !== this.#pending;
+
+    this.#pending = pending;
+
+    if (value !== this.#currentValue) {
+      this.#store(value);
+    } else if (pendingChanged) {
+      eventBus.publish('cvar.latched', this.name);
+    }
+  }
+
+  /** @returns Whether `set()` keeps a new value for the next map now. */
+  #latches(): boolean {
+    return (this.flags & Cvar.FLAG.LATCH) !== 0 && (Cvar.realmState?.isMapRunning() ?? false);
+  }
+
+  /**
+   * Keeps a value for the next map.
+   * @param value The constrained value.
+   */
+  #latch(value: string): void {
+    const pending = value === this.#currentValue ? null : value;
+
+    if (pending === this.#pending) {
+      return;
+    }
+
+    this.#pending = pending;
+    eventBus.publish('cvar.latched', this.name);
+  }
+
+  /**
+   * Puts a value in effect, which replaces any that waited for the next map.
+   * @param value The constrained value.
+   */
+  #apply(value: string): void {
+    const hadPending = this.#pending !== null;
+
+    this.#pending = null;
+
+    if (value !== this.#currentValue) {
+      this.#store(value);
+    } else if (hadPending) {
+      eventBus.publish('cvar.latched', this.name);
+    }
+  }
+
+  /**
+   * Stores a new value in effect and announces it: the owner's `onChange`, then the bus.
+   * @param value A value that differs from the one in effect.
+   */
+  #store(value: string): void {
+    this.#currentValue = value;
+    this.#numberValue = value === '' ? 0 : Q.atof(value);
 
     this.#onChange?.(this);
     eventBus.publish('cvar.changed', this.name);
     eventBus.publish(`cvar.changed.${this.name}`, this);
+  }
 
-    return this;
+  /**
+   * Applies every value waiting for the next map, as ordinary changes (owners' `onChange` and `cvar.changed` fire).
+   * Each realm calls it when its next map starts: the server first thing in `SpawnServer`, the client on the server
+   * data, before the renderer sets up the map. When both share one table, the first call applies everything.
+   */
+  static ApplyLatched(): void {
+    for (const variable of Object.values(Cvar._vars)) {
+      if (variable.#pending !== null) {
+        variable.#apply(variable.#pending);
+      }
+    }
   }
 
   /**
@@ -276,7 +370,9 @@ export default class Cvar {
     }
 
     if (value === undefined) {
-      Con.Print(`"${variable.name}" is "${variable.string}"\n`);
+      const pending = variable.pending !== null ? `, "${variable.pending}" on the next map` : '';
+
+      Con.Print(`"${variable.name}" is "${variable.string}"${pending}\n`);
       Con.DPrint(`... "${variable.string}" is ${variable.value} as a numeric value\n`);
 
       if (variable.description) {
@@ -305,8 +401,8 @@ export default class Cvar {
         Con.Print('- Is a game variable.\n');
       }
 
-      if (variable.flags & Cvar.FLAG.DEFERRED) {
-        Con.Print('- New value will be applied on the next map.\n');
+      if (variable.flags & Cvar.FLAG.LATCH) {
+        Con.Print('- New values wait for the next map.\n');
       }
 
       if (variable.flags & Cvar.FLAG.CHEAT) {
@@ -339,7 +435,8 @@ export default class Cvar {
   }
 
   /**
-   * Tells the console when a numeric variable did not take what was typed as it was.
+   * Tells the console when a numeric variable did not take what was typed as it was. A latched value is compared by
+   * what waits for the next map, which is what was set.
    * @param variable The variable after `set()`.
    * @param typed What was typed.
    */
@@ -349,15 +446,21 @@ export default class Cvar {
     }
 
     const number = Q.atof(typed);
+    const kept = variable.pending ?? variable.string;
 
     if (Number.isNaN(number)) {
-      Con.PrintWarning(`"${variable.name}" takes a number, stays "${variable.string}"\n`);
+      Con.PrintWarning(`"${variable.name}" takes a number, stays "${kept}"\n`);
       return;
     }
 
-    if (number !== variable.value) {
-      Con.PrintWarning(`"${variable.name}" set to "${variable.string}", it takes ${variable.describeRange()}\n`);
+    if (number !== Q.atof(kept)) {
+      Con.PrintWarning(`"${variable.name}" set to "${kept}", it takes ${variable.describeRange()}\n`);
     }
+  }
+
+  /** @returns What the console adds to a value it reports when the value waits for the next map. */
+  static #nextMapNote(variable: Cvar): string {
+    return variable.pending !== null ? ' on the next map' : '';
   }
 
   /**
@@ -382,22 +485,27 @@ export default class Cvar {
    * @returns False while a server without `sv_cheats 1` runs that this realm is part of or connected to, true otherwise.
    */
   static CheatsAllowed(): boolean {
-    const serverState = Cvar.serverState;
+    const realmState = Cvar.realmState;
 
-    if (serverState === null || !serverState.isServerActive()) {
+    if (realmState === null || !realmState.isServerActive()) {
       return true;
     }
 
     // A client knows the cheats of the server it is connected to, a server knows its own.
-    const cheats = serverState.reportedCheats() ?? Cvar.FindVar('sv_cheats')?.string;
+    const cheats = realmState.reportedCheats() ?? Cvar.FindVar('sv_cheats')?.string;
 
     return cheats === '1';
   }
 
+  /**
+   * Writes the archived variables as console lines for the configuration file. A value waiting for the next map is
+   * written instead of the one in effect, so a restart before that map keeps it.
+   * @returns One `seta` line per archived variable.
+   */
   static WriteVariables(): string {
     return Object.values(Cvar._vars)
         .filter((variable) => (variable.flags & Cvar.FLAG.ARCHIVE) !== 0)
-        .map((variable) => `seta "${variable.name}" "${variable.string}"\n`)
+        .map((variable) => `seta "${variable.name}" "${variable.pending ?? variable.string}"\n`)
         .join('');
   }
 
@@ -461,8 +569,11 @@ export default class Cvar {
       return;
     }
 
-    variable.set(variable.value === 0 ? 1 : 0);
-    Con.Print(`"${name}" toggled to "${variable.string}"\n`);
+    // A latched variable toggles what it will be, not what it is.
+    const current = variable.pending !== null ? Q.atof(variable.pending) : variable.value;
+
+    variable.set(current === 0 ? 1 : 0);
+    Con.Print(`"${name}" toggled to "${variable.pending ?? variable.string}"${Cvar.#nextMapNote(variable)}\n`);
   }
 
   /**
@@ -512,19 +623,20 @@ export default class Cvar {
           continue;
         }
 
-        if (variable.string === variable.defaultString) {
+        if ((variable.pending ?? variable.string) === variable.defaultString) {
           continue;
         }
 
         variable.reset();
-        Con.Print(`"${variable.name}" reset to "${variable.string}"\n`);
+        Con.Print(`"${variable.name}" reset to "${variable.pending ?? variable.string}"${Cvar.#nextMapNote(variable)}\n`);
       }
     }
   }
 
   /**
    * Lists variables with their flags, values and descriptions: all of them, or those matching any of the given
-   * prefixes or globs (`cvarlist r_`, `cvarlist *bloom* sv_`). A pattern without `*` or `?` is a prefix.
+   * prefixes or globs (`cvarlist r_`, `cvarlist *bloom* sv_`). A pattern without `*` or `?` is a prefix. A value
+   * waiting for the next map follows the one in effect (`128 -> 64`).
    */
   static Cvarlist_f(this: void, ...patterns: string[]): void {
     const globs = patterns.length === 0 ? ['*'] : patterns.map((pattern) => /[*?]/.test(pattern) ? pattern : `${pattern}*`);
@@ -536,7 +648,7 @@ export default class Cvar {
     }
 
     for (const variable of variables) {
-      const flags = new Array(5).fill(' ');
+      const flags = new Array(6).fill(' ');
 
       if (variable.flags & Cvar.FLAG.ARCHIVE) {
         flags[0] = 'A';
@@ -558,7 +670,13 @@ export default class Cvar {
         flags[4] = 'C';
       }
 
-      Con.Print(`${variable.name.padEnd(24)} | ${flags.join('')} | ${variable.string.padEnd(16)} | ${variable.description ?? ''}\n`);
+      if (variable.flags & Cvar.FLAG.LATCH) {
+        flags[5] = 'L';
+      }
+
+      const value = variable.pending !== null ? `${variable.string} -> ${variable.pending}` : variable.string;
+
+      Con.Print(`${variable.name.padEnd(24)} | ${flags.join('')} | ${value.padEnd(16)} | ${variable.description ?? ''}\n`);
     }
   }
 

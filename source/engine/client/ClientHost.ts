@@ -86,11 +86,13 @@ export default class ClientHost {
 
     // What the shared console and variables need to know about the server this client is connected to.
     Cmd.forwardToServer = (command) => ClientHost.ForwardToServer(command);
-    Cvar.serverState = {
+    Cvar.realmState = {
       // A remote server runs no local server controller: being connected to it counts as well. A demo is no server.
       isServerActive: () => clientStaticState.serverController.state.active
         || (clientStaticState.state === Def.clientConnectionState.connected && !clientStaticState.demoplayback),
       reportedCheats: () => clientStaticState.serverInfo?.sv_cheats,
+      // A demo counts: its map was set up with the values in effect, too.
+      isMapRunning: () => clientRuntimeState.worldmodel !== null,
     };
 
     Cmd.AddCommand('invite', InviteCommand);

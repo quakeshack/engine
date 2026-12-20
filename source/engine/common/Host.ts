@@ -164,18 +164,21 @@ export default class Host {
     Host.ticrate = new Cvar('sys_ticrate', '0.05');
     Host.developer = new Cvar('developer', '0');
 
-    eventBus.subscribe('cvar.changed', (name: string) => {
-      const cvar = Cvar.FindVar(name);
+    // Automatically save when an archive Cvar changed, or the value it keeps for the next map did.
+    eventBus.subscribe('cvar.changed', Host.#writeConfigurationFor);
+    eventBus.subscribe('cvar.latched', Host.#writeConfigurationFor);
+  }
 
-      if (cvar === null) {
-        return;
-      }
+  /**
+   * Writes the configuration when the named variable is archived.
+   * @param name The variable that changed.
+   */
+  static #writeConfigurationFor(this: void, name: string): void {
+    const cvar = Cvar.FindVar(name);
 
-      // Automatically save when an archive Cvar changed.
-      if ((cvar.flags & Cvar.FLAG.ARCHIVE) && Host.initialized) {
-        Host.WriteConfiguration();
-      }
-    });
+    if (cvar !== null && cvar.archive && Host.initialized) {
+      Host.WriteConfiguration();
+    }
   }
 
   static ConfigReady_f(this: void): void {

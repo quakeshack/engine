@@ -7,7 +7,7 @@ TypeScript specifics are in `typescript-port.instructions.md`.
 - **Import it**: `Con`, `Mod`, `Host`, `Cmd`, `Cvar`, `CL`, `M`, `R`, `GL`, `Draw`, `IN`, `Key`, `S`, `Sys`, `clientRuntimeState`, `clientStaticState`. Client import cycles are fine unless a module builds something of another while being evaluated; then move that into `Init()` or a lazy getter, don't reorder imports.
 - **Page services**: what only the composition root can build (`COM`, `NET`, client engine API, `urls`, `buildConfig`) is imported as live bindings from `source/engine/client/PageServices.ts`.
 - **Injection**: per-realm or per-server things (`Server`, `ServerEngineAPI`, `ServerHost`, `Navigation`, network layer) are classes taking collaborators through the constructor, built by their realm's composition root. No singletons in context objects.
-- **Hooks**: a shared singleton reaching into a realm gets an assignable interface member (`Cmd.files`, `Cvar.serverState`, `Host.files`) that the composition root fills in.
+- **Hooks**: a shared singleton reaching into a realm gets an assignable interface member (`Cmd.files`, `Cvar.realmState`, `Host.files`) that the composition root fills in.
 
 `network/` and `server/` must not import `client/`; the server worker's import closure holds only the client data classes model loading needs (`test/common/engine-boundaries.test.ts`).
 

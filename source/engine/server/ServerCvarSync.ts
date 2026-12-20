@@ -7,8 +7,9 @@ import Cvar from '../common/Cvar.ts';
  * The server realm's end of keeping console variables in step with the page that has the console.
  * It reports every variable the realm registers and every change that did not come from the page,
  * and applies the page's changes under the same rules as a console in this realm would: read-only
- * and cheat variables stay as they are. Whatever the page asked for is answered with the value the
- * variable has afterwards, so the page ends up with the value that counts.
+ * and cheat variables stay as they are, a latched one keeps the value for the next map. Whatever the
+ * page asked for is answered with the value the variable has afterwards and the one waiting for the
+ * next map, so the page ends up with the values that count.
  */
 export default class ServerCvarSync {
   readonly #send: (message: ControlFromServer) => void;
@@ -31,13 +32,8 @@ export default class ServerCvarSync {
           this.#send({ kind: 'cvar-registered', cvar: ServerCvarSync.#describe(cvar) });
         }
       }),
-      eventBus.subscribe('cvar.changed', (name: string) => {
-        const cvar = Cvar.FindVar(name);
-
-        if (!this.#applying && cvar !== null) {
-          this.#send({ kind: 'cvar-changed', name, value: cvar.string });
-        }
-      }),
+      eventBus.subscribe('cvar.changed', (name: string) => { this.#onLocalChange(name); }),
+      eventBus.subscribe('cvar.latched', (name: string) => { this.#onLocalChange(name); }),
     );
   }
 
@@ -82,7 +78,19 @@ export default class ServerCvarSync {
       }
     }
 
-    this.#send({ kind: 'cvar-changed', name, value: cvar.string });
+    this.#send(ServerCvarSync.#changed(cvar));
+  }
+
+  #onLocalChange(name: string): void {
+    const cvar = Cvar.FindVar(name);
+
+    if (!this.#applying && cvar !== null) {
+      this.#send(ServerCvarSync.#changed(cvar));
+    }
+  }
+
+  static #changed(cvar: Cvar): ControlFromServer {
+    return { kind: 'cvar-changed', name: cvar.name, value: cvar.string, pending: cvar.pending };
   }
 
   static #describe(cvar: Cvar): CvarDescription {
@@ -94,6 +102,7 @@ export default class ServerCvarSync {
       min: cvar.min,
       max: cvar.max,
       integer: cvar.integer,
+      pending: cvar.pending,
     };
   }
 }

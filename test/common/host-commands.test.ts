@@ -15,7 +15,7 @@ const CHEATS_DISABLED = 'Cheats are not enabled on this server.\n';
  * @param cheats `sv_cheats` as the server reports it.
  */
 function runServerWithCheats(cheats: string): void {
-  Cvar.serverState = { isServerActive: () => true, reportedCheats: () => cheats };
+  Cvar.realmState = { isServerActive: () => true, reportedCheats: () => cheats, isMapRunning: () => true };
 }
 
 /**
@@ -50,7 +50,7 @@ void describe('Host event bus commands', () => {
 
   afterEach(() => {
     unsubscribe();
-    Cvar.serverState = null;
+    Cvar.realmState = null;
     Cmd.Shutdown();
   });
 

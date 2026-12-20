@@ -102,6 +102,7 @@ export interface EngineEventMap {
   'cvar.registered': [name: string];
   'cvar.changed': [name: string];
   [name: `cvar.changed.${string}`]: [cvar: CvarValue];
+  'cvar.latched': [name: string];
 
   // Frontend
   'gl.ready': [gl: WebGL2RenderingContext];
@@ -225,6 +226,7 @@ export const engineEventTable = Object.freeze({
   'cvar.registered': PAGE_ONLY,
   'cvar.changed': GAME_BOTH,
   'cvar.changed.<cvar-name>': SERVER_GAME,
+  'cvar.latched': PAGE_ONLY,
 
   'gl.ready': PAGE_ONLY,
   'gl.shutdown': PAGE_ONLY,

@@ -61,8 +61,9 @@ never edited by hand. Transport code that only has a name at run time (worker me
 | Event | Arguments | Description |
 | - | - | - |
 | cvar.registered | 1. Cvar name | When a Cvar has been created. A server in a worker reports it to the page's console, see [server-worker.md](server-worker.md). |
-| cvar.changed | 1. Cvar name | When a Cvar has been changed. |
-| cvar.changed.<cvar-name> | 1. Cvar | When a specific Cvar has been changed. |
+| cvar.changed | 1. Cvar name | When the value in effect of a Cvar has been changed, also when a value that waited for the next map is applied (`Cvar.ApplyLatched`). |
+| cvar.changed.<cvar-name> | 1. Cvar | When the value in effect of a specific Cvar has been changed, as `cvar.changed`. |
+| cvar.latched | 1. Cvar name | When the value a Cvar keeps for the next map (`Cvar.pending`, flag `LATCH`) was set or dropped, and the value in effect stayed. The configuration is written and the server worker's mirror forwards it; games do not receive it. See [console.md](console.md#the-latch). |
 
 ### Frontend
 

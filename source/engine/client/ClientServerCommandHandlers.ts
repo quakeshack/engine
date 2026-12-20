@@ -1,6 +1,7 @@
 import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Cmd from '../common/Cmd.ts';
+import Cvar from '../common/Cvar.ts';
 import { HostError } from '../common/Errors.ts';
 import { effect } from '../../shared/Defs.ts';
 import GameModule from '../common/GameModule.ts';
@@ -250,6 +251,8 @@ function parseServerData() {
     ent.spawn();
     CL.SetConnectingStep(85, 'Preparing map');
     CL.SendCmd();
+    // Values that waited for the next map are in effect before the renderer sets it up, which reads some of them.
+    Cvar.ApplyLatched();
     R.NewMap();
     CL.SendCmd();
     Host.noclip_anglehack = false;

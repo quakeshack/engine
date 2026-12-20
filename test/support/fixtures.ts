@@ -524,7 +524,7 @@ export function defaultMockEngine(sv: MockServer = {}, cl: MockClient | null = n
  * @returns What the callback returns; a promise when the callback is asynchronous.
  */
 export function withMockEngine<T = void>(mockedEngine: MockEngineConfig, callback: () => T): T {
-  const previousServerState = Cvar.serverState;
+  const previousRealmState = Cvar.realmState;
   const restoreClientState = useClientStateOf(mockedEngine.CL);
   const restoreHost = useHostOf(mockedEngine.Host);
   const previousPageCom = engineMocks.COM;
@@ -533,9 +533,10 @@ export function withMockEngine<T = void>(mockedEngine: MockEngineConfig, callbac
     engineMocks.COM = mockedEngine.COM;
   }
 
-  Cvar.serverState = {
+  Cvar.realmState = {
     isServerActive: () => mockedEngine.CL?.serverController?.state?.active ?? mockedEngine.SV?.server?.active ?? false,
     reportedCheats: () => mockedEngine.CL?.cls?.serverInfo?.sv_cheats,
+    isMapRunning: () => mockedEngine.SV?.server?.active ?? false,
   };
 
   const previousCOM = engineMocks.COM;
@@ -554,7 +555,7 @@ export function withMockEngine<T = void>(mockedEngine: MockEngineConfig, callbac
     engineMocks.COM = previousPageCom;
     restoreHost();
     restoreClientState();
-    Cvar.serverState = previousServerState;
+    Cvar.realmState = previousRealmState;
     engineMocks.COM = previousCOM;
     engineMocks.CL = previousCL;
     engineMocks.Con = previousCon;
@@ -766,6 +767,43 @@ export function createTestServer(overrides: Partial<ServerDependencies> = {}): S
     dedicated: true,
     ...overrides,
   });
+}
+
+/** Thrown by the model cache of {@link createServerStoppingAtMapLoad}, where `SpawnServer` starts loading the map. */
+export class SpawnStopped extends Error {}
+
+/**
+ * Builds a test server whose `SpawnServer` runs what a map start does before anything of the map exists (the
+ * latched variables, the host name, `server.spawning`) and then rejects with {@link SpawnStopped}, where it would clear
+ * the model cache and load the game.
+ * @returns The server, active, as one that runs a map.
+ */
+export function createServerStoppingAtMapLoad(): Server {
+  const sv = createTestServer({
+    // SpawnServer reads the host name only.
+    net: { hostname: { string: 'test', set() {} } } as unknown as ServerDependencies['net'],
+    mod: { ClearAll() { throw new SpawnStopped(); } } as unknown as ServerDependencies['mod'],
+  });
+
+  sv.server.active = true;
+
+  return sv;
+}
+
+/**
+ * Makes the variables ask the given server whether it is active and runs a map, as a server realm's composition root
+ * does, so a variable with `LATCH` latches while it is.
+ * @param sv The server of the realm.
+ * @returns The function that puts the previous realm state back.
+ */
+export function useRealmStateOf(sv: Server): () => void {
+  const previous = Cvar.realmState;
+
+  Cvar.realmState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined, isMapRunning: () => sv.server.active };
+
+  return () => {
+    Cvar.realmState = previous;
+  };
 }
 
 /**

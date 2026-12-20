@@ -99,6 +99,24 @@ console prints the range with the variable, and a menu `Slider` without `min`/`m
 variable needs no clamp and no `NaN` guard of its own; a limit that depends on something else (the hardware, the map,
 another variable) stays with the code that knows it.
 
+### The latch
+
+A variable that is read only when a map starts (`r_envprobe_max`, the placement of reflection probes) gets
+`Cvar.FLAG.LATCH`, Quake 2's `CVAR_LATCH`. While its realm runs a map, `set()` keeps a new value as `pending` (after the
+range is applied) and leaves `string` and `value` alone; setting the value in effect again drops it. `Cvar.ApplyLatched()`
+puts every pending value in effect as an ordinary change, and each realm calls it when its next map starts: the server
+first thing in `SpawnServer`, before `server.spawning` and before the game is loaded, the client on the server data,
+before the renderer sets up the map. While no map runs, a value applies at once. Whether a map runs is what the realm's
+composition root tells `Cvar.realmState` (`isMapRunning()`: the server is active, the client has a world, a demo too).
+
+- A pending value is announced as `cvar.latched`, not `cvar.changed`: the value in effect did not change. Applying it
+  calls `onChange` and publishes `cvar.changed` like any change.
+- The console prints both (`"r_envprobe_max" is "128", "64" on the next map`) and `- New values wait for the next map.`;
+  `toggle` and `reset` act on the pending value, the warning about a clamped value compares with it.
+- `config.cfg` saves the pending value, so a restart before the next map keeps it.
+- A server variable mirrored on the page latches by the page's state and sends the pending value to the server, which
+  latches it by its own and answers with both values, see [server-worker.md](server-worker.md#console-variables-and-commands).
+
 ### Reacting to a change
 
 The code that owns a variable passes `onChange`; it is called after every change, before the bus events, and lives as
@@ -115,7 +133,7 @@ Everyone else listens on the event bus: `cvar.changed` (the name) or `cvar.chang
 
 `reset <name or glob> [...]` restores variables to the value they were registered with: `reset r_ssr` or `reset r_*` (`*` any run of characters, `?` one character, case-insensitive). Read-only and currently blocked cheat variables are skipped with a warning.
 
-`cvarlist [prefix or glob] [...]` lists variables with their flags (`A`rchive, `G`ame, `S`erver, `R`ead-only, `C`heat), values and descriptions: all of them, or those matching any pattern, same globs as `reset`. A pattern without `*` or `?` is a prefix, so `cvarlist r_` equals `cvarlist r_*`.
+`cvarlist [prefix or glob] [...]` lists variables with their flags (`A`rchive, `G`ame, `S`erver, `R`ead-only, `C`heat, `L`atch), values (a pending value after the one in effect: `128 -> 64`) and descriptions: all of them, or those matching any pattern, same globs as `reset`. A pattern without `*` or `?` is a prefix, so `cvarlist r_` equals `cvarlist r_*`.
 
 ## Console Commands
 

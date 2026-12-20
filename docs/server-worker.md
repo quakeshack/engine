@@ -64,7 +64,7 @@ once every variable of the page exists, right before the configuration runs:
 
 | Registered by | Is | Where it lives |
 | :--- | :--- | :--- |
-| Only the worker (`sv_*`, `nav_*`, every cvar a game registers through `ServerEngineAPI`) | Server-owned | An ordinary `Cvar` on the page too (`client/ServerCvarMirror.ts`), with the flags, description and declared range the worker sent (`CvarDescription`), so completion, `cvarlist`, `set`, `toggle`, a menu slider and `config.cfg` see it. The worker decides its value |
+| Only the worker (`sv_*`, `nav_*`, every cvar a game registers through `ServerEngineAPI`) | Server-owned | An ordinary `Cvar` on the page too (`client/ServerCvarMirror.ts`), with the flags, description, declared range and pending value the worker sent (`CvarDescription`), so completion, `cvarlist`, `set`, `toggle`, a menu slider and `config.cfg` see it. The worker decides its value |
 | Only the page (`cl_*`, `volume`, the renderer) | Client-owned | The page; it never goes over |
 | Both (`developer`, `host_framerate`, `cl_rollangle`, ...) | Shared | Both; the page's value is pushed to the worker when they meet, and changes travel both ways |
 
@@ -79,6 +79,11 @@ second realm in a `worker_threads` worker):
 5. Read-only and cheat flags are enforced by the worker (`Cvar.GetChangeBlock`), not only by the page's copy, and so is a
    declared range. The worker answers every change with the value the variable has afterwards, so a refused or
    clamped change is put right on the page.
+6. A latched variable (`LATCH`, [console.md](console.md#the-latch)) latches on the page by the page's own state and
+   sends its pending value as an ordinary change; the worker latches it by its own state and answers. `cvar-changed`
+   and `CvarDescription` carry the pending value next to the value, and the page's copy takes both as they are
+   (`Cvar.mirror`: no range, no latch, the owner decided). The worker's next map applies it, and its report puts it in
+   effect on the page.
 
 A change that came from the other side is never sent back. Cvars the worker registers after boot are reported.
 

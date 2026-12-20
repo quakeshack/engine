@@ -17,7 +17,7 @@ const SERVER = Cvar.FLAG.SERVER;
  * @returns a description as the server sends it
  */
 function description(name: string, value: string, flags: number = SERVER, text: string | null = null): CvarDescription {
-  return { name, value, flags, description: text, min: null, max: null, integer: false };
+  return { name, value, flags, description: text, min: null, max: null, integer: false, pending: null };
 }
 
 /**
@@ -101,7 +101,7 @@ void describe('ServerCvarMirror', () => {
       const { mirror, sent } = createMirror();
 
       mirror.attach([description('sv_gravity', '800')]);
-      mirror.remoteChanged('sv_gravity', '200');
+      mirror.remoteChanged('sv_gravity', '200', null);
       mirror.stop();
 
       assert.equal(Cvar.FindVar('sv_gravity')!.string, '200');
@@ -161,7 +161,7 @@ void describe('ServerCvarMirror', () => {
 
       mirror.attach([description('developer', '0', Cvar.FLAG.NONE)]);
       own.set('1');
-      mirror.remoteChanged('developer', '2');
+      mirror.remoteChanged('developer', '2', null);
       mirror.stop();
 
       assert.deepEqual(sent, [['developer', '1']]);
@@ -197,7 +197,7 @@ void describe('ServerCvarMirror', () => {
 
       mirror.attach([]);
 
-      assert.doesNotThrow(() => { mirror.remoteChanged('nothing_here', '1'); });
+      assert.doesNotThrow(() => { mirror.remoteChanged('nothing_here', '1', null); });
       mirror.stop();
     });
 

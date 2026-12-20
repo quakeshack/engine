@@ -88,7 +88,7 @@ export default class DedicatedHost {
     GameModule.com = com;
     WorkerManager.services = { con: Con, com, urls: this.#deps.urls };
     PlatformWorker.onCrash = (error) => { Host.HandleCrash(error); };
-    CvarTable.serverState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined };
+    CvarTable.realmState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined, isMapRunning: () => sv.server.active };
 
     Cmd.Init();
     CvarTable.Init();

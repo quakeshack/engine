@@ -88,7 +88,10 @@ stays open for the rest of G1):
   latch for the next map, an `onChange` callback for the owner, engine and both games), four phases. No code changed.
 - [cvar-system.md](cvar-system.md) Phase 1 done 2026-12-20 (declared ranges, the owner's `onChange`). Last run:
   `npm test` 3960 of 3960, `npm run typecheck` 0 errors, ESLint clean.
-- Next: Phase 2 of [cvar-system.md](cvar-system.md) in a fresh session.
+- [cvar-system.md](cvar-system.md) Phase 2 done 2026-12-20 (the latch: `LATCH`, `Cvar.pending`, `cvar.latched`,
+  `ApplyLatched()` at both map starts, across the worker), uncommitted until the developer says yes. Last run: `npm test`
+  3980 of 3980, `npm run typecheck` 0 errors, ESLint clean.
+- Next: Phase 3 of [cvar-system.md](cvar-system.md) in a fresh session.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -478,7 +481,7 @@ comes first; the order of the rest is open.
    once), min/max clamping ([Cvar.ts:32](../source/engine/common/Cvar.ts#L32), [:121](../source/engine/common/Cvar.ts#L121), [:220](../source/engine/common/Cvar.ts#L220); triage Tier 4).
    *Plan written 2026-12-20, [cvar-system.md](cvar-system.md): ranges declared on the variable and clamped by every
    `set()`, `DEFERRED` renamed `LATCH` and kept as a latch for the next map, an `onChange` callback for the owner;
-   four phases, the last moves both games.*
+   four phases, the last moves both games.* *Phases 1 and 2 done 2026-12-20.*
 5. **Timers bound to scopes:** 16 raw `setTimeout`/`setInterval` in the engine (7 in
    `NetworkDrivers.ts`); find which must die with a connection or map and give them a `Scope`.
 6. **Model precache during play** (F2): a protocol message like `svc.loadsound`, client loading,

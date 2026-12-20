@@ -534,6 +534,10 @@ export default class Server {
   }
 
   async SpawnServer(mapname: string): Promise<boolean> {
+    // Values that waited for the next map are in effect before anyone hears of it and before the game is loaded, so
+    // its init() and spawn functions see them.
+    Cvar.ApplyLatched();
+
     if (this.net.hostname.string.trim() === '') {
       this.net.hostname.set('UNNAMED');
     }

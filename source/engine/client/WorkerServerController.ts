@@ -336,8 +336,8 @@ export default class WorkerServerController implements ServerController {
         break;
 
       case 'cvar-changed':
-        this.#cvars?.remoteChanged(message.name, message.value);
-        this.#recordCvarValue(message.name, message.value);
+        this.#cvars?.remoteChanged(message.name, message.value, message.pending);
+        this.#recordCvarValue(message.name, message.value, message.pending);
         break;
 
       case 'noclip-anglehack':
@@ -395,7 +395,7 @@ export default class WorkerServerController implements ServerController {
   }
 
   /** Before the console is attached the values the server reports are kept for when it is. */
-  #recordCvarValue(name: string, value: string): void {
+  #recordCvarValue(name: string, value: string, pending: string | null): void {
     if (this.#cvars !== null) {
       return;
     }
@@ -403,7 +403,7 @@ export default class WorkerServerController implements ServerController {
     const index = this.#cvarList.findIndex((description) => description.name === name);
 
     if (index !== -1) {
-      this.#cvarList[index] = { ...this.#cvarList[index], value };
+      this.#cvarList[index] = { ...this.#cvarList[index], value, pending };
     }
   }
 

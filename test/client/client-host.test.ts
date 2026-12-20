@@ -481,13 +481,13 @@ void describe('ClientHost', () => {
       runtime.CL.name = { string: 'Ranger' };
 
       await withRegistryMembers(runtime, () => {
-        const previousServerState = Cvar.serverState;
+        const previousRealmState = Cvar.realmState;
 
         try {
           ClientHost.Init();
           allowed = Cvar.CheatsAllowed();
         } finally {
-          Cvar.serverState = previousServerState;
+          Cvar.realmState = previousRealmState;
         }
       });
 

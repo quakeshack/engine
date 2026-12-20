@@ -5,7 +5,8 @@ import * as Def from '../../source/engine/common/Def.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 import ServerSavegame from '../../source/engine/server/ServerSavegame.ts';
-import { createTestServer } from '../support/fixtures.ts';
+import Cvar from '../../source/engine/common/Cvar.ts';
+import { SpawnStopped, createServerStoppingAtMapLoad, createTestServer, useRealmStateOf } from '../support/fixtures.ts';
 
 /**
  * Builds a server with one connected player, ready to be saved.
@@ -102,6 +103,23 @@ void describe('ServerSavegame.restore', () => {
 
     await assert.rejects(ServerSavegame.restore(sv, state, 'quick.json'), /Game is version 1\.0\.0, not 2\.0\.0/);
     assert.deepEqual(shutdowns, [false]);
+  });
+
+  void test('puts a saved value of a latched variable in effect for the map it starts, while a map runs', async () => {
+    const sv = createServerStoppingAtMapLoad();
+    const restoreRealmState = useRealmStateOf(sv);
+    const rounds = new Cvar('hw_rounds', '10', Cvar.FLAG.LATCH | Cvar.FLAG.GAME | Cvar.FLAG.SERVER);
+
+    try {
+      // The map of the savegame does not exist here; the variables are set and applied before it would be loaded.
+      await assert.rejects(ServerSavegame.restore(sv, { ...state, cvars: [['hw_rounds', '4']] }, 'quick.json'), SpawnStopped);
+
+      assert.equal(rounds.string, '4');
+      assert.equal(rounds.pending, null);
+    } finally {
+      restoreRealmState();
+      Cvar.Shutdown();
+    }
   });
 
   void test('warns about a saved cvar that does not exist any more and goes on', async () => {

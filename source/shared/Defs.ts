@@ -244,8 +244,8 @@ export enum cvarFlags {
   SECRET = 8,
   /** variable declared by the game code */
   GAME = 16,
-  /** variable will be changed upon next map */
-  DEFERRED = 32,
+  /** while a map runs, a new value waits for the next map (Quake 2's `CVAR_LATCH`), see `Cvar.pending` */
+  LATCH = 32,
   /** variable cannot be changed unless sv_cheats is set to 1 */
   CHEAT = 64,
   /** variable has been registered from the client code */

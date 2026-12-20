@@ -11,9 +11,13 @@ design item after collision-to-common.md and engine-structure-cleanup.md, 2026-1
 - **Decided 2026-12-20:** Q1 to Q4, D1 and D2 (confirmed by the developer), and Q5 (Hellwave's `hw_rounds` minimum is
   2). See "Decisions".
 - **Done:** Phase 1 (2026-12-20, run in the plan's session at the developer's request), see "What actually shipped
-  in Phase 1". Plan committed as `0745e054`, Phase 1 as `bc7f1f33`, both on `engine-structure`.
-- **Next:** Phase 2, "The latch", in a fresh session.
-- Line references are as of `2c59217b`.
+  in Phase 1". Plan committed as `0745e054`, Phase 1 as `bc7f1f33`, both on `engine-structure`. Phase 2 (2026-12-20,
+  its own session), see "What actually shipped in Phase 2": in the working tree, uncommitted until the developer says
+  yes.
+- **Next:** Phase 3, "The engine's variables", in a fresh session. Its browser pass also covers what Phase 2 could not
+  test without a map (see Phase 2's "Verification").
+- Line references in Context and Design are as of `2c59217b`; `Cvar.ts:121` and `CvarServerState` are gone since
+  Phase 2.
 
 ## Context
 
@@ -438,6 +442,84 @@ covers ranges), `docs/menu-system.md` (`Slider` row), JSDoc as listed.
 
 **Left open:** nothing for Phase 2 to do first. Phase 2 changes `Command_f`'s warning when a latched value is pending
 (the warning compares with `value`, which a latch leaves alone).
+
+## What actually shipped in Phase 2 (2026-12-20)
+
+Run in a fresh session; the tree matched the plan at `ae55a751` (Phase 1 in `bc7f1f33`, nothing uncommitted but
+Hellwave, which the outer repo does not track).
+
+**Shipped** (in the working tree on `engine-structure`, uncommitted):
+
+- `cvarFlags.DEFERRED` is `cvarFlags.LATCH` (`32`, [shared/Defs.ts](../source/shared/Defs.ts)); no game used the old name.
+- [Cvar.ts](../source/engine/common/Cvar.ts): `CvarServerState` is `CvarRealmState` with `isMapRunning()`, installed as
+  `Cvar.realmState` (was `serverState`) by [ClientHost.ts](../source/engine/client/ClientHost.ts)
+  (`clientRuntimeState.worldmodel !== null`), [createServerWorker.ts](../source/engine/bootstrap/createServerWorker.ts)
+  and [DedicatedHost.ts](../source/engine/bootstrap/DedicatedHost.ts) (`sv.server.active`). `pending` getter. `set()`
+  constrains, then latches (`#latch`: pending, or none when it equals the value in effect; `cvar.latched` when that
+  changed) or applies (`#apply`: drops the pending value, stores through `#store`, which calls `onChange` and publishes
+  `cvar.changed`; a dropped pending value with no change of the value is published as `cvar.latched`, so the
+  configuration hears of it). `Cvar.ApplyLatched()`. `mirror(value, pending)` for the worker mirror (no range, no
+  latch). `Command_f` prints `"x" is "128", "64" on the next map` and `- New values wait for the next map.`;
+  `#warnIfConstrained` compares with the pending value; `Toggle_f` toggles and `Reset_f` compares and reports the
+  pending value (`... on the next map`); `cvarlist` has a sixth flag column `L` and shows `128 -> 64`; `WriteVariables`
+  writes the pending value. The `DEFERRED` TODO is gone.
+- `cvar.latched` (name): `EngineEventMap` and `engineEventTable` (`PAGE_ONLY`: no game bus, not forwarded by the worker's
+  event forwarding, which the cvar sync does itself) in [EngineEvents.ts](../source/shared/EngineEvents.ts), a row in
+  [docs/events.md](../docs/events.md); the `cvar.changed` rows say an applied latched value counts.
+- `Cvar.ApplyLatched()` first thing in `Server.SpawnServer` and in `parseServerData` right before `R.NewMap()`.
+  [Host.ts](../source/engine/common/Host.ts) writes the configuration on `cvar.changed` and `cvar.latched` for an
+  archived variable (`Host.#writeConfigurationFor`).
+- Worker boundary: `CvarDescription` and `cvar-changed` carry `pending`
+  ([ServerWorkerProtocol.ts](../source/engine/common/ServerWorkerProtocol.ts)). `ServerCvarSync` reports on both events
+  and answers `apply` with both values. `ServerCvarMirror` forwards on both events (`pending ?? string`), registers a
+  copy with the pending value, and `remoteChanged(name, value, pending)` uses `Cvar.mirror`.
+  `WorkerServerController` passes `pending` through, also into the descriptions it keeps before the console is
+  attached.
+- `r_envprobe_max`, `r_envprobe_spacing`, `r_envprobe_blend_distance` have `LATCH`; their descriptions lost "Takes effect
+  on the next map". `r_envprobe` is unchanged.
+- `.github/instructions/code-style-guide.instructions.md` names `Cvar.realmState` as a hook example.
+
+**Deviations:**
+
+- `ServerCvarMirror.remoteChanged` puts the worker's value on a **shared** variable (both realms register it) through
+  `mirror()` too, so the page's own range no longer clamps a value the worker reports (Phase 1 went through `set()`). The
+  worker's value is the one that counts once the two have met, and Phase 3 makes the declarations of shared variables
+  agree where there is one; nothing shared declares a range today.
+- The page's `ApplyLatched()` at its map start also applies the pending value of a page copy of a server-owned
+  variable, which the mirror then sends to the worker. The worker applied it already in `SpawnServer` and answers with
+  the same value, so this is a harmless extra message; whichever report arrives first, both sides end on the worker's
+  value. Not worth a special case in `Cvar`, which does not know about the mirror.
+- Design C says `reset` latches like any `set()`; `Reset_f` also skips a variable whose pending value (not only its
+  value) is the registration value, and prints the pending value it set.
+
+**Tests:** `test/common/cvar.test.ts`, "latch" (12 tests: latched `set()` publishes `cvar.latched`, not `cvar.changed`,
+and calls no `onChange`; the value in effect drops the pending value, quietly when nothing waited; the range applies to a
+latched value; `ApplyLatched()` once, `onChange` and `cvar.changed`; no latch without a map or without a realm state; a
+value set after the map is gone replaces the pending one, and dropping it is announced; `WriteVariables`; the printout;
+the warning by the pending value; `toggle` and `reset`; `cvarlist`). `test/server/server.test.ts`, "SV.SpawnServer": a
+latched game variable is in effect at `server.spawning`, which is before the game is loaded (the game's `init()` itself
+needs a whole map; `createServerStoppingAtMapLoad` in `test/support/fixtures.ts` stops `SpawnServer` where it clears
+the model cache). `test/server/server-savegame.test.ts`: a saved value of a latched variable is in effect after
+`restore` while a map runs. `test/server/server-cvar-realms.test.ts`, "a latched variable (LATCH)" (6 tests against a
+real worker: a change on a page that runs a map waits on both sides and is in `config.cfg`; the server's next map puts
+it in effect on the page; a change on a page without a map applies there, is latched by the worker and put right;
+dropping the pending value on the page drops it on the worker; the game's latched change reaches the page with both
+values; a pending value from before `attachConsole` is there when it is). New fixtures: `useRealmStateOf`,
+`createServerStoppingAtMapLoad`, `SpawnStopped`; `test/support/serverCvarRealm.ts` registers a latched `hw_rounds` and
+has `pending` and `start-map` probes. Existing tests updated for `realmState` and the new `pending` fields. Last run:
+`npm run typecheck` 0 errors, `npm test` 3980 of 3980, ESLint clean on every changed file.
+
+**Verification:** no browser run. Not covered by a unit test: the client's `ApplyLatched()` before `R.NewMap()` (driving
+`parseServerData` that far needs a whole precache); Phase 3's browser pass already has `r_envprobe_max 64` during a map,
+which must show the pending value and take effect after `map e1m2`. `cvarlist r_envprobe` there should show `L`.
+
+**Docs:** `docs/console.md` ("The latch", the `L` column and the pending value in "Variable commands"),
+`docs/server-worker.md` (the mirror keeps the pending value, sync rule 6), `docs/events.md` (`cvar.latched`, the
+`cvar.changed` rows), JSDoc on `Cvar` (class, `realmState`, `pending`, `set`, `mirror`, `ApplyLatched`,
+`WriteVariables`, `Cvarlist_f`), `CvarRealmState`, `CvarDescription.pending`, `ServerCvarSync`, `ServerCvarMirror`,
+`cvarFlags.LATCH`.
+
+**Left open:** nothing for Phase 3 to do first. Phase 4 flags `hw_rounds` with `LATCH` (Design E).
 
 ## Open questions
 
