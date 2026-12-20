@@ -117,6 +117,13 @@ stays open for the rest of G1):
   signaling socket released when nothing needs it, a full `WebRTCDriver.Shutdown`; `PeerRelay` stopped at
   `host.shutting-down`, GL's profiling interval cleared by `GL.Shutdown`, the rule in the code style guide). The plan
   is done, and with it G1 design item 5. See that plan's Status for which phases are committed.
+- Fixed after timer-owners.md, as bugs (2026-12-20, `39422fd6`, `f489936a`; details at the end of that plan): `quit`
+  typed in the console did not write `config.cfg`, ran the rest of the buffer against a shut-down engine and read from
+  the closed socket; a client that left while the map loaded called the game's `shutdown()` without `init()`.
+- Left open from that run, not looked into: `SessionDiscovery` (the menu's session list) reconnects to the master
+  server after `Sys.Quit`, so its timer and socket outlive the page's engine (the rule of G1 item 5 says they should
+  end at `host.shutting-down`); "Only the server may changelevel" is printed while the server shuts down at `quit`.
+  Quitting mid-load not run in a browser again since its fix.
 - Next: the developer picks the next G1 design item.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
