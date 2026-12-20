@@ -2,6 +2,7 @@ import type { WebRTCDriver } from '../../network/NetworkDrivers.ts';
 import Con from '../../common/Console.ts';
 import { com, net, urls } from '../PageServices.ts';
 import { SysError } from '../../common/Errors.ts';
+import { eventBus } from '../../common/EventBus.ts';
 
 /** Fixed reconnect delay for the `/browser` push channel, matching `WebRTCDriver`'s signaling reconnect. */
 const RECONNECT_DELAY_MS = 5000;
@@ -95,6 +96,8 @@ export default class SessionDiscovery {
   static #status: SessionDiscoveryStatus = 'connecting';
   static #ws: WebSocket | null = null;
   static #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Removes the `host.shutting-down` listener that ends the channel with the page's engine; set while anyone subscribes. */
+  static #stopListeningForShutdown: (() => void) | null = null;
   /** sessionIds with a currently-running ping probe -- see `#ensureProbe`/`#stopProbe`. */
   static #probedSessionIds = new Set<string>();
   /** Latest ping result per probed sessionId; absent entirely while still awaiting the first pong. */
@@ -140,6 +143,8 @@ export default class SessionDiscovery {
    * session list on every server push (initial snapshot, and every add/update/remove diff
    * thereafter); `onStatus` reports the channel's own connection state so callers can render a
    * "reconnecting" hint without treating a live socket hiccup as an empty session list.
+   * The channel, its reconnect timer and its ping probes end at `host.shutting-down`, whoever still
+   * subscribes; the subscribers get no more calls after that.
    * @returns An unsubscribe function; safe to call more than once.
    */
   static subscribe(
@@ -155,6 +160,11 @@ export default class SessionDiscovery {
     SessionDiscovery.#listeners.add(listener);
 
     if (SessionDiscovery.#listeners.size === 1) {
+      // the channel is the page's, so it ends with the page's engine, before the network layer its probes use shuts down
+      SessionDiscovery.#stopListeningForShutdown = eventBus.subscribe('host.shutting-down', () => {
+        SessionDiscovery.#listeners.clear();
+        SessionDiscovery.#disconnect();
+      });
       SessionDiscovery.#connect();
     } else {
       // Not the first subscriber -- hand over what the channel already knows instead of leaving
@@ -450,6 +460,9 @@ export default class SessionDiscovery {
   }
 
   static #disconnect(): void {
+    SessionDiscovery.#stopListeningForShutdown?.();
+    SessionDiscovery.#stopListeningForShutdown = null;
+
     if (SessionDiscovery.#reconnectTimer !== null) {
       clearTimeout(SessionDiscovery.#reconnectTimer);
       SessionDiscovery.#reconnectTimer = null;

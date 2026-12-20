@@ -1321,7 +1321,8 @@ export class ClientEngineAPI extends CommonEngineAPI {
 
     /**
      * Subscribes to live session updates for this client's active game (mod) over the master
-     * server's real-time `/browser` channel. See {@link SessionDiscovery.subscribe}.
+     * server's real-time `/browser` channel. See {@link SessionDiscovery.subscribe}. The channel
+     * ends when the page's engine shuts down, and the callbacks are not called after that.
      * @returns An unsubscribe function; safe to call more than once.
      */
     SubscribeSessions(
