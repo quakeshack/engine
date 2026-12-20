@@ -120,10 +120,33 @@ stays open for the rest of G1):
 - Fixed after timer-owners.md, as bugs (2026-12-20, `39422fd6`, `f489936a`; details at the end of that plan): `quit`
   typed in the console did not write `config.cfg`, ran the rest of the buffer against a shut-down engine and read from
   the closed socket; a client that left while the map loaded called the game's `shutdown()` without `init()`.
-- Left open from that run, not looked into: `SessionDiscovery` (the menu's session list) reconnects to the master
-  server after `Sys.Quit`, so its timer and socket outlive the page's engine (the rule of G1 item 5 says they should
-  end at `host.shutting-down`); "Only the server may changelevel" is printed while the server shuts down at `quit`.
-  Quitting mid-load not run in a browser again since its fix.
+- Left open from that run: `SessionDiscovery` reconnecting after `Sys.Quit`, and "Only the server may changelevel"
+  printed at `quit`. Both fixed 2026-12-21 as bugs, no plan, one commit each, each with tests that fail on the code
+  before (run in a separate worktree):
+  - `43e4f53c`: `SessionDiscovery` (the menu's session list). The game's menu stays subscribed when the page quits, and
+    nothing but the last unsubscribe ended the channel, so the `/browser` socket, its ping probes and its 5 s
+    reconnect timer outlived the engine. While anyone subscribes, it now listens for `host.shutting-down` and then
+    drops its subscribers and disconnects (before `net.Shutdown`, which its probes use). Tests:
+    `session-discovery.test.ts`, "SessionDiscovery at host.shutting-down" (open channel closed and probes stopped,
+    a pending reconnect cancelled, no bus listener left after the last unsubscribe; the first two fail on the old
+    code). JSDoc of `SessionDiscovery.subscribe` and `Multiplayer.SubscribeSessions`.
+  - `2df790b0`: the `changelevel` message. Hellwave restarts its map (`ChangeLevel`) when its last player leaves.
+    With the server in a worker, the page's `clc_disconnect` and the channel's close reach it as packets, each running
+    a frame (`createServerWorker.ts`), ahead of the `stop` request: one frame drops the player and the game queues
+    `changelevel`, the next sends it as a `session-request`, and the page, whose mirror already says the server is
+    stopped, prints the refusal from `Changelevel_f`. With the server in the page's thread (`?serverthread`), dropping
+    the clients at shutdown queues the same change in the page's own buffer, which a `quit` clears but a plain
+    `disconnect` runs. Fixed at both ends: `ServerEngineAPI.ChangeLevel` queues nothing once the server is not
+    active, `ClientHost.HandleSessionRequest` drops a request once the page has stopped that server. Tests:
+    `server-engine-api.test.ts`, "ChangeLevel" (running server queues it, stopped server does not);
+    `server-host-shutdown.test.ts`, "a game that changes the level while its clients are dropped changes none";
+    `client-host.test.ts`, "drops a level change asked for by a server the page has stopped" (the restart test there
+    now installs a running server). `docs/server-worker.md`, "Level changes and restarts". The chain was worked out
+    from the code and pinned by the tests at each end, not watched in a browser; the in-thread `disconnect` case was
+    found by reading only.
+  - Last run: `npm test` 4035 of 4035, `npm run typecheck` 0 errors, ESLint clean on every changed file. No browser
+    run. Worth checking in the next one: `quit` on a Hellwave map with the menu's session list open (no reconnect
+    lines, no `changelevel` message), and quitting mid-load, not run in a browser again since its fix.
 - Next: the developer picks the next G1 design item.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
