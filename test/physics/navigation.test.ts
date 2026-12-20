@@ -1451,7 +1451,7 @@ interface BoxWorldEntity {
 
 /** What else a box world has besides its solids and floors. */
 interface BoxWorldOptions {
-  /** The entities on the map's edicts, which `FindAllByFieldAndValue` finds too, while the graph is built. */
+  /** The entities on the map's edicts, which `IterateByFieldAndValue` finds too, while the graph is built. */
   readonly entities?: readonly BoxWorldEntity[];
   /** The solids of each mover's model by model index, where the map draws it. */
   readonly moverSolids?: Readonly<Record<number, readonly Solid[]>>;
@@ -1501,7 +1501,7 @@ async function buildBoxWorldNavigation(solids: readonly Solid[], floors: readonl
         edicts: entities.map((entity) => ({ entity, isFree: () => false })),
       },
       engineAPI: {
-        FindAllByFieldAndValue: (field: keyof BoxWorldEntity, value: string) => entities
+        IterateByFieldAndValue: (field: keyof BoxWorldEntity, value: string) => entities
           .filter((entity) => entity[field] === value)
           .map((entity) => ({ entity })),
       },
@@ -1821,7 +1821,7 @@ void describe('Navigation movers (doors)', () => {
           traceModelAtRest: (_modelIndex: number, start: Vector, mins: Vector, maxs: Vector, end: Vector): BoxWorldTrace => traceBoxWorld([DOOR_SOLID], start, mins, maxs, end),
         },
         server: { mapname: 'box-world-test', worldmodel: rebuilt.worldmodel, num_edicts: 0, edicts: [] },
-        engineAPI: { FindAllByFieldAndValue: () => [door(2)].map((entity) => ({ entity })) },
+        engineAPI: { IterateByFieldAndValue: () => [door(2)].map((entity) => ({ entity })) },
       },
     }, async () => {
       rebuilt.build();

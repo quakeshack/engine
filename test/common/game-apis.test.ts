@@ -5,6 +5,7 @@ import Vector from '../../source/shared/Vector.ts';
 import { moveTypes, solid } from '../../source/shared/Defs.ts';
 import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import ClientEntities, { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
+import Cvar from '../../source/engine/common/Cvar.ts';
 import GameModule from '../../source/engine/common/GameModule.ts';
 import { createClientEngineApi } from '../support/clientEngineApi.ts';
 import { ED, ServerEdict } from '../../source/engine/server/Edict.ts';
@@ -383,6 +384,20 @@ void describe('ClientEngineAPI.PlaySoundAt', () => {
 
   void test('leaves out a sound the listener cannot hear', () => {
     assert.deepEqual(playAt(false), []);
+  });
+});
+
+void describe('ClientEngineAPI.RegisterCvar', () => {
+  void test('marks the variable as owned by the game and the client, not the server', () => {
+    const name = 'test_client_engine_api_cvar';
+
+    try {
+      const cvar = engineApi.RegisterCvar(name, '1', Cvar.FLAG.ARCHIVE);
+
+      assert.equal(cvar.flags, Cvar.FLAG.ARCHIVE | Cvar.FLAG.GAME | Cvar.FLAG.CLIENT);
+    } finally {
+      Cvar.FindVar(name)?.free();
+    }
   });
 });
 

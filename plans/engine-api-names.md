@@ -13,7 +13,9 @@ developer as the next design item after cvar-system.md (2026-12-20).
   generators).
 - **Done:** Phase 1 (the client API), 2026-12-20, see "What actually shipped in Phase 1". Committed on
   `engine-structure`: id1 `c09a488`, Hellwave `846fce6`, the engine with the id1 pointer.
-- **Next:** Phase 2 (the server API) in a fresh session. Nothing blocks it.
+- **Done:** Phase 2 (the server API), 2026-12-20, see "What actually shipped in Phase 2". Committed on
+  `engine-structure`: id1 `e866864`, Hellwave `e2d2807`, the engine with the id1 pointer.
+- **Next:** Phase 3 (the engine's own generators) in a fresh session. Nothing blocks it.
 - Line references in Context and Design are as of `99b0131a`.
 
 ## Context
@@ -126,6 +128,18 @@ Settled without asking (implementation detail or a project rule already covers i
 6. **`Menu.toScreenPosition` is a method too** (found in Phase 1, missing from A's list): `ToScreenPosition`.
 7. **`Session.SetIntermission` invalidates the viewport** as the `svc.intermission` handlers do (Phase 1): the
    intermission view fills the screen for a game that starts its own, the one visible change of this plan.
+8. **The `startEdictId` FIXMEs** (Phase 2): `FindByFieldAndValue` takes the edict to search after (`after:
+   ServerEdict | null = null`), QuakeC's `find(start, ...)`, instead of an index the caller computes; the generators
+   lose the parameter (no caller passed it).
+9. **The realm's parts of `CommonEngineAPI`** (Phase 2): it is abstract, each realm gives its cvar flag
+   (`protected readonly _cvarRealmFlag`) and may give its console (`protected get _console()`, the server's own
+   `sv.con`, read when printing because a test server's console is installed after the API is built).
+
+Asked during Phase 2, 2026-12-20:
+
+- **The contents aliases:** the server API had `DetermineStaticWorldContents` and two aliases calling it,
+  `DetermineWorldContents` (no caller) and `DeterminePointContents` (id1, six calls). The developer chose one name:
+  both aliases go, id1 calls `DetermineStaticWorldContents`, the name the client API has.
 
 ## Goals
 
@@ -291,6 +305,51 @@ Renames are checked by the compiler; the tests below cover what it cannot.
   `docs/browser-verification.md` names the engine's own `VID`, not the API, and is unchanged.
 - **Left open:** the Hellwave CONTINUE clipping above (check against `HEAD` before treating it as a bug); id1's
   `HUD.ts` imports `cvarFlags` from `@/shared/Defs.ts` instead of id1's `Defs.ts` (older, untouched).
+
+## What actually shipped in Phase 2 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`: id1 `e866864`, Hellwave `e2d2807`, the engine's commit
+  "Engine: the server API's new names" with the id1 pointer):
+  - [CommonEngineAPI.ts](../source/engine/common/CommonEngineAPI.ts): abstract; `_cvarRealmFlag` (abstract) and
+    `_console` (the engine's `Con` by default) are the realm's parts. `RegisterCvar` adds the realm's flag, the four
+    console prints go to `_console`.
+  - [ServerEngineAPI.ts](../source/engine/server/ServerEngineAPI.ts) `extends CommonEngineAPI` (`super(edition)`,
+    `_cvarRealmFlag = Cvar.FLAG.SERVER`, `_console` is `sv.con`); its copies of `registered`, `gameFlavors`,
+    `AppendConsoleText`, the cvar methods, the prints and `ParseQC` are gone. `IterateByFieldAndValue`,
+    `IterateByFilter`, `IterateClients` (JSDoc: lazy, sees changes; collect with `Array.from` for a fixed list),
+    `FindByFieldAndValue(field, value, after)` without `@deprecated`, `maxPlayers` (with JSDoc). `TracelineLegacy`,
+    `DetermineWorldContents`, `DeterminePointContents` removed.
+  - [ClientEngineAPI.ts](../source/engine/client/ClientEngineAPI.ts): its `RegisterCvar` override replaced by
+    `_cvarRealmFlag = Cvar.FLAG.CLIENT`.
+  - Engine call site: `Navigation.ts` (`IterateByFieldAndValue`).
+  - id1: `BaseEntity` (`findNextEntityByFieldAndValue` passes the last entity's edict, `findAllEntitiesByFieldAndValue`
+    walks `IterateByFieldAndValue`), `GameAPI.ts`, `Subs.ts`, `Weapons.ts` and `monster/Zombie.ts`
+    (`DetermineStaticWorldContents`), and the test doubles. Hellwave: `GameManager.ts`, `entity/Zones.ts`
+    (`maxPlayers`) and its test doubles.
+- **Deviations:** the contents aliases were not in the plan; asked and removed (see "Decisions"). `CommonEngineAPI`
+  became abstract with two protected realm members (decision 9) rather than the server overriding `RegisterCvar` and
+  the prints, so the common members have one body.
+- **Tests:** `test/common/server-engine-api.test.ts`: `FindByFieldAndValue` walks a QuakeC find chain (each match after
+  the one before, a free edict left out, then `null`) and finds the world from the start; `IterateByFieldAndValue` sees
+  a match spawned during the walk (the laziness its JSDoc promises). Its existing `RegisterCvar` (server flag) and
+  console tests now run through `CommonEngineAPI` and pass. `test/common/game-apis.test.ts`: the client's
+  `RegisterCvar` flags the variable `CLIENT`, not `SERVER` (its override is gone). Renames in the engine's and games'
+  test doubles. Last runs: `npm test` 3980 pass, 0 fail; `npm run typecheck` 0 errors (engine, both games); ESLint
+  clean on every changed file.
+- **Verification:** browser pass on software GL (SwiftShader), 2026-12-20. id1 `lq_e1m1`: map loads, the player spawns
+  (spawn spot through `FindByFieldAndValue`), weapons fire (impulse 5 and 7), a `trigger_once` opens its target door
+  (edict 175 moving; `Subs.ts` through `IterateByFieldAndValue`), `changelevel lq_e1m2` loads the next map. Hellwave
+  `hw_doom`: the game runs 30 s, the HUD's timer and counters tick (`GameManager` walks `IterateClients` and
+  `IterateByFilter` every frame). No "is not a function", undefined-property or old-name errors in either console. Not
+  checked: a `trigger_changelevel` touched (the console command was used) and the intermission screen after it,
+  `killtarget` and a weapon fired in water (the contents checks ran only on dry land), multiplayer and the dedicated
+  server. Linked doors are paired at map load through the find chain, which loaded without error, but no linked pair
+  was opened.
+- **Docs:** `docs/game-module-contract.md` (the server renames in "Naming", both APIs built on `CommonEngineAPI`),
+  `docs/traceline.md` (one contents name on both APIs, the alias list gone). JSDoc of every changed member. id1's
+  `game-logic-conventions.instructions.md` names `FindByFieldAndValue`, which keeps its name.
+- **Left open:** nothing of Phase 2. `ServerEngineAPI.Navigate` stays `@deprecated` for `NavigateAsync` (not this
+  plan's). The Phase 1 items (Hellwave's CONTINUE clipping, id1 `HUD.ts`'s `cvarFlags` import) are unchanged.
 
 ## Open questions
 

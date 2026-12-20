@@ -1809,7 +1809,7 @@ export class Navigation {
   #recordMoverLinks(): void {
     this.#moverLinks.clear();
 
-    for (const moverEdict of this.sv.engineAPI.FindAllByFieldAndValue('movetype', Def.moveType.MOVETYPE_PUSH)) {
+    for (const moverEdict of this.sv.engineAPI.IterateByFieldAndValue('movetype', Def.moveType.MOVETYPE_PUSH)) {
       const mover = moverEdict.entity;
 
       if (mover === null || mover.solid !== Def.solid.SOLID_BSP || !mover.model?.startsWith('*')) {

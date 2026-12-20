@@ -1,6 +1,6 @@
 import type { EdictData, EdictValueType, SerializableType } from '../../shared/GameInterfaces.ts';
 import type { SzBuffer } from '../network/MSG.ts';
-import type ParsedQC from '../common/model/parsers/ParsedQC.ts';
+import type { ConsoleOutput } from '../common/Services.ts';
 import type { Visibility } from '../common/model/BSP.ts';
 import type { GameEventBus, ServerGameEventMap } from '../common/EventBus.ts';
 import type Server from './Server.ts';
@@ -10,9 +10,10 @@ import Vector from '../../shared/Vector.ts';
 import { moveTypes } from '../../shared/Defs.ts';
 import * as Protocol from '../network/Protocol.ts';
 import Cmd from '../common/Cmd.ts';
-import Cvar, { type CvarOptions } from '../common/Cvar.ts';
-import { type GameEdition, GameFlavors, type GameTrace, type InternalTraceLike, internalTraceToGameTrace } from '../common/GameApiSupport.ts';
-import Mod, { ModelScope } from '../common/Mod.ts';
+import Cvar from '../common/Cvar.ts';
+import { CommonEngineAPI } from '../common/CommonEngineAPI.ts';
+import { type GameEdition, type GameTrace, type InternalTraceLike, internalTraceToGameTrace } from '../common/GameApiSupport.ts';
+import { ModelScope } from '../common/Mod.ts';
 import type { ModelLoadOptions } from '../common/model/ModelLoadContext.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { HostError } from '../common/Errors.ts';
@@ -61,106 +62,22 @@ function normalizeEntityInitialData(initialData: Record<string, EdictValueType>)
  * What a game's server side gets to see of the engine: the members of `ServerGameAPI.Init` and of the
  * constructor of `ServerGameAPI`. One instance belongs to one `Server`.
  */
-export class ServerEngineAPI {
+export class ServerEngineAPI extends CommonEngineAPI {
+  protected override readonly _cvarRealmFlag = Cvar.FLAG.SERVER;
+
   readonly #sv: Server;
-  readonly #edition: () => GameEdition;
 
   constructor(sv: Server, edition: () => GameEdition) {
+    super(edition);
     this.#sv = sv;
-    this.#edition = edition;
   }
 
   /**
-   * Whether the registered (non-shareware) game data is in use.
-   * @returns True when the registered game is running.
+   * A game's console prints go to its server's console, which a dedicated server and a server worker capture.
+   * @returns The server's console output.
    */
-  get registered(): boolean {
-    return this.#edition().registered;
-  }
-
-  /**
-   * The editions of the game data that are in use.
-   * @returns The flavors of the running game data.
-   */
-  get gameFlavors(): GameFlavors[] {
-    const edition = this.#edition();
-    const flavors: GameFlavors[] = [];
-
-    if (!edition.registered) {
-      flavors.push(GameFlavors.shareware);
-    }
-
-    if (edition.hipnotic) {
-      flavors.push(GameFlavors.hipnotic);
-    }
-
-    if (edition.rogue) {
-      flavors.push(GameFlavors.rogue);
-    }
-
-    return flavors;
-  }
-
-  /**
-   * Append text to the command buffer.
-   */
-  AppendConsoleText(text: string): void {
-    Cmd.text += text;
-  }
-
-  /**
-   * Return a cvar by name.
-   * @returns The variable.
-   */
-  GetCvar(name: string): Cvar | null {
-    return Cvar.FindVar(name);
-  }
-
-  /**
-   * Change the value of a cvar.
-   * @returns The modified variable.
-   */
-  SetCvar(name: string, value: string): Cvar {
-    const variable = Cvar.Set(name, value);
-
-    console.assert(variable !== null, 'Cvar.Set requires a registered variable', name);
-
-    return variable!;
-  }
-
-  /**
-   * Registers a game variable. Make sure to free the variable in shutdown().
-   * @param options Range (`min`, `max`, `integer`: every change is kept within it) and a change callback for the game
-   * code that owns the variable, which lives as long as the variable, not as long as a map's event bus.
-   * @see {@link Cvar}
-   * @returns The created variable.
-   */
-  RegisterCvar(name: string, value: string, flags = 0, description: string | null = null, options: CvarOptions = {}): Cvar {
-    return new Cvar(name, value, flags | Cvar.FLAG.GAME | Cvar.FLAG.SERVER, description, options);
-  }
-
-  ConsolePrint(msg: string, color = new Vector(1.0, 1.0, 1.0)): void {
-    this.#sv.con.Print(msg, color);
-  }
-
-  ConsoleWarning(msg: string): void {
-    this.#sv.con.PrintWarning(msg);
-  }
-
-  ConsoleError(msg: string): void {
-    this.#sv.con.PrintError(msg);
-  }
-
-  ConsoleDebug(str: string): void {
-    this.#sv.con.DPrint(str);
-  }
-
-  /**
-   * Parse QuakeC for model animation information.
-   * @returns Parsed QC content.
-   */
-  ParseQC(qcContent: string): ParsedQC {
-    return Mod.ParseQC(qcContent);
+  protected override get _console(): ConsoleOutput {
+    return this.#sv.con;
   }
 
   BroadcastPrint(str: string): void {
@@ -232,36 +149,6 @@ export class ServerEngineAPI {
     return internalTraceToGameTrace(trace);
   }
 
-  TracelineLegacy(
-    start: Vector,
-    end: Vector,
-    noMonsters: boolean,
-    passEdict: ServerEdict | null,
-    mins: Vector | null = null,
-    maxs: Vector | null = null,
-  ): InternalTraceLike {
-    const nullVec = Vector.origin;
-    const moveType = noMonsters ? moveTypes.MOVE_NOMONSTERS : moveTypes.MOVE_NORMAL;
-    const collision = this.#sv.collision as {
-      move(
-        start: Vector,
-        mins: Vector,
-        maxs: Vector,
-        end: Vector,
-        type: moveTypes,
-        passedict: ServerEdict | null,
-      ): InternalTraceLike;
-    };
-    return collision.move(
-      start,
-      mins ? mins : nullVec,
-      maxs ? maxs : nullVec,
-      end,
-      moveType,
-      passEdict,
-    );
-  }
-
   /**
    * Define a lightstyle (e.g. aazzaa).
    * It will also send an update to all connected clients.
@@ -288,22 +175,6 @@ export class ServerEngineAPI {
    */
   DetermineStaticWorldContents(origin: Vector): number {
     return this.#sv.collision.pointContents(origin);
-  }
-
-  /**
-   * Compatibility alias for DetermineStaticWorldContents.
-   * @returns The contents constant.
-   */
-  DetermineWorldContents(origin: Vector): number {
-    return this.DetermineStaticWorldContents(origin);
-  }
-
-  /**
-   * Find what contents the given point is in.
-   * @returns The contents constant.
-   */
-  DeterminePointContents(origin: Vector): number {
-    return this.DetermineStaticWorldContents(origin);
   }
 
   /**
@@ -389,12 +260,14 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Find the first edict that matches the field value.
-   * @deprecated use FindAllByFieldAndValue instead
-   * @returns The first matching edict, if any.
+   * Find the first edict whose field matches the value, in edict order: QuakeC's `find`. To walk every match, use
+   * `IterateByFieldAndValue`.
+   * Complexity: O(n) where n is the number of edicts in the server.
+   * @param after Start the search after this edict, as a QuakeC `find` chain does; `null` searches from the world on.
+   * @returns The first matching edict, or `null` when there is none (after `after`).
    */
-  FindByFieldAndValue(field: string, value: EdictValueType, startEdictId = 0): ServerEdict | null {
-    for (let index = startEdictId; index < this.#sv.server.num_edicts; index++) {
+  FindByFieldAndValue(field: string, value: EdictValueType, after: ServerEdict | null = null): ServerEdict | null {
+    for (let index = after !== null ? after.num + 1 : 0; index < this.#sv.server.num_edicts; index++) {
       const ent = this.#sv.server.edicts[index] as ServerEdict;
 
       if (ent.isFree()) {
@@ -414,12 +287,13 @@ export class ServerEngineAPI {
 
   // TODO: optimize lookups by using maps for fields such as classname, target, targetname
   /**
-   * Yield all edicts whose field matches the supplied value.
+   * Walk all edicts whose field matches the value, in edict order. The walk is lazy: it sees what changes while it
+   * runs (an edict spawned or removed by the loop's body), so collect it with `Array.from` first to act on a fixed list.
    * Complexity: O(n) where n is the number of edicts in the server.
    * @yields Matching edicts.
    */
-  *FindAllByFieldAndValue(field: string, value: EdictValueType, startEdictId = 0): Generator<ServerEdict, void, void> { // FIXME: startEdictId should be edict? not 100% happy about this
-    for (let index = startEdictId; index < this.#sv.server.num_edicts; index++) {
+  *IterateByFieldAndValue(field: string, value: EdictValueType): Generator<ServerEdict, void, void> {
+    for (let index = 0; index < this.#sv.server.num_edicts; index++) {
       const ent = this.#sv.server.edicts[index] as ServerEdict;
 
       if (ent.isFree()) {
@@ -436,12 +310,13 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Yield all edicts that match the filter.
+   * Walk all edicts that match the filter, in edict order, every edict in use without one. The walk is lazy: it sees
+   * what changes while it runs, so collect it with `Array.from` first to act on a fixed list.
    * Complexity: O(n) where n is the number of edicts in the server.
    * @yields Matching edicts.
    */
-  *FindAllByFilter(filterFn: ServerEntityFilter = null, startEdictId = 0): Generator<ServerEdict, void, void> { // FIXME: startEdictId should be edict? not 100% happy about this
-    for (let index = startEdictId; index < this.#sv.server.num_edicts; index++) {
+  *IterateByFilter(filterFn: ServerEntityFilter = null): Generator<ServerEdict, void, void> {
+    for (let index = 0; index < this.#sv.server.num_edicts; index++) {
       const ent = this.#sv.server.edicts[index] as ServerEdict;
 
       if (ent.isFree()) {
@@ -455,10 +330,11 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Yield all connected client edicts.
-   * @yields Connected client edicts.
+   * Walk the edicts of the players who are in the game (spawned). The walk is lazy: a player who drops or joins while
+   * it runs may or may not be seen.
+   * @yields The players' edicts.
    */
-  *GetClients(): Generator<ServerEdict, void, void> {
+  *IterateClients(): Generator<ServerEdict, void, void> {
     for (const client of this.#sv.svs.spawnedClients()) {
       yield client.edict;
     }
@@ -774,7 +650,11 @@ export class ServerEngineAPI {
     this.#sv.pmove!.configuration = config;
   }
 
-  get maxplayers(): number {
+  /**
+   * How many players this server takes, set by the `maxplayers` command before it started.
+   * @returns The number of player slots.
+   */
+  get maxPlayers(): number {
     return this.#sv.svs.maxclients;
   }
 

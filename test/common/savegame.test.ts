@@ -416,7 +416,7 @@ function createIntegrationEngineAPI(getEdicts: () => ServerEdict[]): Readonly<Se
         return () => { };
       },
     },
-    maxplayers: 1,
+    maxPlayers: 1,
     PrecacheModel() { },
     PrecacheSound() { },
     ConsoleWarning() { },
@@ -433,7 +433,7 @@ function createIntegrationEngineAPI(getEdicts: () => ServerEdict[]): Readonly<Se
     FindByFieldAndValue() {
       return null;
     },
-    FindAllByFieldAndValue() {
+    IterateByFieldAndValue() {
       return [];
     },
     GetEdictById(edictId: number) {

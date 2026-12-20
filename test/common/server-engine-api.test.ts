@@ -3,8 +3,32 @@ import assert from 'node:assert/strict';
 
 import Cvar from '../../source/engine/common/Cvar.ts';
 import { GameFlavors } from '../../source/engine/common/GameApiSupport.ts';
+import { ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerEngineAPI } from '../../source/engine/server/ServerEngineAPI.ts';
+import type Server from '../../source/engine/server/Server.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import { createTestServer } from '../support/fixtures.ts';
+
+/**
+ * Puts edicts with the given class names on a test server, edict 0 first; `null` leaves an edict free.
+ * @returns The edicts, by number.
+ */
+function populateEdicts(server: Server, classnames: Array<string | null>): ServerEdict[] {
+  const edicts = classnames.map((classname, num) => {
+    const edict = new ServerEdict(num, server);
+
+    // The finders read the entity's fields only.
+    edict.entity = { classname } as unknown as ServerEntity;
+    edict.free = classname === null;
+
+    return edict;
+  });
+
+  server.server.edicts = edicts;
+  server.server.num_edicts = edicts.length;
+
+  return edicts;
+}
 
 void describe('ServerEngineAPI', () => {
   void describe('ownership', () => {
@@ -23,8 +47,8 @@ void describe('ServerEngineAPI', () => {
       first.svs.maxclients = 4;
       second.svs.maxclients = 1;
 
-      assert.equal(first.engineAPI.maxplayers, 4);
-      assert.equal(second.engineAPI.maxplayers, 1);
+      assert.equal(first.engineAPI.maxPlayers, 4);
+      assert.equal(second.engineAPI.maxPlayers, 1);
     });
 
     void test('hands out the event bus of the server it belongs to', () => {
@@ -114,6 +138,47 @@ void describe('ServerEngineAPI', () => {
       server.engineAPI.ConsoleError('d');
 
       assert.deepEqual(printed, [['print', 'a'], ['debug', 'b'], ['warning', 'c'], ['error', 'd']]);
+    });
+  });
+
+  void describe('FindByFieldAndValue', () => {
+    void test('walks a QuakeC find chain: each match after the one before, free edicts left out, then null', () => {
+      const server = createTestServer();
+      const edicts = populateEdicts(server, ['worldspawn', 'door', null, 'light', 'door']);
+      const engineAPI = server.engineAPI;
+
+      const first = engineAPI.FindByFieldAndValue('classname', 'door');
+      const second = engineAPI.FindByFieldAndValue('classname', 'door', first);
+      const third = engineAPI.FindByFieldAndValue('classname', 'door', second);
+
+      assert.equal(first, edicts[1]);
+      assert.equal(second, edicts[4]);
+      assert.equal(third, null);
+    });
+
+    void test('finds the world when asked from the start', () => {
+      const server = createTestServer();
+      const edicts = populateEdicts(server, ['worldspawn', 'door']);
+
+      assert.equal(server.engineAPI.FindByFieldAndValue('classname', 'worldspawn'), edicts[0]);
+    });
+  });
+
+  void describe('IterateByFieldAndValue', () => {
+    void test('sees a match spawned while the walk runs', () => {
+      const server = createTestServer();
+      const edicts = populateEdicts(server, ['worldspawn', 'door', null]);
+      const seen: number[] = [];
+
+      for (const edict of server.engineAPI.IterateByFieldAndValue('classname', 'door')) {
+        seen.push(edict.num);
+
+        // The body spawns a second door, as a trigger's use can: a lazy walk reaches it.
+        edicts[2].free = false;
+        edicts[2].entity = { classname: 'door' } as unknown as ServerEntity;
+      }
+
+      assert.deepEqual(seen, [1, 2]);
     });
   });
 

@@ -25,7 +25,7 @@ import { SFX as SFXValue } from './Sound.ts';
 import VID from './VID.ts';
 import type { ClientGameEventMap, GameEventBus } from '../common/EventBus.ts';
 import Cmd from '../common/Cmd.ts';
-import Cvar, { type CvarOptions } from '../common/Cvar.ts';
+import Cvar from '../common/Cvar.ts';
 import { HostError } from '../common/Errors.ts';
 import W from '../common/W.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
@@ -217,16 +217,7 @@ function traceClientEntities(
  * constructor of `ClientGameAPI`. One instance belongs to one page, the composition root installs it.
  */
 export class ClientEngineAPI extends CommonEngineAPI {
-  /**
-   * Registers a game variable. Make sure to free the variable in shutdown().
-   * @param options Range (`min`, `max`, `integer`: every change is kept within it) and a change callback for the game
-   * code that owns the variable, which lives as long as the variable, not as long as a map's event bus.
-   * @see {@link Cvar}
-   * @returns The created variable.
-   */
-  override RegisterCvar(name: string, value: string, flags = 0, description: string | null = null, options: CvarOptions = {}): Cvar {
-    return new Cvar(name, value, flags | Cvar.FLAG.GAME | Cvar.FLAG.CLIENT, description, options);
-  }
+  protected override readonly _cvarRealmFlag = Cvar.FLAG.CLIENT;
 
   RegisterCommand(name: string, callback: CommandCallback): void {
     Cmd.AddCommand(name, callback);

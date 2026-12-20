@@ -168,19 +168,13 @@ visibility checks. A client has no world entity, so a static-world trace there h
 
 When code needs to classify the contents at a point rather than sweep a trace, use the contents APIs instead of `Traceline`.
 
-Server-side gameplay-facing contents API:
+Both engine APIs have one contents API, under the same name:
 
 ```js
-const contents = ServerEngineAPI.DetermineStaticWorldContents(origin);
+const contents = engine.DetermineStaticWorldContents(origin);
 ```
 
-Compatibility aliases still exist:
-
-- `DetermineWorldContents(origin)`
-- `DeterminePointContents(origin)`
-
-These currently route to static-world contents queries.
-That means they are worldspawn-only, just like the explicitly named static-world helper.
+It asks the world (worldspawn) only: a point inside a brush entity, such as a door, reports what the world has there.
 
 ## Guidance For Game Code
 
