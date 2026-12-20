@@ -89,7 +89,7 @@ stays open for the rest of G1):
 - [cvar-system.md](cvar-system.md) Phase 1 done 2026-12-20 (declared ranges, the owner's `onChange`). Last run:
   `npm test` 3960 of 3960, `npm run typecheck` 0 errors, ESLint clean.
 - [cvar-system.md](cvar-system.md) Phase 2 done 2026-12-20 (the latch: `LATCH`, `Cvar.pending`, `cvar.latched`,
-  `ApplyLatched()` at both map starts, across the worker), uncommitted until the developer says yes. Last run: `npm test`
+  `ApplyLatched()` at both map starts, across the worker), committed as `48baba01`. Last run: `npm test`
   3980 of 3980, `npm run typecheck` 0 errors, ESLint clean.
 - Next: Phase 3 of [cvar-system.md](cvar-system.md) in a fresh session.
 

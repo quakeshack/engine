@@ -12,8 +12,7 @@ design item after collision-to-common.md and engine-structure-cleanup.md, 2026-1
   2). See "Decisions".
 - **Done:** Phase 1 (2026-12-20, run in the plan's session at the developer's request), see "What actually shipped
   in Phase 1". Plan committed as `0745e054`, Phase 1 as `bc7f1f33`, both on `engine-structure`. Phase 2 (2026-12-20,
-  its own session), see "What actually shipped in Phase 2": in the working tree, uncommitted until the developer says
-  yes.
+  its own session), see "What actually shipped in Phase 2", committed as `48baba01` on `engine-structure`.
 - **Next:** Phase 3, "The engine's variables", in a fresh session. Its browser pass also covers what Phase 2 could not
   test without a map (see Phase 2's "Verification").
 - Line references in Context and Design are as of `2c59217b`; `Cvar.ts:121` and `CvarServerState` are gone since
@@ -448,7 +447,7 @@ covers ranges), `docs/menu-system.md` (`Slider` row), JSDoc as listed.
 Run in a fresh session; the tree matched the plan at `ae55a751` (Phase 1 in `bc7f1f33`, nothing uncommitted but
 Hellwave, which the outer repo does not track).
 
-**Shipped** (in the working tree on `engine-structure`, uncommitted):
+**Shipped** (committed as `48baba01` on `engine-structure`):
 
 - `cvarFlags.DEFERRED` is `cvarFlags.LATCH` (`32`, [shared/Defs.ts](../source/shared/Defs.ts)); no game used the old name.
 - [Cvar.ts](../source/engine/common/Cvar.ts): `CvarServerState` is `CvarRealmState` with `isMapRunning()`, installed as
