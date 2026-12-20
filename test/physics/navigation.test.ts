@@ -12,6 +12,7 @@ import { Navigation, NavigationHull, NavMeshOutOfDateException } from '../../sou
 import { mockedNavigationServices } from '../support/fixtures.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
+import { pendingTimers } from '../support/timers.ts';
 
 const NAV_MONSTER_MINS = new Vector(-16.0, -16.0, -24.0);
 const NAV_MONSTER_MAXS = new Vector(16.0, 16.0, 40.0);
@@ -1923,11 +1924,6 @@ void describe('Navigation.findPath (test_e1m1.nav — in-game path regression)',
 
 void describe('Navigation debug dots', () => {
   const FLOORS: readonly FloorRectangle[] = [[0, 0, 576, 320]];
-
-  /** @returns The timers the process still waits for. */
-  function pendingTimers(): number {
-    return process.getActiveResourcesInfo().filter((resource) => resource === 'Timeout').length;
-  }
 
   /**
    * Builds the enclosed floor with the graph's dots shown and runs the test on what it emitted, with `setTimeout` mocked.

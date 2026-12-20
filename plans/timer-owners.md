@@ -9,8 +9,11 @@ the developer as the next design item after engine-api-names.md (2026-12-20).
   uses a raw timer (`grep -rnE "\b(setTimeout|setInterval|requestAnimationFrame)\(" source/game` finds none), so no
   game repo is touched.
 - **Decided 2026-12-20:** Q1 (see "Decisions"): no new abstraction, each leak is fixed where it is by its owner.
-- **Next:** Phase 1 (the network layer), in a fresh session.
-- Line references are as of `f0b972a1`.
+- **Phase 1 done (2026-12-20)**, committed on `engine-structure` (see its entry below):
+  WebSocket delays owned by the socket, the WebRTC signaling socket's lifetime, a full `WebRTCDriver.Shutdown`.
+  Live check by the developer passed (2026-12-20).
+- **Next:** Phase 2 (the page and the cleanups, C and D, and G1 item 5 closed), in a fresh session.
+- Line references in "Context" are as of `f0b972a1`; Phase 1 moved the `NetworkDrivers.ts` lines.
 
 ## Context
 
@@ -163,7 +166,73 @@ closed in between is dropped, as the socket drops it today; with no timer left i
    page, so a `Scope` is the wrong owner and a new class would wrap three `clearTimeout` calls.
 2. **(2026-12-20, decided in planning, not a fork):** the joined client's signaling socket closes when its session
    socket does (B), and jitter keeps order (A). Both are fixes of behavior nobody wants, not choices.
+3. **(2026-12-20, Phase 1, implementation):** the signaling socket is released by one rule, not only from
+   `#ForceClose`: it stays while the driver hosts (or is creating a session) or has a socket that is not
+   `DISCONNECTED`. Every path that ends a WebRTC socket goes through `#MarkDisconnected`, because `Network.Close`
+   skips a socket already disconnected, so the design's `#ForceClose` hook alone missed the common case (the host's
+   `peer-left`, `session-closed`, a closed data channel, a failed join).
+4. **(2026-12-20, Phase 1, implementation):** the per-socket delay state of A is a small class, `DelayLine`
+   (`network/DelayLine.ts`), since it is needed three times (client send and receive, server send). It is specific to
+   `net_delay_*`, not the general timer abstraction Q1 ruled out. A client's close event goes through the receive
+   line, so delayed messages are read before the socket ends.
 
 ## Open questions
 
 None.
+
+## Phase log
+
+### What actually shipped in Phase 1 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`, with the developer's go-ahead):
+  - `source/engine/network/DelayLine.ts` (new): an ordered delay queue behind a single timer. `schedule(delay,
+    jitter, callback)` makes a callback due at `max(due of the one ahead, now + delay ± jitter/2)`, `clear()` drops
+    them all, `isEmpty`. Times are `Date.now()` (a debugging aid; a wall-clock jump shifts the queue once).
+  - `WebSocketDriver` (`NetworkDrivers.ts`): the client socket state holds `sendDelay` and `receiveDelay`, the
+    server's `sendDelay`. `#FlushSendBuffer` and `#OnMessageClient` go through them (still synchronous while the
+    delay is 0 and the line is empty). `Close` and `#OnErrorClient` clear both (`static #ClearDelays`), the server's
+    `close`/`error` handlers clear `sendDelay`. `#OnCloseClient` clears the sends and puts the switch to
+    `DISCONNECTING` behind the delayed messages still waiting.
+  - `WebRTCDriver`: `#DisconnectSignaling()` (handlers detached, socket closed, reconnect cancelled; `Listen(false)`
+    calls it), `#IsSignalingNeeded()`, `#ReleaseUnneededSignaling()` (sends `leave-session` if a session is still
+    known, forgets it, disconnects) and `#MarkDisconnected(qsocket)`, used by `#ForceClose`, `#ClosePeerConnection`,
+    `#OnSessionClosed`, `#OnSignalingError`, the data channels' `onclose`/`onerror` and `GetMessage`'s
+    `DISCONNECTING` → `DISCONNECTED`. `#ScheduleReconnect` schedules nothing, and its timer does nothing, when the
+    socket is not needed. `Listen(true)` releases the reconnect it may have scheduled when signaling fails at once.
+    `Shutdown` stops the viewer probes, the host's out-of-band connections, keep-alive and server info
+    subscriptions, and calls `#DisconnectSignaling()`.
+  - `#OnSessionClosed` and `#OnSignalingError` now forget the session before marking the socket, so the release check
+    sees the driver as no longer hosting.
+- **Deviations:** decisions 3 and 4. Beyond the design: the close-event ordering of a delayed WebSocket client
+  (found while writing A: with `net_delay_receive`, a close took effect before the messages ahead of it and the
+  client never read them), and the `Listen(true)` failure path.
+- **Tests:** `test/common/delay-line.test.ts` (new, 4 tests: jitter keeps order, each callback at its own time, a
+  callback scheduled while releasing, `clear`). `test/common/network-drivers.test.ts`: "WebSocketDriver net_delay_*"
+  (receive and send order under jitter, `Close` drops held messages, a server close waits behind them) and "WebRTCDriver
+  signaling socket lifetime" (host's `peer-left` closes the joined client's socket, leaving a game sends
+  `leave-session` and closes it, a client still in the game reconnects, a client whose join fails does not, a host's
+  `Listen(false)` still closes it, `Shutdown` leaves no timer, probe, out-of-band connection or socket). Each fix test
+  was run against the unchanged code in a separate worktree and failed there (the two guards, reconnect and
+  `Listen(false)`, passed, as they should; the old `Shutdown` left intervals that kept the test process alive). The
+  three WebRTC scenario helpers now end with `driver.Shutdown()` instead of clearing timers by hand.
+  `pendingTimers()` moved from `navigation.test.ts` to `test/support/timers.ts`. Last runs: `npm test` 4023/4023 pass
+  (before the last lint fix, which changed only test callback signatures and a JSDoc tag; the two files rerun after
+  it: 44/44), `npm run typecheck` zero errors, ESLint clean on every changed file.
+- **Verification:** the developer's live check passed (2026-12-20). No automated browser pass: it needs a hosting page, a second page joining it and a local master server;
+  the developer asks before any GPU browser run. Live check left to the developer: join a WebRTC game, leave it (and
+  separately, have the host quit), then wait past the master server's idle drop: no "Signaling connection closed
+  unexpectedly" and no reconnect lines (`developer 1` shows "Signaling no longer needed, disconnecting" instead).
+  Also `net_delay_receive 200; net_delay_receive_jitter 200` on a WebSocket connection to a dedicated server: play
+  without protocol errors.
+- **Docs:** `docs/webrtc.md`, "WebRTCDriver Implementation": the signaling socket's lifetime. Help strings of
+  `net_delay_send_jitter` and `net_delay_receive_jitter` (`Network.ts`): milliseconds, "without reordering messages".
+  JSDoc of `WebRTCDriver.Shutdown`, `DelayLine` and the new private methods.
+- **Left open:**
+  - `WebRTCDriver.Close`'s 5 s flush deadline can run after `Shutdown` (it checks `DISCONNECTING` and then only
+    force-closes a socket whose signaling is gone). Bounded and harmless; left as in the plan's table.
+  - Fixed in the same session at the developer's request (was pre-existing): a host whose `create-session` failed
+    (signaling `error`, or the socket dropping while it waited) kept `creatingSession` true until `listen 0`, so a
+    second `listen 1` said "Already hosting". `#OnSignalingError` now clears it when the failed socket is a host's.
+    Test: "a host whose create-session fails can listen again" (fails without the fix). The three WebRTC scenario
+    helpers share `installWebRTCGlobals` now. Last runs: `npm test` 4024/4024, typecheck zero, ESLint clean. Worth its own look.
+  - Phase 2 as planned (C, D, G1 item 5 in `plan-file-sync.md`).

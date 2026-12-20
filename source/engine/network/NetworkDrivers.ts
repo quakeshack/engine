@@ -6,6 +6,7 @@ import type { SzBuffer } from './MSG.ts';
 import type Network from './Network.ts';
 import { eventBus } from '../common/EventBus.ts';
 import { formatIP } from './Misc.ts';
+import { DelayLine } from './DelayLine.ts';
 
 type Throwable = Error | string | number | boolean | null | undefined | { message?: string };
 type NetworkPayload = SzBuffer;
@@ -129,7 +130,11 @@ type ClientWebSocketSocketState = {
   kind: 'websocket';
   mode: 'client';
   receiveQueue: Uint8Array[];
+  /** Incoming messages and the close held back by `net_delay_receive`. */
+  receiveDelay: DelayLine;
   sendQueue: Uint8Array[];
+  /** Outgoing messages held back by `net_delay_send`. */
+  sendDelay: DelayLine;
   webSocket: BrowserWebSocketWithSocket;
 };
 
@@ -138,6 +143,8 @@ type ServerWebSocketSocketState = {
   mode: 'server';
   receiveQueue: Uint8Array[];
   sendQueue: Uint8Array[];
+  /** Outgoing messages held back by `net_delay_send`. */
+  sendDelay: DelayLine;
   webSocket: NodeWebSocketLike;
 };
 
@@ -666,7 +673,9 @@ export class WebSocketDriver extends BaseDriver {
         kind: 'websocket',
         mode: 'client',
         receiveQueue: [],
+        receiveDelay: new DelayLine(),
         sendQueue: [],
+        sendDelay: new DelayLine(),
         webSocket: browserSocket,
       };
     } catch (error) {
@@ -739,7 +748,7 @@ export class WebSocketDriver extends BaseDriver {
       return false;
     }
 
-    const { sendQueue, webSocket } = socketState;
+    const { sendDelay, sendQueue, webSocket } = socketState;
 
     switch (webSocket.readyState) {
       case 2:
@@ -758,16 +767,16 @@ export class WebSocketDriver extends BaseDriver {
         break;
       }
 
-      if (this.net.delay_send.value === 0) {
+      if (this.net.delay_send.value === 0 && sendDelay.isEmpty) {
         webSocket.send(toArrayBuffer(message));
       } else {
-        setTimeout(() => {
+        sendDelay.schedule(this.net.delay_send.value, this.net.delay_send_jitter.value, () => {
           webSocket.send(toArrayBuffer(message));
 
           if (webSocket.readyState > 1) {
             qsocket.state = QSocket.STATE_DISCONNECTED;
           }
-        }, this.net.delay_send.value + (Math.random() - 0.5) * this.net.delay_send_jitter.value);
+        });
       }
     }
 
@@ -814,7 +823,24 @@ export class WebSocketDriver extends BaseDriver {
       socketState.webSocket.close(1000);
     }
 
+    if (socketState !== null) {
+      WebSocketDriver.#ClearDelays(socketState);
+    }
+
     qsocket.state = QSocket.STATE_DISCONNECTED;
+  }
+
+  /**
+   * Drops the messages a socket still holds back: a closed socket discards what is sent to it, and
+   * nothing of it may outlive it.
+   * @param socketState The ending socket's state.
+   */
+  static #ClearDelays(socketState: WebSocketSocketState): void {
+    socketState.sendDelay.clear();
+
+    if (socketState.mode === 'client') {
+      socketState.receiveDelay.clear();
+    }
   }
 
   #OnErrorClient(socket: BrowserWebSocketWithSocket, _error: Event): void {
@@ -824,6 +850,12 @@ export class WebSocketDriver extends BaseDriver {
 
     this.net.con.PrintError(`WebSocketDriver._OnErrorClient: lost connection to ${socket.qsocket.address}\n`);
     socket.qsocket.state = QSocket.STATE_DISCONNECTED;
+
+    const socketState = getWebSocketState(socket.qsocket);
+
+    if (socketState !== null) {
+      WebSocketDriver.#ClearDelays(socketState);
+    }
   }
 
   #OnMessageClient(socket: BrowserWebSocketWithSocket, message: MessageEvent<string | ArrayBuffer>): void {
@@ -839,18 +871,18 @@ export class WebSocketDriver extends BaseDriver {
 
     const socketState = getWebSocketState(socket.qsocket);
 
-    if (socketState === null) {
+    if (socketState === null || socketState.mode !== 'client') {
       return;
     }
 
-    if (this.net.delay_receive.value === 0) {
+    if (this.net.delay_receive.value === 0 && socketState.receiveDelay.isEmpty) {
       socketState.receiveQueue.push(new Uint8Array(data));
       return;
     }
 
-    setTimeout(() => {
+    socketState.receiveDelay.schedule(this.net.delay_receive.value, this.net.delay_receive_jitter.value, () => {
       socketState.receiveQueue.push(new Uint8Array(data));
-    }, this.net.delay_receive.value + (Math.random() - 0.5) * this.net.delay_receive_jitter.value);
+    });
   }
 
   #OnOpenClient(socket: BrowserWebSocketWithSocket): void {
@@ -860,12 +892,27 @@ export class WebSocketDriver extends BaseDriver {
   }
 
   #OnCloseClient(socket: BrowserWebSocketWithSocket): void {
-    if (socket.qsocket === undefined || socket.qsocket.state !== QSocket.STATE_CONNECTED) {
+    const qsocket = socket.qsocket;
+
+    if (qsocket === undefined || qsocket.state !== QSocket.STATE_CONNECTED) {
       return;
     }
 
     this.net.con.DPrint('WebSocketDriver._OnCloseClient: connection closed.\n');
-    socket.qsocket.state = QSocket.STATE_DISCONNECTING;
+
+    const socketState = getWebSocketState(qsocket);
+    socketState?.sendDelay.clear();
+
+    if (socketState === null || socketState.mode !== 'client' || socketState.receiveDelay.isEmpty) {
+      qsocket.state = QSocket.STATE_DISCONNECTING;
+      return;
+    }
+
+    // The messages still held back arrived before the close: it waits behind them, or the client
+    // would stop reading before they are due.
+    socketState.receiveDelay.schedule(0, 0, () => {
+      qsocket.state = QSocket.STATE_DISCONNECTING;
+    });
   }
 
   #OnConnectionServer(ws: NodeWebSocketLike, req: NodeIncomingMessageLike): void {
@@ -877,6 +924,7 @@ export class WebSocketDriver extends BaseDriver {
       mode: 'server',
       receiveQueue: [],
       sendQueue: [],
+      sendDelay: new DelayLine(),
       webSocket: ws,
     };
 
@@ -892,12 +940,14 @@ export class WebSocketDriver extends BaseDriver {
     ws.on('close', () => {
       this.net.con.DPrint('WebSocketDriver._OnConnectionServer.disconnect: client disconnected\n');
       sock.state = QSocket.STATE_DISCONNECTED;
+      getWebSocketState(sock)?.sendDelay.clear();
       eventBus.publish('net.connection.close', sock);
     });
 
     ws.on('error', () => {
       this.net.con.DPrint('WebSocketDriver._OnConnectionServer.disconnect: client errored out\n');
       sock.state = QSocket.STATE_DISCONNECTED;
+      getWebSocketState(sock)?.sendDelay.clear();
       eventBus.publish('net.connection.error', sock);
     });
 
@@ -1052,10 +1102,25 @@ export class WebRTCDriver extends BaseDriver {
     return true;
   }
 
+  /**
+   * Stops everything the driver still runs on its own: the viewer ping probes, the host's
+   * out-of-band connections, keep-alive and server info subscriptions, and the signaling socket
+   * with its reconnect. `Network.Shutdown` closes the sockets before this, so a hosted or joined
+   * session has sent its `leave-session` already.
+   */
   override Shutdown(): void {
     if (!this.net.dedicated) {
       window.removeEventListener('pagehide', this.#handlePageHide);
     }
+
+    for (const sessionId of Array.from(this.viewerOobProbes.keys())) {
+      this.stopSessionPing(sessionId);
+    }
+
+    this.#CloseAllOobConnections();
+    this.#StopPingInterval();
+    this.#StopServerInfoSubscriptions();
+    this.#DisconnectSignaling();
 
     super.Shutdown();
   }
@@ -1429,7 +1494,7 @@ export class WebRTCDriver extends BaseDriver {
   }
 
   #ScheduleReconnect(): void {
-    if (this.reconnectTimer !== null) {
+    if (this.reconnectTimer !== null || !this.#IsSignalingNeeded()) {
       return;
     }
 
@@ -1438,9 +1503,88 @@ export class WebRTCDriver extends BaseDriver {
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
+
+      if (!this.#IsSignalingNeeded()) {
+        return;
+      }
+
       this.net.con.DPrint('WebRTCDriver: Attempting to reconnect...\n');
       this.#ConnectSignaling();
     }, delay);
+  }
+
+  /**
+   * Whether anything still needs the driver's own signaling socket: a hosted session (or one being
+   * created), or a socket of this driver that is not disconnected yet; a joined client hears
+   * through it when its host leaves.
+   * @returns True while the socket has a reason to stay open.
+   */
+  #IsSignalingNeeded(): boolean {
+    if (this.isHost || this.creatingSession) {
+      return true;
+    }
+
+    for (const sock of this.net.activeSockets) {
+      if (sock.driver === this && sock.state !== QSocket.STATE_DISCONNECTED) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Closes the signaling socket and cancels its reconnect once nothing needs them anymore, so a
+   * client that left someone else's game keeps no idle socket that the master server drops later
+   * and the driver reopens every few seconds.
+   */
+  #ReleaseUnneededSignaling(): void {
+    if (this.signalingWs === null && this.reconnectTimer === null) {
+      return;
+    }
+
+    if (this.#IsSignalingNeeded()) {
+      return;
+    }
+
+    this.net.con.DPrint('WebRTCDriver: Signaling no longer needed, disconnecting\n');
+
+    if (this.sessionId !== null) {
+      this.#SendSignaling({ type: 'leave-session' });
+    }
+
+    this.sessionId = null;
+    this.peerId = null;
+    this.hostToken = null;
+    this.#DisconnectSignaling();
+  }
+
+  /** Detaches and closes the signaling socket and cancels a pending reconnect. */
+  #DisconnectSignaling(): void {
+    if (this.signalingWs !== null) {
+      this.signalingWs.onclose = null;
+      this.signalingWs.onerror = null;
+      this.signalingWs.onmessage = null;
+      this.signalingWs.onopen = null;
+      this.signalingWs.close();
+      this.signalingWs = null;
+    }
+
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  /**
+   * Marks one of the driver's sockets disconnected and lets the signaling socket go if that was
+   * the last thing needing it. `Network.Close` skips a socket that is disconnected already, so
+   * every path that ends a socket without `Close` goes through here.
+   * @param qsocket The socket that ended.
+   */
+  #MarkDisconnected(qsocket: QSocket): void {
+    qsocket.state = QSocket.STATE_DISCONNECTED;
+    this.#ReleaseUnneededSignaling();
   }
 
   #RestoreSession(): void {
@@ -1651,7 +1795,6 @@ export class WebRTCDriver extends BaseDriver {
 
     if (failedSocket !== null) {
       this.net.con.PrintError(`WebRTCDriver: Connection failed - ${message.error}\n`);
-      failedSocket.state = QSocket.STATE_DISCONNECTED;
 
       const webRtcData = getWebRTCSocketState(failedSocket);
 
@@ -1662,6 +1805,13 @@ export class WebRTCDriver extends BaseDriver {
         this.isHost = false;
       }
 
+      // The failed socket was the session being created: without this, `listen 1` would answer
+      // "Already hosting" until `listen 0`.
+      if (webRtcData?.isHost === true) {
+        this.creatingSession = false;
+      }
+
+      this.#MarkDisconnected(failedSocket);
       return;
     }
 
@@ -1871,13 +2021,13 @@ export class WebRTCDriver extends BaseDriver {
 
     const sock = this.#FindSocketBySession(this.sessionId);
 
-    if (sock !== null) {
-      sock.state = QSocket.STATE_DISCONNECTED;
-    }
-
     this.sessionId = null;
     this.peerId = null;
     this.isHost = false;
+
+    if (sock !== null) {
+      this.#MarkDisconnected(sock);
+    }
   }
 
   #CreatePeerConnection(sock: QSocket, peerId: string, initiator: boolean): RTCPeerConnection | null {
@@ -2010,12 +2160,12 @@ export class WebRTCDriver extends BaseDriver {
 
     channel.onclose = () => {
       this.net.con.DPrint(`WebRTCDriver: Data channel ${channel.label} closed with ${peerId}\n`);
-      sock.state = QSocket.STATE_DISCONNECTED;
+      this.#MarkDisconnected(sock);
     };
 
     channel.onerror = (event) => {
       this.net.con.PrintError(`WebRTCDriver: Data channel error with ${peerId}: ${event.error.message} (${event.error.errorDetail})\n`);
-      sock.state = QSocket.STATE_DISCONNECTED;
+      this.#MarkDisconnected(sock);
     };
 
     channel.onmessage = (event) => {
@@ -2059,7 +2209,7 @@ export class WebRTCDriver extends BaseDriver {
     }
 
     socketData.dataChannels.delete(peerId);
-    sock.state = QSocket.STATE_DISCONNECTED;
+    this.#MarkDisconnected(sock);
   }
 
   /**
@@ -2336,7 +2486,7 @@ export class WebRTCDriver extends BaseDriver {
       }
 
       if (qsocket.state === QSocket.STATE_DISCONNECTING) {
-        qsocket.state = QSocket.STATE_DISCONNECTED;
+        this.#MarkDisconnected(qsocket);
         return -1;
       }
 
@@ -2507,7 +2657,7 @@ export class WebRTCDriver extends BaseDriver {
       }
     }
 
-    qsocket.state = QSocket.STATE_DISCONNECTED;
+    this.#MarkDisconnected(qsocket);
   }
 
   ShouldListen(): boolean {
@@ -2531,6 +2681,7 @@ export class WebRTCDriver extends BaseDriver {
       if (!this.#ConnectSignaling()) {
         this.net.con.PrintWarning('WebRTCDriver: Failed to connect to signaling server\n');
         this.creatingSession = false;
+        this.#ReleaseUnneededSignaling();
         return;
       }
 
@@ -2586,19 +2737,7 @@ export class WebRTCDriver extends BaseDriver {
       this.#SendSignaling({ type: 'leave-session' });
     }
 
-    if (this.signalingWs !== null) {
-      this.signalingWs.onclose = null;
-      this.signalingWs.onerror = null;
-      this.signalingWs.onmessage = null;
-      this.signalingWs.onopen = null;
-      this.signalingWs.close();
-      this.signalingWs = null;
-    }
-
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.#DisconnectSignaling();
 
     if (this.sessionId !== null) {
       this.net.con.DPrint('WebRTCDriver: Session torn down, no longer accepting connections\n');
