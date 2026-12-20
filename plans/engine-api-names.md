@@ -3,7 +3,7 @@
 ## Status
 
 Planned 2026-12-20. G1 design item 2 ("Client API names") in [plan-file-sync.md](plan-file-sync.md), picked by the
-developer as the next design item after cvar-system.md (2026-12-20). No code changed.
+developer as the next design item after cvar-system.md (2026-12-20).
 
 - **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3), and the same branch in
   both games: `source/game/id1` and Hellwave (each on its own `engine-structure` since cvar-system Phase 4).
@@ -11,8 +11,10 @@ developer as the next design item after cvar-system.md (2026-12-20). No code cha
   properties on both APIs, the topic namespaces `View`, `Screen`, `Time`, `Session`, an `Iterate` prefix for
   generators, and the full reach (both APIs, `ServerEngineAPI extends CommonEngineAPI`, the engine's and games' own
   generators).
-- **Next:** Phase 1 (the client API) in a fresh session. Nothing blocks it.
-- Line references are as of `99b0131a`.
+- **Done:** Phase 1 (the client API), 2026-12-20, see "What actually shipped in Phase 1". Committed on
+  `engine-structure`: id1 `c09a488`, Hellwave `846fce6`, the engine with the id1 pointer.
+- **Next:** Phase 2 (the server API) in a fresh session. Nothing blocks it.
+- Line references in Context and Design are as of `99b0131a`.
 
 ## Context
 
@@ -121,6 +123,9 @@ Settled without asking (implementation detail or a project rule already covers i
 4. **Intermission:** one read-only `intermission` of a shared enum (none, map exit, finale, cutscene) and a method to
    set it, which id1's HUD calls with "map exit" and "none". id1's behavior does not change.
 5. **Property spelling:** camelCase words (`maxClients`, `levelName`), no Quake run-togethers.
+6. **`Menu.toScreenPosition` is a method too** (found in Phase 1, missing from A's list): `ToScreenPosition`.
+7. **`Session.SetIntermission` invalidates the viewport** as the `svc.intermission` handlers do (Phase 1): the
+   intermission view fills the screen for a game that starts its own, the one visible change of this plan.
 
 ## Goals
 
@@ -204,8 +209,8 @@ out, `npm test` and ESLint green.
    intermission at the end of a map, effects, menus). Commits: id1, Hellwave, outer with the pointer.
 2. **The server API**: E, D on the server API, `maxPlayers`, decision 3 and the `startEdictId` FIXMEs,
    `TracelineLegacy`. Both games. A short browser pass (a map with triggers, a level change).
-3. **The engine's own generators** (Q4 (a)): the ~15 internal ones and the games' own, rule D. No contract
-   change; no browser pass needed beyond the tests.
+3. **The engine's own generators** (Q4 (a)): the ~15 internal ones and the games' own, rule D, and the
+   `ClientDlight` type (left by Phase 1). No contract change; no browser pass needed beyond the tests.
 
 ## Documentation
 
@@ -232,6 +237,60 @@ Renames are checked by the compiler; the tests below cover what it cannot.
   `CommonEngineAPI` (an existing server API test extended, not a copy of the source).
 - Browser: Phase 1 with id1 (HUD, `timedemo`-free normal play, the end-of-map intermission, an explosion, the options
   menu) and Hellwave (HUD, buy menu); Phase 2 a level change with id1.
+
+## What actually shipped in Phase 1 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`: id1 `c09a488`, Hellwave `846fce6`, the engine's commit
+  "Engine: the client API's new names" with the id1 pointer):
+  - `ClientEngineAPI` ([ClientEngineAPI.ts](../source/engine/client/ClientEngineAPI.ts)): `CL`, `SV`, `VID`, `SCR`
+    gone; `View` (`angles`, `origin`, `contents`, `entityNum`, `size`, `rect`, `CalculateDefault`), `Screen`
+    (`width`, `height`, `pixelRatio`), `Time` (`local`, `game`, `frame`: the FIXME is resolved), `Session`
+    (`connected`, `paused`, `hosting`, `maxClients`, `levelName`, `serverInfo`, `gravity`, `intermission`,
+    `SetIntermission`, `GetScore`), each member with a JSDoc that says where it is read from. `GetModel`,
+    `AllocateDynamicLight`, `IterateEntities`, `IterateVisibleEntities` (JSDoc: lazy). `Key.GetKeyForBinding`, the
+    seven `Effects.*` and four `PostProcess.*` in PascalCase, `Menu.ToScreenPosition`. `ModById` and `AllocEntity`
+    removed. `GetViewmodelEntity`'s JSDoc points at `SpawnClientEntity` instead of `AllocEntity`.
+  - `intermissionMode` (`NONE`, `MAP_EXIT`, `FINALE`, `CUTSCENE`) in [Defs.ts](../source/shared/Defs.ts), re-exported
+    by id1's `Defs.ts`. `ClientRuntimeState.intermission` is typed with it, and the `svc.intermission`/`finale`/
+    `cutscene` handlers write it by name.
+  - id1: every client call site (HUD, menu, color shifts, effect events, gibs, bubbles, player, misc), the HUD's
+    intermission goes through `Session.SetIntermission(intermissionMode.MAP_EXIT / NONE)` and compares the modes by
+    name; the client test double (`test/client/fixtures.ts`) has the new shape. Hellwave: its call sites and test
+    doubles.
+- **Deviations:**
+  - `Menu.toScreenPosition` was not in the plan's list but is a camelCase method: renamed to `ToScreenPosition` (and
+    the engine's own `M.toScreenPosition` it calls, to match `M`'s other PascalCase methods). Hellwave's own helper
+    `MenuCommon.toScreenPosition` is the game's and kept its name.
+  - `Session.SetIntermission` also calls `Viewport.Invalidate()`, as the `svc.intermission` handlers do. The old
+    setter (`CL.intermission = true`) did not, so id1's intermission, which the HUD starts, left the 3D view at its
+    size above the status bar until something else invalidated it. Now it fills the screen, as Quake's does. The plan
+    said id1's behavior would not change; this is the one visible change, and a fix.
+  - `Session.serverInfo` and `GetScore` got return types (`Record<string, string>`, `ScoreSlot`); `GetScore` asserts
+    the slot is in range.
+  - The `ClientDlight` type keeps its name (a type, not a member; no game names it). Left for Phase 3 with the
+    internal names.
+- **Tests:** `test/common/client-engine-api-connection-state.test.ts` renamed to `client-engine-api-session.test.ts`
+  and extended: `Time.local`/`game`/`frame` read three different clocks, `SetIntermission` reports the mode it set
+  and invalidates the viewport. `test/client/client-server-command-handlers.test.ts`: `svc.intermission`, `finale`,
+  `cutscene` are each reported as their mode through `Session.intermission`. id1 `test/client/client.test.ts`: the
+  intermission event sets map exit and `server.spawning` sets none (the HUD path had no test). The rest are renames
+  in test doubles. Last runs: `npm test` 3976 pass, 0 fail; `npm run typecheck` 0 errors (engine, both games);
+  ESLint clean on every changed file.
+- **Verification:** browser pass on software GL (SwiftShader, no real GPU), 2026-12-20. id1 (`lq_e1m1`): HUD,
+  nailgun muzzle flash light, rocket explosion (particles and light), options menu and back, the end-of-map
+  intermission (reached through `trigger_changelevel`) with the 3D view filling the whole canvas behind it. Hellwave
+  (`hw_doom`): main menu, HUD (money, timer), buy menu with its blur and cleared on close. No "is not a function" or
+  undefined-property errors in either. Not checked: pointer lock and mouse look (headless), a purchase in the buy
+  menu, the New Game form's later pages, a before/after comparison of the intermission (judged against the canvas).
+  Seen and not caused by this phase as far as can be told: Hellwave's profile page clips its CONTINUE button at the
+  bottom right of a 960x600 canvas (the layout code only had a method renamed); not compared with `HEAD`.
+- **Docs:** `code-style-guide.instructions.md` (the generator rule and the engine API rule), a "Naming" section in
+  `docs/game-module-contract.md` (with the list of renames) and its `Effects` paragraph; `client-entities.md`,
+  `color-shifts.md`, `sprites.md`, `skeletal-models.md`, `post-process-effects.md`, `menu-system.md` (also the
+  renamed test file); JSDoc in `ClientEdict.ts`, `GameInterfaces.ts`, `ClientEntities.ts`, `Menu.ts`.
+  `docs/browser-verification.md` names the engine's own `VID`, not the API, and is unchanged.
+- **Left open:** the Hellwave CONTINUE clipping above (check against `HEAD` before treating it as a bug); id1's
+  `HUD.ts` imports `cvarFlags` from `@/shared/Defs.ts` instead of id1's `Defs.ts` (older, untouched).
 
 ## Open questions
 

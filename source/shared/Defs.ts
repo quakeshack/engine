@@ -223,6 +223,20 @@ export enum waterlevel {
 }
 
 /**
+ * Which intermission the client shows (`ClientEngineAPI.Session.intermission`).
+ */
+export enum intermissionMode {
+  /** none, the game is played */
+  NONE = 0,
+  /** the end of a map, `svc.intermission` or the game's own (`Session.SetIntermission`) */
+  MAP_EXIT = 1,
+  /** the end of an episode with its text, `svc.finale` */
+  FINALE = 2,
+  /** a text shown over the running map, `svc.cutscene` */
+  CUTSCENE = 3,
+}
+
+/**
  * Optional engine behaviors a game module opts into through `identification.capabilities` (both server and client).
  * None at the moment: the last one, `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK`, became `ServerEntity.linkPadding`.
  */

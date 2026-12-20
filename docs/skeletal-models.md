@@ -136,7 +136,7 @@ const origin = new Vector();
 const angles = new Vector();
 
 if (engine.GetEntityTag(entity, 'tag_flash', origin, angles)) {
-  const light = engine.AllocDlight(entity.num);   // an effect placed on the weapon that is drawn
+  const light = engine.AllocateDynamicLight(entity.num);   // an effect placed on the weapon that is drawn
   light.origin = origin;
 }
 ```
@@ -155,7 +155,7 @@ if (engine.GetEntityTag(entity, 'tag_flash', origin, angles)) {
   works out where an attached child is only when its parent is freed).
 - **The muzzle flash**: an entity with `EF_MUZZLEFLASH` puts its dynamic light on the model's `tag_flash` when it has one (the pose
   does not blend during a flash, like for alias models), and 20 units ahead and 16 up from the origin, as always, when it has not.
-- **Beams** (`ClientEngineAPI.Effects.beam`, the lightning of a game such as id1): a beam starts at the muzzle of the entity that fired it, the same place the muzzle flash
+- **Beams** (`ClientEngineAPI.Effects.Beam`, the lightning of a game such as id1): a beam starts at the muzzle of the entity that fired it, the same place the muzzle flash
   uses, and follows it every frame while the beam lasts (the end stays where the server's trace hit). A shooter without a muzzle starts it where the server sent it
   (its origin plus 16 up). The local player's own beam starts at the player's origin in first person (the player's model is not drawn, the viewmodel is, so
   its muzzle is not on the screen) and at the muzzle in a chase view (`chase_active 1`).
@@ -214,7 +214,7 @@ works like an alias one, and the game describes it through `ClientGameInterface.
 ```ts
 viewmodel = {
   visible: true,
-  model: engine.ModForName('progs/v_axe.iqm'),
+  model: engine.GetModel('progs/v_axe.iqm'),
   frame: 0,                                   // used while `sequence` is -1 or missing, and by models without sequences
   sequence: engine.GetSequenceIndex('progs/v_axe.iqm', 'swing'),
   animtime: lastSwingTime,                    // optional: the client time the sequence started; missing leaves it to the engine

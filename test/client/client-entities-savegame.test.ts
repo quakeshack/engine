@@ -23,7 +23,7 @@ installPageServices({ engineApi: createClientEngineApi() });
 
 /**
  * A synthetic client-only handler standing in for a real debris/shell-casing handler: saves a
- * die time relative to `engine.CL.time`, the same convention `Particles.SerializeParticles()` uses for
+ * die time relative to `engine.Time.local`, the same convention `Particles.SerializeParticles()` uses for
  * `die`, and a trivial model so `setOrigin()`'s `linkEdict()` succeeds without assertion noise.
  */
 class TestDebrisHandler extends BaseClientEdictHandler {
@@ -32,17 +32,17 @@ class TestDebrisHandler extends BaseClientEdictHandler {
   spawn() {
     this.clientEdict.model = createBoundsModel(new Vector(-8, -8, -8), new Vector(8, 8, 8));
     if (this.dieTime === 0) {
-      this.dieTime = this.engine.CL.time + 5.0;
+      this.dieTime = this.engine.Time.local + 5.0;
     }
   }
 
   serialize() {
-    return ClientSerialization.serialize({ dieTime: this.dieTime - this.engine.CL.time });
+    return ClientSerialization.serialize({ dieTime: this.dieTime - this.engine.Time.local });
   }
 
   deserialize(data: ClientSerializableValue) {
     const restored = ClientSerialization.deserialize(data as SerializedData) as { dieTime: number };
-    this.dieTime = this.engine.CL.time + restored.dieTime;
+    this.dieTime = this.engine.Time.local + restored.dieTime;
   }
 }
 
@@ -68,7 +68,7 @@ function withTestGameModule(callback: () => void) {
 /**
  * Runs a callback with a minimal `CL.state` (time + a trivial single-leaf worldmodel) installed,
  * so `ClientEdict.setOrigin()`/`linkEdict()` succeeds for real without assertion noise.
- * @param time value for `CL.state.time` (and thus `engine.CL.time`)
+ * @param time value for `CL.state.time` (and thus `engine.Time.local`)
  * @param callback
  */
 function withMockClRegistry(time: number, callback: () => void) {
@@ -94,7 +94,7 @@ void describe('ClientEntities.serialize/deserialize (save/load)', () => {
         assert.deepEqual(entry.origin, [1, 2, 3]);
         assert.deepEqual(entry.angles, [4, 5, 6]);
         assert.deepEqual(entry.velocity, [7, 8, 9]);
-        // dieTime (15.0) saved relative to CL.time (10.0) -- matches SerializedParticle's die convention.
+        // dieTime (15.0) saved relative to Time.local (10.0) -- matches SerializedParticle's die convention.
         assertNear((entry.handlerData as { dieTime: [string, number] }).dieTime[1], 5.0, 1e-9);
       });
     });

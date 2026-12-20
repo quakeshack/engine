@@ -15,7 +15,7 @@ import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts';
 import ClientEntities, { type ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import Vector from '../../source/shared/Vector.ts';
-import { effect } from '../../source/shared/Defs.ts';
+import { effect, intermissionMode } from '../../source/shared/Defs.ts';
 import { ServerEntityState } from '../../source/engine/server/ServerEntityState.ts';
 import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import type Server from '../../source/engine/server/Server.ts';
@@ -169,6 +169,37 @@ void describe('svc.cvar', () => {
       clientPmove.movevars = previousMoveVars;
     }
   });
+});
+
+void describe('svc.intermission, svc.finale, svc.cutscene', () => {
+  const cases = [
+    { name: 'svc.intermission', command: Protocol.svc.intermission, text: null, mode: intermissionMode.MAP_EXIT },
+    { name: 'svc.finale', command: Protocol.svc.finale, text: 'The End', mode: intermissionMode.FINALE },
+    { name: 'svc.cutscene', command: Protocol.svc.cutscene, text: 'Meanwhile', mode: intermissionMode.CUTSCENE },
+  ];
+
+  for (const { name, command, text, mode } of cases) {
+    void test(`${name} is reported to the client game as its own intermission mode`, () => {
+      const mockedRegistry = createMockClientRegistry();
+      const { message } = mockedRegistry.NET;
+
+      message.writeByte(command);
+
+      if (text !== null) {
+        message.writeString(text);
+      }
+
+      try {
+        void withMockClientRegistry(mockedRegistry, () => {
+          parseServerMessage();
+        });
+
+        assert.equal(createClientEngineApi().Session.intermission, mode);
+      } finally {
+        clientRuntimeState.intermission = intermissionMode.NONE;
+      }
+    });
+  }
 });
 
 void describe('svc.spawnstatic', () => {

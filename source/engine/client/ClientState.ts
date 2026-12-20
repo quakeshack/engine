@@ -3,6 +3,7 @@ import { QSocket } from '../network/NetworkDrivers.ts';
 import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Vector from '../../shared/Vector.ts';
+import { intermissionMode } from '../../shared/Defs.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
 import type { BrushModel } from '../common/model/BSP.ts';
 import type { SerializedParticle } from './renderer/effects/Particles.ts';
@@ -184,7 +185,8 @@ class ClientRuntimeState {
   pitchvel = 0.0;
   driftmove = 0.0;
   laststop = 0.0;
-  intermission = 0;
+  /** Which intermission is shown. */
+  intermission: intermissionMode = intermissionMode.NONE;
   time = 0.0;
   latency = 0.0;
   last_received_message = 0.0;
@@ -301,7 +303,7 @@ class ClientRuntimeState {
     this.pitchvel = 0.0;
     this.driftmove = 0.0;
     this.laststop = 0.0;
-    this.intermission = 0;
+    this.intermission = intermissionMode.NONE;
     this.time = 0.0;
     this.last_received_message = 0.0;
     this.viewentity = 0;

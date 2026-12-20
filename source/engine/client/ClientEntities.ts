@@ -296,7 +296,7 @@ export class ClientEdict {
    * has looked; a handler that wants every shot compares this count with the one it saw last, instead of sampling `effects`.
    */
   muzzleFlashCount = 0;
-  /** The client clock (`CL.time`) when the last of those shots was read, so that a handler can leave out one it comes to see long after (the entity was out of view). */
+  /** The client clock (`ClientEngineAPI.Time.local`) when the last of those shots was read, so that a handler can leave out one it comes to see long after (the entity was out of view). */
   muzzleFlashTime = -Infinity;
   /**
    * Rotations a game put on joints of this entity's skeletal model, on top of its animation (`ClientEngineAPI.SetEntityJointAngles`);

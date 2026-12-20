@@ -3,7 +3,7 @@ import * as Def from '../common/Def.ts';
 import Cmd from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
 import { HostError } from '../common/Errors.ts';
-import { effect } from '../../shared/Defs.ts';
+import { effect, intermissionMode } from '../../shared/Defs.ts';
 import GameModule from '../common/GameModule.ts';
 import { engineApi } from './PageServices.ts';
 import { ModelScope } from '../common/Mod.ts';
@@ -842,7 +842,7 @@ function handleCdTrack() {
  * Enters the intermission state.
  */
 function handleIntermission() {
-  clientRuntimeState.intermission = 1;
+  clientRuntimeState.intermission = intermissionMode.MAP_EXIT;
   markRefdefDirty();
 }
 
@@ -850,7 +850,7 @@ function handleIntermission() {
  * Displays the finale text block.
  */
 function handleFinale() {
-  clientRuntimeState.intermission = 2;
+  clientRuntimeState.intermission = intermissionMode.FINALE;
   markRefdefDirty();
   eventBus.publish('client.center-print', net.message.readString());
 }
@@ -859,7 +859,7 @@ function handleFinale() {
  * Plays a cutscene by showing a center print.
  */
 function handleCutscene() {
-  clientRuntimeState.intermission = 3;
+  clientRuntimeState.intermission = intermissionMode.CUTSCENE;
   markRefdefDirty();
   eventBus.publish('client.center-print', net.message.readString());
 }

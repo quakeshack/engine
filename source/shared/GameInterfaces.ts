@@ -411,7 +411,7 @@ export interface ClientGameInterface {
   /**
    * Calculates the first-person view of a frame, in place of the engine's (bob, roll into a strafe, damage kick,
    * idle sway, smoothing of steps). The engine does the pitch drift before, and after it: the model and frame of
-   * the weapon, `updateRefDef`, and the chase camera. `ClientEngineAPI.View.calculateDefault` is the engine's own
+   * the weapon, `updateRefDef`, and the chase camera. `ClientEngineAPI.View.CalculateDefault` is the engine's own
    * calculation, for a game that wants it and adjusts the result. Leave it out to get the engine's.
    * @param input What the view is calculated from.
    * @param result Where the eye and the weapon go. Write every member.

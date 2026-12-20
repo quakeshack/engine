@@ -147,12 +147,12 @@ export default class M {
 
   /**
    * Convert a virtual-space point (in the current page's viewport) into a real screen pixel
-   * position -- exposed to game code via `ClientEngineAPI.Menu.toScreenPosition` for a
+   * position -- exposed to game code via `ClientEngineAPI.Menu.ToScreenPosition` for a
    * `customDraw` that needs to place a resolution-aware `DrawPic`/`DrawString` call (a different
    * coordinate system from `M`'s own drawing primitives) at a virtual-space position.
    * @returns The equivalent real screen position.
    */
-  static toScreenPosition(x: number, y: number): { x: number; y: number } {
+  static ToScreenPosition(x: number, y: number): { x: number; y: number } {
     const { viewport, resolved } = M.#activeViewport();
     return viewport.toScreen(resolved, x, y);
   }

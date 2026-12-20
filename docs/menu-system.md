@@ -108,7 +108,7 @@ renders differently for pages that don't opt in).
 of `menuStack`, or whichever page `M.withRenderingPage()` is temporarily rendering — see
 `DialogPage`'s backdrop drawing) and resolves every `M.Print`/`M.DrawPic`/... call against it, so
 a page's content is always written in its own virtual coordinates regardless of the real canvas
-size. Exposed to game code as `ClientEngineAPI.Menu.toScreenPosition`/`viewportScale` (for a
+size. Exposed to game code as `ClientEngineAPI.Menu.ToScreenPosition`/`viewportScale` (for a
 `customDraw` that needs to place a resolution-aware `DrawPic`/`DrawString` call at a
 virtual-space position) and `ClientEngineAPI.Menu.MenuViewport` (the class itself, so a mod can
 construct its own instead of using the classic space).
@@ -327,7 +327,7 @@ static readonly Menu = {
   // Mouse position, in the current page's own MenuViewport space
   mouseX: number;
   mouseY: number;
-  toScreenPosition(x: number, y: number): { x: number; y: number }; // virtual-space -> real screen pixels
+  ToScreenPosition(x: number, y: number): { x: number; y: number }; // virtual-space -> real screen pixels
   viewportScale: number;         // current page's resolved virtual-to-real pixel scale
 
   // Low-level drawing primitives (current page's own MenuViewport space -- see M above)
@@ -544,8 +544,8 @@ how) a game module chooses to present them (see [`events.md`](events.md#host) fo
 - `test/common/client-engine-api-menu.test.ts`,
   `test/common/client-engine-api-multiplayer.test.ts`,
   `test/common/client-engine-api-save-slots.test.ts`,
-  `test/common/client-engine-api-connection-state.test.ts` — `ClientEngineAPI.Menu`/
-  `.Multiplayer`/`.SaveSlots`/`.CL.connected`/`.SV.active` register/open/add-item round-trips,
+  `test/common/client-engine-api-session.test.ts` — `ClientEngineAPI.Menu`/
+  `.Multiplayer`/`.SaveSlots`/`.Session.connected`/`.Session.hosting` register/open/add-item round-trips,
   using the same `engineMocks` pattern as other client API tests.
 - `test/common/host-alert.test.ts` — `ClientHost.EndGame` and `Host.HandleCrash` (for a `HostError`) publish `host.alert` with the
   right severity, and `Con.PrintError`/`PrintSuccess` still fire even with nothing subscribed.

@@ -53,7 +53,7 @@ Behavior lives in a `BaseClientEdictHandler` subclass (`source/shared/ClientEdic
 ```typescript
 const gib = engine.SpawnClientEntity('my_gib');   // persistent by default
 
-gib.model = engine.ModForName('progs/gib1.mdl');  // must be precached by the server
+gib.model = engine.GetModel('progs/gib1.mdl');  // must be precached by the server
 gib.angles.clear();                               // a fresh entity has Infinity angles
 gib.velocity.set(velocity);
 gib.setOrigin(origin);                            // links it into the world, needs the model
@@ -63,7 +63,7 @@ gib.spawn({ delay: 0.5 });                        // optional parameters for the
 - **Set the model before `setOrigin()`.** Linking an entity into the BSP needs its bounds.
 - **Always move an entity with `setOrigin()`**, never by writing `origin`. It recomputes the BSP leafs the PVS culling relies on.
 - **Models have to be precached by the server**, otherwise they are not in the client's model list. A handler declares them in `static _precache(engineAPI)`, and the game's handler registry calls that for every handler when the server precaches its resources, the way `BaseEntity._precache()` works for server entities.
-- **`model` and `sequence` are accessors.** Assigning looks the same, but a *different* model or sequence stamps `animtime` with the client clock, which restarts the animation of a model that plays a sequence from its entity's own clock (a sprite with `phase: spawn`, a skeletal model). Writing the value an entity already has changes nothing, so the server repeating a `sequence` does not restart a running one. Set `animtime` afterwards to start somewhere else (`CL.time - elapsed` resumes), and `framerate` (1 by default) scales the speed. A persistent entity that is restored from a save gets its `sequence`, `animtime` and `framerate` back, so its animation resumes where it was. `frame` is a plain field: it picks a pose or an image, and for an image sprite it picks nothing (`sequence` does).
+- **`model` and `sequence` are accessors.** Assigning looks the same, but a *different* model or sequence stamps `animtime` with the client clock, which restarts the animation of a model that plays a sequence from its entity's own clock (a sprite with `phase: spawn`, a skeletal model). Writing the value an entity already has changes nothing, so the server repeating a `sequence` does not restart a running one. Set `animtime` afterwards to start somewhere else (`Time.local - elapsed` resumes), and `framerate` (1 by default) scales the speed. A persistent entity that is restored from a save gets its `sequence`, `animtime` and `framerate` back, so its animation resumes where it was. `frame` is a plain field: it picks a pose or an image, and for an image sprite it picks nothing (`sequence` does).
 - `SpawnClientEntity(classname, { persistent: false })` is for entities something else regenerates on every connect. Almost everything wants the default.
 
 ### Triggering it from the server
@@ -122,7 +122,7 @@ A client-side analog of the server's state machine, for a triggered effect with 
 }, 'flash');
 
 override think(): void {
-  this.#sequence.tick(this.engine.CL.time);
+  this.#sequence.tick(this.engine.Time.local);
 }
 ```
 
@@ -138,19 +138,19 @@ override think(): void {
 
 ### Counting shots: `muzzleFlashCount`
 
-The server sets `EF_MUZZLEFLASH` on an entity for one datagram and clears it. A client frame that reads two datagrams (a slow frame, a burst of messages after a hitch) sees the bit set and cleared again before any handler runs, so a handler that samples `effects` loses that shot, with a light, a sprite or a sound of it. `ClientEdict.muzzleFlashCount` counts, while the engine reads the updates, every time a server update **sets** the bit (an update that keeps it set is the same flash), and `muzzleFlashTime` is the client clock (`CL.time`) of the last one. A handler remembers the count it saw and compares:
+The server sets `EF_MUZZLEFLASH` on an entity for one datagram and clears it. A client frame that reads two datagrams (a slow frame, a burst of messages after a hitch) sees the bit set and cleared again before any handler runs, so a handler that samples `effects` loses that shot, with a light, a sprite or a sound of it. `ClientEdict.muzzleFlashCount` counts, while the engine reads the updates, every time a server update **sets** the bit (an update that keeps it set is the same flash), and `muzzleFlashTime` is the client clock (`Time.local`) of the last one. A handler remembers the count it saw and compares:
 
 ```typescript
 const fresh = this.clientEdict.muzzleFlashCount - this.#seen;
 this.#seen = this.clientEdict.muzzleFlashCount;
-if (fresh > 0 && this.engine.CL.time - this.clientEdict.muzzleFlashTime < 0.2) { /* flash */ }
+if (fresh > 0 && this.engine.Time.local - this.clientEdict.muzzleFlashTime < 0.2) { /* flash */ }
 ```
 
 Leave out a shot that is not fresh: an entity that was out of view counts shots too, and a flash must not pop out of it when it comes back. Take the first count the handler ever sees as the baseline (an entity that is met with shots already counted did not just fire them). id1's player handler does this for its light, and Hellwave's for the flash sprite.
 
 ### Other client API a handler can use
 
-`CL.time`, `CL.frametime` and `CL.gravity` for timing and physics, `Traceline()` for the world, `DetermineStaticWorldContents()` for water and the like, `AllocDlight()` for dynamic lights, `RocketTrail()` for trails, `Effects` for particle effects and beams, `PlaySoundAt()` for a sound at a place.
+`Time.local`, `Time.frame` and `Session.gravity` for timing and physics, `Traceline()` for the world, `DetermineStaticWorldContents()` for water and the like, `AllocateDynamicLight()` for dynamic lights, `RocketTrail()` for trails, `Effects` for particle effects and beams, `PlaySoundAt()` for a sound at a place.
 
 ## Save games
 
@@ -158,7 +158,7 @@ Particles were always saved. Persistent client-only entities are saved the same 
 
 For each persistent entity the engine stores its classname, model name, origin, angles, velocity and physics state (`movetype`, `avelocity`, `gravity`, `onGround`), plus whatever the handler's `serialize()` returns. A handler restores the rest in `deserialize()`.
 
-- **Times are saved relative to `CL.time`** and re-anchored on load, as the particle system does. Save `die - CL.time`, not `die`.
+- **Times are saved relative to `Time.local`** and re-anchored on load, as the particle system does. Save `die - Time.local`, not `die`.
 - Build the value with `ClientSerialization.serialize()` (`source/shared/ClientSerialization.ts`). It supports numbers, strings, booleans, arrays, vectors and nested objects. Entity references and functions are deliberately not supported.
 - On load the engine allocates the entity, restores its model, calls `spawn()` without parameters, restores origin, angles, velocity and the physics state, and then calls `deserialize()`. So `spawn()` may roll fresh random values or set a move type, and what was saved wins.
 - Changing what a handler saves is a save-game format change for that handler. The engine's `gamestateVersion` guards the overall layout.
@@ -175,7 +175,7 @@ The engine only calls `GetClientEdictHandler(classname)`. How a game answers is 
 
 - **Cosmetic only.** Client-only entities are not synchronized between players: every client rolls its own spin and lifetime. Anything that affects gameplay stays on the server.
 - **No prediction or reconciliation.** There is nothing to correct against.
-- **Timers keep running while the game is paused**, `CL.time` does not stop. The engine's physics does, so a gib hangs in the air until the pause ends.
+- **Timers keep running while the game is paused**, `Time.local` does not stop. The engine's physics does, so a gib hangs in the air until the pause ends.
 - **`think()` is not culled.** Only drawing and `emit()` are. Many hundreds of expensive handlers add up.
 - **World collision only.** `Traceline()` on the client traces the static world, not other entities.
 
