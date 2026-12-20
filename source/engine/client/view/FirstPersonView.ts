@@ -90,7 +90,6 @@ export default class FirstPersonView {
     if (count < 10.0) {
       count = 10.0;
     }
-    clientRuntimeState.faceanimtime = clientRuntimeState.time + 0.2;
 
     const { forward, right } = ent.angles.angleVectors();
     FirstPersonView.dmg_roll = count * (from[0] * right[0] + from[1] * right[1] + from[2] * right[2]) * viewCvars.kickroll.value;

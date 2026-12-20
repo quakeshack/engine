@@ -2,7 +2,7 @@
 
 ## Status
 
-Planned 2026-12-19. Phases 1 to 6 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+Planned 2026-12-19. All seven phases done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
 "Mechanical cleanup" group: one phase per item, in the order of G1.
 
 - **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
@@ -10,10 +10,11 @@ Planned 2026-12-19. Phases 1 to 6 done 2026-12-20. Part of G1 in [plan-file-sync
 - **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
   dead id1 leftovers that plan's search found in the engine.
 - **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class), Phase 3 (magic numbers),
-  Phase 4 (`writeEntitiesToClient`), Phase 5 (TODO/FIXME sweep) and Phase 6 (`// CR:` comments), 2026-12-20; see
-  their logs below. Phases 1 to 6 are committed on `engine-structure` (Phase 5: `c3c410dd`).
-- **Next:** Phase 7, the dead id1 leftovers (Design G), the last phase. Nothing blocks it. After it, the PR (or the next
-  G1 plan, as the developer decides).
+  Phase 4 (`writeEntitiesToClient`), Phase 5 (TODO/FIXME sweep), Phase 6 (`// CR:` comments) and Phase 7 (dead id1
+  leftovers), 2026-12-20; see their logs below. Phases 1 to 6 are committed on `engine-structure` (Phase 5: `c3c410dd`,
+  Phase 6: `3d44eab9`); Phase 7 is uncommitted in the working tree until the developer confirms.
+- **Next:** nothing left in this plan. The PR from `engine-structure` to `main`, or the next G1 plan first, as the
+  developer decides (the branch holds all of G1, decided 2026-12-12).
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
 
@@ -275,6 +276,8 @@ keeps anything that turns out to have a reader.
 | [ClientState.ts:189-213](../source/engine/client/ClientState.ts#L189-L213) | `stats`, `items`, `item_gettime`, `faceanimtime`, `completed_time`, `gametype` | written (`FirstPersonView.ts:93`; `ClientServerCommandHandlers.ts:974`, `:983`, `:993`), never read; the writes go too |
 | [ServerMessages.ts:32-71](../source/engine/server/ServerMessages.ts#L32-L71) | `ServerMessageEntity`'s `ammo_*`, `armorvalue`, `currentammo`, `items`, `items2`, `weapon`, `weaponmodel` | declared, never read. *Done 2026-12-19 by game-entity-contract.md Phase 1: the shape is gone, `ServerEntity` does not have these members* |
 | [Protocol.ts:51-56](../source/engine/network/Protocol.ts#L51-L56), [:68](../source/engine/network/Protocol.ts#L68), [:92-93](../source/engine/network/Protocol.ts#L92-L93) | `su.items`, `su.armor`, `su.weapon`, `svc.updatestat`, `svc.killedmonster`, `svc.foundsecret` | nothing outside `Protocol.ts` uses them. Deleting a protocol constant leaves its number unused: keep the numbering (no renumbering, no protocol version change) |
+
+*Phase 7 deleted every row but the one game-entity-contract.md had already done, plus `su.weaponframe`; results in the Phase 7 log.*
 
 ## Phasing
 
@@ -629,3 +632,37 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
   behavior (the deleted line was commented out). The `dedicated` cvar is gone from `cvarlist`; not looked at in a game.
 - **Docs:** `docs/console.md` (the cvar example); JSDoc as above.
 - **Left open:** nothing for Phase 7.
+
+### What actually shipped in Phase 7 (2026-12-20)
+
+- **Shipped** (uncommitted in the working tree on `engine-structure`, waiting for the developer's yes). Each name was
+  grepped in `source/engine`, `source/shared`, `source/game/id1`, `source/game/hellwave` (checked out), `test/`,
+  `scripts/` and the docs first; none had a reader beyond the ones listed here, which went with it.
+  - `source/engine/common/Def.ts`: `stat`, `it`, `rit`, `hit` gone (89 lines).
+  - `source/shared/Defs.ts`: `clientStat` gone (no game reads it; id1 and Hellwave have their own `clientStatSlots`).
+  - `source/engine/client/ClientState.ts`: `stats` (and `createLegacyStatsArray`, `Def.stat`'s only reader), `items`,
+    `item_gettime`, `faceanimtime`, `completed_time`, `gametype`, with their resets in `clear()`. No game can read
+    them: `ClientEngineAPI` exposes none of them.
+  - Their writes: `FirstPersonView.ApplyDamage` (`faceanimtime`), `handleIntermission`, `handleFinale`,
+    `handleCutscene` in `ClientServerCommandHandlers.ts` (`completed_time`).
+  - `source/engine/network/Protocol.ts`: `su.items`, `su.weaponframe`, `su.armor`, `su.weapon`, `svc.updatestat`,
+    `svc.killedmonster`, `svc.foundsecret`. Numbers kept free with a comment each, as `svc` 23 already was; protocol
+    version unchanged (46). `CL.svc_strings` is built with `Object.entries(Protocol.svc)`, so a received 3, 27 or 28
+    now shows as an unknown command in the parser's error, which is what it is.
+  - `CL.PredictUsercmd`'s comment no longer names `Def.stat.health`.
+- **Deviations:** `su.weaponframe` (`1 << 12`) was not in the table; it is the same id1 status bar data with no
+  reader and no writer, so it went with `items`, `armor` and `weapon`. **Seen, not changed:** `su.velocity1` to
+  `su.velocity3` have no reader or writer either, but they are generic movement, not id1 data; left for whoever next
+  touches clientdata (not tracked elsewhere).
+- **Tests:** none added (deletions of things nothing reads, as planned). `test/client/cl.test.ts`: the `PredictUsercmd`
+  regression asserted that `CL.state.stats` stayed zero; that assertion went, the test still fails if `pmove.dead` comes
+  back (its `pmove.dead === false` check). `test/client/first-person-view-damage.test.ts`: the damage event test no
+  longer checks `faceanimtime` (renamed to what it checks). `test/client/client-messages.test.ts`: the removed fields
+  left its state fixtures. ESLint clean on every touched file, `npm run typecheck` zero (Hellwave checked out),
+  `npm test` 3947/3947, both production builds succeed.
+- **Verification:** no browser or dedicated server run (none planned; nothing that was read changed). Not checked in a
+  game: an intermission, which no longer records `completed_time` (no reader).
+- **Docs:** none, as planned; no doc named any of the deleted members.
+- **Left open:** nothing for this plan. From earlier phases and still open: id1's `client/Menu.ts:170` and
+  `client/HUD.ts:428` comments (Phases 2 and 5), the `stateTime` in `ClientMessages.ts` (Phase 5), the
+  `writeEntitiesToClient` items for G1 design item 8 (Phase 4).

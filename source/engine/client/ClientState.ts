@@ -32,14 +32,6 @@ type ClientMoveCommand = {
 
 type ClientLoadData = [string | null, SerializedParticle[] | null, SerializedClientEntity[] | null];
 
-/**
- * Create a stats array sized to the numeric legacy stat entries.
- * @returns Fresh zeroed stat slots.
- */
-function createLegacyStatsArray(): number[] {
-  return Object.values(Def.stat).filter((value) => typeof value === 'number').map(() => 0);
-}
-
 /** The engine events a client game receives, derived from `engineEventTable` (`shared/EngineEvents.ts`). */
 const clientGameEvents = clientGameEventNames;
 
@@ -186,10 +178,6 @@ class ClientRuntimeState {
   /** server-acknowledged pmType (PM_TYPE), seeds prediction with the same movement mode the server used */
   ackedPmType = 0;
 
-  stats = createLegacyStatsArray();
-  items = 0;
-  item_gettime = new Array(32).fill(0.0);
-  faceanimtime = 0.0;
   viewangles = new Vector();
   punchangle = new Vector();
   idealpitch = 0.0;
@@ -197,7 +185,6 @@ class ClientRuntimeState {
   driftmove = 0.0;
   laststop = 0.0;
   intermission = 0;
-  completed_time = 0;
   time = 0.0;
   latency = 0.0;
   last_received_message = 0.0;
@@ -210,7 +197,6 @@ class ClientRuntimeState {
   model_precache: BaseModel[] = [];
   sound_precache: SFX[] = [];
   levelname: string | null = null;
-  gametype = 0;
   onground = false;
   maxclients = 1;
   scores: ScoreSlot[] = [];
@@ -309,10 +295,6 @@ class ClientRuntimeState {
     this.ackedPmTime = 0;
     this.ackedPmOldButtons = 0;
     this.ackedPmType = 0;
-    this.stats = createLegacyStatsArray();
-    this.items = 0;
-    this.item_gettime.fill(0.0);
-    this.faceanimtime = 0.0;
     this.viewangles = new Vector();
     this.punchangle = new Vector();
     this.idealpitch = 0.0;
@@ -320,7 +302,6 @@ class ClientRuntimeState {
     this.driftmove = 0.0;
     this.laststop = 0.0;
     this.intermission = 0;
-    this.completed_time = 0;
     this.time = 0.0;
     this.last_received_message = 0.0;
     this.viewentity = 0;
@@ -330,7 +311,6 @@ class ClientRuntimeState {
     this.model_precache.length = 0;
     this.sound_precache.length = 0;
     this.levelname = null;
-    this.gametype = 0;
     this.onground = false;
     this.maxclients = 1;
     this.scores.length = 0;

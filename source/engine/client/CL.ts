@@ -529,10 +529,10 @@ export default class CL {
     // which already resolves dead/noclip/normal with the server's precedence
     // (PmovePlayer.resolvePmType), so a noclip/spectating player predicts
     // free-fly movement instead of ordinary gravity/collision. pmove.dead is
-    // intentionally left at its default false — the old
-    // `CL.state.stats[Def.stat.health] <= 0` read was never populated by any
-    // current protocol handler, so it was always true and silently forced
-    // every prediction into PM_TYPE.DEAD, overriding this.
+    // intentionally left at its default false — the old read of a legacy
+    // health stat was never populated by any current protocol handler, so it
+    // was always true and silently forced every prediction into
+    // PM_TYPE.DEAD, overriding this.
     pmove.pmType = from.pmType;
 
     pmove.cmd.set(u);

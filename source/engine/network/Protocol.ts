@@ -48,12 +48,10 @@ export enum su {
   velocity2 = 1 << 6,
   velocity3 = 1 << 7,
   moveack = 1 << 8,
-  items = 1 << 9,
+  // 1 << 9 was items: a game sends its status bar data as clientdata fields.
   onground = 1 << 10,
   inwater = 1 << 11,
-  weaponframe = 1 << 12,
-  armor = 1 << 13,
-  weapon = 1 << 14,
+  // 1 << 12 to 1 << 14 were weaponframe, armor and weapon, as items above.
 }
 
 export const CMD_BUFFER_SIZE = 64;
@@ -65,7 +63,7 @@ export const svc = Object.freeze({
   null: 0,
   nop: 1,
   disconnect: 2,
-  updatestat: 3,
+  // 3 was updatestat: a game sends its stats as clientdata fields or client events.
   version: 4,
   setview: 5,
   sound: 6,
@@ -89,8 +87,7 @@ export const svc = Object.freeze({
   setpause: 24,
   signonnum: 25,
   centerprint: 26,
-  killedmonster: 27,
-  foundsecret: 28,
+  // 27 and 28 were killedmonster and foundsecret: a game counts them itself and tells its clients.
   spawnstaticsound: 29,
   intermission: 30,
   finale: 31,

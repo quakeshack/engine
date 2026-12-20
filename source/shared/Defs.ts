@@ -223,15 +223,6 @@ export enum waterlevel {
 }
 
 /**
- * Thin client information and legacy `updatestat` values.
- */
-export enum clientStat {
-  STAT_HEALTH = 0,
-  STAT_WEAPON = 2,
-  STAT_WEAPONFRAME = 5,
-}
-
-/**
  * Optional engine behaviors a game module opts into through `identification.capabilities` (both server and client).
  * None at the moment: the last one, `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK`, became `ServerEntity.linkPadding`.
  */

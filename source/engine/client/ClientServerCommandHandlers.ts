@@ -840,7 +840,6 @@ function handleCdTrack() {
  */
 function handleIntermission() {
   clientRuntimeState.intermission = 1;
-  clientRuntimeState.completed_time = clientRuntimeState.time;
   markRefdefDirty();
 }
 
@@ -849,7 +848,6 @@ function handleIntermission() {
  */
 function handleFinale() {
   clientRuntimeState.intermission = 2;
-  clientRuntimeState.completed_time = clientRuntimeState.time;
   markRefdefDirty();
   eventBus.publish('client.center-print', net.message.readString());
 }
@@ -859,7 +857,6 @@ function handleFinale() {
  */
 function handleCutscene() {
   clientRuntimeState.intermission = 3;
-  clientRuntimeState.completed_time = clientRuntimeState.time;
   markRefdefDirty();
   eventBus.publish('client.center-print', net.message.readString());
 }

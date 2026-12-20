@@ -4,7 +4,6 @@ import { createCvarStub } from '../support/cvarStub.ts';
 
 import CL from '../../source/engine/client/CL.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
-import * as Def from '../../source/engine/common/Def.ts';
 import * as Protocol from '../../source/engine/network/Protocol.ts';
 import { PM_TYPE, Pmove, type PhysEnt } from '../../source/engine/common/Pmove.ts';
 import type ClientDemos from '../../source/engine/client/ClientDemos.ts';
@@ -92,13 +91,10 @@ void describe('CL.PredictUsercmd', () => {
     // CL.state.ackedPmType via `from.pmType` (see CL.PredictMove).
     //
     // A second bug then masked the fix: PredictUsercmd used to also set
-    // `pmove.dead = CL.state.stats[Def.stat.health] <= 0`, but nothing in
-    // the current protocol ever populates CL.state.stats (it's legacy/dead
-    // state — see the grep audit that removed it), so this was always true
-    // and silently forced pmType back to DEAD inside move(), overriding the
-    // seeded SPECTATOR value. Leaving CL.state.stats untouched at its
-    // all-zero default here reproduces exactly that failure condition.
-    assert.equal(CL.state.stats[Def.stat.health], 0, 'CL.state.stats must stay unpopulated to reproduce the old bug condition');
+    // `pmove.dead` from a legacy health stat that nothing in the protocol
+    // ever filled, so it was always true and silently forced pmType back to
+    // DEAD inside move(), overriding the seeded SPECTATOR value. The
+    // `pmove.dead` assertion below catches its return.
 
     const pmove = new Pmove().newPlayerMove();
 

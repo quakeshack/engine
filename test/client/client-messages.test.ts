@@ -74,9 +74,6 @@ void describe('ClientMessages', () => {
         ackedPmTime: 0,
         ackedPmOldButtons: 0,
         ackedPmType: 0,
-        items: 0,
-        item_gettime: new Array(32).fill(0),
-        stats: new Array(32).fill(0),
         gameAPI: {
           clientdata: {
             health: 10,
@@ -175,9 +172,6 @@ void describe('ClientMessages', () => {
         ackedPmFlags: 0,
         ackedPmTime: 0,
         ackedPmOldButtons: 0,
-        items: 0,
-        item_gettime: new Array(32).fill(0),
-        stats: new Array(32).fill(0),
         gameAPI: {
           clientdata: {
             inventory: [],
@@ -232,9 +226,6 @@ void describe('ClientMessages', () => {
       ackedPmFlags: 0,
       ackedPmTime: 0,
       ackedPmOldButtons: 0,
-      items: 0,
-      item_gettime: new Array(32).fill(0),
-      stats: new Array(32).fill(0),
       gameAPI: {
         clientdata: {
           target: null,
