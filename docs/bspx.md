@@ -34,7 +34,7 @@ instability, and is an engine-level property of the code path below, not somethi
 one game:
 
 - **Brush and legacy hull traces can still disagree at exact face/edge/corner contact.**
-  `EntityCollision._canUseHullPointFallback`/`_shouldPreferHullPointTrace`
+  `EntityCollision#canUseHullPointFallback`/`#shouldPreferHullPointTrace`
   ([EntityCollision.ts](../source/engine/common/collision/EntityCollision.ts), the narrow phase both
   the server and the client trace through) cross-checks
   point traces against the legacy hull path and prefers the hull result when the two disagree; a

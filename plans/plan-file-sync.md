@@ -76,7 +76,9 @@ stays open for the rest of G1):
   Collision lives in `common/collision/`, typed on a `CollisionEdict` contract; nothing under `client/` imports
   `server/physics/`, nothing in `common/collision/` imports `client/` or `server/`. Left open there: its decision 6
   (tests reaching into `_` members of the collision classes). Live check by the developer afterwards: succeeded. Decision 6 became Phase 4 of that plan (approach picked by the
-  developer 2026-12-20); it runs in a fresh session.
+  developer 2026-12-20), done 2026-12-20: the collision classes' internals are `protected` or `#private`, the tests
+  go through public behavior or a test subclass (`ScriptedServerCollision`). Its follow-ups (duplicate tests across
+  two files, other classes' `_` members) are listed in that plan's Phase 4 log.
   Last run: `npm test` 3933 of 3933, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed.
 - Next: the developer picks the next G1 design item or cleanup phase. The cleanup's phases can run before, after or
   between design items, each in a fresh session (`ServerMessages.ts` is in cleanup Phase 4 and design item 8; not in

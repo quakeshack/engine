@@ -9,13 +9,13 @@ second design item after the game entity contract, 2026-12-20).
   imports any of this (games reach collision through `ServerEngineAPI`/`ClientEngineAPI` traces, unchanged here), so
   neither `source/game/id1` nor Hellwave needs a branch.
 - **Decided 2026-12-20:** Q1 and Q2 (see "Decisions").
-- **Done: all three phases.** Phase 1 (2026-12-20), committed on `engine-structure`; Phase 2 (2026-12-20, run in the
+- **Done: all four phases.** Phase 1 (2026-12-20), committed on `engine-structure`; Phase 2 (2026-12-20, run in the
   same session as Phase 1 at the developer's request), committed on `engine-structure`; Phase 3 (2026-12-20, a fresh
-  session), committed on `engine-structure`. See "What actually shipped in Phase N". G1 item 3 in
+  session), committed on `engine-structure`; Phase 4 (2026-12-20, a fresh session), committed on
+  `engine-structure`. See "What actually shipped in Phase N". G1 item 3 in
   [plan-file-sync.md](plan-file-sync.md) is marked done.
-- **Next:** Phase 4 (decision 6's follow-up: test seams instead of `_` members, Design F) in a fresh session. The
-  developer picked its approach on 2026-12-20 (decision 6). Nothing blocks it. No PR of its own: `engine-structure`
-  carries all of G1 and stays open (plan-file-sync.md decision 3).
+- **Next:** nothing left in this plan. No PR of its own: `engine-structure` carries all of G1 and stays open
+  (plan-file-sync.md decision 3). Follow-ups found in Phase 4 are listed under its "Left open"; none blocks anything.
 - **Live check (developer, 2026-12-20, after Phase 3):** succeeded. Shooting enemies and the rest worked; this closes
   the paths Phase 2's headless run could not cover (decals, the client's entity traces, mouse-driven play).
 - Line references in "Context" and "Design" are as of `8e638ca0`. Since then `ServerCollisionSupport.ts` was split
@@ -505,6 +505,90 @@ The test count may change only where one test splits in two; the phase logs the 
   [plan-file-sync.md](plan-file-sync.md) marks G1 item 3 done.
 - **Left open:** decision 6's follow-up. The live check listed then was done by the developer afterwards (Status). `CollisionStates.ts` stays one file
   (Phase 1's reason still holds).
+
+### What actually shipped in Phase 4 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`):
+  - `EntityCollision`: `protected` are the members `ServerCollision` reads or the test subclass overrides:
+    `_getEntityModel`, `_getEntityCollisionState`, `_getHullFallbackState`, `_isPointTrace`, `_traceBrushModel`,
+    `_clipMoveToHullState`, `_clipMoveToEntityWithState`. Everything else is `#private` (`#getModelByIndex`,
+    `#getStaticWorldSource`, `#shouldPreferHullPointTrace`, `#canUseHullPointFallback`,
+    `#clipMoveToBrushStateWithHullFallback`, `#traceLegacyHullLine`, `#normalizeStaticWorldContents`,
+    `#pointContentsBrushStaticWorld`, the triangle helpers, `#createTriangleTraceContext`, `#clipMoveToTriangleState`).
+    Boy scout, no logic changed: the four type-guard wrappers `_isBrushModel`/`_isMeshModel`/`_isAliasModel`/
+    `_isSkeletalModel` became plain `instanceof` (the code style rules out wrappers around simple operations), and
+    `_clipMoveToBrushState`, which only forwarded to the hull-fallback variant, is gone.
+  - `ServerCollision`: every member of the broad phase is `#private`, `clipToLinks` included (no caller outside
+    `move`), and `sv` is `#sv`. Public: `move`, `testEntityPosition`, `MISSILE_MINS`/`MISSILE_MAXS`, and what it
+    inherits. `clipToLinks`' JSDoc ("Recursively checks the links in the area node BSP") described the old area
+    tree; it now says what it does. The two malformed-trace assertion messages name `#traceTouch`/`#createMoveClip`.
+  - `test/support/ScriptedServerCollision.ts`: `ScriptedServerCollision extends ServerCollision`, built with a
+    `CollisionScript` of `traceBrushModel`, `clipMoveToHullState`, `clipMoveToEntityWithState`. Each override runs
+    the script's function when given, the real backend otherwise, and hands the script the real backend as its
+    last argument (the malformed-trace test wraps it that way).
+  - `test/support/fixtures.ts`: `createDistantWorld()` (and its `DistantWorld` interface), a world edict
+    (`SOLID_BSP`, `MOVETYPE_PUSH` as a server spawns it) and model (a brush box at x = 1024 in a room of legacy hulls)
+    that a move near the origin never hits, through the brush path or the hull point fallback.
+- **The 30 test sites:**
+  - The 17 replacing sites (11 tests) build a `ScriptedServerCollision` where they assigned the stubs; scenarios and
+    assertions unchanged.
+  - The 13 calling sites go through public behavior; none stays on the subclass, none needed a new public method:
+    - position test (`_traceBrushModel`, both files): `clipMoveToEntity` with `start` equal to `end` against a
+      `SOLID_BSP` entity. See the deviation below for the case it gained.
+    - monster touch (`_getEntityCollisionState` + `_traceTouch`, `assertMonsterTouchUsesMeshHullFallback`): `move`
+      twice against the same `SOLID_MESH` blocker, a player stopping at the model's wall (x = 240) and a monster at
+      the blocker's bounding box (x = -176). The contrast replaces the `expectedStateCtor` check; the helper's
+      `expectedStateCtor` and unused `time` options went.
+    - skeletal joints (`traceSkeletalEntity`'s `state`): dropped; the `joint` assertions already prove the triangle
+      path (the bounding box reports no joint). The helper returns the trace only.
+    - missing geometry, alias and skeletal (4 `_getEntityCollisionState` calls): `clipMoveToEntity` twice, hitting
+      the bounding box (x = -8) instead of the wall (x = 0), with no joint; the warning is still checked once. The
+      entities got a bounding box and the mocked area hulls (`new EntityHulls(mockedCollisionModelSource())`).
+    - triangle candidates (`_getEntityCollisionState` + `_createTriangleTraceContext`): a `MeshCollisionState` and
+      `TriangleTraceContext` the test builds itself; no server mock needed any more.
+    - `_shouldSkipTouch` (2 tests in collision-regressions, renamed `ServerCollision.move …`): `move` over a mocked
+      area (`withDistantWorldAround`, a helper in that file): a point mover is stopped by a real entity at x = 16, a
+      boxed mover passes a zero-volume one.
+- **Deviations:**
+  - The position test pinned nothing of the zero-length branch it was written for. Removing the branch failed
+    neither the old test (checked by running HEAD's test file against the mutation) nor its rewrite: for a box that
+    only touches the brush, a zero-length sweep answers the same. Probed: the only difference today is a box sunk
+    into the brush, which the branch reports at fraction 0 and a zero-length sweep at fraction 1 (both startsolid and
+    allsolid). Both copies of the test now also check that case, and the comment says so.
+  - Boy-scout items beyond Design F: the type-guard wrappers and the forwarder above, `createDistantWorld`, the
+    `clipToLinks` JSDoc.
+- **Tests:**
+  - Counts unchanged: `server-collision.test.ts` 36 before and after, `collision-regressions.test.ts` 70.
+  - Mutation checks, each applied in a separate worktree, run against both files and reverted: (M1) zero-length
+    branch removed: both position tests fail; (M2) monsters never take the hull fallback: both monster-touch tests;
+    (M3) mesh models traced as their bounding box: monster-touch (mesh) and two mesh tests; (M4) skeletal as bounding
+    box: the three skeletal trace tests; (M5, M6) alias or skeletal without geometry traced as triangles anyway: the
+    two missing-geometry tests; (M7) the mesh spatial index returns every triangle: the candidates test; (M8) the
+    zero-volume skip removed: the boxed-mover test; (M9) zero-volume movers skip everything: both skip tests. For the
+    scripted tests: (M10) the hull point trace never wins: the four hull-preference tests; (M11) missiles not
+    expanded: both missile tests.
+  - Last runs: `npm test` 3933 pass, 0 fail; `npm run typecheck` zero errors (it also proves nothing outside the
+    classes reaches a member that became `protected` or `#private`); ESLint clean on every touched file;
+    `npm run build:production` and `npm run dedicated:build:production` succeed, and the browser bundle keeps the
+    private methods native (es2022, no `__privateMethod` helpers on the trace path).
+- **Verification:** no browser run, none needed (Phasing): visibility, two removed wrappers and tests only.
+- **Docs:** `docs/bspx.md` names `EntityCollision#canUseHullPointFallback`/`#shouldPreferHullPointTrace`. The
+  `writing-engine-tests` skill lists `createDistantWorld` and `ScriptedServerCollision`. JSDoc: `_traceBrushModel`,
+  `_clipMoveToHullState` and `_clipMoveToEntityWithState` say a subclass may answer in their place; `clipToLinks`;
+  the new subclass, its script, the fixture.
+- **Left open** (none of it blocks anything; candidates for a boy-scout pass of their own):
+  - Design F item 4, out of scope as planned: the two files still reach into `_` members of other classes:
+    `BSP29Loader._buildAllowedClipnodeMask` (8 sites), `_loadBrushList` (1), and `AliasModel`'s `_triangles`,
+    `_scale`, `_scale_origin`, `_num_tris`, `_num_verts` (test models built by hand).
+  - About a dozen tests exist in both `server-collision.test.ts` and `collision-regressions.test.ts` under the same
+    name (position test, world brush sweep, both hull-preference tests, rotated BSP, missiles, the legacy hull masks
+    and split points, the brush-backed contents tests). Phase 4 kept both copies, since the phase may not change the
+    test count; deleting one copy of each is a separate change.
+  - `EntityCollision.clipMoveToMesh` has no caller anywhere (source, scripts, tests); kept as Design F listed it as
+    public.
+  - `ServerArea._getModelByIndex` is a public `_` member of another class; not reached from outside, not collision's.
+  - `ServerCollision.#debugLogPointTraceHit` probes the model with `typeof … === 'object' && 'name' in …`; the model
+    types all have `name`, so it could narrow with `instanceof`.
 
 ## Documentation
 

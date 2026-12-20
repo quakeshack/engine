@@ -342,6 +342,27 @@ export function createBrushWorldModel({ axis = 0, center = [64, 0, 0], halfExten
   return model;
 }
 
+/** A world that stays out of the way: see {@link createDistantWorld}. */
+export interface DistantWorld {
+  /** The world entity, for `server.edicts[0]`. */
+  readonly worldEdict: MockEdict;
+  /** Its model, for `server.worldmodel` and `server.models[0]`. */
+  readonly worldModel: BrushModelWithBrushes;
+}
+
+/**
+ * Build a world for a `ServerCollision.move` test that is about entities: a brush box at x = 1024 in a room of legacy
+ * hulls that is empty within 2048 units, so a move near the origin hits nothing of the world, through the brush path or
+ * the hull point fallback. The world entity is `SOLID_BSP` and `MOVETYPE_PUSH`, as a server spawns it.
+ * @returns The world entity and its model.
+ */
+export function createDistantWorld(): DistantWorld {
+  return {
+    worldEdict: createMockEdict(createMockEntity({ movetype: moveType.MOVETYPE_PUSH, solidType: solid.SOLID_BSP })),
+    worldModel: createBrushWorldModel({ center: [1024, 0, 0], halfExtents: [16, 16, 16] }),
+  };
+}
+
 /**
  * Build a legacy hull-only world model for Pmove smoke tests.
  * @param mins Room mins.

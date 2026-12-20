@@ -40,7 +40,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
   static readonly MISSILE_MINS = new Vector(-15.0, -15.0, -15.0);
   static readonly MISSILE_MAXS = new Vector(15.0, 15.0, 15.0);
 
-  private readonly sv: CollisionHost;
+  readonly #sv: CollisionHost;
 
   /**
    * @param sv The server whose entities, area and time the traces use.
@@ -58,14 +58,14 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
         return sv.server?.time ?? 0.0;
       },
     }, modelSource);
-    this.sv = sv;
+    this.#sv = sv;
   }
 
   /**
    * Emit a developer-only summary for point-trace hits so live repros can
    * distinguish world hull issues from dynamic-entity hits.
    */
-  _debugLogPointTraceHit(trace: CollisionTrace<ServerEdict>, start: Vector, end: Vector, mins: Vector, maxs: Vector): void {
+  #debugLogPointTraceHit(trace: CollisionTrace<ServerEdict>, start: Vector, end: Vector, mins: Vector, maxs: Vector): void {
     if (!this._isPointTrace(mins, maxs)) {
       return;
     }
@@ -85,7 +85,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
       : '<none>';
     const classname = typeof hitEntity.classname === 'string' ? hitEntity.classname : '<no classname>';
 
-    this.sv.con.DPrint(
+    this.#sv.con.DPrint(
       `ServerCollision.move point trace hit ent=${trace.ent.num} classname=${classname} solid=${hitEntity.solid} movetype=${hitEntity.movetype} `
       + `modelindex=${hitEntity.modelindex} model=${modelName} fraction=${trace.fraction.toFixed(4)} `
       + `start=(${start[0].toFixed(1)} ${start[1].toFixed(1)} ${start[2].toFixed(1)}) `
@@ -99,7 +99,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
    * Missiles expand only against monsters.
    * @returns The mins and maxs used for the narrow-phase trace.
    */
-  _getTouchTraceExtents(clip: MoveClip, touch: ServerEdict): TraceExtents {
+  #getTouchTraceExtents(clip: MoveClip, touch: ServerEdict): TraceExtents {
     if ((touch.entity!.flags & Defs.flags.FL_MONSTER) !== 0) {
       return { mins: clip.mins2, maxs: clip.maxs2 };
     }
@@ -111,7 +111,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
    * Determine whether a touched entity should be skipped before narrow-phase tracing.
    * @returns True when the touched entity should be ignored.
    */
-  _shouldSkipTouch(clip: MoveClip, touch: ServerEdict): boolean {
+  #shouldSkipTouch(clip: MoveClip, touch: ServerEdict): boolean {
     const touchEntity = touch.entity!;
 
     if (touch === clip.passedict) {
@@ -147,7 +147,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
    * Check whether a touched entity overlaps the clip broadphase box.
    * @returns True when the touched entity overlaps the broadphase bounds.
    */
-  _touchOverlapsClipBounds(clip: MoveClip, touch: ServerEdict): boolean {
+  #touchOverlapsClipBounds(clip: MoveClip, touch: ServerEdict): boolean {
     const touchEntity = touch.entity!;
 
     return !(
@@ -166,7 +166,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
    * like OldOne and Boss still block other AI reliably.
    * @returns True when the touched mesh should be clipped through the hull fallback.
    */
-  _shouldUseHullFallbackForTouch(clip: MoveClip, touch: ServerEdict): boolean {
+  #shouldUseHullFallbackForTouch(clip: MoveClip, touch: ServerEdict): boolean {
     const passedictEntity = clip.passedict?.entity;
 
     if (passedictEntity === null || passedictEntity === undefined) {
@@ -181,11 +181,11 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
    * Run narrow-phase tracing against a touched entity using the correct extents.
    * @returns The collision trace against the touched entity.
    */
-  _traceTouch(clip: MoveClip, touch: ServerEdict): CollisionTrace<ServerEdict> {
-    const touchState = this._shouldUseHullFallbackForTouch(clip, touch)
+  #traceTouch(clip: MoveClip, touch: ServerEdict): CollisionTrace<ServerEdict> {
+    const touchState = this.#shouldUseHullFallbackForTouch(clip, touch)
       ? this._getHullFallbackState(touch)
       : (this._getEntityCollisionState(touch) ?? this._getHullFallbackState(touch));
-    const { mins, maxs } = this._getTouchTraceExtents(clip, touch);
+    const { mins, maxs } = this.#getTouchTraceExtents(clip, touch);
     const trace = this._clipMoveToEntityWithState(touchState, clip.start, mins, maxs, clip.end);
 
     console.assert(
@@ -197,7 +197,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
       && Number.isFinite(trace.plane.normal[1])
       && Number.isFinite(trace.plane.normal[2])
       && Number.isFinite(trace.plane.dist),
-      'ServerCollision._traceTouch produced malformed trace',
+      'ServerCollision.#traceTouch produced malformed trace',
     );
 
     return trace;
@@ -206,7 +206,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
   /**
    * Replace the current best clip trace when a touched entity produced a nearer hit.
    */
-  _updateClipTrace(clip: MoveClip, touch: ServerEdict, trace: CollisionTrace<ServerEdict>): void {
+  #updateClipTrace(clip: MoveClip, touch: ServerEdict, trace: CollisionTrace<ServerEdict>): void {
     if (trace.allsolid || trace.startsolid || trace.fraction < clip.trace.fraction) {
       trace.ent = touch;
       clip.trace = trace;
@@ -216,7 +216,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
   /**
    * Fill the broadphase AABB used to query touched entities for a trace.
    */
-  _updateClipBounds(clip: MoveClip): void {
+  #updateClipBounds(clip: MoveClip): void {
     for (let index = 0; index < 3; index++) {
       if (clip.end[index] > clip.start[index]) {
         clip.boxmins[index] = clip.start[index] + clip.mins2[index] - 1.0;
@@ -232,7 +232,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
    * Build the clip context used to trace a move through the world and dynamic entities.
    * @returns The initialized move clip context.
    */
-  _createMoveClip(
+  #createMoveClip(
     start: Vector,
     mins: Vector,
     maxs: Vector,
@@ -240,7 +240,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
     type: Defs.moveTypes,
     passedict: ServerEdict | null,
   ): MoveClip {
-    const worldEdict = this.sv.server.edicts[0];
+    const worldEdict = this.#sv.server.edicts[0];
     const worldState = this._getEntityCollisionState(worldEdict) ?? this._getHullFallbackState(worldEdict);
     const worldTrace = this._clipMoveToEntityWithState(worldState, start, mins, maxs, end);
     console.assert(
@@ -252,7 +252,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
       && Number.isFinite(worldTrace.plane.normal[1])
       && Number.isFinite(worldTrace.plane.normal[2])
       && Number.isFinite(worldTrace.plane.dist),
-      'ServerCollision._createMoveClip produced malformed world trace',
+      'ServerCollision.#createMoveClip produced malformed world trace',
     );
     const clip = new MoveClip(
       worldTrace,
@@ -266,23 +266,23 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
       passedict,
     );
 
-    this._updateClipBounds(clip);
+    this.#updateClipBounds(clip);
 
     return clip;
   }
 
   /**
-   * Recursively checks the links in the area node BSP for collision.
+   * Traces the move against every entity the area's tree finds in the clip box, keeping the nearest hit in the clip.
    */
-  clipToLinks(clip: MoveClip): void {
-    console.assert(this.sv.area.tree !== null, 'collision area tree must be initialized before clipping to links');
+  #clipToLinks(clip: MoveClip): void {
+    console.assert(this.#sv.area.tree !== null, 'collision area tree must be initialized before clipping to links');
 
-    for (const touch of this.sv.area.tree!.queryAABB(clip.boxmins, clip.boxmaxs)) {
-      if (this._shouldSkipTouch(clip, touch)) {
+    for (const touch of this.#sv.area.tree!.queryAABB(clip.boxmins, clip.boxmaxs)) {
+      if (this.#shouldSkipTouch(clip, touch)) {
         continue;
       }
 
-      if (!this._touchOverlapsClipBounds(clip, touch)) {
+      if (!this.#touchOverlapsClipBounds(clip, touch)) {
         continue;
       }
 
@@ -290,8 +290,8 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
         return;
       }
 
-      const trace = this._traceTouch(clip, touch);
-      this._updateClipTrace(clip, touch, trace);
+      const trace = this.#traceTouch(clip, touch);
+      this.#updateClipTrace(clip, touch, trace);
 
       if (clip.trace.allsolid) {
         return;
@@ -311,10 +311,10 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
     type: Defs.moveTypes,
     passedict: ServerEdict | null,
   ): CollisionTrace<ServerEdict> {
-    const clip = this._createMoveClip(start, mins, maxs, end, type, passedict);
+    const clip = this.#createMoveClip(start, mins, maxs, end, type, passedict);
 
-    this.clipToLinks(clip);
-    this._debugLogPointTraceHit(clip.trace, start, end, mins, maxs);
+    this.#clipToLinks(clip);
+    this.#debugLogPointTraceHit(clip.trace, start, end, mins, maxs);
     return clip.trace;
   }
 
