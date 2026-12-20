@@ -12,15 +12,15 @@ import {
   BrushCollisionState,
   CollisionTriangle,
   CollisionState,
-  CollisionTrace,
   HullCollisionState,
   MeshCollisionState,
-  MoveClip,
   SkeletalCollisionState,
   TriangleCollisionState,
   TriangleTraceContext,
-} from './ServerCollisionSupport.ts';
-import { pointContents as legacyPointContents } from './ServerLegacyHullCollision.ts';
+} from '../../common/collision/CollisionStates.ts';
+import { CollisionTrace } from '../../common/collision/CollisionTrace.ts';
+import { pointContents as legacyPointContents } from '../../common/collision/LegacyHullCollision.ts';
+import { MoveClip } from './MoveClip.ts';
 import type { Octree } from '../../../shared/Octree.ts';
 import { EntityHulls } from '../../common/collision/EntityHulls.ts';
 import type { ConsoleOutput } from '../../common/Services.ts';

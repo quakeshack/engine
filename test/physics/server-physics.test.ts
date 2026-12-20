@@ -13,7 +13,7 @@ import { assertNear } from '../support/assertions.ts';
 import type { Octree } from '../../source/shared/Octree.ts';
 import type { ServerClient } from '../../source/engine/server/Client.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
-import { CollisionTrace, CollisionPlane } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace, CollisionPlane } from '../../source/engine/common/collision/CollisionTrace.ts';
 
 void describe('ServerPhysics', () => {
   void describe('checkVelocity', () => {

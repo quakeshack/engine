@@ -1,7 +1,7 @@
 import type { content } from '../../../../shared/Defs.ts';
 import Vector from '../../../../shared/Vector.ts';
 import type { BrushModel, Visibility } from '../../../common/model/BSP.ts';
-import type { CollisionTrace } from '../../../server/physics/ServerCollisionSupport.ts';
+import type { CollisionTrace } from '../../../common/collision/CollisionTrace.ts';
 import type { EnvProbeFace, EnvProbeWorld } from './EnvProbePlacement.ts';
 
 /** What the world adapter asks of collision. */

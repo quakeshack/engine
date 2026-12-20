@@ -6,11 +6,11 @@ import Vector from '../../shared/Vector.ts';
 import * as Defs from '../../shared/Defs.ts';
 import type { CollisionModelSource } from '../common/CollisionModelSource.ts';
 import { BrushTrace, Trace as SharedTrace } from '../common/Pmove.ts';
-import { CollisionPlane, CollisionTrace } from '../server/physics/ServerCollisionSupport.ts';
+import { CollisionPlane, CollisionTrace } from '../common/collision/CollisionTrace.ts';
 import Con from '../common/Console.ts';
 import { EntityHulls } from '../common/collision/EntityHulls.ts';
 import { ServerCollision } from '../server/physics/ServerCollision.ts';
-import { pointContents as legacyPointContents } from '../server/physics/ServerLegacyHullCollision.ts';
+import { pointContents as legacyPointContents } from '../common/collision/LegacyHullCollision.ts';
 
 /** A client entity as the narrow phase of entity collision sees it. */
 export interface ClientCollisionTarget {

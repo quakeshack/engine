@@ -12,7 +12,7 @@ import Cvar from '../../source/engine/common/Cvar.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
 import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
-import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 import { ServerPhysics } from '../../source/engine/server/physics/ServerPhysics.ts';
 import Server from '../../source/engine/server/Server.ts';
 import type { ServerDependencies } from '../../source/engine/server/ServerDependencies.ts';

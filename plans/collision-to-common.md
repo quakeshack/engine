@@ -9,8 +9,11 @@ second design item after the game entity contract, 2026-12-20).
   imports any of this (games reach collision through `ServerEngineAPI`/`ClientEngineAPI` traces, unchanged here), so
   neither `source/game/id1` nor Hellwave needs a branch.
 - **Decided 2026-12-20:** Q1 and Q2 (see "Decisions").
-- **Next:** Phase 1 in a fresh session. Nothing blocks it.
-- Line references are as of `8e638ca0`.
+- **Done:** Phase 1 (2026-12-20, see "What actually shipped in Phase 1"), committed on `engine-structure`.
+- **Next:** Phase 2 (split `ServerCollision`, the client uses the shared class) in a fresh session. Nothing blocks it.
+  Its browser run needs the developer's go-ahead first.
+- Line references in "Context" and "Design" are as of `8e638ca0`; Phase 1 moved `ServerCollisionSupport.ts`'s
+  contents (see its log for where), `ServerCollision.ts` changed only in its imports (its lines shift by one).
 
 ## Context
 
@@ -262,6 +265,43 @@ entity traces): ask the developer before running it (GPU runs overheat the noteb
 Design E. Boundary test: no file under `common/collision/`, and `common/CollisionModelSource.ts`, imports anything
 from `server/` or `client/`, type imports included. No behavior change; typecheck is the main proof. Close-out: update
 G1 item 3 in [plan-file-sync.md](plan-file-sync.md) and its Status.
+
+### What actually shipped in Phase 1 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`):
+  - `source/engine/common/collision/CollisionTrace.ts`: `CollisionTrace`, `CollisionPlane` (exported),
+    `CollisionPlaneSource`, `CollisionTraceOptions` (module-private, as before).
+  - `source/engine/common/collision/CollisionStates.ts` (`git mv` of `ServerCollisionSupport.ts`, so git sees the
+    rename): the triangle spatial index and its caches, the skeletal collision geometry, the collision states and
+    triangle adapters, `TriangleTraceContext`, `CollisionTriangle`.
+  - `source/engine/common/collision/LegacyHullCollision.ts` (`git mv` of `ServerLegacyHullCollision.ts`).
+  - `source/engine/server/physics/MoveClip.ts`: `MoveClip`.
+  - `ServerCollisionSupport.ts` and `ServerLegacyHullCollision.ts` are gone. Imports updated in `ServerCollision.ts`,
+    `ServerPhysics.ts`, `ServerMovement.ts`, `GroundSupport.ts`, `Navigation.ts`, `ClientCollision.ts`,
+    `ClientEntityPhysics.ts`, `BrushEnvProbeWorld.ts`, and the ten test files listed in "Context".
+  - Pure move, checked: with import lines and blank lines dropped, the sorted lines of the three new files equal those
+    of the old `ServerCollisionSupport.ts`. The `ServerEdict` type imports stay in `CollisionStates.ts` and
+    `CollisionTrace.ts` (Phase 3 removes them).
+- **Deviations:**
+  - `CollisionStates.ts` stays one file (1070 lines). The triangle tracing part (`TriangleTraceContext`,
+    `CollisionTriangle`, `computeLocalTraceBounds`) shares `updateBounds`, `TRIANGLE_QUERY_PADDING` and the
+    `TriangleCollisionAdapter` interface with the spatial index and the states; a second file would have to export
+    those three, which a pure move should not do. Phase 2 or 3 may split it if the file reads worse then.
+  - Boy scout: `scripts/simulate-monster-chase.mts` type-imported `CollisionModelSource` from
+    `ServerCollisionSupport.ts`, which never exported it (erased, so it went unnoticed; the script is outside the
+    typecheck). It now imports it from `common/CollisionModelSource.ts`.
+- **Tests:** new boundary test in `engine-boundaries.test.ts` ("client runtime: takes collision from common/, apart
+  from the narrow phase of ServerCollision"): nothing under `client/` imports from `server/physics/` other than
+  `ServerCollision.ts`, and only `client/ClientCollision.ts` imports that. It fails on `79fe4c95` (three client files
+  import `ServerCollisionSupport.ts`). Phase 2 replaces it with "nothing under `client/` imports from
+  `server/physics/`". Last runs: `npm test` 3932 pass, 0 fail; `npm run typecheck` zero errors; ESLint clean on every
+  touched file; `npm run build:production` and `npm run dedicated:build:production` both succeed.
+- **Verification:** no browser run (none needed: no behavior change, Phasing says so).
+- **Docs:** none listed for Phase 1; no doc under `docs/`, `.github/` or `.claude/` named the moved files. Older plans
+  (`bsp-flat-layout.md`, `server-model-memory.md`, `skeletal-models.md`, `plan-file-sync.md`) still name
+  `ServerCollisionSupport`/`ServerLegacyHullCollision` as historical records; left as they are.
+- **Left open:** nothing for Phase 1. Phase 2 starts from `ServerCollision.ts`, still in `server/physics/` and still
+  imported by `ClientCollision.ts`.
 
 ## Documentation
 

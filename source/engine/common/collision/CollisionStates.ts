@@ -1,14 +1,12 @@
-import type { Trace as SharedBrushTrace } from '../../common/Pmove.ts';
-import type { AliasCollisionFrame, AliasModel } from '../../common/model/AliasModel.ts';
-import type { BrushModel } from '../../common/model/BSP.ts';
-import type { MeshModel } from '../../common/model/MeshModel.ts';
-import type { SkeletalMeshData, SkeletalModel } from '../../common/model/SkeletalModel.ts';
-import { SkeletalAnimation } from '../../common/model/SkeletalAnimation.ts';
-import type { ServerEdict } from '../Edict.ts';
+import type { AliasCollisionFrame, AliasModel } from '../model/AliasModel.ts';
+import type { BrushModel } from '../model/BSP.ts';
+import type { MeshModel } from '../model/MeshModel.ts';
+import type { SkeletalMeshData, SkeletalModel } from '../model/SkeletalModel.ts';
+import { SkeletalAnimation } from '../model/SkeletalAnimation.ts';
+import type { ServerEdict } from '../../server/Edict.ts';
 
 import Vector from '../../../shared/Vector.ts';
 import { Octree, type OctreeItem, type OctreeNode } from '../../../shared/Octree.ts';
-import type { moveTypes } from '../../../shared/Defs.ts';
 
 const TRIANGLE_QUERY_PADDING = 0.001;
 
@@ -571,21 +569,6 @@ class TriangleSpatialIndex {
   }
 }
 
-interface CollisionPlaneSource {
-  readonly normal: Vector;
-  readonly dist: number;
-}
-
-interface CollisionTraceOptions {
-  readonly fraction?: number;
-  readonly allsolid?: boolean;
-  readonly startsolid?: boolean;
-  readonly plane?: CollisionPlane;
-  readonly ent?: ServerEdict | null;
-  readonly inopen?: boolean;
-  readonly inwater?: boolean;
-}
-
 export class CollisionState {
   readonly ent: ServerEdict;
 
@@ -885,147 +868,6 @@ export class BrushCollisionState extends CollisionState {
 }
 
 export class HullCollisionState extends CollisionState {
-}
-
-export class MoveClip {
-  trace: CollisionTrace;
-  start: Vector;
-  end: Vector;
-  mins: Vector;
-  mins2: Vector;
-  maxs: Vector;
-  maxs2: Vector;
-  type: moveTypes;
-  passedict: ServerEdict | null;
-  boxmins: Vector;
-  boxmaxs: Vector;
-
-  /**
-   * @param trace Current best trace result.
-   * @param start World-space trace start.
-   * @param end World-space trace end.
-   * @param mins Default tracing mins.
-   * @param mins2 Alternate mins used for missile-vs-monster checks.
-   * @param maxs Default tracing maxs.
-   * @param maxs2 Alternate maxs used for missile-vs-monster checks.
-   * @param type Move type constant from Defs.moveTypes.
-   * @param passedict Entity to skip during tracing.
-   */
-  constructor(
-    trace: CollisionTrace,
-    start: Vector,
-    end: Vector,
-    mins: Vector,
-    mins2: Vector,
-    maxs: Vector,
-    maxs2: Vector,
-    type: number,
-    passedict: ServerEdict | null,
-  ) {
-    this.trace = trace;
-    this.start = start;
-    this.end = end;
-    this.mins = mins;
-    this.mins2 = mins2;
-    this.maxs = maxs;
-    this.maxs2 = maxs2;
-    this.type = type;
-    this.passedict = passedict;
-    this.boxmins = new Vector();
-    this.boxmaxs = new Vector();
-  }
-}
-
-export class CollisionPlane {
-  normal: Vector;
-  dist: number;
-
-  /**
-   * @param normal Collision normal.
-   * @param dist Plane distance from origin.
-   */
-  constructor(normal: Vector = new Vector(), dist = 0.0) {
-    this.normal = normal;
-    this.dist = dist;
-  }
-
-  /**
-   * @param plane Source plane.
-   * @returns Copied collision plane.
-   */
-  static fromPlane(plane: CollisionPlaneSource): CollisionPlane {
-    return new CollisionPlane(plane.normal.copy(), plane.dist);
-  }
-}
-
-export class CollisionTrace {
-  fraction: number;
-  allsolid: boolean;
-  startsolid: boolean;
-  endpos: Vector;
-  plane: CollisionPlane;
-  ent: ServerEdict | null;
-  inopen: boolean;
-  inwater: boolean;
-  /** The joint of a skeletal model whose triangle the trace hit (`SOLID_MESH`), -1 for anything else. */
-  joint = -1;
-
-  /**
-   * @param endpos Final trace end position.
-   * @param options Trace initialization options.
-   */
-  constructor(endpos: Vector, options: CollisionTraceOptions = {}) {
-    this.fraction = options.fraction ?? 1.0;
-    this.allsolid = options.allsolid ?? false;
-    this.startsolid = options.startsolid ?? false;
-    this.endpos = endpos;
-    this.plane = options.plane ?? new CollisionPlane();
-    this.ent = options.ent ?? null;
-    this.inopen = options.inopen ?? false;
-    this.inwater = options.inwater ?? false;
-  }
-
-  /**
-   * @param end End position.
-   * @returns Empty trace.
-   */
-  static empty(end: Vector): CollisionTrace {
-    return new CollisionTrace(end.copy());
-  }
-
-  /**
-   * @param end End position.
-   * @returns Hull-initialized trace.
-   */
-  static hullInitial(end: Vector): CollisionTrace {
-    return new CollisionTrace(end.copy(), { allsolid: true });
-  }
-
-  /**
-   * @param brushTrace Shared brush trace result.
-   * @param ent Entity that owns the brush model.
-   * @returns Server collision trace.
-   */
-  static fromSharedTrace(brushTrace: SharedBrushTrace, ent: ServerEdict): CollisionTrace {
-    const trace = new CollisionTrace(brushTrace.endpos.copy(), {
-      fraction: brushTrace.fraction,
-      allsolid: brushTrace.allsolid,
-      startsolid: brushTrace.startsolid,
-      plane: CollisionPlane.fromPlane(brushTrace.plane),
-      inopen: brushTrace.inopen,
-      inwater: brushTrace.inwater,
-    });
-
-    if (trace.allsolid) {
-      trace.startsolid = true;
-    }
-
-    if (trace.fraction < 1.0 || trace.startsolid) {
-      trace.ent = ent;
-    }
-
-    return trace;
-  }
 }
 
 export class TriangleTraceContext {

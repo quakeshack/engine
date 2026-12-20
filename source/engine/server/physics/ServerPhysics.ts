@@ -1,6 +1,6 @@
 import { HostError } from '../../common/Errors.ts';
 import type { ServerEdict } from '../Edict.ts';
-import type { CollisionTrace } from './ServerCollisionSupport.ts';
+import type { CollisionTrace } from '../../common/collision/CollisionTrace.ts';
 
 import Vector, { Quaternion } from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';

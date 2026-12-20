@@ -35,7 +35,8 @@ import { createModelLoadContext } from '../support/modelContext.ts';
 import { createClipTree, createLegacyHull } from '../support/hulls.ts';
 import { setBspTree } from '../support/bspTree.ts';
 import { NodeTable } from '../../source/engine/common/model/BspTree.ts';
-import { CollisionTrace, CollisionPlane, type MoveClip } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace, CollisionPlane } from '../../source/engine/common/collision/CollisionTrace.ts';
+import type { MoveClip } from '../../source/engine/server/physics/MoveClip.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
 
 void test('PmovePlayer.DEBUG is disabled before Pmove.Init()', () => {

@@ -149,6 +149,15 @@ void describe('engine boundaries', () => {
       assert.deepEqual(filesMatching('client', /from\s+'(?:\.\.\/)+server\/Server\.ts'/), []);
     });
 
+    // Traces, collision states and the legacy hull live in common/collision/. The narrow phase still sits in
+    // ServerCollision until it moves to common/ as well (plans/collision-to-common.md, Phase 2).
+    void test('takes collision from common/, apart from the narrow phase of ServerCollision', () => {
+      const importsServerPhysics = /from\s+'(?:\.\.\/)+server\/physics\/(?!ServerCollision\.ts')/;
+
+      assert.deepEqual(filesMatching('client', importsServerPhysics), []);
+      assert.deepEqual(filesMatching('client', /from\s+'(?:\.\.\/)+server\/physics\/ServerCollision\.ts'/), ['client/ClientCollision.ts']);
+    });
+
     void test('does not call into SV or ServerHost through a global', () => {
       assert.deepEqual(filesMatching('client', /\bSV\.(?:server|svs|collision|area|physics|messages)\b/), []);
     });

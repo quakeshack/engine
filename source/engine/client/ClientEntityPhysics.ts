@@ -1,6 +1,6 @@
 import type { ClientEdict } from './ClientEntities.ts';
 import type { GameTrace } from '../common/GameApiSupport.ts';
-import type { CollisionTrace } from '../server/physics/ServerCollisionSupport.ts';
+import type { CollisionTrace } from '../common/collision/CollisionTrace.ts';
 
 import Vector, { Quaternion } from '../../shared/Vector.ts';
 import PhysicsMath from '../common/PhysicsMath.ts';

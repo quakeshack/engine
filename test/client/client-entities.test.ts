@@ -12,7 +12,7 @@ import type { ClientEngineAPI } from '../../source/engine/client/ClientEngineAPI
 import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts';
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
-import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 import { assertNear } from '../support/assertions.ts';
 
 /**

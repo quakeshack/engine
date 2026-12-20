@@ -7,7 +7,7 @@ import * as Defs from '../../../shared/Defs.ts';
 import { STEPSIZE } from '../../common/Pmove.ts';
 import type Server from '../Server.ts';
 import { GroundSupport, type GroundProbe } from './GroundSupport.ts';
-import type { CollisionTrace } from './ServerCollisionSupport.ts';
+import type { CollisionTrace } from '../../common/collision/CollisionTrace.ts';
 
 interface EdictReferenceLike {
   readonly edict?: ReadonlyServerEdict | null;

@@ -9,7 +9,7 @@ import { ServerMovement } from '../../source/engine/server/physics/ServerMovemen
 
 import { createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, type RecordedMove } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
-import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 
 void describe('ServerMovement', () => {
   void describe('checkBottom', () => {

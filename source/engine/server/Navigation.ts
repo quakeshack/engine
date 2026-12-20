@@ -14,7 +14,7 @@ import type PlatformWorker from '../common/PlatformWorker.ts';
 import WorkerManager from '../common/WorkerManager.ts';
 import { eventBus } from '../common/EventBus.ts';
 import type { ServerEntity } from '../../shared/ServerEntity.ts';
-import type { CollisionTrace } from './physics/ServerCollisionSupport.ts';
+import type { CollisionTrace } from '../common/collision/CollisionTrace.ts';
 import { GroundSupport, type GroundProbe } from './physics/GroundSupport.ts';
 import type Server from './Server.ts';
 import type { ConsoleOutput } from '../common/Services.ts';

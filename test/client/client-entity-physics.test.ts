@@ -10,7 +10,7 @@ import { BaseClientEdictHandler } from '../../source/shared/ClientEdict.ts';
 
 import type { GameTrace } from '../../source/engine/common/GameApiSupport.ts';
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
-import { CollisionPlane, CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionPlane, CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
 import { createSingleLeafWorld, createTreeModel } from '../support/bspTree.ts';

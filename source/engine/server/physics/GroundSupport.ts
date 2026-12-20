@@ -1,7 +1,7 @@
 import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import { STEPSIZE } from '../../common/Pmove.ts';
-import type { CollisionTrace } from './ServerCollisionSupport.ts';
+import type { CollisionTrace } from '../../common/collision/CollisionTrace.ts';
 
 /**
  * The world as the ground check sees it: point traces and point contents. Monster movement probes the
