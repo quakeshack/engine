@@ -13,10 +13,9 @@ second design item after the game entity contract, 2026-12-20).
   same session as Phase 1 at the developer's request), committed on `engine-structure`; Phase 3 (2026-12-20, a fresh
   session), committed on `engine-structure`. See "What actually shipped in Phase N". G1 item 3 in
   [plan-file-sync.md](plan-file-sync.md) is marked done.
-- **Next:** nothing in this plan's phases. No PR of its own: `engine-structure` carries all of G1 and stays open
-  (plan-file-sync.md decision 3).
-- **Open follow-up** (decision 6): the `_` members of `EntityCollision`/`ServerCollision` that tests reach into. A
-  session of its own when the developer picks it; nothing else depends on it.
+- **Next:** Phase 4 (decision 6's follow-up: test seams instead of `_` members, Design F) in a fresh session. The
+  developer picked its approach on 2026-12-20 (decision 6). Nothing blocks it. No PR of its own: `engine-structure`
+  carries all of G1 and stays open (plan-file-sync.md decision 3).
 - **Live check (developer, 2026-12-20, after Phase 3):** succeeded. Shooting enemies and the rest worked; this closes
   the paths Phase 2's headless run could not cover (decals, the client's entity traces, mouse-driven play).
 - Line references in "Context" and "Design" are as of `8e638ca0`. Since then `ServerCollisionSupport.ts` was split
@@ -131,6 +130,12 @@ Taken in Phase 2 (2026-12-20):
    `_shouldSkipTouch` and `_traceTouch`. They kept their names and stay public, so the server tests ran unchanged
    against the split (the proof it changed nothing). Follow-up after Phase 3: make them protected, with test
    subclasses that override them, and public methods where a test checks which state is chosen.
+
+   **(Developer, 2026-12-20, after Phase 3) Approach picked:** protected members and one test subclass for the sites
+   that replace a method, and testing through the public API wherever that is cheap (Design F, Phase 4). Rejected:
+   public API only everywhere (some regression cases came from real maps and are hard to rebuild in code), injecting
+   the trace backends as strategies (a refactor of the narrow phase just for the tests), leaving it (breaks the
+   code style's "Boundaries" rule).
 7. **`ClientCollision.ts` is gone**, it had nothing of its own left. `ClientCollisionTarget` and
    `createClientCollision(modelSource)` live in `ClientPhysics.ts` next to `clientCollision`; `ClientEngineAPI`'s
    duplicate `ClientTraceEntityAdapter` became `ClientCollisionTarget`. `scripts/measure-probe-influence.mts` and the
@@ -280,6 +285,46 @@ typecheck` finds every site.
 `GameApiSupport.ts` (`ent: trace.ent ? trace.ent.entity : null`, line 96) converts traces for games from both realms;
 check it still types without a cast.
 
+### F. Test seams instead of `_` members (Phase 4, decision 6)
+
+Counted 2026-12-20 at `7903477e`, in `test/physics/server-collision.test.ts` and `collision-regressions.test.ts`
+(nothing under `source/` or `scripts/` reaches into the collision classes from outside):
+
+| Member | Replaced | Called | What the tests want |
+| :-- | --: | --: | :-- |
+| `_clipMoveToHullState` | 6 | 0 | force the hull path's answer, to test which of brush and hull wins, or which hit `move` keeps |
+| `_traceBrushModel` | 6 | 2 | force the brush path's answer (replaced); the zero-length position test (called) |
+| `_clipMoveToEntityWithState` | 5 | 0 | record which entities `move` traces and with which extents (missiles), or wrap it to return a malformed trace |
+| `_getEntityCollisionState` | 0 | 7 | which mode an entity gets: mesh, alias, skeletal, hull fallback |
+| `_shouldSkipTouch` | 0 | 2 | zero-volume movers and touched entities |
+| `_traceTouch` | 0 | 1 | a touch trace against a mesh blocker |
+| `_createTriangleTraceContext` | 0 | 1 | the candidate triangles of a mesh trace |
+
+1. **Visibility.** Every `_` member of `EntityCollision` and `ServerCollision` becomes `protected` (still `_name`) when
+   the subclass or the test subclass needs it, `#name` when only its own class does (code style: "Overridable:
+   `protected _name`; internal: `#name`"). `ServerCollision` reads `_getEntityModel`, `_isPointTrace`,
+   `_getEntityCollisionState`, `_getHullFallbackState` and `_clipMoveToEntityWithState` of its base. Public stays what
+   other code calls: the static-world queries, `clipMoveToEntity`, `clipMoveToMesh`, `move`, `testEntityPosition`,
+   `MISSILE_MINS`/`MISSILE_MAXS`.
+2. **One test subclass for the 17 replacing sites**, in `test/support/` (for example `ScriptedServerCollision`): built
+   like `ServerCollision` plus an optional script of `traceBrushModel`, `clipMoveToHullState` and
+   `clipMoveToEntityWithState` functions; each override runs the script's function when given, `super`'s otherwise
+   (one site wraps the original, so the script gets a way to call it). The scenarios and their assertions stay as they
+   are. This is the pattern the `writing-engine-tests` skill already names for a protected member.
+3. **The 13 calling sites go through public behavior where that is cheap**, each checked at the start of the phase:
+   - the mode checks (`_getEntityCollisionState`) assert what the mode does to a trace: a hull fallback stops at the
+     bounding box, triangles stop at the surface and report `joint`, the missing-geometry warning is printed once;
+   - the triangle candidates (`_createTriangleTraceContext`) through `TriangleTraceContext`, which is public, built
+     from a `MeshCollisionState` the test constructs itself;
+   - the zero-length position test (`_traceBrushModel`) through `clipMoveToEntity` with `start` equal to `end`;
+   - `_shouldSkipTouch`/`_traceTouch` through `move` over a mocked area, if a test world for it stays small; if not,
+     the test subclass exposes them, and the phase logs which and why.
+   A site where public behavior cannot pin what the test pins stays on the test subclass, never on a new public method
+   that exists for tests only.
+4. **Out of scope:** the `_` members of other classes the same files reach into (`loader._buildAllowedClipnodeMask`,
+   `loader._loadBrushList`, `model._triangles`, `model._scale`): not collision, a boy-scout item of their own; the
+   phase lists them in its log.
+
 ## Phasing
 
 Each phase leaves `npm test`, `npm run typecheck` and ESLint green, and ships as its own commit on `engine-structure`
@@ -310,6 +355,13 @@ After Phase 2 (read with Design E): `ClientCollision` no longer exists, so "the 
 `asEdict` helper of `client-collision.test.ts`; both go. `ClientCollisionTarget` is in `ClientPhysics.ts`, and the
 client's collision is `EntityCollision<ClientCollisionTarget>` from `createClientCollision`. `EntityCollision`'s
 `StaticWorldSource.worldEntity` and `CollisionTrace.fromSharedTrace`'s `ent` become `TEdict | null` as well.
+
+### Phase 4: test seams instead of `_` members
+
+Design F (decision 6's follow-up). Tests and `EntityCollision`/`ServerCollision` visibility only: no logic changes, no
+behavior change, so no browser run. Proof that a rewritten test still guards what it did: for each site moved to
+public behavior, break the behavior it pinned for a moment (a mutation, reverted) and see the test fail; log them.
+The test count may change only where one test splits in two; the phase logs the count before and after.
 
 ### What actually shipped in Phase 1 (2026-12-20)
 
@@ -468,6 +520,8 @@ client's collision is `EntityCollision<ClientCollisionTarget>` from `createClien
 - No new `docs/` page, no `docs/README.md` or `README.md` change (nothing a user or modder sees), no events.
 - [track-e-collision-and-movement.md](track-e-collision-and-movement.md)'s "left for later" note on the cast: Phase 3
   adds a line saying where it was resolved.
+- Phase 4: the `writing-engine-tests` skill (`.claude/skills/writing-engine-tests/SKILL.md`) lists the new test
+  subclass under "Elsewhere in `test/support/`"; JSDoc of any member whose visibility changes and of the subclass.
 
 ## Testing
 
@@ -482,6 +536,9 @@ client's collision is `EntityCollision<ClientCollisionTarget>` from `createClien
   the model source: a trace against the world entity still takes the world model.
 - **Phase 3:** a client trace against an entity hands back the client's own target as `trace.ent`, typed as such (a
   compile-time check through `npm run typecheck` plus a runtime `assert.equal(trace.ent, target)`).
+- **Phase 4:** the 17 replacing sites run unchanged on the test subclass; the calling sites move to public
+  behavior with a mutation check each (Phasing, Phase 4). `npm run typecheck` proves nothing outside the classes
+  still reaches a member that became `protected` or `#private`.
 - **Globs and Docker:** no new test directory, no fixture file (`dockerfile-fixture-sync`: nothing to do unless that
   changes).
 - **Real browser:** Phase 2 only (see Phasing). Pointer lock is not involved.
