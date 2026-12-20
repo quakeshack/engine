@@ -178,6 +178,8 @@ export default class DedicatedHost {
 
     eventBus.publish('host.shutting-down');
     Host.isdown = true;
+    // what was typed after `quit` (a key's release, the rest of the line) never runs, and must not keep the configuration from being written
+    Cmd.ClearBuffer();
     Host.WriteConfiguration();
 
     this.#deps.net.Shutdown();

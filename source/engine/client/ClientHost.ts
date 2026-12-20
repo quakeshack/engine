@@ -21,7 +21,7 @@ import type { AliasModel } from '../common/model/AliasModel.ts';
 import type { ServerSaveState, ViewthingState } from '../common/ServerController.ts';
 import { eventBus } from '../common/EventBus.ts';
 import Vector from '../../shared/Vector.ts';
-import { content } from '../../shared/Defs.ts';
+import { content, intermissionMode } from '../../shared/Defs.ts';
 import CDAudio from './CDAudio.ts';
 import InviteCommand from './InviteCommand.ts';
 import NavigationDebug from './NavigationDebug.ts';
@@ -233,6 +233,8 @@ export default class ClientHost {
 
     eventBus.publish('host.shutting-down');
     Host.isdown = true;
+    // what was typed after `quit` (a key's release, the rest of the line) never runs, and must not keep the configuration from being written
+    Cmd.ClearBuffer();
     Host.WriteConfiguration();
 
     S.Shutdown();
@@ -362,6 +364,8 @@ export default class ClientHost {
 
   /** Quits immediately, no confirmation — used once the player has already confirmed (e.g. the quit dialog's Yes). */
   static ForceQuit(): void {
+    // leave the game first, as Quake does: the server hears it from the client, and the frame that ran `quit` reads no more from it
+    CL.Disconnect();
     ClientHost.#ShutdownServer();
 
     com.Shutdown();
@@ -407,7 +411,7 @@ export default class ClientHost {
       return { ok: false, reason: 'Not playing a local game.' };
     }
 
-    if (clientRuntimeState.intermission !== 0) {
+    if (clientRuntimeState.intermission !== intermissionMode.NONE) {
       return { ok: false, reason: 'Can\'t save in intermission.' };
     }
 
@@ -678,6 +682,11 @@ export default class ClientHost {
     FrameProfiler.begin('commands');
     Cmd.Execute();
     FrameProfiler.end();
+
+    if (Host.isdown) {
+      // a command quit, and the subsystems the rest of the frame uses are gone
+      return false;
+    }
 
     if (clientStaticState.state === Def.clientConnectionState.connected) {
       FrameProfiler.begin('read messages');

@@ -279,8 +279,19 @@ export default class Cmd {
     Cmd.AddCommand('wait', Cmd.Wait_f);
   }
 
+  /**
+   * Drops the commands still waiting in the buffer and a pending `wait`, so none of them runs: the rest of a line
+   * that quits, for example. Files an `exec` is still reading stay; their commands are not in the buffer yet.
+   */
+  static ClearBuffer(): void {
+    Cmd.text = '';
+    Cmd.wait = false;
+  }
+
   static Shutdown(): void {
     Cmd.functions.length = 0;
+    Cmd.ClearBuffer();
+    Cmd.#execSlots.length = 0;
   }
 
   static TokenizeString(text: string): string[] {

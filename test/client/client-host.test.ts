@@ -14,6 +14,8 @@ import '../support/consoleBridge.ts';
 import { clientStaticState } from '../../source/engine/client/ClientState.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
+import Cmd from '../../source/engine/common/Cmd.ts';
+import Host from '../../source/engine/common/Host.ts';
 
 /** What {@link createClientRuntime} is told about the client and the local server. */
 interface ClientRuntimeOptions {
@@ -144,6 +146,29 @@ void describe('ClientHost', () => {
 
       assert.deepEqual(calls.find(([name]) => name === 'setSimulationAllowed'), ['setSimulationAllowed', false]);
       assert.ok(names.indexOf('setSimulationAllowed') < names.indexOf('runLocalFrame'));
+    });
+
+    // `quit` typed in the console runs in the frame's commands: the frame went on reading from the socket the
+    // shutdown had closed and printed "CL.ReadFromServer: lost server connection" after the engine was gone.
+    void test('ends after a command that shut the host down', async () => {
+      const calls: Array<[string, ...unknown[]]> = [];
+      const runtime = createClientRuntime({ calls, scheduled: [] });
+      let result = null;
+
+      runtime.Host.isdown = false;
+      Cmd.AddCommand('test_shutdown', () => { Host.isdown = true; });
+
+      try {
+        await withRegistryMembers(runtime, () => {
+          Cmd.text = 'test_shutdown\n';
+          result = ClientHost.Frame(0.1, 5);
+        });
+      } finally {
+        Cmd.RemoveCommand('test_shutdown');
+      }
+
+      assert.equal(result, false);
+      assert.deepEqual(calls, []);
     });
   });
 

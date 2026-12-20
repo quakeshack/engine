@@ -49,8 +49,6 @@ function createConsoleCapture(): ConsoleCapture {
 function resetCommandState() {
   Cmd.Shutdown();
   Cmd.alias.length = 0;
-  Cmd.text = '';
-  Cmd.wait = false;
   Cvar.Shutdown();
 }
 
@@ -104,7 +102,7 @@ function createCommandFiles(argv: string[], files: Record<string, string>): Comm
  * @param files what `exec` and `stuffcmds` read
  * @param callback the test
  */
-async function withCommandFiles(consoleCapture: ConsoleCapture, files: CommandFiles, callback: () => Promise<void>): Promise<void> {
+async function withCommandFiles(consoleCapture: ConsoleCapture, files: CommandFiles, callback: () => void | Promise<void>): Promise<void> {
   const savedFiles = Cmd.files;
 
   await withMockEngine(createMockEngineConfig(consoleCapture), async () => {
@@ -233,6 +231,23 @@ void describe('Cmd', () => {
 
         assert.equal(password.string, 'testpw');
         assert.equal(hostname.string, 'test');
+      });
+    });
+  });
+
+  void describe('ClearBuffer', () => {
+    // `quit` typed in the console: the `-jump` of the Enter key's release came after it, ran against the commands the
+    // shutdown had removed ("Unknown command") and, still pending, kept the configuration from being written.
+    void test('a command that clears the buffer keeps the rest of it from running', async () => {
+      const consoleCapture = createConsoleCapture();
+
+      await withCommandFiles(consoleCapture, createCommandFiles([], {}), () => {
+        Cmd.AddCommand('leave', () => { Cmd.ClearBuffer(); });
+        Cmd.text = 'echo before\nleave; echo same line\nwait\necho after\n';
+        Cmd.Execute();
+
+        assert.deepEqual(consoleCapture.prints, ['before\n']);
+        assert.equal(Cmd.HasPendingCommands(), false);
       });
     });
   });

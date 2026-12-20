@@ -209,7 +209,9 @@ This is useful when a set of commands share a common prolog or logic.
 reads its file asynchronously, and the rest of the buffer waits for it: the file's commands run before whatever
 followed the `exec`, as in Quake. Both hosts boot with `exec better-quake.rc`, which execs the saved `config.cfg` and
 `autoexec.cfg` and then runs `stuffcmds`, so a `+` argument of the command line overrides a variable the configuration
-saved.
+saved. A host that shuts down drops what is still in the buffer (`Cmd.ClearBuffer()`) before it writes `config.cfg`:
+whatever followed a `quit`, the release of the key that typed it included, never runs, as in Quake, whose process
+ended there.
 
 ### Conventions
 
