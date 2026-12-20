@@ -93,6 +93,8 @@ class GL {
   static identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
   static currentVAO: WebGLVertexArrayObject | null = null;
   static shaderLibrary: ShaderSourceProvider | null = null;
+  /** The interval that prints the GL profiling stats, while `profileGL` is on. */
+  static #profilingTimer: ReturnType<typeof setInterval> | null = null;
 
   static Set2D(): void {
     gl.viewport(0, 0, Math.floor(VID.width * VID.pixelRatio), Math.floor(VID.height * VID.pixelRatio));
@@ -560,7 +562,7 @@ class GL {
       // wrap the context in a debug proxy to trap errors and do some profiling
       gl = wrapGL(gl);
 
-      setInterval(() => {
+      GL.#profilingTimer ??= setInterval(() => {
         const pairs = Object.entries(glProfilingStats);
         pairs.sort((a, b) => b[1] - a[1]);
 
@@ -589,6 +591,11 @@ class GL {
    * Cleans up the WebGL context and releases resources. Called by `ClientHost` after the viewport is shut down.
    */
   static Shutdown(): void {
+    if (GL.#profilingTimer !== null) {
+      clearInterval(GL.#profilingTimer);
+      GL.#profilingTimer = null;
+    }
+
     for (const { program } of GL.programs) {
       gl.deleteProgram(program);
     }

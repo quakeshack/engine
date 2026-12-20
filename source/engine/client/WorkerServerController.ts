@@ -2,6 +2,7 @@ import type { ServerController, ServerSaveResult, ServerSaveState, ServerStateMi
 import type { ConsoleOutput } from '../common/Services.ts';
 import type { ControlFromServer, ControlToServer, CvarDescription, ServerRequest, ServerResponseValue, ServerWorkerBoot, ServerWorkerInit } from '../common/ServerWorkerProtocol.ts';
 
+import Q from '../../shared/Q.ts';
 import Vector from '../../shared/Vector.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
@@ -222,7 +223,7 @@ export default class WorkerServerController implements ServerController {
 
     // a stop that was asked for a moment ago, by the client letting go of the server, may still be on its way
     for (let waited = 0; this.#pending.size > 0 && waited < WorkerServerController.REPLACE_TIMEOUT; waited += 20) {
-      await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+      await Q.sleep(20);
     }
 
     this.#fail(new Error('The server worker is being replaced'));

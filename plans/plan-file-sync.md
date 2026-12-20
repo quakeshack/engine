@@ -113,7 +113,11 @@ stays open for the rest of G1):
   [timer-owners.md](timer-owners.md). Of the 16 timers only two belong to a map or a connection, and both already end
   with it; the leaks belong to sockets, the WebRTC driver and the page. Q1 decided: each owner clears its own timer, no
   `Scope` and no new abstraction. Two phases, engine only. No code changed.
-- Next: [timer-owners.md](timer-owners.md) Phase 1 (the network layer), in a fresh session.
+- [timer-owners.md](timer-owners.md) Phases 1 and 2 done 2026-12-20 (WebSocket delays owned by the socket, the WebRTC
+  signaling socket released when nothing needs it, a full `WebRTCDriver.Shutdown`; `PeerRelay` stopped at
+  `host.shutting-down`, GL's profiling interval cleared by `GL.Shutdown`, the rule in the code style guide). The plan
+  is done, and with it G1 design item 5. See that plan's Status for which phases are committed.
+- Next: the developer picks the next G1 design item.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -513,7 +517,9 @@ comes first; the order of the rest is open.
    *Plan written 2026-12-20, [timer-owners.md](timer-owners.md): no timer needs a `Scope` (the two bound to a map or
    a connection already end with it); the leaks (the WebRTC signaling reconnect after a joined client leaves, the
    `net_delay_*` timers, which also reorder messages under jitter, `PeerRelay` after `quit`, GL's profiling interval)
-   are fixed by their owners. Two phases, Q1 decided.*
+   are fixed by their owners. Two phases, Q1 decided.* *Done 2026-12-20, both phases: no `Scope` was needed, since
+   the leaks belonged to a socket, the WebRTC driver and the page; the rule (a raw timer needs an owner that clears
+   it) is in the code style guide.*
 6. **Model precache during play** (F2): a protocol message like `svc.loadsound`, client loading,
    what an entity shows until the model arrives.
 7. **Entity index** (triage Tier 2a): finish `EntityIndexWIP` and back the server lookups with it,

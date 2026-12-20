@@ -158,6 +158,8 @@ export async function createBrowserClient(urls: URLs, buildConfig: BuildConfig):
       setListening: (listening) => { void Cmd.ExecuteString(listening ? 'listen 1' : 'listen 0'); },
     });
     relay.start();
+    // the relay is the page's, so it ends with the page's engine, before the network layer it pumps shuts down
+    eventBus.subscribe('host.shutting-down', () => { relay?.stop(); });
 
     if (__DEV__) {
       // A development build can replace its server worker with one made from the bundle the watch build wrote last.

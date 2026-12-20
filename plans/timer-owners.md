@@ -12,7 +12,10 @@ the developer as the next design item after engine-api-names.md (2026-12-20).
 - **Phase 1 done (2026-12-20)**, committed on `engine-structure` (see its entry below):
   WebSocket delays owned by the socket, the WebRTC signaling socket's lifetime, a full `WebRTCDriver.Shutdown`.
   Live check by the developer passed (2026-12-20).
-- **Next:** Phase 2 (the page and the cleanups, C and D, and G1 item 5 closed), in a fresh session.
+- **Phase 2 done (2026-12-20)**, uncommitted in the working tree until the developer says yes (see its entry below):
+  `PeerRelay` stopped at `host.shutting-down`, GL's profiling interval cleared by `GL.Shutdown`, the cleanups, the
+  rule in the code style guide, G1 item 5 closed in plan-file-sync.md.
+- **The plan is done.** Left for the developer: a live `quit` with a listen server running (Phase 2, Verification).
 - Line references in "Context" are as of `f0b972a1`; Phase 1 moved the `NetworkDrivers.ts` lines.
 
 ## Context
@@ -236,3 +239,30 @@ None.
     Test: "a host whose create-session fails can listen again" (fails without the fix). The three WebRTC scenario
     helpers share `installWebRTCGlobals` now. Last runs: `npm test` 4024/4024, typecheck zero, ESLint clean. Worth its own look.
   - Phase 2 as planned (C, D, G1 item 5 in `plan-file-sync.md`).
+
+### What actually shipped in Phase 2 (2026-12-20)
+
+- **Shipped** (uncommitted in the working tree on `engine-structure`; to be committed on the developer's go-ahead):
+  - `createBrowserClient.ts`: after `relay.start()`, a listener on `eventBus` for `host.shutting-down` stops the
+    relay. The global `eventBus` is never wiped (`unsubscribeAll` runs only on a `Scope`'s bus), and
+    `host.shutting-down` is published before `net.Shutdown`, so the relay closes its peers and links while the
+    network layer still exists and then pumps no more.
+  - `GL.ts`: the profiling interval's handle is `static #profilingTimer` (set with `??=`, so a second `Init` does not
+    start a second one); `GL.Shutdown` clears it first.
+  - `WorkerServerController.replaceWorker` waits with `Q.sleep(20)`.
+  - `WorkerManager.Init`: the commented-out dummy-worker block is gone, and the method has its `: void`.
+  - `.github/instructions/code-style-guide.instructions.md`, Conventions: a raw `setTimeout`/`setInterval` needs an
+    owner that clears it when the owner ends.
+  - [plan-file-sync.md](plan-file-sync.md): G1 item 5 marked done, its Status says so and that the next item is the
+    developer's pick.
+- **Deviations:** none.
+- **Tests:** none added. The relay's wiring lives in `createBrowserClient`, which no test reaches without building the
+  whole browser client; `PeerRelay.stop()` itself is covered by `test/client/peer-relay.test.ts`, and the wiring is
+  one line that relies on the order of `ClientHost.Shutdown` (event first, `net.Shutdown` after), checked by reading.
+  GL's interval is behind the constant `profileGL = false`: no test, as planned. Last runs: `npm test` 4024/4024,
+  `npm run typecheck` zero errors, ESLint clean on the four changed source files.
+- **Verification:** no browser run (the developer asks before any GPU browser run). Live check left to the developer:
+  host a listen server for two or more players (so the relay pumps), `quit`, and see no errors in the console after it.
+- **Docs:** the code-style line and plan-file-sync.md, as the Documentation section lists. No `docs/events.md` change.
+- **Left open:** nothing from this plan beyond the live check above and Phase 1's own open items (the 5 s flush deadline
+  of `WebRTCDriver.Close` after `Shutdown`, bounded and harmless).
