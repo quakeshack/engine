@@ -11,6 +11,7 @@ import type Server from '../../source/engine/server/Server.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
 import type { BrushModel, Visibility } from '../../source/engine/common/model/BSP.ts';
 import { createTestServer } from '../support/fixtures.ts';
+import { assertNear } from '../support/assertions.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
 
 /**
@@ -459,5 +460,112 @@ void describe('ServerMessages.writeDeltaEntity sequence block', () => {
     assert.equal(view.getUint8(6), 9, 'the frame comes first');
     assert.equal(view.getUint8(7), Protocol.sequenceField.sequence, 'then the sequence block');
     assert.equal(view.getInt16(8, true), 1);
+  });
+});
+
+void describe('ServerMessages.writeEntitiesToClient', () => {
+  /** What the server believes one client holds, by edict number, as `ServerClient.getEntityState` keeps it. */
+  interface FakeClient {
+    getEntityState(num: number): ServerEntityState;
+  }
+
+  /**
+   * Builds an edict linked into the given leaves.
+   * @param num The edict number.
+   * @param leafnums The leaves it is linked into.
+   * @returns The edict.
+   */
+  function createEdict(num: number, leafnums: number[]): ServerEdict {
+    // Only what the PVS pass and the state copy read: free or not, attachment, PVS membership and the entity fields.
+    return {
+      num,
+      attachmentParent: null,
+      isFree: () => false,
+      isInPXS: (pvs: Visibility) => pvs.areRevealed(leafnums),
+      attachmentTagIndex: () => -1,
+      entity: {
+        classname: 'test',
+        model: 'progs/test.mdl',
+        modelindex: 1,
+        frame: 0,
+        colormap: 0,
+        skin: 0,
+        solid: 0,
+        effects: 0,
+        alpha: 1,
+        nextthink: 0,
+        origin: new Vector(num, 0, 0),
+        angles: new Vector(),
+        velocity: new Vector(),
+        mins: new Vector(),
+        maxs: new Vector(),
+        view_ofs: new Vector(),
+      },
+    } as unknown as ServerEdict;
+  }
+
+  /**
+   * Builds a server with one client (edict 1) and two entities: edict 2 in leaf 5, edict 3 in leaf 9.
+   * @returns The messages under test, the client's edict, what the client holds, and a way to set the revealed leaves.
+   */
+  function createContext(): { messages: ServerMessages; clientEdict: ServerEdict; client: FakeClient; reveal: (leafs: number[]) => void } {
+    const sv = createTestServer();
+    const states = new Map<number, ServerEntityState>();
+    const client: FakeClient = {
+      getEntityState(num) {
+        if (!states.has(num)) {
+          states.set(num, new ServerEntityState(num));
+        }
+
+        return states.get(num)!;
+      },
+    };
+    let revealed: number[] = [];
+    const edicts = [createEdict(0, []), createEdict(1, []), createEdict(2, [5]), createEdict(3, [9])];
+
+    sv.server.time = 1;
+    sv.server.clientEntityFields = {};
+    sv.server.edicts = edicts;
+    sv.server.num_edicts = edicts.length;
+    // Only the fat PVS lookup of the world model is called.
+    sv.server.worldmodel = {
+      getFatPvsByPoint: () => ({ areRevealed: (leafs: number[]) => leafs.some((leaf) => revealed.includes(leaf)) }),
+    } as unknown as BrushModel;
+    // The fake client has only the entity states; no player is spawned, so writePlayersToClient sends nothing.
+    sv.svs.clients = [client] as unknown as ServerClient[];
+
+    return {
+      messages: sv.messages,
+      clientEdict: edicts[1],
+      client,
+      reveal: (leafs: number[]) => {
+        revealed = leafs;
+      },
+    };
+  }
+
+  void test('sends an entity in the PVS as it is and one outside it as free', () => {
+    const { messages, clientEdict, client, reveal } = createContext();
+
+    reveal([5]);
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient'));
+
+    assert.equal(client.getEntityState(2).free, false);
+    assertNear(client.getEntityState(2).origin[0], 2);
+    assert.equal(client.getEntityState(3).free, true);
+  });
+
+  void test('frees an entity that left the PVS since the frame before, and keeps the one still in it', () => {
+    const { messages, clientEdict, client, reveal } = createContext();
+
+    reveal([5, 9]);
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient frame 1'));
+    assert.equal(client.getEntityState(3).free, false);
+
+    reveal([5]);
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient frame 2'));
+
+    assert.equal(client.getEntityState(2).free, false);
+    assert.equal(client.getEntityState(3).free, true, 'what was written the frame before does not count for this one');
   });
 });

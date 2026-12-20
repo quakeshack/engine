@@ -95,6 +95,8 @@ export class ServerMessages {
 
   readonly nullcmd: Protocol.UserCmd;
   private readonly sv: Server;
+  /** The edict numbers `writeEntitiesToClient` wrote in its PVS pass, reused for every client and frame. */
+  readonly #sentEdictNumbers = new Set<number>();
 
   /**
    * @param sv The server whose clients are served.
@@ -664,6 +666,13 @@ export class ServerMessages {
     return true;
   }
 
+  /**
+   * Writes the players and a delta of every other entity to a client: the entities in its fat PVS (and the client's
+   * own edict, with what hangs on it) as they are, every other edict as free.
+   * @param clientEdict The edict of the client the message goes to.
+   * @param msg The message to write into.
+   * @returns Whether anything the client holds changed.
+   */
   writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer): boolean {
     const clientEntity = requireEntity(clientEdict);
     const origin = clientEntity.origin.copy().add(clientEntity.view_ofs);
@@ -671,20 +680,22 @@ export class ServerMessages {
 
     let changes = this.writePlayersToClient(clientEdict, pvs, msg) ? 1 : 0;
 
-    const cl = this.sv.svs.clients[clientEdict.num - 1];
+    const client = this.sv.svs.clients[clientEdict.num - 1];
 
     msg.writeByte(Protocol.svc.deltapacketentities);
 
-    const visedicts = [];
+    const sentEdictNumbers = this.#sentEdictNumbers;
 
-    for (const ent of this.traversePVS(pvs, [], [clientEdict.num])) {
+    sentEdictNumbers.clear();
+
+    for (const edict of this.traversePVS(pvs, [], [clientEdict.num])) {
       if (!msg.hasRoom(16)) {
-        this.sv.con.PrintWarning('SV.WriteEntitiesToClient: packet overflow, not writing more entities\n');
+        this.sv.con.PrintWarning('ServerMessages.writeEntitiesToClient: packet overflow, not writing more entities\n');
         break;
       }
 
-      const entity = requireEntity(ent);
-      const toState = new ServerEntityState(ent.num);
+      const entity = requireEntity(edict);
+      const toState = new ServerEntityState(edict.num);
       toState.classname = entity.classname;
       toState.modelindex = entity.model ? entity.modelindex : 0;
       toState.frame = entity.frame;
@@ -699,8 +710,8 @@ export class ServerMessages {
       toState.sequence = entity.sequence ?? -1;
       toState.animtime = entity.animtime ?? null;
       toState.framerate = entity.framerate ?? 1.0;
-      toState.attachmentParent = ent.attachmentParent?.num ?? 0;
-      toState.attachmentTag = ent.attachmentTagIndex();
+      toState.attachmentParent = edict.attachmentParent?.num ?? 0;
+      toState.attachmentTag = edict.attachmentTagIndex();
       toState.free = false;
       toState.maxs.set(entity.maxs);
       toState.mins.set(entity.mins);
@@ -720,24 +731,24 @@ export class ServerMessages {
         }
       }
 
-      const fromState = cl.getEntityState(ent.num);
+      const fromState = client.getEntityState(edict.num);
 
       changes |= this.writeDeltaEntity(msg, fromState, toState) ? 1 : 0;
 
       fromState.set(toState);
 
-      visedicts.push(ent.num);
+      sentEdictNumbers.add(edict.num);
     }
 
-    for (let i = 1; i < this.sv.server.num_edicts; i++) {
-      const ent = this.sv.server.edicts[i];
-
-      if (visedicts.includes(ent.num)) {
+    // Every edict the PVS pass did not write, also those it did not reach after an overflow, is free on the client
+    // for this frame.
+    for (let edictNumber = 1; edictNumber < this.sv.server.num_edicts; edictNumber++) {
+      if (sentEdictNumbers.has(edictNumber)) {
         continue;
       }
 
-      const fromState = cl.getEntityState(ent.num);
-      const toState = new ServerEntityState(ent.num);
+      const fromState = client.getEntityState(edictNumber);
+      const toState = new ServerEntityState(edictNumber);
       toState.freeEdict();
 
       changes |= this.writeDeltaEntity(msg, fromState, toState) ? 1 : 0;

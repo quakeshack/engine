@@ -2,17 +2,17 @@
 
 ## Status
 
-Planned 2026-12-19. Phases 1 to 3 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+Planned 2026-12-19. Phases 1 to 4 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
 "Mechanical cleanup" group: one phase per item, in the order of G1.
 
 - **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
   one per plan). No game repo is touched by any phase here.
 - **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
   dead id1 leftovers that plan's search found in the engine.
-- **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class) and Phase 3 (magic numbers),
-  2026-12-20; see their logs below. All three are committed on `engine-structure`; Phase 3 was checked in one
-  browser run (see its log).
-- **Next:** Phase 4, `writeEntitiesToClient` (Design D). No open question blocks it.
+- **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class), Phase 3 (magic numbers) and
+  Phase 4 (`writeEntitiesToClient`), 2026-12-20; see their logs below. All four are committed on
+  `engine-structure`.
+- **Next:** Phase 5, the TODO/FIXME sweep (Design E); Phases 1 to 4 are done, so nothing blocks it.
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
 
@@ -475,3 +475,33 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
     with `HEAD`) and `Unknown command "menu_multiplayer"` again (Phase 2 saw it too).
   - The `\x03` TODO in `ClientServerCommandHandlers.ts` (`handleCenterPrint`) and id1's `HUD.ts` write the code as a
     string literal; Phase 5 decides that TODO.
+
+### What actually shipped in Phase 4 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`):
+  - `source/engine/server/ServerMessages.ts`, `writeEntitiesToClient` (now line 676): the PVS pass records the edict
+    numbers it wrote in `#sentEdictNumbers`, a private `Set<number>` reused for every client and frame and cleared at
+    the start of each call; the free pass loops over edict numbers and asks `has`, so it is linear, not quadratic. The
+    overflow warning names `ServerMessages.writeEntitiesToClient`. `ent` became `edict`, `cl` became `client`, and the
+    free pass no longer reads the edict at all (an edict's `num` is its index, `Server.ts:816`, `Edict.ts:156`). The
+    method has JSDoc now, and a comment above the free pass says that it also frees what an overflow left out.
+- **Deviations:** none. The design's "per call or reused": reused, since the method runs per client per frame.
+- **Seen, not changed** (G1 design item 8, as the design says):
+  - After an overflow `break`, the edicts the PVS pass did not reach get a free delta, so they vanish on the client
+    for that frame.
+  - The free pass writes without `msg.hasRoom`, so after an overflow it keeps writing into a buffer the PVS pass
+    found full (`SzBuffer.allocate` throws unless `allowoverflow`).
+  - A new `ServerEntityState` starts with `free = false` (`ServerEntityState.ts:53`), so the first frame after a
+    client connects sends a free delta for every edict out of its view, though it never had them. That costs bytes
+    exactly in the frame most likely to overflow.
+  - Per-entity allocations (`new ServerEntityState` per entity per client per frame) as the non-goals say: not
+    measured, not touched.
+- **Tests:** `test/physics/server-messages.test.ts`, `describe('ServerMessages.writeEntitiesToClient')`: an entity in
+  the PVS is sent and one outside it is free; across two frames, an entity that left the PVS is freed while the one
+  still in it is not. Checked in a scratch worktree that they fail on three broken versions: no `clear()` (the second
+  test fails), `has` always false and `has` always true (both fail). ESLint clean on both files, `npm run typecheck`
+  zero, `npm test` 3943/3943.
+- **Verification:** server-side message assembly only; no browser or dedicated server run (none was planned). The
+  unit tests and the existing attachment tests (`server-attachments.test.ts`) go through the method.
+- **Docs:** JSDoc on `writeEntitiesToClient`; nothing else, as planned.
+- **Left open:** the three "seen" items above for G1 design item 8; nothing for Phase 5.
