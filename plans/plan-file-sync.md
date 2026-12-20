@@ -147,7 +147,9 @@ stays open for the rest of G1):
   - Last run: `npm test` 4035 of 4035, `npm run typecheck` 0 errors, ESLint clean on every changed file. No browser
     run. Worth checking in the next one: `quit` on a Hellwave map with the menu's session list open (no reconnect
     lines, no `changelevel` message), and quitting mid-load, not run in a browser again since its fix.
-- Next: the developer picks the next G1 design item.
+- 2026-12-21: the developer picked G1 design item 6 (model precache during play, F2) as the next design item. Its
+  plan is written in a session of its own; no code changed.
+- Next: the plan for G1 design item 6.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
