@@ -11,7 +11,7 @@ design item after collision-to-common.md and engine-structure-cleanup.md, 2026-1
 - **Decided 2026-12-20:** Q1 to Q4, D1 and D2 (confirmed by the developer), and Q5 (Hellwave's `hw_rounds` minimum is
   2). See "Decisions".
 - **Done:** Phase 1 (2026-12-20, run in the plan's session at the developer's request), see "What actually shipped
-  in Phase 1". Plan committed as `0745e054`.
+  in Phase 1". Plan committed as `0745e054`, Phase 1 as `bc7f1f33`, both on `engine-structure`.
 - **Next:** Phase 2, "The latch", in a fresh session.
 - Line references are as of `2c59217b`.
 
@@ -394,7 +394,7 @@ After Phase 4 G1 item 4 in plan-file-sync.md is marked done. No PR of its own: `
 Run in the same session that wrote the plan, at the developer's request ("commit and start working on"), as
 collision-to-common.md did with its Phase 2.
 
-**Shipped** (uncommitted in the working tree at the time of writing; see Status for the commit):
+**Shipped** (committed as `bc7f1f33` on `engine-structure`):
 
 - [Cvar.ts](../source/engine/common/Cvar.ts): `CvarOptions` (`min`, `max`, `integer`, `onChange`), the constructor's
   fifth parameter, getters `min`, `max`, `integer`, `numeric`, `describeRange()`. `set()` runs the value through
