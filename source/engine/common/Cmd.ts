@@ -112,31 +112,37 @@ export default class Cmd {
     Cmd.wait = true;
   }
 
+  /**
+   * Runs the command buffer until it is empty, a `wait` asks for the next frame, or an `exec` has to read its file.
+   * The commands of an executed file run before whatever followed the `exec`, as in Quake, so a script can rely on
+   * the files it executes earlier having run (a boot script runs `stuffcmds` after the saved configuration).
+   */
   static Execute(): void {
-    // go through all pending exec slots
-    while (this.#execSlots.length > 0) {
-      const slot = this.#execSlots[0];
+    // The files arrive asynchronously, but in the order they were executed.
+    let executedText = '';
+
+    while (Cmd.#execSlots.length > 0) {
+      const slot = Cmd.#execSlots[0];
 
       if (!slot.isReady) {
-        // as long as the first exec slot is not ready, we
-        // cannot proceed with any command, we want to keep order
-        return;
+        break;
       }
 
       if (slot.content !== null) {
         Con.DPrint(`execing ${slot.filename}\n`);
-        Cmd.text += slot.content;
+        executedText += `${slot.content}\n`;
       } else {
         Con.PrintWarning(`couldn't exec ${slot.filename}\n`);
       }
 
-      this.#execSlots.shift();
+      Cmd.#execSlots.shift();
+    }
 
-      // if the exec caused a wait, we stop processing here
-      if (Cmd.wait) {
-        Cmd.wait = false;
-        return;
-      }
+    Cmd.text = `${executedText}${Cmd.text}`;
+
+    if (Cmd.#execSlots.length > 0) {
+      // the first file is still being read: nothing may run before its commands
+      return;
     }
 
     let line = '';
@@ -161,6 +167,11 @@ export default class Cmd {
 
         if (Cmd.wait) {
           Cmd.wait = false;
+          return;
+        }
+
+        if (Cmd.#execSlots.length > 0) {
+          // an exec: the rest of the buffer waits for its file
           return;
         }
 

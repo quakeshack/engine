@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import Cmd from '../../source/engine/common/Cmd.ts';
+import Cmd, { type CommandFiles } from '../../source/engine/common/Cmd.ts';
 import COM from '../../source/engine/common/Com.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import { defaultMockEngine, withMockEngine, type MockEngineConfig } from '../support/fixtures.ts';
@@ -69,6 +69,58 @@ function createMockEngineConfig(consoleCapture: ConsoleCapture, hostOverrides: {
       ...hostOverrides,
     },
   };
+}
+
+/**
+ * Runs the command buffer one frame at a time, letting the files `exec` reads arrive in between, until it is empty.
+ */
+async function runCommandBufferToEnd(): Promise<void> {
+  // Each exec takes one frame to read its file; a boot script needs a handful.
+  for (let frame = 0; frame < 20 && Cmd.HasPendingCommands(); frame++) {
+    Cmd.Execute();
+    await new Promise((resolve) => { setImmediate(resolve); });
+  }
+
+  assert.equal(Cmd.HasPendingCommands(), false, 'the command buffer never ran empty');
+}
+
+/**
+ * @param argv the command line of the process
+ * @param files the scripts `exec` can read, by name
+ * @returns the files `exec` and `stuffcmds` read
+ */
+function createCommandFiles(argv: string[], files: Record<string, string>): CommandFiles {
+  return {
+    argv,
+    LoadTextFile(filename: string): Promise<string | null> {
+      return Promise.resolve(files[filename] ?? null);
+    },
+  };
+}
+
+/**
+ * Runs a test of the command buffer with fresh commands and variables and the given files for `exec` and `stuffcmds`.
+ * @param consoleCapture where the console prints to
+ * @param files what `exec` and `stuffcmds` read
+ * @param callback the test
+ */
+async function withCommandFiles(consoleCapture: ConsoleCapture, files: CommandFiles, callback: () => Promise<void>): Promise<void> {
+  const savedFiles = Cmd.files;
+
+  await withMockEngine(createMockEngineConfig(consoleCapture), async () => {
+    resetCommandState();
+    Cmd.Init();
+    Cvar.Init();
+    Cmd.files = files;
+
+    try {
+      await callback();
+    } finally {
+      // eslint-disable-next-line require-atomic-updates -- sequential test cleanup, not a real race
+      Cmd.files = savedFiles;
+      resetCommandState();
+    }
+  });
 }
 
 void describe('Cmd', () => {
@@ -149,6 +201,39 @@ void describe('Cmd', () => {
       } finally {
         resetCommandState();
       }
+    });
+  });
+  void describe('exec', () => {
+    void test('runs the commands after an exec only once the file\'s own commands ran', async () => {
+      const consoleCapture = createConsoleCapture();
+      const files = createCommandFiles([], { 'first.cfg': 'echo first\nexec second.cfg\necho third\n', 'second.cfg': 'echo second\n' });
+
+      await withCommandFiles(consoleCapture, files, async () => {
+        Cmd.text = 'exec first.cfg\necho fourth\n';
+        await runCommandBufferToEnd();
+
+        assert.deepEqual(consoleCapture.prints, ['first\n', 'second\n', 'third\n', 'fourth\n']);
+      });
+    });
+
+    // G1 bug 6: the boot script execs the saved configuration and then runs `stuffcmds`, but `stuffcmds` ran before
+    // the configuration arrived, whose `seta "sv_rcon_password" ""` then undid `+sv_rcon_password` of the command line.
+    void test('a + argument of the command line wins over the saved configuration the boot script execs before it', async () => {
+      const files = createCommandFiles(['+sv_rcon_password', 'testpw', '+hostname', 'test'], {
+        'better-quake.rc': 'exec config.cfg\nexec autoexec.cfg\n\nstuffcmds\n',
+        'config.cfg': 'seta "sv_rcon_password" ""\nseta "hostname" "saved"\n',
+      });
+
+      await withCommandFiles(createConsoleCapture(), files, async () => {
+        const password = new Cvar('sv_rcon_password', '', Cvar.FLAG.ARCHIVE);
+        const hostname = new Cvar('hostname', 'UNNAMED', Cvar.FLAG.ARCHIVE);
+
+        Cmd.text = 'exec better-quake.rc\n';
+        await runCommandBufferToEnd();
+
+        assert.equal(password.string, 'testpw');
+        assert.equal(hostname.string, 'test');
+      });
     });
   });
 });

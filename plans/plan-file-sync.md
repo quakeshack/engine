@@ -65,7 +65,10 @@ stays open for the rest of G1):
   `nav_debug_graph 1`/`0`, `nav_debug_waypoints 1`/`0`, `map e1m2` with the graph on, `map e1m3` with both off: no
   errors, each `.nav` loaded once, a few dots seen with the graph on; dots not counted, so their refresh and their
   map after a change are covered by the unit tests only. Waypoint dots need a local build (nav files hold none).
-- Next: F12, one commit, then the next G1 design item in a fresh session. The cleanup's phases
+- F12 fixed 2026-12-20 (G1 bug 6), one commit, engine only: an `exec` now holds back the rest of the command buffer
+  (see G1 bug 6). Last run: `npm test` 3931 of 3931, `npm run typecheck` 0 errors, ESLint clean. Not run on a real
+  dedicated server (see G1 bug 6); worth a `+sv_rcon_password` check in the next browser run.
+- Next: the next G1 design item in a fresh session. The cleanup's phases
   can run before, after or between the contract's phases, each in a fresh session (`ServerMessages.ts`
   is in both: cleanup Phase 4 and the contract's fields; not in parallel).
 
@@ -349,7 +352,8 @@ hand. Nothing was run and nothing was checked in a browser.
     ([DedicatedHost.ts:107](../source/engine/bootstrap/DedicatedHost.ts#L107)), which execs
     `config.cfg` with `seta "sv_rcon_password" ""` (`data/id1/config.cfg:6`), after the `+` arguments.
     `sv_cheats` is not archived, so it survives. If that is it, every archived variable set on a
-    dedicated server's command line is lost. *G1 bug 6 (decision 11).*
+    dedicated server's command line is lost. *G1 bug 6 (decision 11). Cause confirmed and fixed 2026-12-20, see G1
+    bug 6: the guess named the trigger, the cause was the order of the command buffer.*
 13. **`test/physics/navigation.test.ts` fails now and then in a full `npm test`** (found 2026-12-19).
     The test "a monster gets no path through a teleporter that only works once it was fired" leaves
     async work running after it ends, which throws `TypeError: Cannot read properties of null
@@ -391,8 +395,18 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
    (decision 8), pointer bump and `docs/menu-system.md` in `73e73885`. Test: id1's
    `test/client/menu.test.ts` (the command opens the help page; fails without the fix; none without
    the classic front end); browser check in Status.*
-6. The dedicated server and `+` arguments for archived variables (F12). *Decided 2026-12-19, one commit
-   with a test. Confirm the cause first: it is a guess from reading.*
+6. The dedicated server and `+` arguments for archived variables (F12). *Done 2026-12-20, one commit, engine
+   only. The guess was the trigger, not the cause: `Cmd.Execute` did not hold the buffer back at an `exec`, so the
+   commands after it ran in the same frame, and the file, read asynchronously, was appended to the end of the
+   buffer. `better-quake.rc`'s `stuffcmds` therefore ran before `config.cfg` (and before `default.cfg`, `client.cfg`,
+   `autoexec.cfg`) had arrived, and `config.cfg`'s `seta` lines then undid every archived variable of the command
+   line; `sv_cheats` is not archived, so it survived. Both hosts boot the same way, so the browser client lost them
+   too. Now an `exec` stops the buffer until its file is read and the file's commands go in front of the rest, as in
+   Quake (`docs/console.md`, "Command buffer and scripts"). Tests: `test/common/cmd.test.ts`, "exec" (nested `exec`
+   runs in script order; `+sv_rcon_password` and `+hostname` win over the saved configuration of a boot script
+   like `better-quake.rc`); both fail without the fix. Not checked on a real dedicated server: one was running,
+   and a second would have rewritten `data/id1/config.cfg` on shutdown. Left as it was: an `exec` typed while
+   another file is still being read can still run out of order.*
 7. The navigation test that leaves async work behind (F13). *Done 2026-12-20, one commit, engine only. Every
    `Navigation.build()` and every `load()` on the server's thread scheduled a refresh of the debug dots, a real
    one-second `setTimeout` nobody held or cancelled, even with both debug variables off. The last test of the file
