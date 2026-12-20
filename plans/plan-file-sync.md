@@ -75,7 +75,7 @@ stays open for the rest of G1):
   each phase committed on `engine-structure`.
   Collision lives in `common/collision/`, typed on a `CollisionEdict` contract; nothing under `client/` imports
   `server/physics/`, nothing in `common/collision/` imports `client/` or `server/`. Left open there: its decision 6
-  (tests reaching into `_` members of the collision classes) and a live check of the client's entity traces and decals.
+  (tests reaching into `_` members of the collision classes). Live check by the developer afterwards: succeeded.
   Last run: `npm test` 3933 of 3933, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed.
 - Next: the developer picks the next G1 design item or cleanup phase. The cleanup's phases can run before, after or
   between design items, each in a fresh session (`ServerMessages.ts` is in cleanup Phase 4 and design item 8; not in

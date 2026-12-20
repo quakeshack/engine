@@ -17,8 +17,8 @@ second design item after the game entity contract, 2026-12-20).
   (plan-file-sync.md decision 3).
 - **Open follow-up** (decision 6): the `_` members of `EntityCollision`/`ServerCollision` that tests reach into. A
   session of its own when the developer picks it; nothing else depends on it.
-- **Not verified live:** the client's entity traces (`Traceline` with `includeEntities`) and decals; see Phase 2's
-  verification. Phase 3 changed no behavior there, but nobody has seen them work in a browser since Phase 2.
+- **Live check (developer, 2026-12-20, after Phase 3):** succeeded. Shooting enemies and the rest worked; this closes
+  the paths Phase 2's headless run could not cover (decals, the client's entity traces, mouse-driven play).
 - Line references in "Context" and "Design" are as of `8e638ca0`. Since then `ServerCollisionSupport.ts` was split
   (Phase 1), `ServerCollision.ts` split into `common/collision/EntityCollision.ts` and the broad phase, and
   `client/ClientCollision.ts` deleted (Phase 2); the phase logs say where everything went.
@@ -451,7 +451,7 @@ client's collision is `EntityCollision<ClientCollisionTarget>` from `createClien
   `EntityCollision`, `ClientCollisionTarget`. `docs/traceline.md` and the other `docs/` pages name no edict type or
   cast: unchanged. [track-e-collision-and-movement.md](track-e-collision-and-movement.md) says where its cast went;
   [plan-file-sync.md](plan-file-sync.md) marks G1 item 3 done.
-- **Left open:** decision 6's follow-up and the live checks listed in Status. `CollisionStates.ts` stays one file
+- **Left open:** decision 6's follow-up. The live check listed then was done by the developer afterwards (Status). `CollisionStates.ts` stays one file
   (Phase 1's reason still holds).
 
 ## Documentation
