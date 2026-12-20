@@ -11,6 +11,7 @@ import * as Def from '../common/Def.ts';
 import * as Defs from '../../shared/Defs.ts';
 import { eventBus } from '../common/EventBus.ts';
 import Q from '../../shared/Q.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ModelType } from '../common/Mod.ts';
 import { CorruptedResourceError, HostError } from '../common/Errors.ts';
@@ -327,7 +328,7 @@ export class ED {
 
       data = parsedKey.data!;
 
-      if (parsedKey.token.charCodeAt(0) === 125) {
+      if ((parsedKey.token.charCodeAt(0) as CharacterCode) === CharacterCode.CLOSING_BRACE) {
         break;
       }
 
@@ -353,7 +354,7 @@ export class ED {
         throw new CorruptedResourceError('<entities.txt>', 'this.ParseEdict: EOF without closing brace');
       }
 
-      if (parsedValue.token.charCodeAt(0) === 125) {
+      if ((parsedValue.token.charCodeAt(0) as CharacterCode) === CharacterCode.CLOSING_BRACE) {
         throw new CorruptedResourceError('<entities.txt>', 'this.ParseEdict: Closing brace without data');
       }
 

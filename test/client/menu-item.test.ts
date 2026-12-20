@@ -761,6 +761,25 @@ void describe('KeyBindItem', () => {
     });
   });
 
+  void test('the console key while capturing cancels without binding it', () => {
+    withMockWidgetRegistry(() => {
+      const previousCmdText = Cmd.text;
+
+      try {
+        Cmd.text = '';
+
+        const item = new KeyBindItem({ label: 'jump', command: '+jump' });
+        item.capturing = true;
+        item.handleInput(K.BACKQUOTE);
+
+        assert.equal(item.capturing, false);
+        assert.equal(Cmd.text, '');
+      } finally {
+        Cmd.text = previousCmdText;
+      }
+    });
+  });
+
   void test('Backspace/Del clears every binding for the command', () => {
     withMockWidgetRegistry(() => {
       const previousBindings = [...Key.bindings];

@@ -8,6 +8,7 @@ import { GeneratedFileStore } from './GeneratedFileStore.ts';
 import { IndexedDbBackend } from './IndexedDbBackend.ts';
 
 import Q from '../../shared/Q.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import { CorruptedResourceError } from './Errors.ts';
 
 import Cvar from './Cvar.ts';
@@ -144,12 +145,6 @@ export default class COM {
    * @returns parsed token and remaining data
    */
   static Parse(this: void, data: string): ParseResult {
-    // ASCII codes used by Quake's token parser.
-    const CHAR_SPACE = 32; // ' '
-    const CHAR_QUOTE = 34; // '"'
-    const CHAR_LINE_FEED = 10; // '\n'
-    const CHAR_SLASH = 47; // '/'
-
     const length = data.length;
 
     if (length === 0) {
@@ -160,7 +155,7 @@ export default class COM {
 
     // Skip whitespace and // comments.
     while (true) {
-      while (index < length && data.charCodeAt(index) <= CHAR_SPACE) {
+      while (index < length && (data.charCodeAt(index) as CharacterCode) <= CharacterCode.SPACE) {
         index++;
       }
 
@@ -168,23 +163,23 @@ export default class COM {
         return { token: '', data: null };
       }
 
-      if (data.charCodeAt(index) !== CHAR_SLASH || data.charCodeAt(index + 1) !== CHAR_SLASH) {
+      if ((data.charCodeAt(index) as CharacterCode) !== CharacterCode.SLASH || (data.charCodeAt(index + 1) as CharacterCode) !== CharacterCode.SLASH) {
         break;
       }
 
       index += 2;
-      while (index < length && data.charCodeAt(index) !== CHAR_LINE_FEED) {
+      while (index < length && (data.charCodeAt(index) as CharacterCode) !== CharacterCode.LINE_FEED) {
         index++;
       }
     }
 
     // Handle quoted strings.
-    if (data.charCodeAt(index) === CHAR_QUOTE) {
+    if ((data.charCodeAt(index) as CharacterCode) === CharacterCode.QUOTE) {
       const tokenStart = index + 1;
       let cursor = tokenStart;
 
       while (cursor < length) {
-        if (data.charCodeAt(cursor) === CHAR_QUOTE) {
+        if ((data.charCodeAt(cursor) as CharacterCode) === CharacterCode.QUOTE) {
           return {
             token: data.substring(tokenStart, cursor),
             data: data.substring(cursor + 1),
@@ -201,7 +196,7 @@ export default class COM {
 
     // Parse an unquoted token.
     let tokenEnd = index;
-    while (tokenEnd < length && data.charCodeAt(tokenEnd) > CHAR_SPACE) {
+    while (tokenEnd < length && (data.charCodeAt(tokenEnd) as CharacterCode) > CharacterCode.SPACE) {
       tokenEnd++;
     }
 

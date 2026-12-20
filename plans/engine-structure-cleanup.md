@@ -2,17 +2,17 @@
 
 ## Status
 
-Planned 2026-12-19. Phases 1 and 2 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+Planned 2026-12-19. Phases 1 to 3 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
 "Mechanical cleanup" group: one phase per item, in the order of G1.
 
 - **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
   one per plan). No game repo is touched by any phase here.
 - **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
   dead id1 leftovers that plan's search found in the engine.
-- **Done:** Phase 1 (console warnings and errors) and Phase 2 (errors with a class), 2026-12-20; see their logs
-  below.
-- **Phase 2:** committed on `engine-structure`, checked in one browser run (see its log).
-- **Next:** Phase 3, magic numbers. Ask open question 3 first (where the character code names live).
+- **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class) and Phase 3 (magic numbers),
+  2026-12-20; see their logs below. All three are committed on `engine-structure`; Phase 3 was checked in one
+  browser run (see its log).
+- **Next:** Phase 4, `writeEntitiesToClient` (Design D). No open question blocks it.
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
 
@@ -252,7 +252,7 @@ reader can use, drop the rest. Notes are first impressions for the phase to conf
 | [EntityHulls.ts:38](../source/engine/common/collision/EntityHulls.ts#L38) | "don't ask" | say why, or drop |
 | [ServerHost.ts:262](../source/engine/server/ServerHost.ts#L262), [:720](../source/engine/server/ServerHost.ts#L720), [:937](../source/engine/server/ServerHost.ts#L937) | changelevel, signon buffer, `give` | check each |
 | [GameModule.ts:23](../source/engine/common/GameModule.ts#L23) | do not optimize this `import.meta.glob` | warns a reader: keep, reword |
-| [Console.ts:111](../source/engine/common/Console.ts#L111) | legacy color codes | Phase 3 names them |
+| [Console.ts:111](../source/engine/common/Console.ts#L111) | legacy color codes | *Done in Phase 3: the comment went with the block* |
 | [ServerPhysics.ts:320](../source/engine/server/physics/ServerPhysics.ts#L320), [:677](../source/engine/server/physics/ServerPhysics.ts#L677) | why a move is skipped | deviations: keep without prefix |
 | [ServerMessages.ts:637](../source/engine/server/ServerMessages.ts#L637) | QuakeC may not have alpha | stale (no QuakeC VM since 2026-04): reword |
 | [server/Com.ts:97](../source/engine/server/Com.ts#L97) | sync `existsSync` | keep or drop |
@@ -324,13 +324,15 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
    and the server worker's `onError` calls `Host.HandleCrash(new HostError(message))`. One public entry decides by class
    whether the engine recovers or crashes. The temp entity half of the question had gone: game-entity-contract.md Phase 4
    removed that throw.
+3. **Phase 3, 2026-12-20:** the shared character codes are `export const enum CharacterCode` in
+   `source/shared/CharacterCodes.ts`, only the codes a parser uses. The console's legacy color codes are a separate,
+   file-local `const enum LegacyColorCode` in `Console.ts` (a console feature, not ASCII).
 
 ## Open questions
 
 1. *(Phase 1: decided, see Decisions 1.)*
 2. *(Phase 2: decided, see Decisions 2.)*
-3. Phase 3: where the shared character code names live (a `const enum` in `source/shared/`, name
-   to pick).
+3. *(Phase 3: decided, see Decisions 3.)*
 
 ## Phase log
 
@@ -369,7 +371,7 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
 
 ### What actually shipped in Phase 2 (2026-12-20)
 
-- **Shipped** (uncommitted until the developer says yes, see Status):
+- **Shipped** (committed on `engine-structure`, `27e64ff3`):
   - `source/engine/common/Errors.ts`: new `ShaderError extends SysError` (a shader that does not preprocess, compile or
     link).
   - `source/engine/common/Host.ts`: `Host.Error` is gone, `HandleCrash` has JSDoc and hands a `HostError` to the private
@@ -421,3 +423,55 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
     showing does not draw (black screen, `isShowing('alert')` true, key destination `game`); once the first is
     dismissed with Enter, the next one shows. id1's alert page closes with Enter only, not Escape. Boot also printed
     `Unknown command "menu_multiplayer"`.
+
+### What actually shipped in Phase 3 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`):
+  - New `source/shared/CharacterCodes.ts`: `export const enum CharacterCode` (`NUL`, `LINE_FEED`, `SPACE`, `QUOTE`,
+    `MINUS`, `SLASH`, `DIGIT_ZERO`, `LOWERCASE_A`, `CLOSING_BRACE`), with JSDoc on how to compare (below).
+  - Using it: `Com.ts` (`COM.Parse`, the four `CHAR_*` locals are gone), `Cmd.ts` (`TokenizeString`, now line 294 and
+    301), `Edict.ts` (closing brace, now 331 and 357), `ServerHost.ts` (`kick` reason, 918 and 927), `ClientDemos.ts`
+    (demo header: line feed, minus, digit zero), `LightStyles.ts` (`- CharacterCode.LOWERCASE_A`, 3 places),
+    `Console.ts` (line feed).
+  - `Console.ts`: file-local `const enum LegacyColorCode { CHAT = 1, HIGHLIGHT = 2, NO_NOTIFY = 3 }`. The block in
+    `#print` is a `switch` with `default: break;`, no longer reassigns `msg` (a local `text`), and no longer writes the
+    palette color into the caller's `Vector` (Phase 1's left-open item): it makes a new one. The `// CR:` comment of
+    that block is gone (Phase 6's `Console.ts:111` row is done). `String.fromCharCode(msg.charCodeAt(i))` became
+    `text[i]`.
+  - `source/shared/Keys.ts`: `K.BACKQUOTE = 96` with JSDoc; the three `// TODO: 96/110/121` are gone (110 and 121
+    still have no reader, rechecked). `MenuItem.ts` `KeyBindItem.handleInput` compares with `K.BACKQUOTE`; the FIXME is
+    gone. `Key.ts` names keys from its own map, so key names do not change.
+  - Left as the design said: `MSG.ts` hex dump (printable range), the byte encoders, `Key.ts`, `MenuItem.ts:734-735`
+    and `Draw.ts` tables.
+- **Deviations:**
+  - ESLint's `@typescript-eslint/no-unsafe-enum-comparison` rejects comparing `charCodeAt`'s `number` with an enum
+    member. Every read is cast, in parentheses: `(data.charCodeAt(index) as CharacterCode) <= CharacterCode.SPACE`.
+    Without the parentheses `tsc` passes but esbuild (tsx, Vite) fails to parse `as CharacterCode <`, as type
+    arguments; that broke every test file once. Written into the enum's JSDoc.
+  - The dedicated build keeps `CharacterCode` as an object (Vite transforms file by file), so `COM.Parse` reads enum
+    members instead of the old locals there. Not measured; `COM.Parse` runs at map load and per console line, not per
+    frame.
+  - A message starting with the character 0 kept its first character stripped before (`<= 3`); now only codes 1 to 3
+    are taken off. Nothing prints such a message.
+- **Tests:** `test/common/console.test.ts`: color code 2 colors the line from the palette and leaves the caller's
+  color alone (fails on the old code, which wrote into it), and a message starting with another control character keeps
+  it. `test/client/menu-item.test.ts`: the console key while capturing cancels without binding. The parsers are covered
+  by the existing tests. ESLint clean on every touched file, `npm run typecheck` zero, `npm test` 3941/3941, both
+  production builds succeed.
+- **Verification:** one headless Chromium run 2026-12-20 (development build, id1, software GL): boot to the main menu
+  with no `HostError`/`SysError`; after `map start` the console shows the level name "Introduction" in the highlight
+  color with no control character; `start` lights normally, three screenshots a second apart differ (consistent with
+  flicker, not proof of it); on the keys page, capture ended by `handleInput(96)` and by Escape binds nothing, a
+  following `x` binds `+attack`. `playdemo demo1` reads the header and then stops with "Protocol 15 / WinQuake
+  serverdata is no longer supported" (the engine's rejection of old demos, after the header parse); id1 runs no boot
+  demo. Not checked: a center print's `NO_NOTIFY` line on screen (unit-tested), a demo in the current protocol, the
+  dedicated server's `kick` with a reason.
+- **Docs:** JSDoc on `K.BACKQUOTE`, `CharacterCode` and `LegacyColorCode`; nothing else, as planned.
+- **Left open:**
+  - In the browser, a real Backquote press while the keys page waits for a key opens the console first, so
+    `KeyBindItem` never sees it from the keyboard; the check only guards other callers. Not changed (behavior before
+    this phase too).
+  - The browser run saw 404s for `gfx/conback.png` and `gfx/concharslarge.png` (probably optional assets, not compared
+    with `HEAD`) and `Unknown command "menu_multiplayer"` again (Phase 2 saw it too).
+  - The `\x03` TODO in `ClientServerCommandHandlers.ts` (`handleCenterPrint`) and id1's `HUD.ts` write the code as a
+    string literal; Phase 5 decides that TODO.

@@ -3,6 +3,7 @@ import GL, { GLRenderTexture } from '../../GL.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import { limits } from '../../../common/Def.ts';
+import { CharacterCode } from '../../../../shared/CharacterCodes.ts';
 
 /** Slots the client has lightstyles for. */
 const LIGHTSTYLE_COUNT = limits.lightstyles;
@@ -77,8 +78,8 @@ export class LightStyles {
           LightStyles.lightstylevalue_b[j] = 12;
           continue;
         }
-        LightStyles.lightstylevalue_a[j] = ls.charCodeAt(i % ls.length) - 97;
-        LightStyles.lightstylevalue_b[j] = ls.charCodeAt((i + 1) % ls.length) - 97;
+        LightStyles.lightstylevalue_a[j] = ls.charCodeAt(i % ls.length) - CharacterCode.LOWERCASE_A;
+        LightStyles.lightstylevalue_b[j] = ls.charCodeAt((i + 1) % ls.length) - CharacterCode.LOWERCASE_A;
       }
     } else {
       for (let j = 0; j < LIGHTSTYLE_COUNT; j++) {
@@ -102,7 +103,7 @@ export class LightStyles {
     let sum = 0;
 
     for (let index = 0; index < style.length; index++) {
-      sum += style.charCodeAt(index) - 97;
+      sum += style.charCodeAt(index) - CharacterCode.LOWERCASE_A;
     }
 
     return Math.round(sum / style.length);

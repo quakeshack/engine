@@ -16,6 +16,7 @@ import type Server from './Server.ts';
 import type { ServerEdict } from './Edict.ts';
 import Vector from '../../shared/Vector.ts';
 import Q from '../../shared/Q.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import { ServerClient } from './Client.ts';
 import { QSocket } from '../network/NetworkDrivers.ts';
 import * as Defs from '../../shared/Defs.ts';
@@ -914,7 +915,7 @@ export default class ServerHost {
         offset++;
 
         for (; offset < parsedMessage.data.length; offset++) {
-          if (parsedMessage.data.charCodeAt(offset) !== 32) {
+          if ((parsedMessage.data.charCodeAt(offset) as CharacterCode) !== CharacterCode.SPACE) {
             break;
           }
         }
@@ -923,7 +924,7 @@ export default class ServerHost {
       }
 
       for (; offset < parsedMessage.data.length; offset++) {
-        if (parsedMessage.data.charCodeAt(offset) !== 32) {
+        if ((parsedMessage.data.charCodeAt(offset) as CharacterCode) !== CharacterCode.SPACE) {
           break;
         }
       }

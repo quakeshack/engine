@@ -1,4 +1,5 @@
 import type { ServerClient } from '../server/Client.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 
 import COM from './Com.ts';
 import Con from './Console.ts';
@@ -287,17 +288,17 @@ export default class Cmd {
 
     while (true) {
       let index = 0;
-      let character = 0;
+      let character = CharacterCode.NUL;
 
       for (; index < text.length; index++) {
-        character = text.charCodeAt(index);
+        character = text.charCodeAt(index) as CharacterCode;
 
-        if (character > 32 || character === 10) {
+        if (character > CharacterCode.SPACE || character === CharacterCode.LINE_FEED) {
           break;
         }
       }
 
-      if (text.charCodeAt(index) === 10 || index >= text.length) {
+      if ((text.charCodeAt(index) as CharacterCode) === CharacterCode.LINE_FEED || index >= text.length) {
         break;
       }
 

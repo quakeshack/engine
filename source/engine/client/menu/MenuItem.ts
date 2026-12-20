@@ -886,7 +886,7 @@ export class KeyBindItem extends MenuItem {
   override handleInput(key: K): boolean {
     if (this.capturing) {
       S.LocalSound(M.sfx_menu1);
-      if (key !== K.ESCAPE && key !== 96 as K) { // FIXME: what’s 96?
+      if (key !== K.ESCAPE && key !== K.BACKQUOTE) {
         Cmd.text = `bind "${Key.KeynumToString(key)}" "${this.command}"\n${Cmd.text}`;
       }
       this.capturing = false;

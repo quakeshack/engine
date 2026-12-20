@@ -1,4 +1,5 @@
 import { clientConnectionState } from '../common/Def.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { HostError } from '../common/Errors.ts';
 import Con from '../common/Console.ts';
@@ -158,16 +159,16 @@ export default class ClientDemos {
     let neg = false;
 
     for (index = 0; index < demoFileBytes.length; index++) {
-      const character = demoFileBytes[index];
+      const character = demoFileBytes[index] as CharacterCode;
 
-      if (character === 10) {
+      if (character === CharacterCode.LINE_FEED) {
         break;
       }
 
-      if (character === 45) {
+      if (character === CharacterCode.MINUS) {
         neg = true;
       } else {
-        this.forcetrack = this.forcetrack * 10 + character - 48;
+        this.forcetrack = this.forcetrack * 10 + character - CharacterCode.DIGIT_ZERO;
       }
     }
 

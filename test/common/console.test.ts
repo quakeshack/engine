@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 
 import Vector from '../../source/shared/Vector.ts';
 import { Console } from '../../source/engine/common/Console.ts';
+import W from '../../source/engine/common/W.ts';
 import type { ConsoleCapture, ConsoleOutput } from '../../source/engine/common/Services.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import type { ConsoleSeverity } from '../../source/shared/EngineEvents.ts';
@@ -63,6 +64,33 @@ void describe('Console', () => {
 
       assert.equal(con.text[0].doNotNotify, true);
       assert.equal(con.text[0].text, 'silent');
+    });
+
+    void test('legacy color code 2 colors the line from the palette and leaves the color handed in alone', () => {
+      const con = createConsole();
+      const red = new Vector(1, 0, 0);
+      const saved = W.d_8to24table_u8.slice(95 * 3, 95 * 3 + 3);
+
+      try {
+        W.d_8to24table_u8.set([128, 64, 32], 95 * 3);
+
+        con.Print('\x02title\n', red);
+
+        assert.equal(con.text[0].text, 'title');
+        assert.deepEqual([...con.text[0].color], [0.5, 0.25, 0.125]);
+        // Before, the code wrote the palette color into the caller's vector.
+        assert.deepEqual([...red], [1, 0, 0]);
+      } finally {
+        W.d_8to24table_u8.set(saved, 95 * 3);
+      }
+    });
+
+    void test('a message that starts with an ordinary character keeps it', () => {
+      const con = createConsole();
+
+      con.Print('\x04x\n');
+
+      assert.equal(con.text[0].text, '\x04x');
     });
 
     void test('works before it was initialized, stamping lines with time 0', () => {
