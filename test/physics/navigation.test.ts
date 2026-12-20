@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import Vector from '../../source/shared/Vector.ts';
 import { moveType, solid } from '../../source/shared/Defs.ts';
 import type { NavigationTeleport } from '../../source/shared/ServerEntity.ts';
+import type { EventPosition } from '../../source/shared/EngineEvents.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { Navigation, NavigationHull, NavMeshOutOfDateException } from '../../source/engine/server/Navigation.ts';
@@ -1477,6 +1478,8 @@ interface BoxWorldOptions {
   readonly moverSolids?: Readonly<Record<number, readonly Solid[]>>;
   /** Receives the saved `.nav` file. */
   readonly savedFiles?: Uint8Array[];
+  /** Leaves `nav_debug_graph` at 1, for the dots of the graph; the test sets it back to 0. */
+  readonly debugGraph?: boolean;
 }
 
 /**
@@ -1484,12 +1487,12 @@ interface BoxWorldOptions {
  * @returns The navigation with its graph.
  */
 async function buildBoxWorldNavigation(solids: readonly Solid[], floors: readonly FloorRectangle[], options: BoxWorldOptions = {}): Promise<Navigation> {
-  const { entities = [], moverSolids = {}, savedFiles = [] } = options;
+  const { entities = [], moverSolids = {}, savedFiles = [], debugGraph = false } = options;
   const worldmodel = createFloorWorldModel(floors);
   const navigation = new Navigation(worldmodel, mockedNavigationServices());
 
   Navigation.nav_build_process = null;
-  Navigation.nav_debug_graph = createCvarStub(0);
+  Navigation.nav_debug_graph = createCvarStub(debugGraph ? 1 : 0);
   Navigation.nav_debug_waypoints = createCvarStub(0);
   Navigation.nav_debug_path = createCvarStub(0);
 
@@ -1939,6 +1942,85 @@ void describe('Navigation.findPath (test_e1m1.nav — in-game path regression)',
   });
 });
 
+void describe('Navigation debug dots', () => {
+  const FLOORS: readonly FloorRectangle[] = [[0, 0, 576, 320]];
+
+  /** @returns The timers the process still waits for. */
+  function pendingTimers(): number {
+    return process.getActiveResourcesInfo().filter((resource) => resource === 'Timeout').length;
+  }
+
+  /**
+   * Builds the enclosed floor with the graph's dots shown and runs the test on what it emitted, with `setTimeout` mocked.
+   */
+  async function withGraphDotsShown(callback: (navigation: Navigation, dots: EventPosition[]) => Promise<void> | void): Promise<void> {
+    const dots: EventPosition[] = [];
+    const unsubscribe = eventBus.subscribe('nav.debug.emit-dot.permanently', (position) => { dots.push(position); });
+
+    mock.timers.enable({ apis: ['setTimeout'] });
+
+    try {
+      await callback(await buildBoxWorldNavigation(ENCLOSED_FLOOR, FLOORS, { debugGraph: true }), dots);
+    } finally {
+      mock.timers.reset();
+      unsubscribe();
+      // the tests of a file run one after the other: nothing else sets the variable meanwhile
+      // eslint-disable-next-line require-atomic-updates
+      Navigation.nav_debug_graph = createCvarStub(0);
+    }
+  }
+
+  // F13: the refresh every build and load scheduled fired during a later test, which had set the debug variables to null.
+  void test('a build with the dots off leaves no timer behind', async () => {
+    const before = pendingTimers();
+
+    await buildBoxWorldNavigation(ENCLOSED_FLOOR, FLOORS);
+
+    assert.equal(pendingTimers(), before);
+  });
+
+  void test('a load with the dots off leaves no timer behind', async () => {
+    const navigation = new Navigation(null, mockedNavigationServices());
+    const before = pendingTimers();
+
+    await withNavigationRegistry({
+      COM: { LoadFile: () => Promise.resolve(navFileBuffer) },
+      Con: { DPrint() {}, PrintWarning() {}, PrintSuccess() {}, PrintError() {} },
+      SV: {},
+    }, async () => {
+      await navigation.load('test_e1m1', 5874);
+    });
+
+    assert.equal(pendingTimers(), before);
+  });
+
+  void test('a build with the graph shown emits a dot for each node a second later', async () => {
+    await withGraphDotsShown((navigation, dots) => {
+      assert.deepEqual(dots, []);
+      mock.timers.tick(1000);
+
+      assert.ok(navigation.graph.nodes.length > 0);
+      assert.equal(dots.length, navigation.graph.nodes.length);
+    });
+  });
+
+  void test('shutdown cancels the refresh still pending', async () => {
+    await withGraphDotsShown(async (navigation, dots) => {
+      await withNavigationRegistry({
+        COM: {},
+        Con: { DPrint() {}, PrintWarning() {}, PrintSuccess() {}, PrintError() {} },
+        SV: {},
+      }, () => {
+        navigation.shutdown();
+      });
+
+      mock.timers.tick(1000);
+
+      assert.deepEqual(dots, []);
+    });
+  });
+});
+
 void describe('Navigation.load (outdated meshes)', () => {
   void test('treats a mesh of another file version as out of date, so it is rebuilt', async () => {
     const navigation = new Navigation(null, { ...mockedNavigationServices(), sv: null });
@@ -2057,7 +2139,7 @@ void describe('Navigation.load on the worker thread', () => {
       assert.doesNotThrow(() => { mock.timers.tick(2000); });
     } finally {
       mock.timers.reset();
-      // timers of earlier tests are still pending and read these
+      // put back what the earlier tests installed, for the tests that come after
       Object.assign(Navigation, debugCvars);
     }
   });

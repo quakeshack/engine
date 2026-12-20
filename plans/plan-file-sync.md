@@ -59,8 +59,13 @@ stays open for the rest of G1):
   portals to be redone, more than 1k NPCs a target. Recorded in the plans; F12 and F13 not fixed yet.
 - Game entity contract Phases 2 to 5 done and committed 2026-12-19/20 (see that plan's Status): the
   contract is finished. F13 now also fails `navigation.test.ts` run alone (2 of 11), since Phase 5 added three box-world builds.
-- Next: F12 and F13, one commit each (F13 first: it now trips single-file runs too), then the next G1 design item in a
-  fresh session. The cleanup's phases
+- F13 fixed 2026-12-20 (G1 bug 7), one commit, engine only: `Navigation` no longer leaves a debug timer behind (see
+  G1 bug 7). Last run: `navigation.test.ts` alone 25 of 25 runs green (it failed 1 of 12 just before the fix),
+  `npm test` 3929 of 3929, `npm run typecheck` 0 errors, ESLint clean. Browser run (one, worker server): `start`,
+  `nav_debug_graph 1`/`0`, `nav_debug_waypoints 1`/`0`, `map e1m2` with the graph on, `map e1m3` with both off: no
+  errors, each `.nav` loaded once, a few dots seen with the graph on; dots not counted, so their refresh and their
+  map after a change are covered by the unit tests only. Waypoint dots need a local build (nav files hold none).
+- Next: F12, one commit, then the next G1 design item in a fresh session. The cleanup's phases
   can run before, after or between the contract's phases, each in a fresh session (`ServerMessages.ts`
   is in both: cleanup Phase 4 and the contract's fields; not in parallel).
 
@@ -350,7 +355,7 @@ hand. Nothing was run and nothing was checked in a browser.
     async work running after it ends, which throws `TypeError: Cannot read properties of null
     (reading 'value')`. Node reports it as an uncaught exception of the whole file. Three of seven full
     runs on 2026-12-19 failed this way; the file alone passed all four times it ran. Cause not investigated. A deploy runs
-    `npm test`, so it can fail a deploy. *G1 bug 7 (decision 11).*
+    `npm test`, so it can fail a deploy. *G1 bug 7 (decision 11). Cause found and fixed 2026-12-20, see G1 bug 7.*
 
 ## G. Breaking it out
 
@@ -388,9 +393,17 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
    the classic front end); browser check in Status.*
 6. The dedicated server and `+` arguments for archived variables (F12). *Decided 2026-12-19, one commit
    with a test. Confirm the cause first: it is a guess from reading.*
-7. The navigation test that leaves async work behind (F13). *Decided 2026-12-19, one commit. Find the
-   async work first; the fix may be in `Navigation` (work a build should await or cancel) or in the
-   test.*
+7. The navigation test that leaves async work behind (F13). *Done 2026-12-20, one commit, engine only. Every
+   `Navigation.build()` and every `load()` on the server's thread scheduled a refresh of the debug dots, a real
+   one-second `setTimeout` nobody held or cancelled, even with both debug variables off. The last test of the file
+   ("Navigation.load on the worker thread") sets `nav_debug_*` to null for about 30 ms; a timer of a build or load less
+   than a second earlier that fired in that window read `nav_debug_waypoints!.value` and threw, and Node blamed the
+   test that had just ended (since Phase 5 the teleporter tests' box-world builds run right before it). Fix in
+   `Navigation`: the refresh is scheduled only while `nav_debug_graph` or `nav_debug_waypoints` is on (turning one on
+   schedules its own), one at a time, and `shutdown()` cancels it, so a map change no longer gets the old graph's dots
+   a second later. Tests: `test/physics/navigation.test.ts`, "Navigation debug dots" (a build and a load with the dots
+   off leave no timer, `shutdown` cancels a pending refresh: 3 of 4 fail without the fix; the fourth, the dots a second
+   after a build with the graph shown, checks the refresh still works).*
 
 **Mechanical cleanup, one plan ([engine-structure-cleanup.md](engine-structure-cleanup.md), written 2026-12-19 with every place listed), a phase per item** (a seventh, the dead id1 leftovers, added 2026-12-19 from game-entity-contract.md decision 7):
 

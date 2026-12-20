@@ -462,6 +462,9 @@ export class Navigation {
   /** unsubscribe from nav_debug_waypoints changes. */
   #debugWaypointsEventListener: EventUnsubscribe = null;
 
+  /** The pending refresh of the debug dots: one at a time, cancelled by {@link Navigation#shutdown}. */
+  #debugRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
   /** Whether the worker already reported this map's mesh as out of date, see {@link Navigation#rebuildOutdated}. */
   #outdatedRebuildRequested = false;
 
@@ -593,18 +596,34 @@ export class Navigation {
   }
 
   /**
-   * Schedules the debug dots to be emitted again. The navigation of the worker thread has no server, no debug variables
-   * (`Init` runs only on the server's thread) and nobody to show dots to, so it does nothing there.
+   * Schedules the debug dots to be emitted again, in place of a refresh still pending. The navigation of the worker
+   * thread has no server, no debug variables (`Init` runs only on the server's thread) and nobody to show dots to, so it
+   * does nothing there. Nor does it while both debug variables are off: turning one on schedules its own refresh, so a
+   * build or a load leaves no timer behind.
    */
   #scheduleDebugRefresh(): void {
     if (this.#sv === null) {
       return;
     }
 
-    setTimeout((): void => {
+    if (!Navigation.nav_debug_graph?.value && !Navigation.nav_debug_waypoints?.value) {
+      return;
+    }
+
+    this.#cancelDebugRefresh();
+
+    this.#debugRefreshTimer = setTimeout((): void => {
+      this.#debugRefreshTimer = null;
       this.#debugWaypoints();
       this.#debugNavigation();
     }, 1000);
+  }
+
+  #cancelDebugRefresh(): void {
+    if (this.#debugRefreshTimer !== null) {
+      clearTimeout(this.#debugRefreshTimer);
+      this.#debugRefreshTimer = null;
+    }
   }
 
   init(): void {
@@ -626,6 +645,7 @@ export class Navigation {
 
   shutdown(): void {
     this.#shutdownWorker();
+    this.#cancelDebugRefresh();
 
     if (this.#pathResponseEventListener) {
       this.#pathResponseEventListener();
