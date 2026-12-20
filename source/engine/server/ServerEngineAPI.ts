@@ -218,8 +218,12 @@ export class ServerEngineAPI extends CommonEngineAPI {
     return this.#sv.server.worldmodel.modelPortalMap[modelName] ?? -1;
   }
 
+  /**
+   * Queues a level change, once per map. A server that is shutting down changes no level: the game may still ask while
+   * the server drops its clients (a game that restarts its map when the last player leaves, for one).
+   */
   ChangeLevel(mapname: string): void {
-    if (this.#sv.svs.changelevelIssued) {
+    if (!this.#sv.server.active || this.#sv.svs.changelevelIssued) {
       return;
     }
 

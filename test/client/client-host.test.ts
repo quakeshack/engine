@@ -412,15 +412,34 @@ void describe('ClientHost', () => {
       assert.deepEqual(calls, [['announceChangelevel', 'e1m2']]);
     });
 
+    // At `quit` the page stops the server of its worker while that server still sends what its game asked for when
+    // the player left (Hellwave restarts the map), which printed "Only the server may changelevel".
+    void test('drops a level change asked for by a server the page has stopped', async () => {
+      const calls: Array<[string, ...unknown[]]> = [];
+      const scheduled: Array<() => void | Promise<void>> = [];
+      const runtime = createClientRuntime({ calls, scheduled, serverActive: false });
+
+      await withRegistryMembers(runtime, () => {
+        ClientHost.HandleSessionRequest({ kind: 'changelevel', mapname: 'e1m2' });
+      });
+
+      assert.deepEqual(calls, []);
+      assert.deepEqual(scheduled, []);
+    });
+
     void test('runs a requested restart as the restart command', async () => {
       const executed: string[] = [];
       const Cmd = (await import('../../source/engine/common/Cmd.ts')).default;
       const originalExecuteString = Cmd.ExecuteString;
 
+      const runtime = createClientRuntime({ calls: [], scheduled: [] });
+
       Cmd.ExecuteString = (text) => { executed.push(text); return Promise.resolve(); };
 
       try {
-        ClientHost.HandleSessionRequest({ kind: 'restart' });
+        await withRegistryMembers(runtime, () => {
+          ClientHost.HandleSessionRequest({ kind: 'restart' });
+        });
       } finally {
         Cmd.ExecuteString = originalExecuteString;
       }

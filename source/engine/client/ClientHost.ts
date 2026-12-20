@@ -869,10 +869,16 @@ export default class ClientHost {
 
   /**
    * Carries out what the game on a server in another realm asked for: that server cannot reset this
-   * client, so a level change or restart arrives here and runs as the matching console command.
+   * client, so a level change or restart arrives here and runs as the matching console command. A
+   * request that arrives after the page stopped that server is dropped.
    * @param request What the server asked for.
    */
   static HandleSessionRequest(request: SessionRequest): void {
+    // a request that crossed with the page stopping that server (its last player left, `quit`) is about a game that is over
+    if (!clientStaticState.serverController.state.active) {
+      return;
+    }
+
     switch (request.kind) {
       case 'changelevel':
         // Asked twice before the first one ran (e.g. two triggers in one frame), the level changes once.

@@ -1,6 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import Cmd from '../../source/engine/common/Cmd.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import { GameFlavors } from '../../source/engine/common/GameApiSupport.ts';
 import { ServerEdict } from '../../source/engine/server/Edict.ts';
@@ -179,6 +180,38 @@ void describe('ServerEngineAPI', () => {
       }
 
       assert.deepEqual(seen, [1, 2]);
+    });
+  });
+
+  void describe('ChangeLevel', () => {
+    /**
+     * Asks a test server's game API for a level change.
+     * @returns What the request left in the command buffer.
+     */
+    function requestChangelevel(server: Server): string {
+      const previousText = Cmd.text;
+      Cmd.text = '';
+
+      try {
+        server.engineAPI.ChangeLevel('e1m2');
+        return Cmd.text;
+      } finally {
+        Cmd.text = previousText;
+      }
+    }
+
+    void test('a running server queues the level change', () => {
+      const server = createTestServer();
+      server.server.active = true;
+
+      assert.equal(requestChangelevel(server), 'changelevel e1m2\n');
+    });
+
+    void test('a server that is not running queues none', () => {
+      const server = createTestServer();
+      server.server.active = false;
+
+      assert.equal(requestChangelevel(server), '');
     });
   });
 

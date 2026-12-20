@@ -105,6 +105,11 @@ those announces the change back to the worker as a request. The worker ignores t
 once a change was announced, and the page changes the level once however often it was asked in a frame. The
 page's thread has the commands in the shared table, so the same game code runs them directly there.
 
+A request can outlive its server. `ChangeLevel` queues nothing once the server is shutting down (a game may ask while
+its clients are dropped, Hellwave does when its last player leaves), and the page drops a `session-request` that
+arrives after it stopped the worker's server: the player's disconnect reaches the worker as packets, each running a
+frame, ahead of the `stop` request, so the game's answer to the player leaving can be on its way when the page quits.
+
 ## Saving and loading
 
 `save` and `load` stay on the page, which owns the file, the screen and the client's half of the state. The server's
