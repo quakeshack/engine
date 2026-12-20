@@ -68,9 +68,12 @@ stays open for the rest of G1):
 - F12 fixed 2026-12-20 (G1 bug 6), one commit, engine only: an `exec` now holds back the rest of the command buffer
   (see G1 bug 6). Last run: `npm test` 3931 of 3931, `npm run typecheck` 0 errors, ESLint clean. Not run on a real
   dedicated server (see G1 bug 6); worth a `+sv_rcon_password` check in the next browser run.
-- Next: the next G1 design item in a fresh session. The cleanup's phases
-  can run before, after or between the contract's phases, each in a fresh session (`ServerMessages.ts`
-  is in both: cleanup Phase 4 and the contract's fields; not in parallel).
+- 2026-12-20: the developer picked G1 design item 3 (collision out of `server/physics/`) as the next design item.
+  Plan written: [collision-to-common.md](collision-to-common.md), its Q1 (move, split and a typed contract, three
+  phases) and Q2 (a trace generic on the edict) decided. No code changed.
+- Next: Phase 1 of [collision-to-common.md](collision-to-common.md) in a fresh session. The cleanup's phases
+  can run before, after or between design items, each in a fresh session (`ServerMessages.ts` is in cleanup Phase 4
+  and design item 8; not in parallel).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -451,7 +454,10 @@ comes first; the order of the rest is open.
    `*FindAllByFieldAndValue`). This changes the game contract, so both games move with it.
 3. **Collision out of `server/physics/`:** `ServerCollision`, `ServerCollisionSupport` and the
    legacy hull code are used by the client as well ([ClientCollision.ts:9-13](../source/engine/client/ClientCollision.ts#L9-L13));
-   they belong in `common/collision/`.
+   they belong in `common/collision/`. *Plan written 2026-12-20, [collision-to-common.md](collision-to-common.md):
+   the shared files move, `ServerCollision` splits into a shared `EntityCollision` (narrow phase and static world,
+   which also replaces the client's duplicate of it) and a server broad phase, and a `CollisionEdict` contract
+   removes the client's cast to `ServerEdict`. Three phases, Q1 and Q2 decided.*
 4. **Cvar system:** change hooks, `DEFERRED` (prints "applied on the next map" but applies at
    once), min/max clamping ([Cvar.ts:32](../source/engine/common/Cvar.ts#L32), [:121](../source/engine/common/Cvar.ts#L121), [:220](../source/engine/common/Cvar.ts#L220); triage Tier 4).
 5. **Timers bound to scopes:** 16 raw `setTimeout`/`setInterval` in the engine (7 in
