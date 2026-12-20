@@ -139,11 +139,13 @@ Use box traces for placement checks, clearance checks, and movement-style probin
 
 ## Relationship To Static-World Helpers
 
-The collision layer also exposes lower-level helpers that are explicitly worldspawn-only:
+The collision layer also exposes lower-level helpers that are explicitly worldspawn-only. They belong to
+`EntityCollision` (`common/collision/EntityCollision.ts`), the narrow phase both realms share, so the server's
+collision (`SV.collision`, a `ServerCollision`) and the client's (`clientCollision`) answer them the same way:
 
-- `SV.collision.traceStaticWorld(...)`
-- `SV.collision.traceStaticWorldLine(...)`
-- `SV.collision.staticWorldContents(...)`
+- `traceStaticWorld(...)`
+- `traceStaticWorldLine(...)`
+- `pointContents(...)`
 
 Those helpers exist to make the scope explicit:
 
@@ -155,12 +157,12 @@ Game logic should not assume that `Traceline` means the same thing as `traceStat
 That equivalence is false on the server today, and it is only accidentally true on the client at the moment.
 
 Client-only engine code (`renderer/lighting/DynamicLights.ts`, `renderer/effects/Particles.ts`, `Chase.ts`, `ClientEntityPhysics.ts`) does not use `SV.collision`.
-It queries `clientCollision` (`ClientCollision.ts`), which answers `pointContents()` and
+It queries `clientCollision` (`ClientPhysics.ts`), an `EntityCollision` that answers `pointContents()` and
 `traceStaticWorldLine()` from the client's own copy of the current map and never touches the
 server. That works the same on a pure remote client, a listen host and, later, a client whose
 server runs in a worker. `Particles.ts` relies on it for particle wall/floor collision and `DynamicLights.ts` for dynamic-light
-visibility checks. `clientCollision` knows the static world only, so `CollisionTrace.ent` is always
-`null` there.
+visibility checks. A client has no world entity, so a static-world trace there hands back
+`CollisionTrace.ent` as `null`.
 
 ## Related Contents Queries
 

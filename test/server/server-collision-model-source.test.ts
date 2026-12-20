@@ -105,7 +105,7 @@ void describe('a Server and the client in one thread', () => {
 
     try {
       assert.equal(clientCollision.pointContents(inTheFloor), content.CONTENT_SOLID, 'the client sees its own world');
-      assert.equal(sv.collision.staticWorldContents(inTheFloor), content.CONTENT_EMPTY, 'the server has no world yet');
+      assert.equal(sv.collision.pointContents(inTheFloor), content.CONTENT_EMPTY, 'the server has no world yet');
       assert.equal(sv.collision.traceStaticWorldLine(new Vector(0, 0, 24), new Vector(0, 0, -100)).fraction, 1.0);
     } finally {
       clientRuntimeState.worldmodel = previous;

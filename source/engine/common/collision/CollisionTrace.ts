@@ -85,10 +85,11 @@ export class CollisionTrace {
 
   /**
    * @param brushTrace Shared brush trace result.
-   * @param ent Entity that owns the brush model.
-   * @returns Server collision trace.
+   * @param ent Entity that owns the brush model, handed back when the trace hits it; null for a model without one (the
+   * world of a client, a brush model traced at rest).
+   * @returns Collision trace, with `allsolid` counted as `startsolid`.
    */
-  static fromSharedTrace(brushTrace: SharedBrushTrace, ent: ServerEdict): CollisionTrace {
+  static fromSharedTrace(brushTrace: SharedBrushTrace, ent: ServerEdict | null): CollisionTrace {
     const trace = new CollisionTrace(brushTrace.endpos.copy(), {
       fraction: brushTrace.fraction,
       allsolid: brushTrace.allsolid,

@@ -32,7 +32,8 @@ import PostProcess from './renderer/postprocess/PostProcess.ts';
 import type { PostProcessPulseDescriptor, PostProcessPulseOptions, PostProcessStack, PostProcessStackOptions, ViewInput, ViewResult } from '../../shared/GameInterfaces.ts';
 import ConsoleOverlay from './ConsoleOverlay.ts';
 import { clientRuntimeState, clientStaticState } from './ClientState.ts';
-import { clientCollision, clientPmove } from './ClientPhysics.ts';
+import { clientCollision, clientPmove, type ClientCollisionTarget } from './ClientPhysics.ts';
+import type { ServerEdict } from '../server/Edict.ts';
 import CL from './CL.ts';
 import Particles from './renderer/effects/Particles.ts';
 import Decals from './renderer/effects/Decals.ts';
@@ -52,12 +53,6 @@ interface ClientTraceOptions {
   readonly includeEntities?: boolean;
   readonly passEntityId?: number | null;
   readonly filter?: ((entity: ClientEdict) => boolean) | null;
-}
-
-interface ClientTraceEntityAdapter {
-  readonly entity: ClientEdict;
-  readonly num: number;
-  equals(other: unknown): boolean;
 }
 
 type ClientEntityFilter = ((entity: ClientEdict) => boolean) | null;
@@ -200,15 +195,17 @@ function traceClientEntities(
       continue;
     }
 
-    const adapter: ClientTraceEntityAdapter = {
+    const target: ClientCollisionTarget = {
       entity,
       num: entity.num,
       equals(other: unknown): boolean {
         return this === other;
       },
     };
+    // TODO: the narrow phase is still typed on ServerEdict; Phase 3 of plans/collision-to-common.md makes it generic
+    // on the edict and drops this cast.
     const trace = clientCollision.clipMoveToEntity(
-      adapter,
+      target as unknown as ServerEdict,
       start,
       Vector.origin,
       Vector.origin,
@@ -413,7 +410,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @returns The trace result.
    */
   Traceline(start: Vector, end: Vector, options: ClientTraceOptions | null = null): GameTrace {
-    const worldTrace = clientCollision.traceWorldLine(start, end) as InternalTraceLike;
+    const worldTrace = clientCollision.traceStaticWorldLine(start, end) as InternalTraceLike;
 
     if (options === null || !options.includeEntities) {
       return internalTraceToGameTrace(worldTrace);

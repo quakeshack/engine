@@ -8,8 +8,8 @@ import type { BrushModel } from './model/BSP.ts';
  * Each realm has its own: the server's answers from the server's models (`ServerCollisionModelSource`), the page's
  * from what the client loaded for the current map (`ClientCollisionModelSource`). They never look into each other,
  * so a server in a worker, in this thread or on its own sees the same thing, and the static-world helpers of
- * `ServerCollision` (`traceStaticWorldLine`, `pointContents`, ...) answer for the world of whichever realm they were
- * built for.
+ * `EntityCollision` (`traceStaticWorldLine`, `pointContents`, ...) answer for the world of whichever realm they were
+ * built for: the server's collision (`ServerCollision`) or the client's (`clientCollision` in `ClientPhysics.ts`).
  */
 export interface CollisionModelSource {
   /**

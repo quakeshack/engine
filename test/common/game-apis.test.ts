@@ -55,7 +55,7 @@ void describe('ClientEngineAPI.Traceline', () => {
       },
     }, {
       collision: {
-        traceWorldLine(_start: Vector, end: Vector) {
+        traceStaticWorldLine(_start: Vector, end: Vector) {
           return CollisionTrace.empty(end);
         },
       },
@@ -89,7 +89,7 @@ void describe('ClientEngineAPI.Traceline', () => {
       area,
     }, {
       collision: {
-        traceWorldLine(_start: Vector, end: Vector) {
+        traceStaticWorldLine(_start: Vector, end: Vector) {
           return CollisionTrace.empty(end);
         },
         clipMoveToEntity: collision.clipMoveToEntity.bind(collision),
@@ -134,7 +134,7 @@ void describe('ClientEngineAPI.Traceline', () => {
       area,
     }, {
       collision: {
-        traceWorldLine(_start: Vector, end: Vector) {
+        traceStaticWorldLine(_start: Vector, end: Vector) {
           return CollisionTrace.empty(end);
         },
         clipMoveToEntity: collision.clipMoveToEntity.bind(collision),

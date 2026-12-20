@@ -819,12 +819,12 @@ void test('ServerCollision.pointContents respects world hull ownership masks', (
       },
     },
   }, () => {
-    assert.equal(collision.staticWorldContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
-    assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+    assert.equal(collision.pointContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
+    assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
   });
 });
 
-void test('ServerCollision.staticWorldContents uses brush-backed world solids before leaf contents', () => {
+void test('ServerCollision.pointContents uses brush-backed world solids before leaf contents', () => {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldModel = createBrushWorldModel({ halfExtents: [16, 16, 16] });
   const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
@@ -849,12 +849,12 @@ void test('ServerCollision.staticWorldContents uses brush-backed world solids be
       },
     },
   }, () => {
-    assert.equal(collision.staticWorldContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
-    assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
+    assert.equal(collision.pointContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
+    assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
   });
 });
 
-void test('ServerCollision.staticWorldContents normalizes brush-backed current leaves to water', () => {
+void test('ServerCollision.pointContents normalizes brush-backed current leaves to water', () => {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldModel = createBrushWorldModel({ halfExtents: [16, 16, 16] });
   worldModel.leafTable.contents[1] = content.CONTENT_CURRENT_DOWN;
@@ -880,7 +880,7 @@ void test('ServerCollision.staticWorldContents normalizes brush-backed current l
       },
     },
   }, () => {
-    assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+    assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
   });
 });
 
@@ -991,7 +991,7 @@ void test('ServerCollision.move keeps legacy world hull traces out of foreign cl
   });
 });
 
-void test('ServerCollision.traceWorldLine keeps legacy world hull traces out of foreign clipnode subtrees', () => {
+void test('ServerCollision.traceStaticWorldLine keeps legacy world hull traces out of foreign clipnode subtrees', () => {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldHull = createLegacyHull({
     clip_mins: new Vector(),

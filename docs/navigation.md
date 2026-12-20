@@ -47,7 +47,7 @@ it was fired, which a monster can't know. The large hull takes it when the node 
 
 **Movers** (doors, plats, trains: brush entities with `MOVETYPE_PUSH` and `SOLID_BSP`) aren't in the static world, so
 every doorway is linked as if its door were open. The builder records, per mover, the links its model cuts where the
-map draws it (traced with `ServerCollision.traceModelAtRest`: the walker's box lifted by a step, so a door-floor the
+map draws it (traced with `traceModelAtRest` of the server's collision, from `EntityCollision`: the walker's box lifted by a step, so a door-floor the
 walker steps onto doesn't count, and the large box between large-hull origins). Mappers draw a door closed, so
 these are the links the door closes. A bridge drawn in place cuts the drops through it the same way.
 

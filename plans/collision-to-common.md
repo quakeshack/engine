@@ -9,11 +9,14 @@ second design item after the game entity contract, 2026-12-20).
   imports any of this (games reach collision through `ServerEngineAPI`/`ClientEngineAPI` traces, unchanged here), so
   neither `source/game/id1` nor Hellwave needs a branch.
 - **Decided 2026-12-20:** Q1 and Q2 (see "Decisions").
-- **Done:** Phase 1 (2026-12-20, see "What actually shipped in Phase 1"), committed on `engine-structure`.
-- **Next:** Phase 2 (split `ServerCollision`, the client uses the shared class) in a fresh session. Nothing blocks it.
-  Its browser run needs the developer's go-ahead first.
-- Line references in "Context" and "Design" are as of `8e638ca0`; Phase 1 moved `ServerCollisionSupport.ts`'s
-  contents (see its log for where), `ServerCollision.ts` changed only in its imports (its lines shift by one).
+- **Done:** Phase 1 (2026-12-20), committed on `engine-structure`; Phase 2 (2026-12-20, run in the same session as
+  Phase 1 at the developer's request), committed on `engine-structure`. See "What actually shipped in Phase N".
+- **Next:** Phase 3 (the typed contract) in a fresh session. Nothing blocks it. It removes the two `TODO` casts Phase 2
+  left (`ClientEngineAPI.ts`'s entity trace, `asEdict` in `client-collision.test.ts`).
+- **Open follow-up** (decision 6): the `_` members of `EntityCollision`/`ServerCollision` that tests reach into.
+- Line references in "Context" and "Design" are as of `8e638ca0`. Since then `ServerCollisionSupport.ts` was split
+  (Phase 1), `ServerCollision.ts` split into `common/collision/EntityCollision.ts` and the broad phase, and
+  `client/ClientCollision.ts` deleted (Phase 2); the phase logs say where everything went.
 
 ## Context
 
@@ -108,6 +111,25 @@ Taken while planning (the developer can overrule at the start of the phase):
    the code style rules out. The broad phase really is "the narrow phase plus entities in a tree", so a subclass
    states it honestly.
 4. **`MoveClip` stays on the server**, in a file of its own (`server/physics/MoveClip.ts`).
+
+Taken in Phase 2 (2026-12-20):
+
+5. **One contents query, `pointContents(point)`.** `staticWorldContents` and the `hullNum` parameter went: no caller
+   passed a hull number, and with one the query only skipped the brush path while still reading hull 0. The 7 server
+   callers of `pointContents` stayed; `ServerEngineAPI.DetermineStaticWorldContents` and the tests moved over.
+   `worldContents`, `traceWorld` and `traceWorldLine` went too (`traceWorldLine`'s caller,
+   `ClientEngineAPI.Traceline`, and the test mocks moved to `traceStaticWorldLine`). `traceStaticWorld` keeps its
+   `hullNum`.
+6. **(Developer, 2026-12-20) The `_` members tests reach into are deferred.** About 30 test sites in
+   `server-collision.test.ts` and `collision-regressions.test.ts` call or monkey-patch `_getEntityCollisionState`,
+   `_traceBrushModel`, `_clipMoveToHullState`, `_clipMoveToEntityWithState`, `_createTriangleTraceContext`,
+   `_shouldSkipTouch` and `_traceTouch`. They kept their names and stay public, so the server tests ran unchanged
+   against the split (the proof it changed nothing). Follow-up after Phase 3: make them protected, with test
+   subclasses that override them, and public methods where a test checks which state is chosen.
+7. **`ClientCollision.ts` is gone**, it had nothing of its own left. `ClientCollisionTarget` and
+   `createClientCollision(modelSource)` live in `ClientPhysics.ts` next to `clientCollision`; `ClientEngineAPI`'s
+   duplicate `ClientTraceEntityAdapter` became `ClientCollisionTarget`. `scripts/measure-probe-influence.mts` and the
+   test build through the factory.
 
 ## Goals
 
@@ -266,6 +288,12 @@ Design E. Boundary test: no file under `common/collision/`, and `common/Collisio
 from `server/` or `client/`, type imports included. No behavior change; typecheck is the main proof. Close-out: update
 G1 item 3 in [plan-file-sync.md](plan-file-sync.md) and its Status.
 
+After Phase 2 (read with Design E): `ClientCollision` no longer exists, so "the cast in
+`ClientCollision.clipMoveToEntity`" is now the `TODO` cast in `ClientEngineAPI.ts`'s `traceClientEntities` and the
+`asEdict` helper of `client-collision.test.ts`; both go. `ClientCollisionTarget` is in `ClientPhysics.ts`, and the
+client's collision is `EntityCollision<ClientCollisionTarget>` from `createClientCollision`. `EntityCollision`'s
+`StaticWorldSource.worldEntity` and `CollisionTrace.fromSharedTrace`'s `ent` become `TEdict | null` as well.
+
 ### What actually shipped in Phase 1 (2026-12-20)
 
 - **Shipped** (committed on `engine-structure`):
@@ -302,6 +330,66 @@ G1 item 3 in [plan-file-sync.md](plan-file-sync.md) and its Status.
   `ServerCollisionSupport`/`ServerLegacyHullCollision` as historical records; left as they are.
 - **Left open:** nothing for Phase 1. Phase 2 starts from `ServerCollision.ts`, still in `server/physics/` and still
   imported by `ClientCollision.ts`.
+
+### What actually shipped in Phase 2 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`; run in the same session as Phase 1, at the developer's request):
+  - `source/engine/common/collision/EntityCollision.ts`: class `EntityCollision` and `EntityCollisionHost`
+    (`con: Pick<ConsoleOutput, 'PrintWarning'>`, `hulls`, `time`). The narrow phase (`clipMoveToEntity`,
+    `clipMoveToMesh`, the state selection, brush/hull/triangle paths, hull point fallback, missing-geometry warning)
+    and the static-world queries (`pointContents`, `traceStaticWorld`, `traceStaticWorldLine`, `traceModelAtRest`).
+    World identity comes from `CollisionModelSource.getWorldEntity()` (two sites: `_getEntityModel`,
+    `_canUseHullPointFallback`).
+  - `ServerCollision extends EntityCollision`: the broad phase (`MISSILE_MINS`/`MAXS`, touch filtering,
+    `_createMoveClip`, `clipToLinks`, `move`, `testEntityPosition`, `_debugLogPointTraceHit`). Its constructor hands
+    `super` a host whose `con`, `hulls` (`sv.area.hulls`) and `time` (`sv.server?.time ?? 0`) are getters, so they
+    are read at trace time as before (tests swap `SV.area.hulls` after building the collision). `CollisionHost`
+    keeps the broad phase's needs; its doc no longer mentions the client.
+  - `CollisionTrace.fromSharedTrace(brushTrace, ent)` takes `ent: ServerEdict | null`; it replaces the server's
+    `_toServerTrace`, which duplicated it for a null entity (and built the plane as a plain object, not a
+    `CollisionPlane`; now always a `CollisionPlane`).
+  - Client: `client/ClientCollision.ts` deleted (decision 7). `clientCollision` in `ClientPhysics.ts` is
+    `createClientCollision(new ClientCollisionModelSource(...))`: an `EntityCollision` with time 0, the page's `Con`
+    (a getter, so an import cycle cannot hand it over unevaluated) and `EntityHulls` over the client's models.
+    `ClientEngineAPI`'s entity trace casts its target to `ServerEdict` with a `TODO` naming Phase 3.
+  - Aliases gone (decision 5); `ServerEngineAPI.DetermineStaticWorldContents` calls `pointContents`.
+  - Boundary test tightened: "client runtime: does not import anything of the server's physics, collision comes
+    from common/" (nothing under `client/` imports from `server/physics/`).
+- **Deviations:** decisions 5 to 7. Design C's rework of the tests that reach into `_` members is deferred
+  (decision 6). `EntityCollisionHost.con` is narrower than designed (`PrintWarning` only: `DPrint` is used by the
+  broad phase's debug log alone, which reads the server's own console).
+- **Tests:**
+  - Design D's proof: before `ClientCollision` was deleted, `client-collision.test.ts`'s 14 tests ran against an
+    `EntityCollision` built like the client's, assertions unchanged (a temporary copy of the file, removed): 14 pass.
+  - `client-collision.test.ts` now builds through `createClientCollision`; two tests went: "traceWorldLine is the
+    same query" (the alias is gone) and "the entity collision is reused" (nothing is built lazily any more).
+  - New `test/common/entity-collision.test.ts`: a static-world trace that hits the world hands back the model
+    source's world entity, and none when the source has none (a client). The two changed identity comparisons
+    (`_getEntityModel`, `_canUseHullPointFallback`) stay covered by the server tests, whose mocked source answers
+    `edicts[0]`, what the old code compared against. A test with a world entity whose slot holds another model was
+    tried and dropped: `EntityHulls` reads that slot for the hull fallback, so the setup cannot happen on a server.
+  - Renames in tests: `staticWorldContents` to `pointContents` (server-collision, collision-regressions,
+    server-collision-model-source), `traceWorldLine` mocks to `traceStaticWorldLine` (game-apis,
+    client-entity-physics docs); `navigation.test.ts` lost seven dead `staticWorldContents` mocks (Navigation calls
+    `pointContents` only). `Pmove.staticWorldContents` and its tests are a different API and were not touched.
+  - Last runs: `npm test` 3932 pass, 0 fail; `npm run typecheck` zero errors; ESLint clean on every touched file;
+    `npm run build:production` and `npm run dedicated:build:production` succeed. A sorted line diff of the old
+    `ServerCollision.ts` against `EntityCollision.ts` plus the new `ServerCollision.ts` shows only the edits listed
+    here.
+- **Verification:** one headless Chromium run (software GL, id1, e1m1, `browser-ui-verification`): the map loads, no
+  exceptions and nothing from `EntityCollision`/`ClientPhysics`/Particles/DynamicLights/Decals/EnvProbes/Chase in
+  the console; the player stays on the floor and stops at walls; nailgun impact particles land on the wall surface;
+  the chase camera stays out of walls while turning near one. **Not verified:** decals (no shotgun, none seen),
+  the entity trace path (`Traceline` with `includeEntities`, `clipMoveToEntity` on the client), anything
+  mouse-driven (no pointer lock headless). A live check with a shotgun at a wall and a shot at a door would cover them.
+- **Docs:** `docs/bspx.md` (names `EntityCollision` and its file, the stale line link gone), `docs/navigation.md`
+  (`traceModelAtRest` of the server's collision, from `EntityCollision`), `docs/traceline.md` (the static-world
+  helpers belong to `EntityCollision`, both realms answer them; `clientCollision` in `ClientPhysics.ts`; `ent` is
+  null on a client because it has no world entity). JSDoc: `CollisionModelSource`, `CollisionHost`,
+  `ServerCollision`, the new `EntityCollision`/`EntityCollisionHost`, `createClientCollision`, `clientCollision`,
+  `CollisionTrace.fromSharedTrace`.
+- **Left open:** the two `TODO` casts (Phase 3 removes them), decision 6's follow-up, and the unverified browser paths
+  above.
 
 ## Documentation
 

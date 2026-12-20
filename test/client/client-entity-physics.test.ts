@@ -39,7 +39,7 @@ type PhysicsEvent = { impact: GameTrace } | { think: Vector } | 'rest';
 
 /**
  * A world with nothing in it.
- * @returns a traceWorldLine() mock
+ * @returns a traceStaticWorldLine() mock
  */
 function emptyWorld(): (start: Vector, end: Vector) => CollisionTrace {
   return (_start: Vector, end: Vector) => worldTrace(end);
@@ -49,7 +49,7 @@ function emptyWorld(): (start: Vector, end: Vector) => CollisionTrace {
  * A world with a single horizontal floor at world Z = floorZ. A traced segment that would cross it
  * is clipped to the plane intersection, as a real world trace does.
  * @param floorZ height of the floor
- * @returns a traceWorldLine() mock
+ * @returns a traceStaticWorldLine() mock
  */
 function floorWorld(floorZ: number): (start: Vector, end: Vector) => CollisionTrace {
   return (start: Vector, end: Vector) => {

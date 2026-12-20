@@ -1343,13 +1343,13 @@ void describe('ServerCollision', () => {
           worldmodel: { hulls: [worldHull] },
         },
       }), () => {
-        assert.equal(collision.staticWorldContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
-        assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+        assert.equal(collision.pointContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
+        assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
       });
     });
   });
 
-  void describe('staticWorldContents', () => {
+  void describe('pointContents', () => {
     void test('uses brush-backed world solids before leaf contents', () => {
       const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const worldModel = createBrushWorldModel({ halfExtents: [16, 16, 16] });
@@ -1368,8 +1368,8 @@ void describe('ServerCollision', () => {
           worldmodel: worldModel,
         },
       }), () => {
-        assert.equal(collision.staticWorldContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
-        assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
+        assert.equal(collision.pointContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
+        assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
       });
     });
 
@@ -1392,7 +1392,7 @@ void describe('ServerCollision', () => {
           worldmodel: worldModel,
         },
       }), () => {
-        assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+        assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
       });
     });
   });

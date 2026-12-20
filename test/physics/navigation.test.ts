@@ -307,9 +307,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         lineTraceCount++;
         assert.fail('Navigation.build should not use point-sized static line traces');
@@ -368,9 +365,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
       },
@@ -425,9 +419,6 @@ void describe('Navigation.build', () => {
       },
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
-      },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
       },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
@@ -549,9 +540,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
       },
@@ -614,9 +602,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
       },
@@ -674,9 +659,6 @@ void describe('Navigation.build', () => {
       },
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
-      },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
       },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
@@ -743,9 +725,6 @@ void describe('Navigation.build (tight corridor)', () => {
       },
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
-      },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
       },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');

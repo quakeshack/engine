@@ -285,7 +285,7 @@ export class ServerEngineAPI {
    * @returns The contents constant.
    */
   DetermineStaticWorldContents(origin: Vector): number {
-    return this.#sv.collision.staticWorldContents(origin);
+    return this.#sv.collision.pointContents(origin);
   }
 
   /**
