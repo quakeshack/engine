@@ -64,7 +64,7 @@ once every variable of the page exists, right before the configuration runs:
 
 | Registered by | Is | Where it lives |
 | :--- | :--- | :--- |
-| Only the worker (`sv_*`, `nav_*`, every cvar a game registers through `ServerEngineAPI`) | Server-owned | An ordinary `Cvar` on the page too (`client/ServerCvarMirror.ts`), so completion, `cvarlist`, `set`, `toggle` and `config.cfg` see it. The worker decides its value |
+| Only the worker (`sv_*`, `nav_*`, every cvar a game registers through `ServerEngineAPI`) | Server-owned | An ordinary `Cvar` on the page too (`client/ServerCvarMirror.ts`), with the flags, description and declared range the worker sent (`CvarDescription`), so completion, `cvarlist`, `set`, `toggle`, a menu slider and `config.cfg` see it. The worker decides its value |
 | Only the page (`cl_*`, `volume`, the renderer) | Client-owned | The page; it never goes over |
 | Both (`developer`, `host_framerate`, `cl_rollangle`, ...) | Shared | Both; the page's value is pushed to the worker when they meet, and changes travel both ways |
 
@@ -76,8 +76,9 @@ second realm in a `worker_threads` worker):
 3. Server variables exist on the page before the first console command; when the worker is gone they keep their
    value but become read-only.
 4. Archived server variables are written to `config.cfg` by the page.
-5. Read-only and cheat flags are enforced by the worker (`Cvar.GetChangeBlock`), not only by the page's copy. The worker
-   answers every change with the value the variable has afterwards, so a refused change is put right on the page.
+5. Read-only and cheat flags are enforced by the worker (`Cvar.GetChangeBlock`), not only by the page's copy, and so is a
+   declared range. The worker answers every change with the value the variable has afterwards, so a refused or
+   clamped change is put right on the page.
 
 A change that came from the other side is never sent back. Cvars the worker registers after boot are reported.
 

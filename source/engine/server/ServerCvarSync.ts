@@ -86,6 +86,14 @@ export default class ServerCvarSync {
   }
 
   static #describe(cvar: Cvar): CvarDescription {
-    return { name: cvar.name, value: cvar.string, flags: cvar.flags, description: cvar.description };
+    return {
+      name: cvar.name,
+      value: cvar.string,
+      flags: cvar.flags,
+      description: cvar.description,
+      min: cvar.min,
+      max: cvar.max,
+      integer: cvar.integer,
+    };
   }
 }

@@ -42,6 +42,7 @@ export type { DrawSpriteOptions } from '../engine/client/Draw.ts';
 export type { LoadSpriteOptions } from '../engine/client/renderer/sprite/SpriteAssets.ts';
 export type BitmapFont = BitmapFontValue;
 export type Cvar = Readonly<CvarValue>;
+export type { CvarOptions } from '../engine/common/Cvar.ts';
 
 // Menu widgets are mutable-by-design (game code configures labels/items directly), so these
 // are plain aliases rather than Readonly wrappers.

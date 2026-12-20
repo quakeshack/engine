@@ -3,7 +3,7 @@ import type ParsedQC from './model/parsers/ParsedQC.ts';
 import Vector from '../../shared/Vector.ts';
 import Cmd from './Cmd.ts';
 import Con from './Console.ts';
-import Cvar from './Cvar.ts';
+import Cvar, { type CvarOptions } from './Cvar.ts';
 import { type GameEdition, GameFlavors } from './GameApiSupport.ts';
 import Mod from './Mod.ts';
 
@@ -77,12 +77,14 @@ export class CommonEngineAPI {
   }
 
   /**
-   * Make sure to free the variable in shutdown().
+   * Registers a game variable. Make sure to free the variable in shutdown().
+   * @param options Range (`min`, `max`, `integer`: every change is kept within it) and a change callback for the game
+   * code that owns the variable, which lives as long as the variable, not as long as a map's event bus.
    * @see {@link Cvar}
    * @returns The created variable.
    */
-  RegisterCvar(name: string, value: string, flags = 0, description: string | null = null): Cvar {
-    return new Cvar(name, value, flags | Cvar.FLAG.GAME, description);
+  RegisterCvar(name: string, value: string, flags = 0, description: string | null = null, options: CvarOptions = {}): Cvar {
+    return new Cvar(name, value, flags | Cvar.FLAG.GAME, description, options);
   }
 
   ConsolePrint(msg: string, color = new Vector(1.0, 1.0, 1.0)): void {

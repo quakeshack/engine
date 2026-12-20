@@ -25,13 +25,13 @@ void describe('ServerCvarSync', () => {
   });
 
   void test('describes every variable of the realm', () => {
-    new Cvar('sv_gravity', '800', Cvar.FLAG.SERVER, 'Gravity.');
+    new Cvar('sv_gravity', '800', Cvar.FLAG.SERVER, 'Gravity.', { min: 0 });
     new Cvar('developer', '0');
     const { sync } = createSync();
 
     assert.deepEqual(sync.describe(), [
-      { name: 'sv_gravity', value: '800', flags: Cvar.FLAG.SERVER, description: 'Gravity.' },
-      { name: 'developer', value: '0', flags: Cvar.FLAG.NONE, description: null },
+      { name: 'sv_gravity', value: '800', flags: Cvar.FLAG.SERVER, description: 'Gravity.', min: 0, max: null, integer: false },
+      { name: 'developer', value: '0', flags: Cvar.FLAG.NONE, description: null, min: null, max: null, integer: false },
     ]);
   });
 
@@ -42,7 +42,7 @@ void describe('ServerCvarSync', () => {
     new Cvar('hw_maxplayers', '4', Cvar.FLAG.GAME | Cvar.FLAG.SERVER);
     sync.stop();
 
-    assert.deepEqual(sent, [{ kind: 'cvar-registered', cvar: { name: 'hw_maxplayers', value: '4', flags: Cvar.FLAG.GAME | Cvar.FLAG.SERVER, description: null } }]);
+    assert.deepEqual(sent, [{ kind: 'cvar-registered', cvar: { name: 'hw_maxplayers', value: '4', flags: Cvar.FLAG.GAME | Cvar.FLAG.SERVER, description: null, min: null, max: null, integer: false } }]);
   });
 
   void test('reports a change the server made itself', () => {
@@ -79,6 +79,16 @@ void describe('ServerCvarSync', () => {
       assert.equal(gravity.string, '400');
       // One answer, not also the report of a change the server made, the page would have to tell them apart.
       assert.deepEqual(sent, [{ kind: 'cvar-changed', name: 'sv_gravity', value: '400' }]);
+    });
+
+    void test('keeps the value within the declared range and answers with what it kept', () => {
+      const rounds = new Cvar('hw_rounds', '10', Cvar.FLAG.SERVER, null, { min: 2, max: 12, integer: true });
+      const { sync, sent } = createSync();
+
+      sync.apply('hw_rounds', '40');
+
+      assert.equal(rounds.string, '12');
+      assert.deepEqual(sent, [{ kind: 'cvar-changed', name: 'hw_rounds', value: '12' }]);
     });
 
     void test('leaves a read-only variable alone and answers with its value', () => {

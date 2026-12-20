@@ -86,7 +86,9 @@ stays open for the rest of G1):
 - 2026-12-20: the developer picked G1 design item 4 (cvar system) as the next design item. Plan written:
   [cvar-system.md](cvar-system.md), its Q1 to Q4 decided (declared ranges that every `set()` clamps, `DEFERRED` as a
   latch for the next map, an `onChange` callback for the owner, engine and both games), four phases. No code changed.
-- Next: Phase 1 of [cvar-system.md](cvar-system.md) in a fresh session.
+- [cvar-system.md](cvar-system.md) Phase 1 done 2026-12-20 (declared ranges, the owner's `onChange`). Last run:
+  `npm test` 3960 of 3960, `npm run typecheck` 0 errors, ESLint clean.
+- Next: Phase 2 of [cvar-system.md](cvar-system.md) in a fresh session.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were

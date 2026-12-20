@@ -33,7 +33,7 @@ than the default 8px line). Subclasses:
 | Class | Purpose |
 | - | - |
 | `Action` | Runs a callback on Enter. Dims (`M.Print` instead of `M.PrintWhite`) when `enabled` is false. An optional `font` (`BitmapFont`) draws the label with a stylized atlas instead — variant 0 while focused, 1 otherwise, so the font's own color rows double as the hover/selection highlight. |
-| `Slider` | Adjusts a numeric cvar (or `min`/`max`/`step`/`invert`/`displayScale`) with Left/Right, drawn with `M.DrawSlider`. |
+| `Slider` | Adjusts a numeric cvar with Left/Right, drawn with `M.DrawSlider` (`min`/`max`/`step`/`invert`/`displayScale`). Without `min`/`max` the bar spans the variable's declared range (see [console.md](console.md)), else 0 to 1. |
 | `Toggle` | On/off value backed by a cvar, or a custom `getValue`/`setValue` pair (e.g. bitflags) — see `ColorPicker`-style usage. |
 | `Textbox` | Free-text input, optionally bound to a cvar (loads on `activate()`, commits on `deactivate()`). Supports a `customDraw` hook (see below) for layouts other than "label above box". |
 | `Label` | Non-interactive, non-focusable text. |

@@ -329,17 +329,12 @@ export default class Server {
   }
 
   InitNextmapStuff(): void {
-    this.maplist = new Cvar('sv_maplist', '', Cvar.FLAG.NONE, 'Comma-separated list of maps to cycle through after each map change');
-    this.nextmap = new Cvar('sv_nextmap', '', Cvar.FLAG.SERVER, 'Next map to change to after the current one, will be autopopulated with the next map in sv_maplist after each map change');
-
-    eventBus.subscribe('cvar.changed.sv_maplist', () => {
-      if (this.maplist!.string.trim() === '') {
-        this.svs.maplist.length = 0;
-        return;
-      }
-
-      this.svs.maplist = this.maplist!.string.split(',').map((value) => value.trim()).filter((value) => value.length > 0);
+    this.maplist = new Cvar('sv_maplist', '', Cvar.FLAG.NONE, 'Comma-separated list of maps to cycle through after each map change', {
+      onChange: (maplist: Cvar) => {
+        this.svs.maplist = maplist.string.split(',').map((value) => value.trim()).filter((value) => value.length > 0);
+      },
     });
+    this.nextmap = new Cvar('sv_nextmap', '', Cvar.FLAG.SERVER, 'Next map to change to after the current one, will be autopopulated with the next map in sv_maplist after each map change');
 
     eventBus.subscribe('server.spawning', ({ mapname }: { mapname: string }) => {
       if (this.svs.maplist.length === 0) {

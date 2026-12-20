@@ -68,7 +68,7 @@ function createRuntime({ frame = () => Promise.resolve(), startMap = () => Promi
     setViewthingFrame(frame: number) { calls.push(`viewframe ${frame}`); },
   };
   const console = {
-    describe: () => ({ cvars: [{ name: 'sv_gravity', value: '800', flags: 4, description: null }], commands: ['status'] }),
+    describe: () => ({ cvars: [{ name: 'sv_gravity', value: '800', flags: 4, description: null, min: null, max: null, integer: false }], commands: ['status'] }),
     setCvar(name: string, value: string) { calls.push(`cvar ${name} ${value}`); },
     execute(text: string, operator: string) { calls.push(`command ${text} as ${operator}`); },
   };

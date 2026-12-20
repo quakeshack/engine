@@ -528,12 +528,11 @@ class GL {
     currentTextureMode = 'GL_LINEAR_MIPMAP_LINEAR';
 
     GL.picmip = new Cvar('gl_picmip', '0');
-    GL.clear = new Cvar('gl_clear', '0', Cvar.FLAG.ARCHIVE, '1 = clear with magenta color, 0 = clear black');
+    GL.clear = new Cvar('gl_clear', '0', Cvar.FLAG.ARCHIVE, '1 = clear with magenta color, 0 = clear black', { onChange: initClear });
     Cmd.AddCommand('gl_texturemode', TextureModeCommand);
     Cmd.AddCommand('gl_texturelist', TextureListCommand);
 
     initClear();
-    eventBus.subscribe('cvar.changed.gl_clear', () => { initClear(); });
 
     GL.streamArray = new ArrayBuffer(8192);
     GL.streamArrayBytes = new Uint8Array(GL.streamArray);

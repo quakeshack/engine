@@ -55,7 +55,11 @@ export default class ServerCvarMirror {
       this.#applying = true;
 
       try {
-        void new Cvar(name, description.value, description.flags, description.description);
+        void new Cvar(name, description.value, description.flags, description.description, {
+          min: description.min ?? undefined,
+          max: description.max ?? undefined,
+          integer: description.integer,
+        });
       } finally {
         this.#applying = false;
       }

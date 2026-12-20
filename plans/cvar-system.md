@@ -10,8 +10,9 @@ design item after collision-to-common.md and engine-structure-cleanup.md, 2026-1
   repo, on `main` today) gets a branch `engine-structure` when Phase 4 starts (`submodule-aware-commit`).
 - **Decided 2026-12-20:** Q1 to Q4, D1 and D2 (confirmed by the developer), and Q5 (Hellwave's `hw_rounds` minimum is
   2). See "Decisions".
-- **Done:** nothing yet. No code changed.
-- **Next:** Phase 1, "Declared ranges and the owner's callback", in a fresh session.
+- **Done:** Phase 1 (2026-12-20, run in the plan's session at the developer's request), see "What actually shipped
+  in Phase 1". Plan committed as `0745e054`.
+- **Next:** Phase 2, "The latch", in a fresh session.
 - Line references are as of `2c59217b`.
 
 ## Context
@@ -225,19 +226,23 @@ new Cvar('fov', '90', Cvar.FLAG.CHEAT, null, { min: 10, max: 170 });
   `set()` reports it, see below), otherwise it is truncated if `integer`, clamped to `[min, max]`, and stored as the
   string of the resulting number (`set('200')` on `fov` stores `'170'`). A variable without them behaves as today.
 - The registration value must lie in its own range (`console.assert` in the constructor).
-- **`set()` tells the caller what happened** without printing: it keeps returning `this`, and `Command_f`, `Toggle_f`
-  and `Reset_f` compare `string` with what was asked and warn (`"fov" clamped to 170 (10 to 170)`,
-  `"fov" needs a number`). Code, the configuration and the worker sync stay quiet, as `set()` is quiet today.
-- The `Command_f` printout lists the range (`- Range 10 to 170, whole numbers.`). `cvarlist` keeps its columns.
+- **`set()` stays quiet**: it keeps returning `this`, and `Command_f` compares the result with what was typed and warns
+  (`"fov" set to "170", it takes 10 to 170`, `"fov" takes a number, stays "90"`). `toggle` already prints the value it
+  ends at and `reset` restores a value in range, so neither warns. Code, the configuration and the worker sync stay
+  quiet.
+- The `Command_f` printout lists the range (`- Takes 10 to 170, whole numbers.`), from `Cvar.describeRange()`.
+  `cvarlist` keeps its columns.
 - **Games:** `RegisterCvar(name, value, flags, description, options)` on `CommonEngineAPI`, `ServerEngineAPI` and
   `ClientEngineAPI`, passed through. Both games compile against it unchanged until Phase 4 uses it.
 - **Worker boundary:** `CvarDescription` gets `min`, `max`, `integer`; `ServerCvarSync.#describe` fills them,
   `ServerCvarMirror.register` creates the page's copy with them. The worker clamps as well and answers with the value
   afterwards, so the page always ends on the worker's value (rule 5 of the sync covers it). A shared variable (both
   realms register it) carries each side's own declaration; Phase 3 makes them agree where one exists.
-- **Menus:** `Slider` and `NumberInput` read `min`/`max` from their variable when the config gives none (at use, not at
-  construction, because a server-owned variable may be mirrored only after the menu is built), and fall back to today's
-  defaults. A config value still wins: a slider may cover less than the variable allows (`sensitivity` 1..11).
+- **Menus:** `Slider` reads `min`/`max` from its variable when the config gives none (at use, not at construction,
+  because a server-owned variable may be mirrored only after the menu is built), and falls back to 0..1. A config value
+  still wins: a slider may cover less than the variable allows (`sensitivity` 1..11). `NumberInput` has no variable
+  (it works through `getValue`/`setValue` closures) and is unchanged: a menu that binds one to a variable copies the
+  range when the page opens, as Hellwave already does for the map's player limit (Phase 4).
 
 ### B. The owner's `onChange`
 
@@ -329,9 +334,9 @@ Each phase leaves `npm test`, `npm run typecheck` and ESLint green and is commit
 says yes.
 
 1. **Declared ranges and the owner's callback** (Design A and B, engine only). `CvarOptions`, clamping in `set()`, the
-   warnings and printout in `Command_f`/`Toggle_f`/`Reset_f`, `RegisterCvar`'s fifth parameter on the three engine
-   APIs and the `GameInterfaces.ts` re-export, `CvarDescription` and the mirror carrying the range, `Slider` and
-   `NumberInput` defaulting to it, `gl_clear` and `sv_maplist` on `onChange`. No variable declares a range yet except
+   warning and printout in `Command_f`, `RegisterCvar`'s fifth parameter on the three engine
+   APIs and the `GameInterfaces.ts` re-export, `CvarDescription` and the mirror carrying the range, `Slider`
+   defaulting to it, `gl_clear` and `sv_maplist` on `onChange`. No variable declares a range yet except
    in tests. The TODOs at `Cvar.ts:32` and `:220` go.
 2. **The latch** (Design C, engine only). `LATCH` replaces `DEFERRED` in `shared/Defs.ts`, `CvarRealmState` with
    `isMapRunning()`, `pending`, `cvar.latched` (`event-bus-docs-sync`: `EngineEvents.ts`, `engineEventTable`,
@@ -383,6 +388,56 @@ After Phase 4 G1 item 4 in plan-file-sync.md is marked done. No PR of its own: `
   range; `r_envprobe_max 64` during a map shows the pending value and takes effect after `map e1m2`.
 - **Phase 4:** id1: `skill 7` ends `3` without the init clamp (a game test). Hellwave: its menu test reads the limits
   from the variables, `hw_rounds` set during a map applies on the next. Browser pass with each game's new-game menu.
+
+## What actually shipped in Phase 1 (2026-12-20)
+
+Run in the same session that wrote the plan, at the developer's request ("commit and start working on"), as
+collision-to-common.md did with its Phase 2.
+
+**Shipped** (uncommitted in the working tree at the time of writing; see Status for the commit):
+
+- [Cvar.ts](../source/engine/common/Cvar.ts): `CvarOptions` (`min`, `max`, `integer`, `onChange`), the constructor's
+  fifth parameter, getters `min`, `max`, `integer`, `numeric`, `describeRange()`. `set()` runs the value through
+  `#constrain` (parse, `NaN` refused, `Math.trunc` for `integer`, clamp, stored as `String(number)`), then calls
+  `onChange` and publishes the two bus events; the string conversion moved to `#stringOf`. `Command_f` prints
+  `- Takes <range>.` and warns through `#warnIfConstrained`. The constructor asserts a non-empty range and a
+  registration value inside it. The TODOs at `:32` (hooks) and `:220` (clamping) are gone; the `DEFERRED` TODO stays
+  for Phase 2.
+- `RegisterCvar(name, value, flags, description, options)` on `CommonEngineAPI`, `ServerEngineAPI`, `ClientEngineAPI`
+  (JSDoc says what the options are for); `CvarOptions` re-exported from `source/shared/GameInterfaces.ts`. No game code
+  changed.
+- `CvarDescription` ([ServerWorkerProtocol.ts](../source/engine/common/ServerWorkerProtocol.ts)) carries `min`, `max`,
+  `integer`; `ServerCvarSync.#describe` fills them, `ServerCvarMirror.register` builds the page's copy with them.
+- `Slider` ([MenuItem.ts](../source/engine/client/menu/MenuItem.ts)): `min`/`max` are getters now, the config's value,
+  else the variable's, else 0/1, looked up at use.
+- `gl_clear` ([GL.ts](../source/engine/client/GL.ts)) and `sv_maplist` ([Server.ts](../source/engine/server/Server.ts))
+  use `onChange`; their bus subscriptions are gone. `sv_maplist`'s callback lost its special case for an empty string
+  (splitting `''` and dropping empty entries gives the same empty list).
+
+**Deviations:** `NumberInput` is unchanged (it has no variable, see Design A); `Toggle_f` and `Reset_f` do not warn
+(Design A says why). Both are written into Design A and the Phasing.
+
+**Tests:** `test/common/cvar.test.ts`, "declared range" (every path clamps, `integer` truncates toward zero, `NaN`
+refused with no event and one warning, warning only for typed input that was changed, the printout, a variable without
+a range stays free-form) and "onChange" (once per change, after the value is stored, before the bus; not for a refused
+value or one clamped to the value in effect). `test/client/menu-item.test.ts`: a `Slider` without a range spans its
+variable's, one with a range keeps it. `test/client/server-cvar-mirror.test.ts`: the page's copy keeps the server's
+range and forwards the clamped value. `test/server/server-cvar-sync.test.ts`: `describe` carries the range, `apply`
+clamps and answers with the kept value. `test/server/server.test.ts`: `sv_maplist` cycles `sv_nextmap` (it had no test;
+by reading, it fails if the callback does not run: the list stays empty and `sv_nextmap` is never set; not run
+against the old code). `test/server/server-worker-runtime.test.ts` updated for the new fields. No test for
+`gl_clear`'s callback (it needs a GL context; one line). Last run: `npm run typecheck` 0 errors, `npm test` 3960 of
+3960, ESLint clean on every changed file.
+
+**Verification:** no browser run. Nothing a player sees changed: every slider in both games passes its own range, and
+no variable declares one yet. `gl_clear 1` turning the background magenta is worth a look in Phase 3's browser pass.
+
+**Docs:** `docs/console.md` (sections "Ranges", "Reacting to a change", "Variable commands"; the stale
+`Cvar.RegisterVariable` and "old properties" remarks gone), `docs/server-worker.md` (the mirror keeps the range, rule 5
+covers ranges), `docs/menu-system.md` (`Slider` row), JSDoc as listed.
+
+**Left open:** nothing for Phase 2 to do first. Phase 2 changes `Command_f`'s warning when a latched value is pending
+(the warning compares with `value`, which a latch leaves alone).
 
 ## Open questions
 

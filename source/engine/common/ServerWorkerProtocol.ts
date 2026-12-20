@@ -36,6 +36,10 @@ export interface CvarDescription {
   readonly value: string;
   readonly flags: number;
   readonly description: string | null;
+  /** The declared range, see `CvarOptions`: the page's copy keeps values within it as the server's does. */
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly integer: boolean;
 }
 
 /** Things the main thread asks of the server, answered once. */

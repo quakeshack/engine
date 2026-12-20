@@ -70,13 +70,7 @@ Use the `Cvar` class to register console variables.
 SV.maxvelocity = new Cvar('sv_maxvelocity', '2000');
 ```
 
-It replaced the old interface:
-
-```js
-Host.framerate = Cvar.RegisterVariable('host_framerate', '0');
-```
-
-The new `Cvar` class gives you a bunch of new features such as flags to control whether it’s read-only, it should be written to the config or whether it’s important to server logic.
+The `Cvar` class gives you a bunch of new features such as flags to control whether it’s read-only, it should be written to the config or whether it’s important to server logic.
 
 You can also provide a description that will be shown in the help for it:
 
@@ -84,12 +78,40 @@ You can also provide a description that will be shown in the help for it:
 Host.refreshrate = new Cvar('host_refreshrate', '0', Cvar.FLAG.ARCHIVE, 'Affects main loop sleep time, keep it at 0 for vsync-based timing. Vanilla recommendation is 60.');
 ```
 
-Values in `boolean` will be translated into `'1'` and `'0'`.
+Values in `boolean` will be translated into `'1'` and `'0'`. Read a variable with `string` or `value` (the number).
 
 For all flags, check out `Cvar.FLAG`.
 
-The old `string` and `value` properties remain for now.
+### Ranges
 
+A variable can declare its range in a fifth argument (`CvarOptions`), and games pass the same to `RegisterCvar`:
+
+```ts
+this.fov = new Cvar('fov', '90', Cvar.FLAG.CHEAT, null, { min: 10, max: 170 });
+this.planarReflections = new Cvar('r_planar_reflections', '1', Cvar.FLAG.ARCHIVE, 'Most planes a frame mirrors.', { min: 0, max: 4, integer: true });
+```
+
+A variable with `min`, `max` or `integer` is numeric. Every `set()` keeps it so, whoever calls it (the console, the
+configuration, code, the worker sync, a savegame): a value outside the range becomes the limit, `integer` drops the
+fraction toward zero, and something that is not a number is refused, the value stays. `set()` itself is quiet; the
+console warns when it typed a value that was not kept as typed. The registration value must lie in the range. The
+console prints the range with the variable, and a menu `Slider` without `min`/`max` spans it. So code that reads the
+variable needs no clamp and no `NaN` guard of its own; a limit that depends on something else (the hardware, the map,
+another variable) stays with the code that knows it.
+
+### Reacting to a change
+
+The code that owns a variable passes `onChange`; it is called after every change, before the bus events, and lives as
+long as the variable:
+
+```ts
+GL.clear = new Cvar('gl_clear', '0', Cvar.FLAG.ARCHIVE, '1 = clear with magenta color, 0 = clear black', { onChange: initClear });
+```
+
+Everyone else listens on the event bus: `cvar.changed` (the name) or `cvar.changed.<name>` (the variable), see
+[events.md](events.md). A game variable's `onChange` outlives the per-map game buses, which are wiped at every map.
+
+### Variable commands
 
 `reset <name or glob> [...]` restores variables to the value they were registered with: `reset r_ssr` or `reset r_*` (`*` any run of characters, `?` one character, case-insensitive). Read-only and currently blocked cheat variables are skipped with a warning.
 

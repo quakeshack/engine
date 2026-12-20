@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import Cvar from '../../source/engine/common/Cvar.ts';
+import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 
 import { createTestServer } from '../support/fixtures.ts';
@@ -53,5 +55,32 @@ void describe('SV.SaveSpawnparms', () => {
     }).SaveSpawnparms();
 
     assert.deepEqual(saved, ['connected', 'spawned']);
+  });
+});
+
+void describe('SV.InitNextmapStuff', () => {
+  void test('cycles sv_nextmap through sv_maplist as maps spawn, skipping empty entries', () => {
+    const sv = createTestServer();
+
+    try {
+      sv.InitNextmapStuff();
+      sv.maplist!.set('e1m1, e1m2,, e1m3');
+
+      eventBus.publish('server.spawning', { mapname: 'e1m2' });
+      assert.equal(sv.nextmap!.string, 'e1m3');
+
+      eventBus.publish('server.spawning', { mapname: 'e1m3' });
+      assert.equal(sv.nextmap!.string, 'e1m1');
+
+      eventBus.publish('server.spawning', { mapname: 'start' });
+      assert.equal(sv.nextmap!.string, 'e1m1');
+
+      sv.maplist!.set('');
+      sv.nextmap!.set('dm3');
+      eventBus.publish('server.spawning', { mapname: 'e1m1' });
+      assert.equal(sv.nextmap!.string, 'dm3');
+    } finally {
+      Cvar.Shutdown();
+    }
   });
 });

@@ -7,6 +7,21 @@ import { cvarFlags } from '../../shared/Defs.ts';
 type CvarValue = number | string | boolean;
 type CvarFilter = (variable: Cvar) => boolean;
 
+/** What a variable may declare beyond its name, value, flags and description. */
+export interface CvarOptions {
+  /** Smallest value the variable keeps: `set()` raises a smaller one to it. */
+  readonly min?: number;
+  /** Largest value the variable keeps: `set()` lowers a larger one to it. */
+  readonly max?: number;
+  /** Whether the variable keeps whole numbers only: `set()` drops the fraction, toward zero. */
+  readonly integer?: boolean;
+  /**
+   * Called by `set()` once the value changed, before `cvar.changed` and `cvar.changed.<name>` are published. Meant for
+   * the code that owns the variable; everyone else listens on the event bus.
+   */
+  readonly onChange?: (cvar: Cvar) => void;
+}
+
 /** What a realm tells the variables about the server it talks to, which is what the cheat rule needs. */
 export interface CvarServerState {
   /** Whether a server is running that this realm is part of or connected to. */
@@ -17,6 +32,9 @@ export interface CvarServerState {
 
 /**
  * Console Variable.
+ *
+ * A variable that declares `min`, `max` or `integer` (see {@link CvarOptions}) is numeric: every `set()` keeps it a
+ * number within its range, whoever calls it (console, configuration, code, the worker sync, a savegame).
  */
 export default class Cvar {
   static _vars: Record<string, Cvar> = {};
@@ -29,12 +47,14 @@ export default class Cvar {
 
   static FLAG = cvarFlags;
 
-  // TODO: add things like onChange, onPreChange so that we can hook into changes of the variable
-
   #currentValue: string;
   #numberValue: number;
   #originalValue: string;
   #name: string;
+  readonly #min: number | null;
+  readonly #max: number | null;
+  readonly #integer: boolean;
+  readonly #onChange: ((cvar: Cvar) => void) | null;
 
   flags: number;
   readonly description: string | null;
@@ -51,7 +71,34 @@ export default class Cvar {
     return this.#numberValue;
   }
 
-  constructor(name: string, value: string, flags: number = Cvar.FLAG.NONE, description: string | null = null) {
+  /** @returns The smallest value the variable keeps, `null` when it has no lower limit. */
+  get min(): number | null {
+    return this.#min;
+  }
+
+  /** @returns The largest value the variable keeps, `null` when it has no upper limit. */
+  get max(): number | null {
+    return this.#max;
+  }
+
+  /** @returns Whether the variable keeps whole numbers only. */
+  get integer(): boolean {
+    return this.#integer;
+  }
+
+  /** @returns Whether the variable is numeric: it declares a range or whole numbers, and `set()` refuses anything else. */
+  get numeric(): boolean {
+    return this.#min !== null || this.#max !== null || this.#integer;
+  }
+
+  /**
+   * @param name Name, unique in the realm.
+   * @param value The registration value, what `reset` restores. A numeric variable's must lie in its own range.
+   * @param flags Any of {@link Cvar.FLAG}.
+   * @param description Shown by the console.
+   * @param options Range and the owner's change callback.
+   */
+  constructor(name: string, value: string, flags: number = Cvar.FLAG.NONE, description: string | null = null, options: CvarOptions = {}) {
     // making sure these fields are out of reach
     this.#name = name;
     this.#currentValue = value;
@@ -59,9 +106,15 @@ export default class Cvar {
     this.flags = flags;
     this.description = description;
     this.#numberValue = value === '' ? 0 : Q.atof(value);
+    this.#min = options.min ?? null;
+    this.#max = options.max ?? null;
+    this.#integer = options.integer ?? false;
+    this.#onChange = options.onChange ?? null;
 
     console.assert(name.length > 0, 'Cvar name must be at least 1 character long', name);
     console.assert(!Cvar._vars[name], 'Cvar name must not be used already', name);
+    console.assert(this.#min === null || this.#max === null || this.#min <= this.#max, 'Cvar range must not be empty', name);
+    console.assert(!this.numeric || this.#constrain(value) === String(Q.atof(value)), 'Cvar registration value must be a number in its range', name, value);
 
     Cvar._vars[name] = this;
 
@@ -96,39 +149,96 @@ export default class Cvar {
     return Cvar.GetVariableNames().find((name) => name.startsWith(partial)) ?? null;
   }
 
+  /**
+   * Changes the value. A numeric variable keeps whole numbers if it declares so and stays within its range, and
+   * refuses a value that is not a number (the value stays). Quiet: the console warns about what it typed itself.
+   * When the value changed, the owner's `onChange` is called, then `cvar.changed` and `cvar.changed.<name>` are
+   * published.
+   * @returns This variable.
+   */
   set(value: CvarValue): this {
-    let nextValue: string;
-
-    // turning everything into a string
-    switch (typeof value) {
-      case 'boolean':
-        nextValue = value ? '1' : '0';
-        break;
-      case 'string':
-        nextValue = value.trim();
-        break;
-      case 'number':
-        nextValue = value.toString();
-        break;
-      default:
-        console.assert(false, 'invalid type of value', value);
-        nextValue = '';
-        break;
-    }
-
-    const changed = this.#currentValue !== nextValue;
+    const nextValue = this.#constrain(Cvar.#stringOf(value));
 
     // TODO: implement Cvar.FLAG.DEFERRED
+
+    if (nextValue === null || nextValue === this.#currentValue) {
+      return this;
+    }
 
     this.#currentValue = nextValue;
     this.#numberValue = nextValue === '' ? 0 : Q.atof(nextValue);
 
-    if (changed) {
-      eventBus.publish('cvar.changed', this.name);
-      eventBus.publish(`cvar.changed.${this.name}`, this);
-    }
+    this.#onChange?.(this);
+    eventBus.publish('cvar.changed', this.name);
+    eventBus.publish(`cvar.changed.${this.name}`, this);
 
     return this;
+  }
+
+  /**
+   * Describes the range in words, for the console.
+   * @returns For example `10 to 170, whole numbers`, `at least 0`, `whole numbers`; `null` for a variable that is not numeric.
+   */
+  describeRange(): string | null {
+    const parts: string[] = [];
+
+    if (this.#min !== null && this.#max !== null) {
+      parts.push(`${this.#min} to ${this.#max}`);
+    } else if (this.#min !== null) {
+      parts.push(`at least ${this.#min}`);
+    } else if (this.#max !== null) {
+      parts.push(`at most ${this.#max}`);
+    }
+
+    if (this.#integer) {
+      parts.push('whole numbers');
+    }
+
+    return parts.length > 0 ? parts.join(', ') : null;
+  }
+
+  /**
+   * Applies the declared range to a value.
+   * @returns The value the variable keeps, `null` when a numeric variable is given something that is not a number.
+   */
+  #constrain(value: string): string | null {
+    if (!this.numeric) {
+      return value;
+    }
+
+    let number = Q.atof(value);
+
+    if (Number.isNaN(number)) {
+      return null;
+    }
+
+    if (this.#integer) {
+      number = Math.trunc(number);
+    }
+
+    if (this.#min !== null && number < this.#min) {
+      number = this.#min;
+    }
+
+    if (this.#max !== null && number > this.#max) {
+      number = this.#max;
+    }
+
+    return String(number);
+  }
+
+  static #stringOf(value: CvarValue): string {
+    switch (typeof value) {
+      case 'boolean':
+        return value ? '1' : '0';
+      case 'string':
+        return value.trim();
+      case 'number':
+        return value.toString();
+      default:
+        console.assert(false, 'invalid type of value', value);
+        return '';
+    }
   }
 
   /** @returns The value this variable was registered with, what `reset` restores. */
@@ -171,6 +281,12 @@ export default class Cvar {
 
       if (variable.description) {
         Con.Print(`> ${variable.description}\n`);
+      }
+
+      const range = variable.describeRange();
+
+      if (range !== null) {
+        Con.Print(`- Takes ${range}.\n`);
       }
 
       if (variable.flags & Cvar.FLAG.READONLY) {
@@ -217,10 +333,31 @@ export default class Cvar {
         break;
     }
 
-    // TODO: check if there’s a min/max value and clamp accordingly
-
     variable.set(value);
+    Cvar.#warnIfConstrained(variable, value);
     return true;
+  }
+
+  /**
+   * Tells the console when a numeric variable did not take what was typed as it was.
+   * @param variable The variable after `set()`.
+   * @param typed What was typed.
+   */
+  static #warnIfConstrained(variable: Cvar, typed: string): void {
+    if (!variable.numeric) {
+      return;
+    }
+
+    const number = Q.atof(typed);
+
+    if (Number.isNaN(number)) {
+      Con.PrintWarning(`"${variable.name}" takes a number, stays "${variable.string}"\n`);
+      return;
+    }
+
+    if (number !== variable.value) {
+      Con.PrintWarning(`"${variable.name}" set to "${variable.string}", it takes ${variable.describeRange()}\n`);
+    }
   }
 
   /**
