@@ -12,10 +12,11 @@ the developer as the next design item after engine-api-names.md (2026-12-20).
 - **Phase 1 done (2026-12-20)**, committed on `engine-structure` (see its entry below):
   WebSocket delays owned by the socket, the WebRTC signaling socket's lifetime, a full `WebRTCDriver.Shutdown`.
   Live check by the developer passed (2026-12-20).
-- **Phase 2 done (2026-12-20)**, uncommitted in the working tree until the developer says yes (see its entry below):
+- **Phase 2 done (2026-12-20)**, committed on `engine-structure` as `ae53956d` (see its entry below):
   `PeerRelay` stopped at `host.shutting-down`, GL's profiling interval cleared by `GL.Shutdown`, the cleanups, the
   rule in the code style guide, G1 item 5 closed in plan-file-sync.md.
-- **The plan is done.** Left for the developer: a live `quit` with a listen server running (Phase 2, Verification).
+- **The plan is done.** Headless `quit` with a listen server passed (Phase 2, Verification); a `quit` with a real
+  remote peer is left to a live check.
 - Line references in "Context" are as of `f0b972a1`; Phase 1 moved the `NetworkDrivers.ts` lines.
 
 ## Context
@@ -242,7 +243,7 @@ None.
 
 ### What actually shipped in Phase 2 (2026-12-20)
 
-- **Shipped** (uncommitted in the working tree on `engine-structure`; to be committed on the developer's go-ahead):
+- **Shipped** (committed on `engine-structure` as `ae53956d`, with the developer's go-ahead; this log updated after):
   - `createBrowserClient.ts`: after `relay.start()`, a listener on `eventBus` for `host.shutting-down` stops the
     relay. The global `eventBus` is never wiped (`unsubscribeAll` runs only on a `Scope`'s bus), and
     `host.shutting-down` is published before `net.Shutdown`, so the relay closes its peers and links while the
@@ -261,8 +262,14 @@ None.
   one line that relies on the order of `ClientHost.Shutdown` (event first, `net.Shutdown` after), checked by reading.
   GL's interval is behind the constant `profileGL = false`: no test, as planned. Last runs: `npm test` 4024/4024,
   `npm run typecheck` zero errors, ESLint clean on the four changed source files.
-- **Verification:** no browser run (the developer asks before any GPU browser run). Live check left to the developer:
-  host a listen server for two or more players (so the relay pumps), `quit`, and see no errors in the console after it.
+- **Verification:** one headless browser run at the developer's request (Hellwave build, `maxplayers 4`, `map hw_doom`,
+  `listen` reported `1`, then `quit`, 3.5 s of console after it): no uncaught page error, nothing repeating, no
+  `PeerRelay`/`NET` error. Nine one-shot lines after `quit`, among them one `Host Error: CL.ReadFromServer: lost
+  server connection` about 3 ms after `Sys.Quit` finished. It is not the relay (no peer was connected, so `stop()` closed
+  nothing, and the relay never touches the client's own socket); most likely the client's frame running once more after
+  `ClientHost.Shutdown`, not compared against `ae53956d~1`. No real remote peer was connected (no master server reached),
+  so a `quit` with one is left to a live check.
 - **Docs:** the code-style line and plan-file-sync.md, as the Documentation section lists. No `docs/events.md` change.
-- **Left open:** nothing from this plan beyond the live check above and Phase 1's own open items (the 5 s flush deadline
+- **Left open:** the one-shot `CL.ReadFromServer: lost server connection` after `quit` (above), probably pre-existing,
+  worth its own look; nothing else from this plan beyond the live check above and Phase 1's own open items (the 5 s flush deadline
   of `WebRTCDriver.Close` after `Shutdown`, bounded and harmless).
