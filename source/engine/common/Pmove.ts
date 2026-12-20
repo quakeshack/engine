@@ -379,6 +379,7 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
   /**
    * Returns clipping hull for this entity (legacy Q1 hull-based path).
    * NOTE: This is not async/wait safe, since it will modify pmove’s boxHull in-place.
+   * A map's hulls have no crouch size, so a ducked player clips with hull 1, the standing one.
    * @returns hull used for legacy player traces
    */
   getClippingHull(): Hull {
@@ -540,8 +541,6 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
     const pointContents = hull.pointContents(this.toHullSpace(position));
     return pointContents !== content.CONTENT_SOLID && pointContents !== content.CONTENT_SKY;
   }
-
-  // CR: we can add getClippingHullCrouch() for BSP30 hulls here later
 }
 
 // ---------------------------------------------------------------------------

@@ -256,11 +256,11 @@ export default class ServerHost {
   }
 
   /**
-   * Starts a fresh game on a map, shutting down a running server first.
+   * Starts a fresh game on a map, shutting down a running server first: unlike `changelevel`, this drops every client.
    * @returns False when the map could not be spawned; the server is shut down again then.
    */
   async StartMap(mapname: string): Promise<boolean> {
-    this.ShutdownServer(); // CR: this is the reason why you would need to use changelevel on Counter-Strike 1.6 etc.
+    this.ShutdownServer();
     this.sv.svs.serverflags = 0;
 
     if (!await this.sv.SpawnServer(mapname)) {
@@ -718,7 +718,7 @@ export default class ServerHost {
       return;
     }
 
-    // CR: this.sv.server.signon is a special buffer that is used to send the signon messages.
+    // The signon buffer: what every client gets once, written while the map spawned (the static sounds).
     client.message.write(new Uint8Array(this.sv.server.signon.data), this.sv.server.signon.cursize);
     client.message.writeByte(Protocol.svc.signonnum);
     client.message.writeByte(2);

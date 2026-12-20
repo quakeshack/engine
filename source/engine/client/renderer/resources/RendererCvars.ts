@@ -167,7 +167,7 @@ export class RendererCvars {
     this.spriteMemory = new Cvar('r_sprite_memory', '64', Cvar.FLAG.ARCHIVE, 'Megabytes of video memory one image sprite (GIF, PNG, WebP) may take, mip levels included. Bigger sprites are halved in size until they fit, applies to sprites loaded afterwards.');
     this.polyblend = new Cvar('gl_polyblend', '1');
     this.cshiftpercent = new Cvar('gl_cshiftpercent', '100');
-    this.gamma = new Cvar('gamma', '0.8', Cvar.FLAG.ARCHIVE | Cvar.FLAG.CHEAT); // CR: 1 is too dark
+    this.gamma = new Cvar('gamma', '0.8', Cvar.FLAG.ARCHIVE | Cvar.FLAG.CHEAT); // not Quake's 1, which looks too dark here
     this.flashblend = new Cvar('gl_flashblend', '0');
     this.nocolors = new Cvar('gl_nocolors', '0');
     this.bloom = new Cvar('r_bloom', '0', Cvar.FLAG.NONE, 'Screen-space bloom post-process, 0 = off, 1 = on.');

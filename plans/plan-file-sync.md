@@ -541,6 +541,11 @@ Phase 5; the TODO stays in the code where its place matters). Small, a commit or
   belongs with "More than 1k NPCs" above.
 - **A switch for the beam's look** (no TODO left): the engine lights a lightning beam blue and draws it fullbright, not as
   in Quake ([ClientEntities.ts](../source/engine/client/ClientEntities.ts), `#emitBeams`); the old TODO asked for a feature flag.
+- **Doors as automatic area portals** (no code left): the BSP29 loader was to give every door a portal, touching halves
+  one together, but the line that found the doors was commented out from the start ("funny bugs", 2026-02) and its
+  classname list was game knowledge. Deleted 2026-12-20 by [engine-structure-cleanup.md](engine-structure-cleanup.md)
+  Phase 6; only a `portal` key makes a portal in a BSP29 or BSP2 map now. A return needs the doors named by the game and
+  a test through the BSP tree instead of the old bounding-box touch.
 - **Navigation for flying and swimming monsters** (no TODO left): a non-goal of
   [monster-chase-navigation.md](monster-chase-navigation.md); links per hull size have shipped.
 

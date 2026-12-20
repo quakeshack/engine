@@ -588,7 +588,7 @@ export class ServerMessages {
 
     if (bits & Protocol.u.effects) {
       msg.writeByte(to.effects);
-      msg.writeByte(Math.floor((to.alpha || 1) * 255.0)); // CR: QuakeC may not have alpha
+      msg.writeByte(Math.floor((to.alpha || 1) * 255.0)); // alpha 0 means unset, so opaque, as in FTEQW
     }
 
     if (bits & Protocol.u.solid) {

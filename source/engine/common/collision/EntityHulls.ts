@@ -35,7 +35,8 @@ export class EntityHulls {
     const model = this.#modelSource.getModelByIndex(entity.modelindex);
     const origin = entity.origin;
 
-    if (entity.solid !== Defs.solid.SOLID_BSP || !(model instanceof BrushModel)) { // CR: don’t ask
+    // A SOLID_BSP entity without a brush model clips as its box, as in FTEQW's World_ClipMoveToEntity.
+    if (entity.solid !== Defs.solid.SOLID_BSP || !(model instanceof BrushModel)) {
       const emaxs = entity.maxs;
       const emins = entity.mins;
       // This mutates a single shared box hull/box planes pair rather than allocating a fresh hull

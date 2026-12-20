@@ -83,7 +83,7 @@ export class BSP29Loader extends ModelLoader {
     BSPXLoader.load(loadmodel, buffer, loadmodel.bspxoffset, this.context.con, this.context.loadRenderData);
     this._loadBrushList(loadmodel, buffer);
     this.#loadLightingRGB(loadmodel, buffer);
-    this.#loadSubmodels(loadmodel, buffer); // CR: must be last, since it creates additional models based on this one
+    this.#loadSubmodels(loadmodel, buffer); // last: it makes the submodels from this model as loaded so far
 
     if (loadmodel.mins.isInfinite() || loadmodel.maxs.isInfinite()) {
       // Some third-party map compilers (e.g. certain BSP2 qbsp builds) can emit an
@@ -136,7 +136,7 @@ export class BSP29Loader extends ModelLoader {
       return;
     }
 
-    // CR: unholy yet convenient hack to pass sky texture data to SkyRenderer
+    // The client makes the sky renderer when it needs one; until then the model keeps the sky textures in this factory.
     loadmodel.newSkyRenderer = function () {
       const skyrenderer = new SimpleSkyBox(this);
       skyrenderer.setSkyTextures(front, back, left, right, up, down);
@@ -249,7 +249,7 @@ export class BSP29Loader extends ModelLoader {
         if (txname.substring(0, 3) === 'sky') {
           const skyTexture = new Uint8Array(buf, absofs + view.getUint32(absofs + 24, true), 32768);
 
-          // CR: unholy yet convenient hack to pass sky texture data to SkyRenderer
+          // The client makes the sky renderer when it needs one; until then the model keeps the sky pixels in this factory.
           loadmodel.newSkyRenderer = function () {
             const skyrenderer = new Quake1Sky(this);
             skyrenderer.setSkyTexture(skyTexture);
@@ -279,7 +279,7 @@ export class BSP29Loader extends ModelLoader {
         if (!glt) {
           const pixelData = new Uint8Array(buf, absofs + view.getUint32(absofs + 24, true), tx.width * tx.height);
           const rgba = translateIndexToRGBA(pixelData, tx.width, tx.height, W.d_8to24table_u8, tx.name[0] === '{' ? 255 : null, 240);
-          const textureId = `${tx.name}/${CRC16CCITT.Block(pixelData)}`; // CR: unique texture ID to avoid conflicts across maps
+          const textureId = `${tx.name}/${CRC16CCITT.Block(pixelData)}`; // the CRC tells apart textures of the same name in different maps
           glt = GLTexture.Allocate(textureId, tx.width, tx.height, rgba);
           const luminanceRGBA = translateIndexToLuminanceRGBA(pixelData, tx.width, tx.height, W.d_8to24table_u8, tx.name[0] === '{' ? 255 : null, 240);
           if (BSP29Loader.#hasVisiblePixels(luminanceRGBA)) {
@@ -553,15 +553,15 @@ export class BSP29Loader extends ModelLoader {
   }
 
   /**
-   * Compute visibility areas and portals based on door entities and PHS.
+   * Compute visibility areas and portals based on the portal entities and PHS.
    * This traverses the BSP tree to classify leaves against door planes,
    * then clusters them based on PVS connectivity.
    */
   #computeAreas(loadmodel: BrushModel): void {
-    // 1. Identify Portal Definitions (Doors)
+    // 1. Identify Portal Definitions (brush entities with a `portal` key)
     const portalDefs = this.#parsePortalEntities(loadmodel);
 
-    // 2. Build Portal Planes from Door BBoxes
+    // 2. Build Portal Planes from their BBoxes
     // Merge bboxes for shared portalNums (e.g. double doors)
     const mergedBboxes = new Map();
 
@@ -846,129 +846,29 @@ export class BSP29Loader extends ModelLoader {
   }
 
   /**
-   * Parse the entity lump for portal entity definitions.
-   * Entities with an explicit "portal" key are used directly. Door entities
-   * (func_door, func_door_secret) with brush models are auto-assigned portal
-   * numbers if they don't have an explicit one. The mapping from model name
-   * to portal number is stored in loadmodel.modelPortalMap.
+   * Parse the entity lump for portal entity definitions: every brush entity with a `portal` key. The mapping from model
+   * name to portal number is stored in loadmodel.modelPortalMap.
    * @returns Portal definitions keyed by submodel index.
    */
   #parsePortalEntities(loadmodel: BrushModel): { portalNum: number; modelIndex: number }[] {
     const portals: { portalNum: number; modelIndex: number }[] = [];
 
-    // First pass: collect explicit portals and door entities needing auto-assignment
-    const autoAssignDoors: { modelIndex: number; model: string }[] = [];
-    let maxExplicitPortal = -1;
-
     this.context.con.DPrint('BSP29Loader.#parsePortalEntities: looking for portals in entity lump...\n');
 
     for (const ent of COM.ParseEntityLump(loadmodel.entities)) {
-      if (!ent.model || !ent.model.startsWith('*')) {
+      if (!ent.model || !ent.model.startsWith('*') || ent.portal === undefined) {
         continue;
       }
 
       const modelIndex = parseInt(ent.model.substring(1), 10);
+      const portalNum = parseInt(ent.portal, 10);
 
-      if (isNaN(modelIndex) || modelIndex <= 0) {
+      if (isNaN(modelIndex) || modelIndex <= 0 || isNaN(portalNum) || portalNum < 0) {
         continue;
       }
 
-      // Explicit portal key takes priority
-      if (ent.portal !== undefined) {
-        const portalNum = parseInt(ent.portal, 10);
-
-        if (!isNaN(portalNum) && portalNum >= 0) {
-          portals.push({ portalNum, modelIndex });
-          loadmodel.modelPortalMap[ent.model] = portalNum;
-
-          if (portalNum > maxExplicitPortal) {
-            maxExplicitPortal = portalNum;
-          }
-        }
-
-        continue;
-      }
-
-      // CR: temporarily disabled due to funny bugs
-      // // Auto-assign portal numbers to door entities
-      // if (ent.classname is an auto-assigned door classname) {
-      //   this.context.con.DPrint(`...detected portal ${ent.classname} with model ${ent.model}\n`);
-      //   autoAssignDoors.push({ modelIndex, model: ent.model });
-      // }
-    }
-
-    // Auto-assign portal numbers starting after the highest explicit one.
-    // Double doors (two touching door halves) must share a single portal
-    // number, otherwise each half generates its own splitting plane and
-    // the area assignment breaks.
-    let nextPortal = maxExplicitPortal + 1;
-
-    // Group touching doors using union-find so linked door pairs share
-    // a portal. This mirrors the game-side _linkDoors() touching test.
-    const doorCount = autoAssignDoors.length;
-
-    const parent: number[] = autoAssignDoors.map((_, i) => i);
-
-    const find = (i: number): number => {
-      while (parent[i] !== i) {
-        parent[i] = parent[parent[i]]; // path compression
-        i = parent[i];
-      }
-
-      return i;
-    };
-
-    const union = (a: number, b: number): void => {
-      parent[find(a)] = find(b);
-    };
-
-    for (let i = 0; i < doorCount; i++) {
-      const smA = loadmodel.submodels[autoAssignDoors[i].modelIndex - 1];
-
-      if (!smA) {
-        continue;
-      }
-
-      for (let j = i + 1; j < doorCount; j++) {
-        const smB = loadmodel.submodels[autoAssignDoors[j].modelIndex - 1];
-
-        if (!smB) {
-          continue;
-        }
-
-        // Same touching test as BaseEntity.isTouching / QuakeC EntitiesTouching
-        if (smA.mins[0] <= smB.maxs[0] && smA.maxs[0] >= smB.mins[0]
-          && smA.mins[1] <= smB.maxs[1] && smA.maxs[1] >= smB.mins[1]
-          && smA.mins[2] <= smB.maxs[2] && smA.maxs[2] >= smB.mins[2]) {
-          union(i, j);
-        }
-      }
-    }
-
-    // Assign one portal number per group
-    const groupPortal = new Map<number, number>();
-
-    for (let i = 0; i < doorCount; i++) {
-      const door = autoAssignDoors[i];
-
-      if (loadmodel.modelPortalMap[door.model]) {
-        continue;
-      }
-
-      const root = find(i);
-      let portalNum = groupPortal.get(root);
-
-      if (portalNum === undefined) {
-        portalNum = nextPortal++;
-        groupPortal.set(root, portalNum);
-      }
-
-      portals.push({ portalNum, modelIndex: door.modelIndex });
-      loadmodel.modelPortalMap[door.model] = portalNum;
-    }
-
-    if (autoAssignDoors.length > 0) {
-      this.context.con.DPrint(`BSP29Loader.#parsePortalEntities: auto-assigned ${autoAssignDoors.length} door portals (${groupPortal.size} groups)\n`);
+      portals.push({ portalNum, modelIndex });
+      loadmodel.modelPortalMap[ent.model] = portalNum;
     }
 
     return portals;

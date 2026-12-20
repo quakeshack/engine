@@ -559,8 +559,13 @@ export class ClientEdict {
     this.free = true;
   }
 
+  /**
+   * Whether `other` is this entity or stands for the same edict, by number: anything with a `num`, such as a network
+   * state, compares. A client-owned entity (`num` -1) has no edict and equals only itself. Since the number decides, a
+   * reference kept across a free and the reuse of the slot equals whatever holds the slot now.
+   * @returns True for the same entity or edict number.
+   */
   equals(other: { num: number } | null): boolean {
-    // CR: playing with fire here
     return other !== null && (this === other || (this.num !== -1 && this.num === other.num));
   }
 

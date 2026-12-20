@@ -288,7 +288,7 @@ export default class ClientHost {
     Cmd.AddCommand('color', ClientHost.ColorCommand);
     Host.InitCommands();
 
-    Host.InitLocal(buildConfig?.commitHash ?? undefined, false);
+    Host.InitLocal(buildConfig?.commitHash ?? undefined);
     Host.serverHost?.InitLocal();
 
     clientStaticState.state = Def.clientConnectionState.disconnected;

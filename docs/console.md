@@ -81,7 +81,7 @@ The new `Cvar` class gives you a bunch of new features such as flags to control 
 You can also provide a description that will be shown in the help for it:
 
 ```js
-Host.dedicated = new Cvar('dedicated', dedicated ? '1' : '0', Cvar.FLAG.READONLY, 'Set to 1, if running in dedicated server mode.');
+Host.refreshrate = new Cvar('host_refreshrate', '0', Cvar.FLAG.ARCHIVE, 'Affects main loop sleep time, keep it at 0 for vsync-based timing. Vanilla recommendation is 60.');
 ```
 
 Values in `boolean` will be translated into `'1'` and `'0'`.

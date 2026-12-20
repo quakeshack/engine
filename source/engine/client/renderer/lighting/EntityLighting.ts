@@ -17,21 +17,13 @@ export type EntityLightValues = [Vector, Vector, Vector, Vector, Vector];
  */
 export class EntityLighting {
   /**
-   * Alias models in Quake sample static light slightly above their origin so
-   * monsters are lit from torso height rather than foot height.
+   * The point an entity samples static light at: its origin. Raising it for alias models (24 units above the bottom of
+   * the box, to light a monster at torso height) left a monster standing in lava pitch black (in id1, the boss of E1M7),
+   * so it is not done.
    * @returns World position used for static light sampling.
    */
   static GetEntityLightSamplePoint(entity: ClientEdict): Vector {
-    const samplePoint = entity.lerp.origin.copy();
-
-    if (entity.model !== null) {
-      // samplePoint[2] -= entity.mins[2] + 24.0; // effectively +24.0u on alias models
-      // CR: fun, that makes the boss in E1M7 pitch black
-    }
-
-    // console.log(`Sampling light for entity ${entity.num} at ${samplePoint}`, entity.model, entity.mins, entity.maxs);
-
-    return samplePoint;
+    return entity.lerp.origin.copy();
   }
 
   /**

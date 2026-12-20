@@ -1322,9 +1322,9 @@ class GLError extends Error {
  */
 function initClear(): void {
   if (GL.clear.value) {
-    gl.clearColor(1.0, 0.0, 1.0, 1.0); // CR: magenta clear color to easily identify unrendered areas
+    gl.clearColor(1.0, 0.0, 1.0, 1.0); // magenta, so areas nothing draws stand out
   } else {
-    gl.clearColor(0.0, 0.0, 0.0, 1.0); // CR: opaque black clear color
+    gl.clearColor(0.0, 0.0, 0.0, 1.0);
   }
 }
 

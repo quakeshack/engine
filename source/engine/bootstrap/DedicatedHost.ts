@@ -134,7 +134,7 @@ export default class DedicatedHost {
     });
     Host.InitCommands();
 
-    Host.InitLocal(this.#deps.commitHash, true);
+    Host.InitLocal(this.#deps.commitHash);
     serverHost.InitLocal();
   }
 

@@ -591,7 +591,7 @@ export class BrushModel extends BaseModel {
   /** Area portal connectivity manager. */
   areaPortals = new AreaPortals();
 
-  /** Maps brush model names such as `*1` to auto-assigned portal numbers. */
+  /** Maps brush model names such as `*1` to portal numbers: from a `portal` key, or derived from the map (BSP38). */
   modelPortalMap: Record<string, number> = {};
 
   /** Fog volume brush entities parsed from the BSP entity lump. */

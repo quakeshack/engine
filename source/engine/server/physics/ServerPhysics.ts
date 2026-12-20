@@ -317,9 +317,8 @@ export class ServerPhysics {
 
     const trace = this.sv.collision.move(entity.origin, entity.mins, entity.maxs, end, nomonsters, ent);
 
-    // CR: Only move the entity if the trace made progress. When allsolid is true,
-    // the entity started and remained entirely in solid (e.g. spawned inside a wall),
-    // so we keep it at its current position to prevent falling out of world.
+    // Unlike FTEQW's WPhys_PushEntity, an entity that starts and stays in solid (allsolid, e.g. spawned inside a wall)
+    // keeps its position: moving it to the trace end can drop it out of the world.
     if (!trace.allsolid) {
       entity.origin = entity.origin.set(trace.endpos);
     }
@@ -677,9 +676,8 @@ export class ServerPhysics {
 
     const trace = this.pushEntity(ent, entity.velocity.copy().multiply(this.sv.server.frametime));
 
-    // CR: If entity started and stayed entirely in solid (e.g. spawned inside a wall),
-    // stop movement to prevent falling out of world. This commonly happens when items
-    // are dropped by monsters dying near walls.
+    // An entity that started and stayed in solid (e.g. spawned inside a wall) stops, so it cannot fall out of the
+    // world. This commonly happens when items are dropped by monsters dying near walls.
     if (trace.allsolid) {
       entity.velocity = new Vector();
       entity.avelocity = new Vector();

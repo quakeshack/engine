@@ -334,7 +334,7 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Return the auto-assigned portal number for a brush model.
+   * Return the portal number of a brush model: from its `portal` key, or derived from the map (BSP38).
    * @returns The portal number, or `-1` when none exists.
    */
   GetModelPortal(modelName: string): number {

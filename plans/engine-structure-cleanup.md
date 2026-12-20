@@ -2,7 +2,7 @@
 
 ## Status
 
-Planned 2026-12-19. Phases 1 to 5 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+Planned 2026-12-19. Phases 1 to 6 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
 "Mechanical cleanup" group: one phase per item, in the order of G1.
 
 - **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
@@ -10,9 +10,10 @@ Planned 2026-12-19. Phases 1 to 5 done 2026-12-20. Part of G1 in [plan-file-sync
 - **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
   dead id1 leftovers that plan's search found in the engine.
 - **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class), Phase 3 (magic numbers),
-  Phase 4 (`writeEntitiesToClient`) and Phase 5 (TODO/FIXME sweep), 2026-12-20; see their logs below. Phases 1 to 4
-  are committed on `engine-structure`; Phase 5 is committed too (`c3c410dd`).
-- **Next:** Phase 6, the `// CR:` port comments (Design F). Nothing blocks it; Phase 7 does not depend on it either.
+  Phase 4 (`writeEntitiesToClient`), Phase 5 (TODO/FIXME sweep) and Phase 6 (`// CR:` comments), 2026-12-20; see
+  their logs below. Phases 1 to 6 are committed on `engine-structure` (Phase 5: `c3c410dd`).
+- **Next:** Phase 7, the dead id1 leftovers (Design G), the last phase. Nothing blocks it. After it, the PR (or the next
+  G1 plan, as the developer decides).
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
 
@@ -253,6 +254,8 @@ reader can use, drop the rest. Notes are first impressions for the phase to conf
 | [ServerHost.ts:262](../source/engine/server/ServerHost.ts#L262), [:720](../source/engine/server/ServerHost.ts#L720), [:937](../source/engine/server/ServerHost.ts#L937) | changelevel, signon buffer, `give` | check each |
 | [GameModule.ts:23](../source/engine/common/GameModule.ts#L23) | do not optimize this `import.meta.glob` | warns a reader: keep, reword |
 | [Console.ts:111](../source/engine/common/Console.ts#L111) | legacy color codes | *Done in Phase 3: the comment went with the block* |
+
+*Phase 6 found 24 of these 29: the two beam rows and `ServerHost.ts:937` (`give`) went with game-entity-contract.md Phases 4 and 5, `Console.ts:111` with Phase 3. Results in the Phase 6 log.*
 | [ServerPhysics.ts:320](../source/engine/server/physics/ServerPhysics.ts#L320), [:677](../source/engine/server/physics/ServerPhysics.ts#L677) | why a move is skipped | deviations: keep without prefix |
 | [ServerMessages.ts:637](../source/engine/server/ServerMessages.ts#L637) | QuakeC may not have alpha | stale (no QuakeC VM since 2026-04): reword |
 | [server/Com.ts:97](../source/engine/server/Com.ts#L97) | sync `existsSync` | keep or drop |
@@ -336,6 +339,11 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
 6. **Phase 5, 2026-12-20:** TODOs that name a feature and had no plan are listed in
    [plan-file-sync.md](plan-file-sync.md) G2, "Features named by TODOs in the code"; the comment stays in the code
    where its place matters.
+7. **Phase 6, 2026-12-20:** the BSP29 loader's automatic door portals, disabled since they were written and left as
+   pseudo-code by game-entity-contract.md, are deleted, not documented; only a `portal` key makes a portal in a BSP29
+   or BSP2 map. Tracked in plan-file-sync.md G2.
+8. **Phase 6, 2026-12-20:** the read-only `dedicated` cvar goes (no reader in the engine, either game, the tests or the
+   master server), with `Host.dedicated` and `Host.InitLocal`'s `dedicated` parameter.
 
 ## Open questions
 
@@ -573,3 +581,51 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
     read). Not removed here.
   - id1's `client/HUD.ts:428` carries the same `\x03` TODO; a comment in the game repo, left for the next id1 commit
     (with Phase 2's `Menu.ts:170`).
+
+### What actually shipped in Phase 6 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`): no `// CR:` comment is left in engine and
+  shared code (24 at the start, not 29: see the note under Design F).
+  - **Reworded, prefix gone** (each checked against the code it sits on): `GL.ts` magenta clear color (the black one
+    lost its comment, it said what the line says), `RendererCvars.ts` gamma ("not Quake's 1"), `Fog.ts` (Ironwail
+    attribution), `Com.ts` palette and `pop.lmp` checksum ("protects nothing"), `BSP29Loader.ts` submodels last, the
+    texture CRC, both sky factories ("unholy hack" now says what the factory is for), `ServerPhysics.ts` both
+    `allsolid` comments (the first said "if the trace made progress", which is not what it checks), `ServerHost.ts`
+    signon buffer (holds the static sounds, the only thing written to it) and `StartMap` (`changelevel` remark moved
+    into the JSDoc: `map` drops every client), `server/Com.ts` `existsSync`, `ServerMessages.ts` alpha (0 means unset,
+    as in FTEQW's `sv_ents.c`).
+  - **Deviations named against FTEQW** (no vanilla Quake source on this machine, so the comments name FTEQW's
+    function): `ConsoleOverlay.ts` (closing the console keeps the line being typed; FTEQW's `Key_ClearTyping` clears
+    it), `EntityHulls.ts` ("don't ask": a `SOLID_BSP` entity without a brush model clips as its box, as in
+    `World_ClipMoveToEntity`), `ServerPhysics.pushEntity` (FTEQW's `WPhys_PushEntity` moves to the trace end even
+    when `allsolid`).
+  - **`GameModule.ts`**: "do not optimize this `import.meta.glob`" and "NEVER EVER TOUCH" kept as a warning, with what
+    is known: the pattern must stay a literal for Vite and the glob lazy (one chunk per game). The commit that added
+    it (`150d3471`) gives no other reason. The `@ts-ignore` reads as in `ShaderLibrary.ts`.
+  - **Commented-out code deleted:** `ConsoleOverlay.ts` (`Key.edit_line`), `ShadowMap.renderEntitiesShadow` (the
+    submodel skip; a comment now says brush submodels cast top-down shadows too), `EntityLighting.GetEntityLightSamplePoint`
+    (the +24 sample point, an empty `if`, a `console.log`; the JSDoc said alias models sample higher, which the code
+    did not do: it now says why it does not, with id1's E1M7 boss as the labeled example).
+  - **`ClientEntities.equals`** ("playing with fire"): JSDoc on what the risk is (equal by edict number, so a reference
+    kept across a free and reuse equals the new occupant; client-owned entities only equal themselves).
+  - **`Pmove.ts`** "getClippingHullCrouch() for BSP30 later": the engine loads no BSP30 maps, so the remark went; the
+    `getClippingHull` JSDoc says what is true now (a ducked player clips with the standing hull 1 on a hull map).
+  - **Dead door portals deleted** (Decisions 7): `BSP29Loader.#parsePortalEntities` reads `portal` keys only; the
+    commented-out door collection, the union-find grouping on bounding boxes and its log line are gone (about 90
+    lines). JSDoc and comments of `#computeAreas`, `BrushModel.modelPortalMap` and `ServerEngineAPI.GetModelPortal` no
+    longer say "auto-assigned" for BSP29 (BSP38 still derives it from the map).
+  - **`dedicated` cvar removed** (Decisions 8): `Host.dedicated`, the cvar, and the parameter of `Host.InitLocal`
+    (`ClientHost.ts`, `DedicatedHost.ts`). `docs/console.md` used it as the example of a cvar with a description; it
+    uses `host_refreshrate` now.
+  - `plans/plan-file-sync.md` G2: "Doors as automatic area portals".
+- **Deviations:** the design expected comments; two became deletions of code after asking (Decisions 7 and 8).
+- **Tests:** `test/common/bsp29-loader.test.ts`, `describe('portal entities')`: on `test_rotate.bsp` with its brush
+  entity's classname swapped for a `portal` key in the loaded buffer, the key gives that portal, no key gives none, a
+  negative number is ignored. Checked in a scratch worktree that each fails on its own broken parser (negative
+  allowed, key not recorded, every brush entity a portal). An empty JSDoc block in the same file is gone. ESLint clean
+  on every touched file, `npm run typecheck` zero (Hellwave checked out), `npm test` 3947/3947, both production
+  builds succeed.
+- **Verification:** no browser run: no visible change but the console line kept on closing, which was already the
+  behavior (the deleted line was commented out). The `dedicated` cvar is gone from `cvarlist`; not looked at in a game.
+- **Docs:** `docs/console.md` (the cvar example); JSDoc as above.
+- **Left open:** nothing for Phase 7.

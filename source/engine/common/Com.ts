@@ -284,7 +284,7 @@ export default class COM {
       return false;
     }
 
-    // CR: shouldn't be that hard to generate a fake pop.lmp with the same checksum
+    // The checksum tells a damaged file from a genuine one; it protects nothing (a file with the same CRC is easy to make).
     if (CRC16CCITT.Block(new Uint8Array(h)) !== 25990) {
       throw new CorruptedResourceError(filename, 'not genuine registered version');
     }
@@ -328,7 +328,7 @@ export default class COM {
 
     await Promise.all([
       this.CheckRegistered(),
-      W.LoadPalette('gfx/palette.lmp'), // CR: we early load the palette here, it's needed in both dedicated and browser processes
+      W.LoadPalette('gfx/palette.lmp'), // here and this early, because the dedicated server needs it as much as the browser
     ]);
 
     this.sys.Print('COM.Init: low-level initialization completed.\n');

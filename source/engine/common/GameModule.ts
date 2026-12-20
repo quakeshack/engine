@@ -21,9 +21,10 @@ const supportedGameModuleCapabilities = new Set<string>(Object.values(gameCapabi
 
 let gameModules: Record<string, GameModuleLoader> = {};
 
-// CR: dear future self, do not try to optimize this import.meta.glob usage further.
+// Do not tune this import.meta.glob. Vite resolves it at build time, so the pattern stays a literal, and it stays lazy:
+// every game is a chunk of its own, loaded only when it is the one chosen.
 try {
-  // @ts-ignore, NEVER EVER TOUCH THIS LINE BELOW:
+  // @ts-ignore Vite-specific import.meta.glob
   gameModules = import.meta.glob('../../game/**/main.ts');
 } catch (_error) {
   // Not in Vite environment

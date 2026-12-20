@@ -81,7 +81,6 @@ function crashMessage(error: CrashLike): string {
  */
 export default class Host {
   static developer: Cvar | null = null;
-  static dedicated: Cvar | null = null;
   static framecount = 0;
   static framerate: Cvar | null = null;
   static frametime = 0.0;
@@ -153,9 +152,8 @@ export default class Host {
   /**
    * Registers the cvars of the loop. The command and cvar tables must exist already.
    * @param commitHash The commit the build was made from, if it knows one.
-   * @param dedicated Whether this process runs a dedicated server.
    */
-  static InitLocal(commitHash: string | undefined, dedicated: boolean): void {
+  static InitLocal(commitHash: string | undefined): void {
     const version = commitHash ? `${Def.productVersion}+${commitHash}` : Def.productVersion;
 
     Host.version = new Cvar('version', version, Cvar.FLAG.READONLY);
@@ -165,9 +163,6 @@ export default class Host {
     Host.speeds = new Cvar('host_speeds', '0');
     Host.ticrate = new Cvar('sys_ticrate', '0.05');
     Host.developer = new Cvar('developer', '0');
-
-    // CR: this is a leftover from QuakeC VM times, so that the game could query whether it is running in dedicated or not
-    Host.dedicated = new Cvar('dedicated', dedicated ? '1' : '0', Cvar.FLAG.READONLY, 'Set to 1, if running in dedicated server mode.');
 
     eventBus.subscribe('cvar.changed', (name: string) => {
       const cvar = Cvar.FindVar(name);

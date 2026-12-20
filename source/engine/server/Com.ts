@@ -94,7 +94,7 @@ export default class NodeCOM extends COM {
    * @returns The parsed pack entries, or null when the pack file does not exist.
    */
   async LoadPackFile(packfile: string): Promise<PackFileEntry[] | null> {
-    if (!existsSync(`data/${packfile}`)) { // CR: wanna see something ugly? check out the async version of existsSync…
+    if (!existsSync(`data/${packfile}`)) { // synchronous: fs/promises has no exists, only an access() that throws
       return null;
     }
 
