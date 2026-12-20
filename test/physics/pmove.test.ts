@@ -201,7 +201,7 @@ async function runMapFrames({
   };
   const files = {
     Parse: COMClass.Parse,
-    ParseEntityLump: COMClass.ParseEntityLump,
+    IterateEntityLump: COMClass.IterateEntityLump,
     async LoadFile(name: string) {
       try {
         const data = await fs.readFile(new URL(name, baseUrl));

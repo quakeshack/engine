@@ -302,7 +302,7 @@ void describe('BrushModelRenderer._buildTurbulentFallbackLightMap', () => {
     const model = (({
       submodel: false,
       textures: [{ flags: 4 }], // MF_TURBULENT = 4
-      * facesIter() { yield face1; yield face2; },
+      * iterateFaces() { yield face1; yield face2; },
     } as unknown as unknown) as unknown as BrushModel);
 
     // face1 is dim, face2 is bright, both comfortably above the ambient floor derived from their
@@ -350,7 +350,7 @@ void describe('BrushModelRenderer._buildTurbulentFallbackLightMap', () => {
     const model = (({
       submodel: false,
       textures: [{ flags: 4 }], // MF_TURBULENT = 4
-      * facesIter() { yield face1; yield face2; },
+      * iterateFaces() { yield face1; yield face2; },
     } as unknown as unknown) as unknown as BrushModel);
 
     // face1 found nothing nearby (e.g. mid-lake, every probe re-hit more turbulent geometry);
@@ -390,7 +390,7 @@ void describe('BrushModelRenderer._buildTurbulentFallbackLightMap', () => {
     const model = (({
       submodel: false,
       textures: [{ flags: 4 }], // MF_TURBULENT = 4
-      * facesIter() { yield face1; },
+      * iterateFaces() { yield face1; },
     } as unknown as unknown) as unknown as BrushModel);
 
     // No probe anywhere in the model finds real light (e.g. a fully unlit map/submodel).

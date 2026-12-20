@@ -494,12 +494,12 @@ void describe('ShadowMap.buildPointFaceMatrix', () => {
 
 void describe('ShadowMap.selectPointLights', () => {
   /**
-   * Minimal duck-typed ClientDlight-like mock: only the fields read by
+   * Minimal duck-typed ClientDynamicLight-like mock: only the fields read by
    * selectPointLights() are populated.
    * @param origin
    * @param radius
    * @param color
-   * @returns A mock ClientDlight-like light.
+   * @returns A mock ClientDynamicLight-like light.
    */
   function createMockDlight(origin: Vector, radius: number, color: Vector = new Vector(1, 1, 1), entity = 0): object {
     return {
@@ -1224,7 +1224,7 @@ void describe('ShadowMap.renderEntitiesShadow light owner', () => {
    * @returns The numbers of the entities that were drawn as casters.
    */
   function cast(entities: ClientEdict[], lightOwner?: number): number[] {
-    restoreEngineMocks = installEngineMocks({ CL: { state: { clientEntities: { getVisibleEntities: () => entities } } } });
+    restoreEngineMocks = installEngineMocks({ CL: { state: { clientEntities: { iterateVisibleEntities: () => entities } } } });
     drawn = [];
 
     ShadowMap.renderEntitiesShadow(new Float64Array(16), true, new Vector(0, 0, 0), 192 * 192, lightOwner);

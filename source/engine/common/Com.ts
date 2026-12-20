@@ -72,7 +72,7 @@ export default class COM {
   readonly Parse = COM.Parse;
 
   /** Same as the static helper, for code that reaches `COM` through an instance. */
-  readonly ParseEntityLump = COM.ParseEntityLump;
+  readonly IterateEntityLump = COM.IterateEntityLump;
 
   argv: string[] = [];
   searchpaths: SearchPath[] = [];
@@ -215,7 +215,7 @@ export default class COM {
    * parsing the remainder of the lump.
    * @yields one record per entity, in lump order
    */
-  static *ParseEntityLump(this: void, data: string | null): Generator<Record<string, string>> {
+  static *IterateEntityLump(this: void, data: string | null): Generator<Record<string, string>> {
     while (data) {
       const parsed = COM.Parse(data);
       data = parsed.data;

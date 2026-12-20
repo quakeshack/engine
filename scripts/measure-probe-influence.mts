@@ -235,7 +235,7 @@ async function measure(file: string, options: Options): Promise<void> {
   const model = await loadModel(file);
   const world = new BrushEnvProbeWorld(model, createClientCollision(new ClientCollisionModelSource(() => ({ worldmodel: model, model_precache: [] }))));
   const started = performance.now();
-  const sites = EnvProbePlacement.Sites(world, [...COM.ParseEntityLump(model.entities)], options.spacing, options.max, MAX_PROBE_LAYERS);
+  const sites = EnvProbePlacement.Sites(world, [...COM.IterateEntityLump(model.entities)], options.spacing, options.max, MAX_PROBE_LAYERS);
   const { primary, boxes, influence } = EnvProbePlacement.Assign(world, sites, PROJECTION_REACH, options.margin);
   const elapsed = performance.now() - started;
   const lists = influence.leafLists;

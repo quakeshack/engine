@@ -855,7 +855,7 @@ export class BSP29Loader extends ModelLoader {
 
     this.context.con.DPrint('BSP29Loader.#parsePortalEntities: looking for portals in entity lump...\n');
 
-    for (const ent of COM.ParseEntityLump(loadmodel.entities)) {
+    for (const ent of COM.IterateEntityLump(loadmodel.entities)) {
       if (!ent.model || !ent.model.startsWith('*') || ent.portal === undefined) {
         continue;
       }
@@ -892,7 +892,7 @@ export class BSP29Loader extends ModelLoader {
     // going for worldspawn and light
     let stillLooking = 2;
 
-    for (const currentEntity of COM.ParseEntityLump(loadmodel.entities)) {
+    for (const currentEntity of COM.IterateEntityLump(loadmodel.entities)) {
       if (!currentEntity.classname) {
         break;
       }
@@ -973,7 +973,7 @@ export class BSP29Loader extends ModelLoader {
   #parseFogVolumes(loadmodel: BrushModel): void {
     loadmodel.fogVolumes.length = 0;
 
-    for (const entity of COM.ParseEntityLump(loadmodel.entities)) {
+    for (const entity of COM.IterateEntityLump(loadmodel.entities)) {
       if (entity.classname !== 'func_fog' || !entity.model) {
         continue;
       }

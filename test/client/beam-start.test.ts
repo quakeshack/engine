@@ -202,7 +202,7 @@ void describe('where a beam starts', () => {
           clientEntities.emit();
 
           const light = clientEntities.dlights.filter((candidate) => !candidate.isFree() && candidate.radius === 50)[0]!;
-          const segment = Array.from(clientEntities.getVisibleEntities()).find((entity) => entity.model === beam.model)!;
+          const segment = Array.from(clientEntities.iterateVisibleEntities()).find((entity) => entity.model === beam.model)!;
 
           frames.push({ light: Array.from(light.origin), segment: Array.from(segment.lerp.origin) });
           clientEntities.dlights.forEach((candidate) => { candidate.die = 0; });

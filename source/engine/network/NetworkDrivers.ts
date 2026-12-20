@@ -1551,7 +1551,7 @@ export class WebRTCDriver extends BaseDriver {
       settings: {},
     };
 
-    for (const cvar of Cvar.Filter((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0)) {
+    for (const cvar of Cvar.IterateMatching((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0)) {
       serverInfo.settings[cvar.name] = cvar.string;
     }
 

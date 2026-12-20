@@ -152,7 +152,7 @@ export default class ClientConnection {
   }
 
   resetCheatCvars(): void {
-    for (const cvar of Cvar.Filter((candidate) => (candidate.flags & Cvar.FLAG.CHEAT) !== 0)) {
+    for (const cvar of Cvar.IterateMatching((candidate) => (candidate.flags & Cvar.FLAG.CHEAT) !== 0)) {
       cvar.reset();
     }
   }

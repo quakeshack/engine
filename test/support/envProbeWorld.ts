@@ -53,7 +53,7 @@ export function createWorld(rooms: readonly Room[], sees: readonly (readonly [nu
     leafOfPoint,
     leafContents: (leaf) => (leaf === 0 ? content.CONTENT_SOLID : content.CONTENT_EMPTY),
     leafBounds: (leaf) => [...rooms[leaf - 1].mins, ...rooms[leaf - 1].maxs],
-    leafFaces: faceOf,
+    iterateLeafFaces: faceOf,
     // the rock and every room the box overlaps; the real world walks its tree
     leafsInBox: (mins, maxs) => [0, ...rooms.flatMap((room, index) => ([0, 1, 2].every((axis) => mins[axis] < room.maxs[axis] && maxs[axis] > room.mins[axis]) ? [index + 1] : []))],
     traceFraction: (start, end) => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import ClientEntities, { ClientDlight, ClientEdict } from '../../source/engine/client/ClientEntities.ts';
+import ClientEntities, { ClientDynamicLight, ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import { BaseClientEdictHandler } from '../../source/shared/ClientEdict.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { content, effect } from '../../source/shared/Defs.ts';
@@ -216,12 +216,12 @@ void describe('ClientEdict.markFree', () => {
   });
 });
 
-void describe('ClientEntities.getEntities', () => {
+void describe('ClientEntities.iterateEntities', () => {
   void test('stops yielding a client-owned entity once its handler calls remove()', () => {
     const clientEntities = new ClientEntities();
     const entity = clientEntities.allocateClientEntity();
 
-    assert.ok([...clientEntities.getEntities()].includes(entity));
+    assert.ok([...clientEntities.iterateEntities()].includes(entity));
 
     class TestEdictHandler extends BaseClientEdictHandler {
       triggerRemove() {
@@ -232,7 +232,7 @@ void describe('ClientEntities.getEntities', () => {
     new TestEdictHandler(entity, {} as ClientEngineAPI).triggerRemove();
 
     assert.equal(entity.free, true);
-    assert.ok(![...clientEntities.getEntities()].includes(entity));
+    assert.ok(![...clientEntities.iterateEntities()].includes(entity));
   });
 });
 
@@ -343,14 +343,14 @@ void describe('ClientEntities.isPotentiallyVisible', () => {
   });
 });
 
-void describe('ClientDlight.think', () => {
+void describe('ClientDynamicLight.think', () => {
   void test('decays radius by the per-frame delta, not the absolute session time', () => {
     // Regression test: think() used to multiply `decay` by the absolute
     // CL.state.time instead of Host.frametime, so any light with nonzero
     // decay (e.g. explosions) would collapse to zero on its very first
     // think() once the session had been running for more than an instant.
     withMockDlightRegistry(50.0, 0.1, () => {
-      const dl = new ClientDlight();
+      const dl = new ClientDynamicLight();
       dl.radius = 350.0;
       dl.decay = 300.0;
       dl.bornTime = 49.9;
@@ -366,7 +366,7 @@ void describe('ClientDlight.think', () => {
     // Muzzle flashes, e-lights, etc. never set `decay` and previously held
     // full radius until `die`, then vanished instantly on the next frame.
     withMockDlightRegistry(0.375, 0.01, () => {
-      const dl = new ClientDlight();
+      const dl = new ClientDynamicLight();
       dl.radius = 200.0;
       dl.decay = 0.0;
       dl.bornTime = 0.0;
@@ -380,7 +380,7 @@ void describe('ClientDlight.think', () => {
 
   void test('reaches exactly zero radius at the die time, never negative', () => {
     withMockDlightRegistry(0.5, 0.01, () => {
-      const dl = new ClientDlight();
+      const dl = new ClientDynamicLight();
       dl.radius = 200.0;
       dl.decay = 0.0;
       dl.bornTime = 0.0;

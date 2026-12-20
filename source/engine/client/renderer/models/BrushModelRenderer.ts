@@ -3020,7 +3020,7 @@ export class BrushModelRenderer extends ModelRenderer {
   static #facesOfTexture(model: BrushModel, textureIndex: number): Face[] {
     const faces: Face[] = [];
 
-    for (const surf of model.facesIter()) {
+    for (const surf of model.iterateFaces()) {
       if (surf.texture === textureIndex && surf.verts !== null && surf.verts.length !== 0) {
         faces.push(surf);
       }
@@ -3274,7 +3274,7 @@ export class BrushModelRenderer extends ModelRenderer {
     const accumMap = new Map<string, {r: number; g: number; b: number; n: number}>();
     const modelAverage = {r: 0, g: 0, b: 0, n: 0};
 
-    for (const surf of m.facesIter()) {
+    for (const surf of m.iterateFaces()) {
       const texture = m.textures[surf.texture] as BaseMaterial;
       if (!(texture.flags & MaterialFlags.MF_TURBULENT)) {
         continue;

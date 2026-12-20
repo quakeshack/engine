@@ -1563,7 +1563,7 @@ export class Navigation {
     const evaluatedPairs = new Set();
 
     for (const a of nodes) {
-      for (const b of this.#findNearestNodes(a.origin, linkRadius)) {
+      for (const b of this.#iterateNodesInRadius(a.origin, linkRadius)) {
         if (a.id === b.id) {
           continue;
         }
@@ -1762,7 +1762,7 @@ export class Navigation {
       this.con.DPrint(`Navigation: adding teleporter source node ${sourceNode.id}\n`);
 
       // link the new node to its neighbors
-      for (const sourceNodeNeighbor of this.#findNearestNodes(sp, 64)) {
+      for (const sourceNodeNeighbor of this.#iterateNodesInRadius(sp, 64)) {
         this.con.DPrint(`Navigation: linking teleporter nodes ${sourceNodeNeighbor.id} --> ${sourceNode.id}\n`);
         sourceNodeNeighbor.neighbors.push([sourceNode.id, cost, 0, Navigation.#teleporterLinkFlags(sourceNodeNeighbor, teleport.monsters)]); // one-way link
         // this.graph.edges.push([ sourceNodeNeighbor.id, sourceNode.id, cost ]);
@@ -1836,7 +1836,7 @@ export class Navigation {
     const lift = new Vector(0.0, 0.0, STEPSIZE);
     const links: number[] = [];
 
-    for (const node of this.#findNearestNodes(center, reach)) {
+    for (const node of this.#iterateNodesInRadius(center, reach)) {
       for (let index = 0; index < node.neighbors.length; index++) {
         const other = nodes[node.neighbors[index][0]];
 
@@ -2068,7 +2068,7 @@ export class Navigation {
     let best: Node | null = null;
     let bestDistance = Infinity;
 
-    for (const node of this.#findNearestNodes(position, 512)) {
+    for (const node of this.#iterateNodesInRadius(position, 512)) {
       if ((node.linkFlags & requiredFlag) === 0) {
         continue;
       }
@@ -2085,13 +2085,13 @@ export class Navigation {
   }
 
   /**
-   * Find all graph nodes within maxDist of a world position.
+   * Walks, lazily, the graph nodes within maxDist of a world position, in no particular order.
    * Uses the octree when available, falls back to linear scan.
    * @yields Nodes within the requested radius.
    */
-  *#findNearestNodes(position: Vector, maxDist = 512): Generator<Node, void, undefined> {
+  *#iterateNodesInRadius(position: Vector, maxDist = 512): Generator<Node, void, undefined> {
     if (this.graph.octree) {
-      for (const [, node] of this.graph.octree.root.querySphere(position, maxDist)) {
+      for (const [, node] of this.graph.octree.root.iterateInSphere(position, maxDist)) {
         yield node;
       }
       return;

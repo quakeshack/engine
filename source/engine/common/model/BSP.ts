@@ -443,7 +443,11 @@ export class Brush extends BrushModelComponent {
   /** BrushTrace dedup counter to avoid testing the same brush twice. */
   _brushTraceCheck = 0;
 
-  *sidesIter(): Generator<BrushSide, void, void> {
+  /**
+   * Walks the brush's sides in the model's side list, lazily.
+   * @yields Each side of the brush.
+   */
+  *iterateSides(): Generator<BrushSide, void, void> {
     for (let index = 0; index < this.numsides; index++) {
       yield this._brushmodel.brushsides![this.firstside + index] as BrushSide;
     }
@@ -653,7 +657,11 @@ export class BrushModel extends BaseModel {
       && this.brushes.length > 0;
   }
 
-  *facesIter(): Generator<Face, void, void> {
+  /**
+   * Walks the model's own faces in the shared face list, lazily.
+   * @yields Each face of the model.
+   */
+  *iterateFaces(): Generator<Face, void, void> {
     for (let index = 0; index < this.numfaces; index++) {
       yield this.faces[this.firstface + index] as Face;
     }

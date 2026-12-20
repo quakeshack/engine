@@ -20,7 +20,7 @@ Never reach into another class's private, protected or merely-public-for-tests m
 - Use the global `gl` (`GL.gl` after `'gl.ready'`), don't pass it around.
 - No `index.ts` barrels; import files directly. Files `.ts`, PascalCase for classes, camelCase for utilities.
 - Descriptive names, no abbreviations (`entity`, not `ent`/`e`); UPPER_CASE constants; `_` prefix for unused parameters.
-- A generator's name starts with `iterate` (`Iterate` on the engine APIs); `find*` returns one or `null`, a plural noun or `get*` an array.
+- A generator's name starts with `iterate` (`Iterate` where methods are PascalCase: the engine APIs, static facades such as `Cvar.IterateMatching`), as does a method that returns an iterator (`quakeshack/iterate-prefix`); `find*` returns one or `null`, a plural noun or `get*` an array.
 - Engine APIs (`ClientEngineAPI`, `ServerEngineAPI`): PascalCase methods, camelCase properties, namespaces named for a topic (`docs/game-module-contract.md`, "Naming").
 - `const`/`let`, never `var`. Function declarations for helpers; arrows only when their semantics are needed.
 - Small single-purpose functions, early returns, no deep nesting, never mutate parameters.

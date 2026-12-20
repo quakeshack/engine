@@ -53,7 +53,7 @@ function withDistantWorldAround(touches: ServerEdict[], callback: () => void): v
 
   withMockEngine(defaultMockEngine({
     area: {
-      tree: { queryAABB: () => touches.values() },
+      tree: { iterateInAABB: () => touches.values() },
       hulls: new EntityHulls(mockedCollisionModelSource()),
     },
     server: { edicts: [worldEdict, ...touches], worldmodel: worldModel, models: [worldModel] },
@@ -608,7 +608,7 @@ void test('ServerCollision.move traces world brush sweeps through shared brush s
           },
         },
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -660,7 +660,7 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -840,7 +840,7 @@ void test('ServerCollision.pointContents respects world hull ownership masks', (
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -870,7 +870,7 @@ void test('ServerCollision.pointContents uses brush-backed world solids before l
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -901,7 +901,7 @@ void test('ServerCollision.pointContents normalizes brush-backed current leaves 
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -934,7 +934,7 @@ void test('ServerCollision.traceStaticWorldLine uses brush tracing for brush-bac
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -996,7 +996,7 @@ void test('ServerCollision.move keeps legacy world hull traces out of foreign cl
           },
         },
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -1065,7 +1065,7 @@ void test('ServerCollision.traceStaticWorldLine keeps legacy world hull traces o
           },
         },
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -1129,7 +1129,7 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1227,7 +1227,7 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
       SV: {
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [badTouch].values();
             },
           },
@@ -1317,7 +1317,7 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [bspEdict].values();
           },
         },
@@ -1381,7 +1381,7 @@ void test('ServerCollision.clipMoveToEntity keeps rotated BSP point traces on th
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -1440,7 +1440,7 @@ void test('ServerCollision.move expands missile traces for monster broadphase an
     SV: {
       area: {
         tree: {
-          queryAABB(boxmins, boxmaxs) {
+          iterateInAABB(boxmins, boxmaxs) {
             queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
 
             const overlapsMonster = !(
@@ -2740,7 +2740,7 @@ async function loadBSPMap(mapName: string): Promise<BrushModel> {
   };
   const files = {
     Parse: COMClass.Parse,
-    ParseEntityLump: COMClass.ParseEntityLump,
+    IterateEntityLump: COMClass.IterateEntityLump,
     async LoadFile(name: string) {
       try {
         // The Mod system requests paths like 'maps/test_clip_4.bsp'

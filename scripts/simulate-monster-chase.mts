@@ -98,7 +98,7 @@ async function loadWorld(mapname: string): Promise<World> {
   const host = {
     server: { edicts: [worldEdict], time: 0 },
     con: createSilentConsole(),
-    area: { tree: { queryAABB: () => [].values() }, hulls: new EntityHulls(modelSource) },
+    area: { tree: { iterateInAABB: () => [].values() }, hulls: new EntityHulls(modelSource) },
   } as unknown as CollisionHost;
   const collision = new ServerCollision(host, modelSource);
 

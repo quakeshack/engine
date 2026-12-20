@@ -348,7 +348,7 @@ void describe('EnvProbePlacement.AssignLeafs', () => {
     const bare: EnvProbeWorld = {
       ...world,
       leafBounds: (leaf) => (leaf === 1 ? [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity] : world.leafBounds(leaf)),
-      leafFaces: (leaf) => (leaf === 2 || leaf === 1 ? [] : world.leafFaces(leaf)),
+      iterateLeafFaces: (leaf) => (leaf === 2 || leaf === 1 ? [] : world.iterateLeafFaces(leaf)),
       leafContents: (leaf) => (leaf === 0 ? content.CONTENT_SKY : content.CONTENT_SLIME),
     };
     const assignment = EnvProbePlacement.AssignLeafs(bare, [{ origin: new Vector(100, 1024, 128), leaf: 1 }]);
@@ -443,7 +443,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
   void test('does not end a list at a box that holds the leaf but not a face of it that reaches past the leaf', () => {
     const base = createWorld([west]);
     const wide = createFace(new Vector(500, 256, 0), new Vector(0, 0, 1), 128);
-    const world: EnvProbeWorld = { ...base, leafFaces: (leaf) => (leaf === 1 ? [wide] : []) };
+    const world: EnvProbeWorld = { ...base, iterateLeafFaces: (leaf) => (leaf === 1 ? [wide] : []) };
     const probes = [0, 1].map(() => ({ origin: new Vector(256, 256, 128), leaf: 1 }));
     const hall = { mins: new Vector(-1, -1, -1), maxs: new Vector(700, 513, 257) };
     const { leafLists } = influenceLists(world, probes, [westBox, hall], 64);
@@ -482,7 +482,7 @@ void describe('EnvProbePlacement.InfluenceLists', () => {
         leafCount: 3,
         leafOfPoint: (point) => (base.pointContents(point) === content.CONTENT_SOLID ? 0 : point[0] < 1024 ? 1 : 2),
         leafBounds: (leaf) => (leaf === 1 ? [0, 0, 0, 1024, 512, 256] : [1024, 0, 0, 2048, 512, 256]),
-        leafFaces: (leaf) => (leaf === 0 ? [] : [own[leaf - 1], shared]),
+        iterateLeafFaces: (leaf) => (leaf === 0 ? [] : [own[leaf - 1], shared]),
         leafsInBox: (mins, maxs) => [0, ...[1, 2].filter((leaf) => (leaf === 1 ? mins[0] < 1024 : maxs[0] > 1024))],
         isRevealed: () => true,
         traceFraction,

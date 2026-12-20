@@ -147,7 +147,7 @@ export class ServerArea {
     const absmin = entity.absmin;
     const absmax = entity.absmax;
 
-    for (const touch of activeTree.queryAABB(absmin, absmax)) {
+    for (const touch of activeTree.iterateInAABB(absmin, absmax)) {
       if (touch === ent) {
         continue;
       }

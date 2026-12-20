@@ -301,7 +301,7 @@ void describe('entitytag command', () => {
    * @returns What it printed.
    */
   function runWith(entity: ClientEdict, ...args: string[]): string {
-    clientRuntimeState.clientEntities = { getEntities: function* () { yield entity; } } as unknown as typeof clientRuntimeState.clientEntities;
+    clientRuntimeState.clientEntities = { iterateEntities: function* () { yield entity; } } as unknown as typeof clientRuntimeState.clientEntities;
 
     Con.StartCapturing();
     void runConsoleCommand(EntityTagCommand, { command: 'entitytag' }, ...args);

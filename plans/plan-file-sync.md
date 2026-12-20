@@ -105,7 +105,11 @@ stays open for the rest of G1):
   generators), three phases, each moving engine and both games together. No code changed.
 - Left open from cvar-system.md Phase 4: a live check of mouse clicks and drags on id1's options sliders and
   Hellwave's new-game number fields (the headless runs used the keyboard only).
-- Next: [engine-api-names.md](engine-api-names.md) Phase 1, in a fresh session.
+- [engine-api-names.md](engine-api-names.md) Phases 1 to 3 done 2026-12-20 (the client API, the server API on
+  `CommonEngineAPI`, the engine's and games' own generators named `iterate*`, linted by `quakeshack/iterate-prefix`),
+  committed (id1 `c09a488`, `e866864`, `9eabf21`, Hellwave `846fce6`, `e2d2807`, `f795497`, and the outer commits with
+  the id1 pointer). The plan is done, and with it G1 design item 2.
+- Next: the developer picks the next G1 design item.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -487,7 +491,7 @@ comes first; the order of the rest is open.
    *Plan written 2026-12-20, [engine-api-names.md](engine-api-names.md): one naming rule for both engine APIs
    (PascalCase methods, camelCase properties, `Iterate` for generators), `CL`/`SV`/`VID`/`SCR` replaced by `View`,
    `Screen`, `Time` and `Session`, `ServerEngineAPI extends CommonEngineAPI`, the engine's own generators renamed too;
-   three phases, Q1 to Q4 decided.*
+   three phases, Q1 to Q4 decided. Done 2026-12-20.*
 3. **Collision out of `server/physics/`:** `ServerCollision`, `ServerCollisionSupport` and the
    legacy hull code are used by the client as well ([ClientCollision.ts:9-13](../source/engine/client/ClientCollision.ts#L9-L13));
    they belong in `common/collision/`. *Plan written 2026-12-20, [collision-to-common.md](collision-to-common.md):

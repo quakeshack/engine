@@ -162,7 +162,7 @@ export class ServerEngineAPI extends CommonEngineAPI {
       return;
     }
 
-    for (const client of this.#sv.svs.spawnedClients()) {
+    for (const client of this.#sv.svs.iterateSpawnedClients()) {
       client.message.writeByte(Protocol.svc.lightstyle);
       client.message.writeByte(styleId);
       client.message.writeString(sequenceString);
@@ -187,7 +187,7 @@ export class ServerEngineAPI extends CommonEngineAPI {
 
     this.#sv.server.worldmodel.areaPortals.setPortalState(portalNum, open);
 
-    for (const client of this.#sv.svs.spawnedClients()) {
+    for (const client of this.#sv.svs.iterateSpawnedClients()) {
       client.message.writeByte(Protocol.svc.setportalstate);
       client.message.writeShort(portalNum);
       client.message.writeByte(open ? 1 : 0);
@@ -239,7 +239,7 @@ export class ServerEngineAPI extends CommonEngineAPI {
 
     console.assert(tree !== null, 'this.#sv.area.tree must be initialized before radius queries');
 
-    for (const ent of tree.queryAABB(mins, maxs)) {
+    for (const ent of tree.iterateInAABB(mins, maxs)) {
       if (ent.num === 0 || ent.isFree()) {
         continue;
       }
@@ -335,7 +335,7 @@ export class ServerEngineAPI extends CommonEngineAPI {
    * @yields The players' edicts.
    */
   *IterateClients(): Generator<ServerEdict, void, void> {
-    for (const client of this.#sv.svs.spawnedClients()) {
+    for (const client of this.#sv.svs.iterateSpawnedClients()) {
       yield client.edict;
     }
   }

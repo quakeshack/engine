@@ -75,7 +75,7 @@ class R {
    * are left to `TransparentPass`.
    */
   static DrawEntitiesOnList() {
-    R.DrawEntities(clientRuntimeState.clientEntities.getVisibleEntities());
+    R.DrawEntities(clientRuntimeState.clientEntities.iterateVisibleEntities());
   }
 
   /**

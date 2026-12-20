@@ -58,7 +58,7 @@ void describe('COM', () => {
       const com = createCom();
 
       assert.equal(com.Parse, COM.Parse);
-      assert.equal(com.ParseEntityLump, COM.ParseEntityLump);
+      assert.equal(com.IterateEntityLump, COM.IterateEntityLump);
       assert.equal(com.DefaultExtension, COM.DefaultExtension);
     });
   });

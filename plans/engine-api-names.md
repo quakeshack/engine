@@ -15,7 +15,10 @@ developer as the next design item after cvar-system.md (2026-12-20).
   `engine-structure`: id1 `c09a488`, Hellwave `846fce6`, the engine with the id1 pointer.
 - **Done:** Phase 2 (the server API), 2026-12-20, see "What actually shipped in Phase 2". Committed on
   `engine-structure`: id1 `e866864`, Hellwave `e2d2807`, the engine with the id1 pointer.
-- **Next:** Phase 3 (the engine's own generators) in a fresh session. Nothing blocks it.
+- **Done:** Phase 3 (the engine's and games' own generators), 2026-12-20, see "What actually shipped in Phase 3".
+  Committed on `engine-structure`: id1 `9eabf21`, Hellwave `f795497`, the engine with the id1 pointer.
+- **The plan is done**, and with it G1 design item 2. No PR of its own: the branch carries all of G1
+  (plan-file-sync.md decision 3). Next is the developer's pick of the next G1 design item.
 - Line references in Context and Design are as of `99b0131a`.
 
 ## Context
@@ -350,6 +353,65 @@ Renames are checked by the compiler; the tests below cover what it cannot.
   `game-logic-conventions.instructions.md` names `FindByFieldAndValue`, which keeps its name.
 - **Left open:** nothing of Phase 2. `ServerEngineAPI.Navigate` stays `@deprecated` for `NavigateAsync` (not this
   plan's). The Phase 1 items (Hellwave's CONTINUE clipping, id1 `HUD.ts`'s `cvarFlags` import) are unchanged.
+
+## What actually shipped in Phase 3 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`: id1 `9eabf21`, Hellwave `f795497`, the engine's commit "Engine: its
+  own generators say they are ones" with the id1 pointer):
+  - Engine generators, rule D: `ClientEntities.iterateEntities`, `iterateVisibleEntities` (were `getEntities`,
+    `getVisibleEntities`); `BrushModel.iterateFaces`, `Brush.iterateSides` (`facesIter`, `sidesIter`, `BSP.ts`);
+    `EnvProbeWorld.iterateLeafFaces` and `BrushEnvProbeWorld`'s (`leafFaces`); `Octree.iterateInAABB`,
+    `OctreeNode.iterateInAABB`, `iterateInSphere` (`queryAABB`, `querySphere`, `source/shared/Octree.ts`);
+    `TriangleSpatialIndex.iterateInAABB`, `iterateAll` and the adapters' `#iterateAllTriangles` (`CollisionStates.ts`);
+    `ServerMessages.iterateEdictsInPVS` (`traversePVS`); `svs.iterateSpawnedClients` (`Server.ts`);
+    `Navigation.#iterateNodesInRadius` (`#findNearestNodes`: it yields every node in the radius, not the nearest);
+    `COM.IterateEntityLump` (`ParseEntityLump`) and `Cvar.IterateMatching` (`Cvar.Filter`), PascalCase as their
+    facades' other methods. `EnvProbeVariantCache.values()` keeps its name (iterator protocol).
+  - `ClientDlight` is `ClientDynamicLight` (left by Phase 1).
+  - id1: `BaseEntity.iterateAllEntitiesByFieldAndValue` and its callers (`Player`, `Boss`, `scripting/Tools`, Hellwave's
+    `BossMonsters` and `Zones`); `Registry.iterateAll()`, `ClientEdictHandlerRegistry.iterateAll()` (were `getAll()`,
+    and Hellwave's `GameAPI` calls the former). Hellwave: `Zones.ts`'s four private ones
+    (`#iterateConnectedLights`, `#iterateConnectedShutters`, `#iteratePlayerSpawnzones`, `#iteratePlayers`).
+  - Every renamed generator has a JSDoc that says it is lazy; the ones without a JSDoc (`iterateSides`, `iterateFaces`,
+    `iterateLeafFaces`, `iterateEdictsInPVS`, `Cvar.IterateMatching`, the registries) got one, Octree's untyped
+    `@param`/`@returns` lines were rewritten.
+- **Deviations:**
+  - Methods that return an iterator without being generators fall under the rule too (`get*` returns an array):
+    `TriangleCollisionAdapter.getCandidateTriangleIndices` and the trace's are `iterateCandidateTriangleIndices`, the
+    two id1 registries' `getAll()` is `iterateAll()`. Not in the plan's list.
+  - id1's `EntityIndex.findAllEntitiesByFieldAndValue` (an unused work-in-progress index) returns an array, so it is
+    `getEntitiesByFieldAndValue` under the rule, which also keeps it apart from `BaseEntity`'s generator.
+  - `Cvar.Filter` and `COM.ParseEntityLump` were in Context's list without names; they took `IterateMatching` and
+    `IterateEntityLump`. The style guide's generator line now says `Iterate` holds wherever methods are PascalCase
+    (static facades as well as the engine APIs) and for a method that returns an iterator.
+  - Older plans that name the old identifiers (`plan-file-sync.md`, `teleport-destination-selection.md`,
+    `footstep-sounds.md`, ...) are records of their time and were left as written.
+  - **The rule is linted** (asked by the developer after the phase): `quakeshack/iterate-prefix` in
+    [eslint.rules.mjs](../eslint.rules.mjs), on as an error for all JavaScript and TypeScript in `eslint.config.mjs`.
+    It reports a generator (declaration, method, object member, named expression, or a variable holding an anonymous
+    one) and a function, method, abstract method or interface method signature whose return type names an iterator
+    type (`Generator`, `IterableIterator`, `MapIterator`, ...; not `Iterable`, which an array satisfies), unless the
+    name starts with `iterate`/`Iterate` (after an optional `_`, at a camelCase word boundary). Computed keys
+    (`[Symbol.iterator]`), getters, setters and the protocol's `values`, `keys`, `entries` are exempt; not fixable.
+    Run over engine, both games, tests and scripts, it found one more: `replay` in
+    `scripts/renderer-capture/motion.mjs`, now `iterateReplayedFrames`. The plugin's import in `eslint.config.mjs` is
+    `quakeshackRules` (was `controlStatementBlocks`), the Dockerfile's comment on copying `eslint.rules.mjs` names
+    both rules.
+- **Tests:** `test/eslint/iterate-prefix.test.ts` (RuleTester with the TypeScript parser): the old names this phase
+  renamed are reported (generator, static, private, async, anonymous in a variable, `getAll(): IterableIterator`, an
+  interface signature, an abstract method, `iterated`), and what the rule must leave alone is not (the protocol names,
+  `[Symbol.iterator]`, an array or `Iterable` return, a getter). Otherwise a pure rename, which the compiler checks.
+  The test doubles and calls in the engine's tests (`queryAABB` mocks in `collision-regressions` and
+  `server-collision`, `Cvar.Filter` in `savegame`, `facesIter` in `brush-model-renderer`, ...) and in both games'
+  tests follow the new names. Last runs: `npm test` 4009 pass, 0 fail; `npm run typecheck` 0 errors (engine, both games);
+  ESLint clean on every changed file.
+- **Verification:** no browser pass (none planned: no contract change, no behavior change).
+- **Docs:** `code-style-guide.instructions.md` (the generator line, above, naming the lint rule);
+  `docs/game-module-contract.md`'s generator line names the rule too. No `docs/` page named an internal
+  generator by its old name (checked: only `scripts/measure-probe-influence.mts` and `scripts/simulate-monster-chase.mts`
+  did, both updated). JSDoc as above.
+- **Left open:** nothing of this plan. The Phase 1 items (Hellwave's CONTINUE clipping, id1 `HUD.ts`'s `cvarFlags`
+  import) are unchanged.
 
 ## Open questions
 

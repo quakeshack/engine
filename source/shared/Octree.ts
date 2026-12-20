@@ -242,13 +242,12 @@ export class OctreeNode<T extends OctreeItem<T>> {
   }
 
   /**
-   * Collect candidates inside AABB.
-   * @param mins minimum bounds
-   * @param maxs maximum bounds
-   * @yields item
-   * @returns items inside AABB
+   * Walks, lazily, the items of this node and its children inside the box.
+   * @param mins Minimum corner of the box.
+   * @param maxs Maximum corner of the box.
+   * @yields Each item inside the box.
    */
-  *queryAABB(mins: Vector, maxs: Vector): IterableIterator<T> {
+  *iterateInAABB(mins: Vector, maxs: Vector): IterableIterator<T> {
     const nodeMinX = this.center[0] - this.halfSize;
     const nodeMaxX = this.center[0] + this.halfSize;
     const nodeMinY = this.center[1] - this.halfSize;
@@ -284,19 +283,18 @@ export class OctreeNode<T extends OctreeItem<T>> {
 
     if (children !== null) {
       for (const child of children) {
-        yield* child.queryAABB(mins, maxs);
+        yield* child.iterateInAABB(mins, maxs);
       }
     }
   }
 
   /**
-   * Collect candidates inside sphere centered at pos with radius r.
-   * @param point position
-   * @param radius radius
-   * @yields distance and item
-   * @returns items inside sphere
+   * Walks, lazily, the items of this node and its children within `radius` of `point`.
+   * @param point Center of the sphere.
+   * @param radius Radius of the sphere.
+   * @yields Each item inside the sphere, after its distance from `point`.
    */
-  *querySphere(point: Vector, radius: number): IterableIterator<[number, T]> {
+  *iterateInSphere(point: Vector, radius: number): IterableIterator<[number, T]> {
     const dx = Math.max(0, Math.abs(point[0] - this.center[0]) - this.halfSize);
     const dy = Math.max(0, Math.abs(point[1] - this.center[1]) - this.halfSize);
     const dz = Math.max(0, Math.abs(point[2] - this.center[2]) - this.halfSize);
@@ -323,7 +321,7 @@ export class OctreeNode<T extends OctreeItem<T>> {
 
     if (children !== null) {
       for (const child of children) {
-        yield* child.querySphere(point, radius);
+        yield* child.iterateInSphere(point, radius);
       }
     }
   }
@@ -373,13 +371,13 @@ export class Octree<T extends OctreeItem<T>> {
   }
 
   /**
-   * Collect candidates inside AABB.
-   * @param mins minimum bounds
-   * @param maxs maximum bounds
-   * @yields item
+   * Walks, lazily, the items inside the box. Moving or removing an item during the walk can skip or repeat others.
+   * @param mins Minimum corner of the box.
+   * @param maxs Maximum corner of the box.
+   * @yields Each item inside the box.
    */
-  *queryAABB(mins: Vector, maxs: Vector): IterableIterator<T> {
-    yield* this.root.queryAABB(mins, maxs);
+  *iterateInAABB(mins: Vector, maxs: Vector): IterableIterator<T> {
+    yield* this.root.iterateInAABB(mins, maxs);
   }
 
   /**
@@ -392,7 +390,7 @@ export class Octree<T extends OctreeItem<T>> {
     let best: T | null = null;
     let bestDist = Infinity;
 
-    for (const [d, item] of this.root.querySphere(point, maxDist)) {
+    for (const [d, item] of this.root.iterateInSphere(point, maxDist)) {
       if (d < bestDist) {
         bestDist = d;
         best = item;

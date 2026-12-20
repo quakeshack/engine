@@ -139,7 +139,7 @@ export class EnvProbes {
 
     const started = performance.now();
     const world = new BrushEnvProbeWorld(worldmodel, collision);
-    const entities = [...COM.ParseEntityLump(worldmodel.entities)];
+    const entities = [...COM.IterateEntityLump(worldmodel.entities)];
     const sites = EnvProbePlacement.Sites(world, entities, rendererCvars.envProbeSpacing.value, rendererCvars.envProbeMax.value, MAX_PROBE_LAYERS);
     const blendDistance = rendererCvars.envProbeBlendDistance.value;
 

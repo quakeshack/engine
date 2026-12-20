@@ -184,7 +184,7 @@ export class ServerMessages {
       ? worldmodel!.getPhsByLeafs(edict.leafnums)
       : worldmodel!.getPhsByPoint(origin);
 
-    for (const client of this.sv.svs.spawnedClients()) {
+    for (const client of this.sv.svs.iterateSpawnedClients()) {
       const message = client.expedited_message;
 
       // Any client may still have a looping channel active for this exact (entity, channel)
@@ -279,7 +279,7 @@ export class ServerMessages {
     message.writeByte(Protocol.svc.setview);
     message.writeShort(client.edict.num);
 
-    const serverCvars = Array.from(Cvar.Filter((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0));
+    const serverCvars = Array.from(Cvar.IterateMatching((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0));
     if (serverCvars.length > 0) {
       client.message.writeByte(Protocol.svc.cvar);
       client.message.writeByte(serverCvars.length);
@@ -323,7 +323,16 @@ export class ServerMessages {
     }
   }
 
-  *traversePVS(pvs: Visibility, ignoreEdictIds: number[] = [], alwaysIncludeEdictIds: number[] = [], includeFree = false): Generator<ServerEdict, void, void> {
+  /**
+   * Walks the edicts a client at `pvs` is sent, lazily: those in its potentially visible or hearable set, plus every one
+   * of `alwaysIncludeEdictIds` and what hangs on them.
+   * @param pvs The visibility the client sees from.
+   * @param ignoreEdictIds Edicts never yielded unless also always included.
+   * @param alwaysIncludeEdictIds Edicts yielded whatever their visibility, free ones included.
+   * @param includeFree Whether a free edict in the set is yielded too.
+   * @yields Each edict to send.
+   */
+  *iterateEdictsInPVS(pvs: Visibility, ignoreEdictIds: number[] = [], alwaysIncludeEdictIds: number[] = [], includeFree = false): Generator<ServerEdict, void, void> {
     for (let e = 1; e < this.sv.server.num_edicts; e++) {
       const ent = this.sv.server.edicts[e];
 
@@ -688,7 +697,7 @@ export class ServerMessages {
 
     sentEdictNumbers.clear();
 
-    for (const edict of this.traversePVS(pvs, [], [clientEdict.num])) {
+    for (const edict of this.iterateEdictsInPVS(pvs, [], [clientEdict.num])) {
       if (!msg.hasRoom(16)) {
         this.sv.con.PrintWarning('ServerMessages.writeEntitiesToClient: packet overflow, not writing more entities\n');
         break;

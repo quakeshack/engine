@@ -76,7 +76,7 @@ export default class ServerSavegame {
         time: sv.server.time,
         lightstyles: sv.server.lightstyles,
         globals: gameAPI.serialize(),
-        cvars: [...Cvar.Filter((cvar) => (cvar.flags & (Cvar.FLAG.SERVER | Cvar.FLAG.GAME)) !== 0)].map((cvar) => [cvar.name, cvar.string]),
+        cvars: [...Cvar.IterateMatching((cvar) => (cvar.flags & (Cvar.FLAG.SERVER | Cvar.FLAG.GAME)) !== 0)].map((cvar) => [cvar.name, cvar.string]),
         edicts,
         num_edicts: sv.server.num_edicts,
       },

@@ -915,7 +915,7 @@ void describe('ServerPhysics', () => {
           insert() {
             return { remove() {} };
           },
-          queryAABB() {
+          iterateInAABB() {
             return touches.values();
           },
         } as unknown as Octree<ServerEdict>;

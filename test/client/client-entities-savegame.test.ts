@@ -152,7 +152,7 @@ void describe('ClientEntities.serialize/deserialize (save/load)', () => {
         const restored = new ClientEntities();
         restored.deserialize(saved!);
 
-        const entities = [...restored.getEntities()];
+        const entities = [...restored.iterateEntities()];
         assert.equal(entities.length, 1);
 
         const [ent] = entities;
@@ -199,7 +199,7 @@ void describe('ClientEntities.serialize/deserialize (save/load)', () => {
         const restored = new ClientEntities();
         restored.deserialize(saved!);
 
-        const [ent] = [...restored.getEntities()];
+        const [ent] = [...restored.iterateEntities()];
         assert.equal(ent.model, modelFixture);
         // setOrigin() ran with the model already in place, so the entity was linked into a leaf
         assert.deepEqual(ent.leafs, [0]);
@@ -235,7 +235,7 @@ void describe('ClientEntities.serialize/deserialize (save/load)', () => {
           handlerData: null,
         }]);
 
-        assert.equal([...restored.getEntities()][0].model, null);
+        assert.equal([...restored.iterateEntities()][0].model, null);
       });
     } finally {
       GameModule.active = previous;
@@ -284,7 +284,7 @@ void describe('ClientEntities.serialize/deserialize (save/load)', () => {
         const restored = new ClientEntities();
         restored.deserialize(saved!);
 
-        const [ent] = [...restored.getEntities()];
+        const [ent] = [...restored.iterateEntities()];
         assert.equal(ent.movetype, moveType.MOVETYPE_TOSS, 'not the BOUNCE spawn() set');
         assert.deepEqual([...ent.avelocity], [40, 50, 60]);
         assert.equal(ent.gravity, 0.25);
@@ -326,7 +326,7 @@ void describe('ClientEntities.serialize/deserialize (save/load)', () => {
           const restored = new ClientEntities();
           restored.deserialize(saved!);
 
-          const [ent] = [...restored.getEntities()];
+          const [ent] = [...restored.iterateEntities()];
           assert.equal(ent.sequence, 3);
           assert.equal(ent.animtime, 8.25, 'not the 50 the client clock stamped for the restored model');
           assert.equal(ent.framerate, 1.5);
@@ -354,7 +354,7 @@ void describe('ClientEntities.serialize/deserialize (save/load)', () => {
         const restored = new ClientEntities();
         restored.deserialize([oldSave]);
 
-        const [ent] = [...restored.getEntities()];
+        const [ent] = [...restored.iterateEntities()];
         assert.equal(ent.sequence, -1);
         assert.equal(ent.animtime, 0);
         assert.equal(ent.framerate, 1);

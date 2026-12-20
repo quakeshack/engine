@@ -88,7 +88,8 @@ interface ServerStaticState {
   gamestate: null;
   maplist: string[];
   serverflags: number;
-  spawnedClients(): Generator<ServerClient, void, void>;
+  /** Walks, lazily, the clients that have spawned into the map. */
+  iterateSpawnedClients(): Generator<ServerClient, void, void>;
 }
 
 const ALLOWED_CLIENT_COMMANDS = Object.freeze([
@@ -196,7 +197,7 @@ export default class Server {
     maplist: [],
     serverflags: 0,
 
-    *spawnedClients() {
+    *iterateSpawnedClients() {
       for (const client of this.clients) {
         if (client.state === ServerClient.STATE.SPAWNED) {
           yield client;
@@ -372,7 +373,7 @@ export default class Server {
 
   /** Prints a message on the screen of every spawned client. */
   broadcastPrint(text: string): void {
-    for (const client of this.svs.spawnedClients()) {
+    for (const client of this.svs.iterateSpawnedClients()) {
       client.message.writeByte(Protocol.svc.print);
       client.message.writeString(text);
     }

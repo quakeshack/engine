@@ -337,7 +337,7 @@ export default class PlanarReflections {
     const surfaces = PlanarReflections.#surfaces;
 
     surfaces.length = 0;
-    brushRenderer.collectPlanarSurfaces(worldmodel, clientRuntimeState.clientEntities.getVisibleEntities(), !PlanarReflections.#viewUnderLiquid(worldmodel), surfaces);
+    brushRenderer.collectPlanarSurfaces(worldmodel, clientRuntimeState.clientEntities.iterateVisibleEntities(), !PlanarReflections.#viewUnderLiquid(worldmodel), surfaces);
 
     for (const candidate of PlanarSelection.GatherCandidates(surfaces, Camera.refdef.vieworg, PlanarReflections.#fadeRange.end)) {
       if (candidate.area > 0.0) {
@@ -550,7 +550,7 @@ export default class PlanarReflections {
 
     entities.length = 0;
 
-    for (const entity of clientEntities.getVisibleEntities()) {
+    for (const entity of clientEntities.iterateVisibleEntities()) {
       entities.push(entity);
     }
 

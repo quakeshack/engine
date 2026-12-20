@@ -175,7 +175,7 @@ function assertMonsterTouchUsesMeshHullFallback({
 
   withMockEngine(defaultMockEngine({
     area: {
-      tree: { queryAABB: () => [blockerEdict].values() },
+      tree: { iterateInAABB: () => [blockerEdict].values() },
       hulls: new EntityHulls(mockedCollisionModelSource()),
     },
     server: {
@@ -263,7 +263,7 @@ function withSkeletalEntity(
 
   withMockEngine({
     ...defaultMockEngine({
-      area: { tree: { queryAABB() { return [].values(); } }, hulls: new EntityHulls(mockedCollisionModelSource()) },
+      area: { tree: { iterateInAABB() { return [].values(); } }, hulls: new EntityHulls(mockedCollisionModelSource()) },
       server: { edicts: [worldEdict, edict], worldmodel: null, models: [null, model], time: 0.0 },
     }),
     Con: { Print() {}, DPrint() {}, PrintWarning(message: string) { warnings.push(message); } },
@@ -340,7 +340,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -388,7 +388,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -430,7 +430,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -502,7 +502,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -565,7 +565,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -613,7 +613,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [bspEdict].values();
             },
           },
@@ -676,7 +676,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB(boxmins, boxmaxs) {
+            iterateInAABB(boxmins, boxmaxs) {
               queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
 
               const overlapsMonster = !(
@@ -786,7 +786,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB(boxmins, boxmaxs) {
+            iterateInAABB(boxmins, boxmaxs) {
               queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
               return [passedict, triggerEdict, offBoundsEdict, blockingEdict].values();
             },
@@ -858,7 +858,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [farEdict, nearEdict].values();
             },
           },
@@ -918,7 +918,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -960,7 +960,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -993,7 +993,7 @@ void describe('ServerCollision', () => {
       const triangleTrace = new TriangleTraceContext(meshEdict, adapter!, new Vector(-10, 16, 16), Vector.origin, Vector.origin, new Vector(10, 16, 16));
 
       // The near wall's two triangles, not the far wall's at x = 256.
-      assert.deepEqual([...triangleTrace.getCandidateTriangleIndices()].sort((a, b) => a - b), [0, 1]);
+      assert.deepEqual([...triangleTrace.iterateCandidateTriangleIndices()].sort((a, b) => a - b), [0, 1]);
     });
 
     void test('traces AliasModel SOLID_MESH entities through the shared triangle path', () => {
@@ -1015,7 +1015,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1127,7 +1127,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1238,7 +1238,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1318,7 +1318,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1343,7 +1343,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1367,7 +1367,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1395,7 +1395,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1421,7 +1421,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1480,7 +1480,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1554,7 +1554,7 @@ void describe('ServerArea', () => {
 
     // Only the box query is called while touching links.
     area.tree = {
-      queryAABB() {
+      iterateInAABB() {
         return [subjectEdict, triggerEdict].values();
       },
     } as unknown as Octree<ServerEdict>;

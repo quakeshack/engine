@@ -42,7 +42,7 @@ export class EntityTags {
       return true;
     }
 
-    for (const child of clientRuntimeState.clientEntities.getEntities()) {
+    for (const child of clientRuntimeState.clientEntities.iterateEntities()) {
       if (child.attachmentParent === entity && EntityTags.resolve(child, 'tag_flash', outOrigin)) {
         return true;
       }

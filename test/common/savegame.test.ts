@@ -267,17 +267,17 @@ function createSerializableGameAPI(edicts: Array<MockSaveEdict | undefined>, { w
 /**
  * Replaces the console variable lookups of the engine for the duration of a callback.
  * @param options The variables the replacements know.
- * @param options.filterCvars The variables `Cvar.Filter` walks over.
+ * @param options.filterCvars The variables `Cvar.IterateMatching` walks over.
  * @param options.lookupCvars The variables `Cvar.FindVar` finds, by name.
  * @param callback The test callback.
  * @returns What the callback returns; a promise when it is asynchronous.
  */
 function withMockCvarStatics<T>({ filterCvars = [], lookupCvars = {} }: { filterCvars?: MockCvar[]; lookupCvars?: Record<string, MockCvar> } = {}, callback: () => T): T {
-  const previousFilter = Cvar.Filter;
+  const previousFilter = Cvar.IterateMatching;
   const previousFindVar = Cvar.FindVar;
 
   // The save asks for the archived variables and looks single ones up; the mocks answer both.
-  Cvar.Filter = function* Filter(compareFn: (cvar: Cvar) => boolean) {
+  Cvar.IterateMatching = function* IterateMatching(compareFn: (cvar: Cvar) => boolean) {
     for (const cvar of filterCvars as unknown as Cvar[]) {
       if (compareFn(cvar)) {
         yield cvar;
@@ -288,7 +288,7 @@ function withMockCvarStatics<T>({ filterCvars = [], lookupCvars = {} }: { filter
   Cvar.FindVar = (name: string) => (lookupCvars[name] ?? null) as unknown as Cvar | null;
 
   const restore = (): void => {
-    Cvar.Filter = previousFilter;
+    Cvar.IterateMatching = previousFilter;
     Cvar.FindVar = previousFindVar;
   };
 
@@ -515,7 +515,7 @@ void describe('ClientHost.Savegame_f', () => {
       },
     };
 
-    const previousFilter = Cvar.Filter;
+    const previousFilter = Cvar.IterateMatching;
 
     const restoreEngineMocks = installEngineMocks({
       CL: {
@@ -537,7 +537,7 @@ void describe('ClientHost.Savegame_f', () => {
     });
     const restoreParticles = patchMembers(Particles, renderer);
 
-    Cvar.Filter = function* Filter(compareFn: (cvar: Cvar) => boolean) {
+    Cvar.IterateMatching = function* IterateMatching(compareFn: (cvar: Cvar) => boolean) {
       for (const cvar of filterCvars as unknown as Cvar[]) {
         if (compareFn(cvar)) {
           yield cvar;
@@ -548,7 +548,7 @@ void describe('ClientHost.Savegame_f', () => {
     try {
       await runConsoleCommand(ClientHost.Savegame_f, { client: null }, 'save/e1m1');
     } finally {
-      Cvar.Filter = previousFilter;
+      Cvar.IterateMatching = previousFilter;
       restoreEngineMocks();
       restoreParticles();
     }
@@ -961,7 +961,7 @@ void describe('Host.save/load integration', () => {
     const engineAPI = createIntegrationEngineAPI(() => currentEdicts);
     const mockCOM = {
       Parse: COMClass.Parse,
-      ParseEntityLump: COMClass.ParseEntityLump,
+      IterateEntityLump: COMClass.IterateEntityLump,
       DefaultExtension: COMClass.DefaultExtension,
       async LoadFile(name: string) {
         return nodeCom.LoadFile(name);

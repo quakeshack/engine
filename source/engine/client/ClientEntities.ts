@@ -80,7 +80,7 @@ export interface SerializedClientEntity {
   readonly handlerData: SerializedData | null;
 }
 
-export class ClientDlight {
+export class ClientDynamicLight {
   /** light radius */
   radius = 0.0;
 
@@ -834,7 +834,7 @@ export default class ClientEntities {
   temp_entities: ClientEdict[] = [];
 
   /** current dynamic lights */
-  dlights: ClientDlight[] = [];
+  dlights: ClientDynamicLight[] = [];
 
   /** current configured lightstyles (set by the server) */
   lightstyle: string[] = [];
@@ -943,7 +943,7 @@ export default class ClientEntities {
     this.beams.length = Def.limits.beams;
 
     for (let i = 0; i < Def.limits.dlights; i++) {
-      this.dlights[i] = new ClientDlight();
+      this.dlights[i] = new ClientDynamicLight();
     }
 
     for (let i = 0; i < Def.limits.lightstyles; i++) {
@@ -958,7 +958,7 @@ export default class ClientEntities {
   setSolidEntities(pmove: Pmove): void {
     pmove.clearEntities();
 
-    for (const clent of this.getEntities()) {
+    for (const clent of this.iterateEntities()) {
       if (clent.num === 0 || clent.model === null) {
         continue;
       }
@@ -977,7 +977,7 @@ export default class ClientEntities {
 
   printEntities(): void {
     Con.Print('Entities:\n');
-    for (const ent of this.getEntities()) {
+    for (const ent of this.iterateEntities()) {
       if (ent.model === null) {
         continue;
       }
@@ -986,8 +986,8 @@ export default class ClientEntities {
     }
   }
 
-  allocateDynamicLight(entityId: number): ClientDlight {
-    let dl: ClientDlight | null = null;
+  allocateDynamicLight(entityId: number): ClientDynamicLight {
+    let dl: ClientDynamicLight | null = null;
 
     if (entityId === -1) {
       entityId = 0;
@@ -1350,7 +1350,7 @@ export default class ClientEntities {
   }
 
   #thinkEntities(): void {
-    for (const clent of this.getEntities()) {
+    for (const clent of this.iterateEntities()) {
       clent.think();
     }
   }
@@ -1642,11 +1642,11 @@ export default class ClientEntities {
   }
 
   /**
-   * Returns all entities in the game.
-   * Both client-only and server entities.
-   * @yields entity
+   * Walks every entity in use, the server's and the client's own, then the static ones. The walk is lazy: it looks at
+   * each slot only when it reaches it, so an entity freed before then is skipped.
+   * @yields Each entity in use.
    */
-  *getEntities(): Generator<ClientEdict, void, void> {
+  *iterateEntities(): Generator<ClientEdict, void, void> {
     for (const entity of this.entities) {
       if (!entity || entity.free) {
         continue;
@@ -1665,10 +1665,10 @@ export default class ClientEntities {
   }
 
   /**
-   * Contains all entities that are staged to be rendered.
-   * @yields entity
+   * Walks the entities staged to be drawn this frame. The walk is lazy and reads the staged list as it goes.
+   * @yields Each staged entity.
    */
-  *getVisibleEntities(): Generator<ClientEdict, void, void> {
+  *iterateVisibleEntities(): Generator<ClientEdict, void, void> {
     for (let i = 0; i < this.num_visedicts; i++) {
       const entity = this.visedicts[i];
       if (entity !== undefined) {

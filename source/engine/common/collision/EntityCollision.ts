@@ -586,7 +586,7 @@ export class EntityCollision<TEdict extends CollisionEdict> {
       return trace;
     }
 
-    for (const index of triangleTrace.getCandidateTriangleIndices()) {
+    for (const index of triangleTrace.iterateCandidateTriangleIndices()) {
       const triangle = CollisionTriangle.fromTraceContext(triangleTrace, index);
       if (triangle === null) {
         continue;

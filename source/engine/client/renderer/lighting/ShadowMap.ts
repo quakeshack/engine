@@ -697,7 +697,7 @@ export default class ShadowMap {
       return 0;
     }
     let casterCount = 0;
-    for (const entity of clientRuntimeState.clientEntities.getVisibleEntities()) {
+    for (const entity of clientRuntimeState.clientEntities.iterateVisibleEntities()) {
       if (!ShadowMap._isShadowCasterEntity(entity)) {
         continue;
       }

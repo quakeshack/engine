@@ -509,7 +509,12 @@ export default class Cvar {
         .join('');
   }
 
-  static *Filter(compareFn: CvarFilter): Generator<Cvar, void, undefined> {
+  /**
+   * Walks the registered variables that `compareFn` accepts. The walk is lazy: collect it with `Array.from` before
+   * registering or removing a variable in the loop.
+   * @yields Each accepted variable.
+   */
+  static *IterateMatching(compareFn: CvarFilter): Generator<Cvar, void, undefined> {
     for (const variable of Object.values(Cvar._vars)) {
       if (compareFn(variable)) {
         yield variable;

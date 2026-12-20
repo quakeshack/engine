@@ -556,13 +556,13 @@ class TriangleSpatialIndex {
     this.#tree = tree;
   }
 
-  *queryAABB(mins: Vector, maxs: Vector): IterableIterator<number> {
-    for (const item of this.#tree.queryAABB(mins, maxs)) {
+  *iterateInAABB(mins: Vector, maxs: Vector): IterableIterator<number> {
+    for (const item of this.#tree.iterateInAABB(mins, maxs)) {
       yield item.triangleIndex;
     }
   }
 
-  *queryAll(): IterableIterator<number> {
+  *iterateAll(): IterableIterator<number> {
     for (const item of this.#items) {
       yield item.triangleIndex;
     }
@@ -590,7 +590,8 @@ interface TriangleCollisionAdapter {
 
   getVertexPosition(vertexIndex: number): Vector | null;
 
-  getCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number>;
+  /** Walks, lazily, the triangles whose bounds may overlap the box, or every triangle without a spatial index. */
+  iterateCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number>;
 }
 
 export abstract class TriangleCollisionState<TEdict extends CollisionEdict> extends CollisionState<TEdict> {
@@ -639,15 +640,15 @@ class MeshCollisionAdapter implements TriangleCollisionAdapter {
     return -1;
   }
 
-  getCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number> {
+  iterateCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number> {
     if (this.#spatialIndex === null) {
-      return this.#queryAllTriangles();
+      return this.#iterateAllTriangles();
     }
 
-    return this.#spatialIndex.queryAABB(queryMins, queryMaxs);
+    return this.#spatialIndex.iterateInAABB(queryMins, queryMaxs);
   }
 
-  *#queryAllTriangles(): IterableIterator<number> {
+  *#iterateAllTriangles(): IterableIterator<number> {
     for (let triangleIndex = 0; triangleIndex < this.triangleCount; triangleIndex++) {
       yield triangleIndex;
     }
@@ -687,15 +688,15 @@ class AliasCollisionAdapter implements TriangleCollisionAdapter {
     return -1;
   }
 
-  getCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number> {
+  iterateCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number> {
     if (this.#spatialIndex === null) {
-      return this.#queryAllTriangles();
+      return this.#iterateAllTriangles();
     }
 
-    return this.#spatialIndex.queryAABB(queryMins, queryMaxs);
+    return this.#spatialIndex.iterateInAABB(queryMins, queryMaxs);
   }
 
-  *#queryAllTriangles(): IterableIterator<number> {
+  *#iterateAllTriangles(): IterableIterator<number> {
     for (let triangleIndex = 0; triangleIndex < this.triangleCount; triangleIndex++) {
       yield triangleIndex;
     }
@@ -790,15 +791,15 @@ class SkeletalCollisionAdapter implements TriangleCollisionAdapter {
     return this.#geometry.triangleJoints[triangleIndex] ?? -1;
   }
 
-  getCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number> {
+  iterateCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number> {
     if (this.#geometry.spatialIndex === null) {
-      return this.#queryAllTriangles();
+      return this.#iterateAllTriangles();
     }
 
-    return this.#geometry.spatialIndex.queryAABB(queryMins, queryMaxs);
+    return this.#geometry.spatialIndex.iterateInAABB(queryMins, queryMaxs);
   }
 
-  *#queryAllTriangles(): IterableIterator<number> {
+  *#iterateAllTriangles(): IterableIterator<number> {
     for (let triangleIndex = 0; triangleIndex < this.triangleCount; triangleIndex++) {
       yield triangleIndex;
     }
@@ -993,8 +994,8 @@ export class TriangleTraceContext<TEdict extends CollisionEdict> {
    * Return the triangle indices whose conservative local-space bounds overlap the trace.
    * @returns Candidate triangle indices for the current trace bounds.
    */
-  getCandidateTriangleIndices(): IterableIterator<number> {
-    return this.adapter.getCandidateTriangleIndices(this.localQueryMins, this.localQueryMaxs);
+  iterateCandidateTriangleIndices(): IterableIterator<number> {
+    return this.adapter.iterateCandidateTriangleIndices(this.localQueryMins, this.localQueryMaxs);
   }
 }
 

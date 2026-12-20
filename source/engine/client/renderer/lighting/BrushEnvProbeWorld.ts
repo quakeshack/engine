@@ -51,7 +51,11 @@ export default class BrushEnvProbeWorld implements EnvProbeWorld {
     return this.#model.leafTable.bounds.subarray(leaf * 6, leaf * 6 + 6);
   }
 
-  *leafFaces(leaf: number): Generator<EnvProbeFace, void, void> {
+  /**
+   * Walks the faces the leaf draws, lazily, through its mark surfaces.
+   * @yields Each face of the leaf.
+   */
+  *iterateLeafFaces(leaf: number): Generator<EnvProbeFace, void, void> {
     const leafs = this.#model.leafTable;
     const first = leafs.firstMarkSurfaces[leaf];
 

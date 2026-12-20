@@ -62,7 +62,7 @@ void describe('ClientEngineAPI.Traceline', () => {
       },
       state: {
         clientEntities: {
-          *getEntities() {
+          *iterateEntities() {
           },
         },
       },
@@ -97,7 +97,7 @@ void describe('ClientEngineAPI.Traceline', () => {
       },
       state: {
         clientEntities: {
-          *getEntities() {
+          *iterateEntities() {
             yield target;
           },
         },
@@ -142,7 +142,7 @@ void describe('ClientEngineAPI.Traceline', () => {
       },
       state: {
         clientEntities: {
-          *getEntities() {
+          *iterateEntities() {
             yield skipped;
             yield filtered;
           },
@@ -341,7 +341,7 @@ void describe('ClientEngineAPI.SpawnClientEntity', () => {
       assert.equal(entity.classname, 'test_debris');
       assert.equal(entity.persistent, true);
       assert.equal(entity.isClientOwned(), true);
-      assert.deepEqual([...clientEntities.getEntities()], [entity]);
+      assert.deepEqual([...clientEntities.iterateEntities()], [entity]);
     });
   });
 

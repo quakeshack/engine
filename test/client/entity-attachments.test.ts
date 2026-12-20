@@ -372,7 +372,7 @@ void describe('ClientEntities.emit with attachments', () => {
       R: { novis: { value: 0 }, refdef: { vieworg: new Vector() } },
     }, () => {
       clientEntities.emit();
-      drawn = [...clientEntities.getVisibleEntities()];
+      drawn = [...clientEntities.iterateVisibleEntities()];
     });
 
     return drawn;

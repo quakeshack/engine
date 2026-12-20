@@ -277,7 +277,7 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
   #clipToLinks(clip: MoveClip): void {
     console.assert(this.#sv.area.tree !== null, 'collision area tree must be initialized before clipping to links');
 
-    for (const touch of this.#sv.area.tree!.queryAABB(clip.boxmins, clip.boxmaxs)) {
+    for (const touch of this.#sv.area.tree!.iterateInAABB(clip.boxmins, clip.boxmaxs)) {
       if (this.#shouldSkipTouch(clip, touch)) {
         continue;
       }

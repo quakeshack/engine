@@ -1,4 +1,4 @@
-import type { ClientDlight, ClientEdict } from './ClientEntities.ts';
+import type { ClientDynamicLight, ClientEdict } from './ClientEntities.ts';
 import { EntityTags } from './EntityTags.ts';
 import { BitmapFont, type BitmapFontConfig } from './BitmapFont.ts';
 import type { GLTexture } from './GL.ts';
@@ -172,7 +172,7 @@ function traceClientEntities(
 
   let bestTrace: InternalTraceLike = worldTrace;
 
-  for (const entity of clientRuntimeState.clientEntities.getEntities()) {
+  for (const entity of clientRuntimeState.clientEntities.iterateEntities()) {
     if (entity.num === 0 || entity.free || entity.origin.isInfinite() || entity.model === null) {
       continue;
     }
@@ -364,7 +364,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @yields Client entities.
    */
   *IterateEntities(filter: ClientEntityFilter = null): Generator<ClientEdict, void, void> {
-    for (const entity of clientRuntimeState.clientEntities.getEntities()) {
+    for (const entity of clientRuntimeState.clientEntities.iterateEntities()) {
       if (filter && !filter(entity)) {
         continue;
       }
@@ -379,7 +379,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @yields Visible client entities.
    */
   *IterateVisibleEntities(filter: ClientEntityFilter = null): Generator<ClientEdict, void, void> {
-    for (const entity of clientRuntimeState.clientEntities.getVisibleEntities()) {
+    for (const entity of clientRuntimeState.clientEntities.iterateVisibleEntities()) {
       if (filter && !filter(entity)) {
         continue;
       }
@@ -429,7 +429,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * Set its `die` in `Time.local`.
    * @returns The dynamic light.
    */
-  AllocateDynamicLight(entityId: number): ClientDlight {
+  AllocateDynamicLight(entityId: number): ClientDynamicLight {
     return clientRuntimeState.clientEntities.allocateDynamicLight(entityId);
   }
 
