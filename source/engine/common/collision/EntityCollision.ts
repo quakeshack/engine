@@ -3,7 +3,9 @@ import type { Hull } from './Hull.ts';
 import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import type { CollisionModelSource } from '../CollisionModelSource.ts';
-import { AliasModel, BrushModel, MeshModel } from '../Mod.ts';
+import { AliasModel } from '../model/AliasModel.ts';
+import { BrushModel } from '../model/BSP.ts';
+import { MeshModel } from '../model/MeshModel.ts';
 import { SkeletalModel } from '../model/SkeletalModel.ts';
 import { BrushTrace, DIST_EPSILON, Trace as SharedTrace } from '../Pmove.ts';
 import {

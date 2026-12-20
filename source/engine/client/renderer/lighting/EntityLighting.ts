@@ -43,7 +43,7 @@ export class EntityLighting {
     const shadelight = ambientlight.copy();
 
     // never have a pitch black view model
-    if (e === clientRuntimeState.viewent && ambientlight.average() < 24.0) {
+    if (e === clientRuntimeState.viewmodelEntity && ambientlight.average() < 24.0) {
       if (ambientlight.average() === 0) {
         ambientlight.setTo(1.0, 1.0, 1.0); // no color, set to white
       }

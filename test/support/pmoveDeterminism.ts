@@ -9,7 +9,7 @@
 
 import Vector from '../../source/shared/Vector.ts';
 import { content } from '../../source/shared/Defs.ts';
-import { BrushModel } from '../../source/engine/common/Mod.ts';
+import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { MoveVars, Pmove, PmovePlayer } from '../../source/engine/common/Pmove.ts';
 import { UserCmd } from '../../source/engine/network/Protocol.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';

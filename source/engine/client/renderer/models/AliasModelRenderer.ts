@@ -346,13 +346,11 @@ export class AliasModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Prepare alias model for rendering (build vertex buffers from triangle data).
-   * @param model The alias model to prepare.
-   * @param isWorldModel Whether this model is the world model.
+   * Nothing to build here: the loader uploads the vertex buffer of an alias model (`AliasMDLLoader`), and `R` prepares
+   * only brush and mesh models at map load.
    */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  override prepareModel(model: BaseModel, isWorldModel = false): void {
-    Con.DPrint(`AliasModelRenderer.prepareModel: TODO - implement for ${model.name}\n`);
+  override prepareModel(_model: BaseModel, _isWorldModel = false): void {
+    // See above.
   }
 
   /**

@@ -11,7 +11,7 @@ import VID from './VID.ts';
 import { clientRuntimeState, clientStaticState, moduleEventBus } from './ClientState.ts';
 import ClientConnection, { type IdentityCvars } from './ClientConnection.ts';
 import ClientLifecycle from './ClientLifecycle.ts';
-import { BrushModel } from '../common/Mod.ts';
+import { BrushModel } from '../common/model/BSP.ts';
 import type { ServerController } from '../common/ServerController.ts';
 import Con from '../common/Console.ts';
 import clientCvars from './ClientCvars.ts';
@@ -277,7 +277,7 @@ export default class CL {
     }
   };
 
-  static Draw(): void { // public, called by ScreenFrame // FIXME: maybe put that into M?
+  static Draw(): void { // public, called by ScreenFrame
     if (CL.cls.changelevel || CL.cls.connecting) {
       Draw.BlackScreen();
 
@@ -384,7 +384,7 @@ export default class CL {
     Con.Print('Started moving around.\n');
   }
 
-  static AppendChatMessage(name: string, message: string, direct: boolean): void { // private // TODO: Client
+  static AppendChatMessage(name: string, message: string, direct: boolean): void { // private
     eventBus.publish('client.chat.message', name, message, direct);
   }
 

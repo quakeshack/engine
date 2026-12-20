@@ -266,7 +266,7 @@ void describe('joint angles of an entity', () => {
   void test('GetViewmodelEntity is the entity the weapon is drawn with, so its tags and joints can be asked for', () => {
     const api = createClientEngineApi();
     const weapon = createEntity(createFlashModel());
-    const restore = patchMembers(clientRuntimeState, { viewent: weapon });
+    const restore = patchMembers(clientRuntimeState, { viewmodelEntity: weapon });
 
     try {
       assert.equal(api.GetViewmodelEntity(), weapon);

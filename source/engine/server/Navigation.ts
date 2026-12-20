@@ -7,7 +7,7 @@ import Cmd from '../common/Cmd.ts';
 // import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
 import { CorruptedResourceError, MissingResourceError, SysError } from '../common/Errors.ts';
-import type { BrushModel } from '../common/Mod.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import { MIN_STEP_NORMAL, STEPSIZE } from '../common/Pmove.ts';
 import type { Face } from '../common/model/BaseModel.ts';
 import type PlatformWorker from '../common/PlatformWorker.ts';
@@ -385,8 +385,6 @@ class MinHeap {
 }
 
 export class NavMeshOutOfDateException extends CorruptedResourceError { }
-
-// TODO: in future we could build graphs per entity type (e.g. monster navmesh with tighter clearances, flying monster navmesh that ignores ground support, etc.)
 
 /**
  * Version of the `.nav` file. Raise it whenever the binary layout changes and also whenever the

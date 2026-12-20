@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import Vector from '../../source/shared/Vector.ts';
 import { moveType, solid } from '../../source/shared/Defs.ts';
-import { BrushModel } from '../../source/engine/common/Mod.ts';
+import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import type { CollisionModelSource } from '../../source/engine/common/CollisionModelSource.ts';
 import type { CollisionEdict } from '../../source/engine/common/collision/CollisionContracts.ts';

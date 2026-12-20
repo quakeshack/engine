@@ -84,11 +84,11 @@ export default class COM {
 
   registered: Cvar | null = null;
 
-  /**
-   * Command line string — starts as a plain string from
-   * {@link COM#InitArgv}, then replaced with a Cvar in {@link COM#Init}.
-   */
-  cmdline: Cvar | string | null = null;
+  /** The read-only `cmdline` variable, made by {@link COM#Init} from the command line {@link COM#InitArgv} was given. */
+  cmdline: Cvar | null = null;
+
+  /** The command line as {@link COM#InitArgv} joined it, until {@link COM#Init} makes the `cmdline` variable of it. */
+  #commandLine = '';
 
   abortController: AbortController | null = null;
 
@@ -296,7 +296,7 @@ export default class COM {
   }
 
   InitArgv(argv: string[]) {
-    this.cmdline = `${argv.join(' ')} `.substring(0, 256);
+    this.#commandLine = `${argv.join(' ')} `.substring(0, 256);
     this.argv = [...argv];
     if (this.CheckParm('-safe')) {
       this.argv.push('-nosound', '-nocdaudio', '-nomouse');
@@ -316,8 +316,7 @@ export default class COM {
     this.abortController = new AbortController();
 
     this.registered = new Cvar('registered', '0', Cvar.FLAG.READONLY, 'Set to 1, when not playing shareware.');
-    // FIXME: cmdline starts as a string from InitArgv, then becomes a Cvar here
-    this.cmdline = new Cvar('cmdline', this.cmdline as string, Cvar.FLAG.READONLY, 'Command line used to start the game.');
+    this.cmdline = new Cvar('cmdline', this.#commandLine, Cvar.FLAG.READONLY, 'Command line used to start the game.');
 
      
     Cmd.AddCommand('path', () => { this.Path_f(); });

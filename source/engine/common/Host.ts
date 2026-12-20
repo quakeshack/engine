@@ -276,7 +276,8 @@ export default class Host {
     }
   }
 
-  // TODO: Sys.Init can handle a crash now since we are main looping without setInterval.
+  // TODO: only the frame loops call this; an error while booting (before the loop of the browser's Sys.Init) skips it
+  // and is shown by the launcher in index.html instead.
   /**
    * Handles an error nothing else caught. A `HostError` is recovered from: it is printed, the process leaves the game
    * (`recoverFromError`) and `host.alert` tells the game. Anything else crashes the engine: it is printed,

@@ -5,7 +5,7 @@ import * as Defs from '../../../shared/Defs.ts';
 import { Octree } from '../../../shared/Octree.ts';
 import type { CollisionModelSource } from '../../common/CollisionModelSource.ts';
 import { EntityHulls } from '../../common/collision/EntityHulls.ts';
-import { BrushModel } from '../../common/Mod.ts';
+import { BrushModel } from '../../common/model/BSP.ts';
 import type Server from '../Server.ts';
 
 /**

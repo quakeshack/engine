@@ -32,13 +32,6 @@ export enum ModelHull {
 
 type ModelCache = Record<string, BaseModel>;
 
-// Re-export model classes for backward compatibility.
-// TODO: remove these!
-export { AliasModel } from './model/AliasModel.ts';
-export { BrushModel } from './model/BSP.ts';
-export { SpriteModel } from './model/SpriteModel.ts';
-export { MeshModel } from './model/MeshModel.ts';
-
 /**
  * What the model cache is built from by the composition root of its realm.
  */

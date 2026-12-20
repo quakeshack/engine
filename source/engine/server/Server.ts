@@ -25,7 +25,8 @@ import { ServerArea } from './physics/ServerArea.ts';
 import { ServerCollisionModelSource } from './physics/ServerCollisionModelSource.ts';
 import { ServerCollision } from './physics/ServerCollision.ts';
 import type { ServerDependencies } from './ServerDependencies.ts';
-import { BrushModel, ModelScope } from '../common/Mod.ts';
+import { ModelScope } from '../common/Mod.ts';
+import { BrushModel } from '../common/model/BSP.ts';
 import { ServerClient } from './Client.ts';
 import type { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 
@@ -386,7 +387,7 @@ export default class Server {
    * Removes a client from the server, tells it why, and tells the others that it is gone.
    * @param crash True when the client is dropped because of a failure, the game is not told it left.
    */
-  dropClient(client: ServerClient, crash: boolean, reason: string): void { // TODO: refactor into ServerClient
+  dropClient(client: ServerClient, crash: boolean, reason: string): void {
     if (this.net.CanSendMessage(client.netconnection)) {
       client.message.writeByte(Protocol.svc.disconnect);
       client.message.writeString(reason);
@@ -421,7 +422,7 @@ export default class Server {
         continue;
       }
 
-      // FIXME: consolidate into a single message.
+      // empty the slot on everyone's scoreboard
       spawnedClient.message.writeByte(Protocol.svc.updatename);
       spawnedClient.message.writeByte(num);
       spawnedClient.message.writeByte(0);

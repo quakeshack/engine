@@ -344,7 +344,7 @@ export class Particles {
       const sy = Math.sin(angleY);
       const cy = Math.cos(angleY);
 
-      Particles.particles[allocated[i]] = { // TODO: Particle Class
+      Particles.particles[allocated[i]] = {
         die: clientRuntimeState.time + 0.01,
         color: 0x6f,
         ramp: 0.0,

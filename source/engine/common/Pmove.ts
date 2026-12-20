@@ -12,7 +12,7 @@
 import Vector, { DirectionalVectors } from '../../shared/Vector.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { content, moveType } from '../../shared/Defs.ts';
-import { BrushModel } from './Mod.ts';
+import { BrushModel } from './model/BSP.ts';
 import Cvar from './Cvar.ts';
 import Q from '../../shared/Q.ts';
 import { PmoveConfiguration } from '../../shared/Pmove.ts';
@@ -659,7 +659,7 @@ export class PmovePlayer { // pmove_t (player state only)
     this.pmFlags = 0;
     this.pmTime = 0;
 
-    this.viewheight = 22;
+    this.viewheight = pmove.configuration.viewHeight;
 
     this.oldbuttons = 0;
     this.waterjumptime = 0.0;
@@ -858,9 +858,9 @@ export class PmovePlayer { // pmove_t (player state only)
     }
 
     if (this.pmFlags & PMF.DUCKED) {
-      this.viewheight = -2; // TODO: config
+      this.viewheight = this._pmove.configuration.duckedViewHeight;
     } else {
-      this.viewheight = 22; // TODO: config
+      this.viewheight = this._pmove.configuration.viewHeight;
     }
   }
 
@@ -1725,7 +1725,7 @@ export class PmovePlayer { // pmove_t (player state only)
  * Can be called by spectators or noclip modes.
  */
   _flyMove() { // Q2: PM_FlyMove
-    this.viewheight = 22; // TODO: config
+    this.viewheight = this._pmove.configuration.viewHeight;
 
     // friction
     const speed = this.velocity.len();

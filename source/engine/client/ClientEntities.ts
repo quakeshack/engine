@@ -2,7 +2,7 @@ import type { ClientEventValue, SerializedData } from '../../shared/GameInterfac
 import type { GameTrace } from '../common/GameApiSupport.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
 import type { JointAdjustments } from '../common/model/JointAdjustments.ts';
-import type { BrushModel } from '../common/Mod.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import type { Pmove } from '../common/Pmove.ts';
 
 import Vector, { Quaternion } from '../../shared/Vector.ts';
@@ -198,7 +198,7 @@ function hangsOn(entity: ClientEdict, ancestor: ClientEdict): boolean {
  * Optionally there can be a `BaseClientEdictHandler` for each edict, handling the logic that is
  * not part of a client-server session.
  */
-export class ClientEdict { // TODO: extends Protocol.EntityState
+export class ClientEdict {
   #handler: BaseClientEdictHandler | null = null;
 
   classname: string | null;
@@ -1239,7 +1239,6 @@ export default class ClientEntities {
    * attachments of this frame are resolved. Built earlier, a beam trails a moving shooter by one frame.
    */
   #emitBeams(): void {
-    // TODO: rework
     this.num_temp_entities = 0;
     for (let i = 0; i < Def.limits.beams; i++) {
       let yaw: number;
@@ -1275,7 +1274,7 @@ export default class ClientEntities {
       }
 
       while (d > 0.0) {
-        // non-vanilla feature: colors and fullbright beam (TODO: feature flag)
+        // not in Quake: the beam lights up its surroundings in blue and is drawn fullbright
         const dl = this.allocateDynamicLight(0);
         dl.origin = org.copy();
         dl.radius = 50;
@@ -1285,7 +1284,7 @@ export default class ClientEntities {
         const ent = this.allocateTempEntity();
         ent.origin = org.copy();
         ent.model = b.model;
-        ent.effects |= effect.EF_FULLBRIGHT; // <<< this too
+        ent.effects |= effect.EF_FULLBRIGHT;
         ent.angles = new Vector(pitch, yaw, Math.random() * 360.0);
         org[0] += dist[0] * 30.0;
         org[1] += dist[1] * 30.0;
@@ -1537,7 +1536,7 @@ export default class ClientEntities {
    * @param pending The attached candidates of this pass; the ones that hang on the view model are removed.
    */
   #takeViewmodelAttachments(pending: ClientEdict[]): void {
-    const viewmodel = clientRuntimeState.viewent;
+    const viewmodel = clientRuntimeState.viewmodelEntity;
 
     if (viewmodel === null) {
       return;

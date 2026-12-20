@@ -5,7 +5,8 @@ import { HostError } from '../common/Errors.ts';
 import { effect } from '../../shared/Defs.ts';
 import GameModule from '../common/GameModule.ts';
 import { engineApi } from './PageServices.ts';
-import { ModelScope, type BrushModel } from '../common/Mod.ts';
+import { ModelScope } from '../common/Mod.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import { registerClientDeserializer } from '../network/MSG.ts';
 import { ServerEdict } from '../server/Edict.ts';
 import { eventBus } from '../common/EventBus.ts';
@@ -495,7 +496,8 @@ function parsePacketEntities() {
     const classname = clent.classname;
     const clientEntityFields = classname !== null ? clientRuntimeState.clientEntityFields[classname] : undefined;
     if (clientEntityFields) {
-      // TODO: optimize this
+      // TODO: allocates two arrays for every update of an entity with game fields; measure before changing it
+      // (docs/frame-profiling.md)
       const fieldbits = clientEntityFields.bitsReader === 'readByte'
         ? net.message.readByte()
         : clientEntityFields.bitsReader === 'readShort'
@@ -606,7 +608,8 @@ function handlePrint() {
 function handleCenterPrint() {
   const string = net.message.readString();
   eventBus.publish('client.center-print', string);
-  Con.Print(`\x03${string}\n`); // TODO: have a better system for this
+  // TODO: the legacy color code is the only way to print a line without a notify line; id1's HUD does the same
+  Con.Print(`\x03${string}\n`);
 }
 
 /**

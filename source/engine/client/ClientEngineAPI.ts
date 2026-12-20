@@ -553,7 +553,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @returns The entity, `null` while no map is loaded. Its `model`, `frame` and `sequence` follow the game's `viewmodel`: do not set them.
    */
   GetViewmodelEntity(): ClientEdict | null {
-    return clientRuntimeState.viewent;
+    return clientRuntimeState.viewmodelEntity;
   }
 
   /**
@@ -648,9 +648,9 @@ export class ClientEngineAPI extends CommonEngineAPI {
       return clientRuntimeState.viewangles.copy();
     },
     get vieworigin(): Vector {
-      console.assert(clientRuntimeState.viewent !== null, 'client view entity must exist when reading vieworigin');
+      console.assert(clientRuntimeState.viewmodelEntity !== null, 'client view entity must exist when reading vieworigin');
 
-      return clientRuntimeState.viewent!.origin.copy();
+      return clientRuntimeState.viewmodelEntity!.origin.copy();
     },
     get maxclients(): number {
       return clientRuntimeState.maxclients;

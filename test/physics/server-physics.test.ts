@@ -1269,7 +1269,7 @@ void describe('ServerPhysics', () => {
       return startSoundCalls;
     }
 
-    void test('tells the entity which liquid it entered from air, marks it waist-deep and plays nothing itself', () => {
+    void test('tells the entity which liquid it entered from air, marks its feet in it as Quake does and plays nothing itself', () => {
       const calls: string[] = [];
       const entity = createMockEntity({ origin: new Vector(10, 20, 30) });
       entity.watertype = content.CONTENT_EMPTY;
@@ -1286,7 +1286,7 @@ void describe('ServerPhysics', () => {
       assert.deepEqual(calls, [`entering ${content.CONTENT_SLIME}`]);
       assert.deepEqual(sounds, []);
       assert.equal(entity.watertype, content.CONTENT_SLIME);
-      assert.equal(entity.waterlevel, waterlevel.WATERLEVEL_WAIST);
+      assert.equal(entity.waterlevel, waterlevel.WATERLEVEL_FEET);
     });
 
     void test('tells the entity which liquid it left, clears watertype and plays nothing itself', () => {

@@ -2,7 +2,7 @@ import type Vector from '../../../shared/Vector.ts';
 
 import * as Defs from '../../../shared/Defs.ts';
 import type { CollisionModelSource } from '../CollisionModelSource.ts';
-import { BrushModel } from '../Mod.ts';
+import { BrushModel } from '../model/BSP.ts';
 import { BoxHull, type Hull } from './Hull.ts';
 import type { CollisionEdict } from './CollisionContracts.ts';
 

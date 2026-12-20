@@ -403,7 +403,7 @@ export class ServerEngineAPI {
       const entityFields = entity as ServerEntity & Record<string, EdictValueType | undefined>;
 
       if (entityFields[field] === value) {
-        return ent; // FIXME: turn it into yield
+        return ent;
       }
     }
 

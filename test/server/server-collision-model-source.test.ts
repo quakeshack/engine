@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import { content } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
-import { BrushModel } from '../../source/engine/common/Mod.ts';
+import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { clientCollision } from '../../source/engine/client/ClientPhysics.ts';
 import Server from '../../source/engine/server/Server.ts';

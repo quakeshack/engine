@@ -148,9 +148,9 @@ class R {
       return null;
     }
 
-    const viewent = clientRuntimeState.viewent;
+    const viewmodelEntity = clientRuntimeState.viewmodelEntity;
 
-    return viewent !== null && viewent.model !== null ? viewent : null;
+    return viewmodelEntity !== null && viewmodelEntity.model !== null ? viewmodelEntity : null;
   }
 
   /**
@@ -186,20 +186,20 @@ class R {
    * (a muzzle flash sprite) has to be drawn after the world: `DrawViewModelBlended`.
    */
   static DrawViewModel() {
-    const viewent = R.#drawableViewModel();
+    const viewmodelEntity = R.#drawableViewModel();
 
-    if (viewent === null) {
+    if (viewmodelEntity === null) {
       return;
     }
 
-    const renderer = modelRendererRegistry.getRendererForModel(viewent.model!);
-    console.assert(renderer !== null, `renderer required for ${viewent.model!.constructor.name}`);
+    const renderer = modelRendererRegistry.getRendererForModel(viewmodelEntity.model!);
+    console.assert(renderer !== null, `renderer required for ${viewmodelEntity.model!.constructor.name}`);
 
     const aspect = R.#beginViewModelPass();
 
     if (renderer !== null) {
       renderer.setupRenderState(0);
-      renderer.render(viewent.model!, viewent, 0);
+      renderer.render(viewmodelEntity.model!, viewmodelEntity, 0);
       renderer.cleanupRenderState(0);
       R.#drawViewModelAttachments(false);
     }

@@ -5,7 +5,7 @@ import * as Defs from '../../../shared/Defs.ts';
 import PhysicsMath from '../../common/PhysicsMath.ts';
 import { ServerClient } from '../Client.ts';
 import { PmovePlayer } from '../../common/Pmove.ts';
-import { BrushModel } from '../../common/Mod.ts';
+import { BrushModel } from '../../common/model/BSP.ts';
 import { HostError } from '../../common/Errors.ts';
 import type Server from '../Server.ts';
 

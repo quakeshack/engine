@@ -517,6 +517,33 @@ A proposal to discuss, not decisions.
 - **Particles on the sprite path.**
 - **Quake 2 assets:** PCX, `colormap.pcx`, MD2 (the `README.md` Roadmap already lists them).
 
+**Features named by TODOs in the code** (collected 2026-12-20 by [engine-structure-cleanup.md](engine-structure-cleanup.md)
+Phase 5; the TODO stays in the code where its place matters). Small, a commit or a short plan each:
+
+- **`reconnect`**: the command prints "NOT IMPLEMENTED" ([ClientHost.ts:893](../source/engine/client/ClientHost.ts#L893)).
+- **The loading graphic while a level changes**: `CL.Draw` writes "Loading" as text
+  ([CL.ts:290](../source/engine/client/CL.ts#L290)); `Draw` already loads `gfx/loading.lmp` for the HTML disc.
+- **Printing without a notify line**: the legacy color code `\x03` in the text is the only way, in the engine's center
+  print ([ClientServerCommandHandlers.ts:611](../source/engine/client/ClientServerCommandHandlers.ts#L611)) and id1's
+  `HUD.ts`. A print option instead changes the console API both games print through.
+- **Fog cvars as cheats** ([RendererCvars.ts:181](../source/engine/client/renderer/resources/RendererCvars.ts#L181)):
+  blocked by the order of the cvar reset and `Fog.NewMap`; belongs with the runtime fog API above.
+- **WAD2 lump types** ([W.ts:256](../source/engine/common/W.ts#L256)): every lump is decoded as a picture, so a miptex or
+  palette lump (the `wad` dump tools in `Tools.ts` reach them) decodes to garbage or throws.
+- **Boot errors and `Host.HandleCrash`** ([Host.ts:279](../source/engine/common/Host.ts#L279)): only the frame loops
+  call it; an error while booting is shown by `index.html`'s launcher instead.
+- **Ladders** ([Pmove.ts:991](../source/engine/common/Pmove.ts#L991)): Quake's BSP has no ladder contents; needs a
+  `trigger_ladder` or a texture flag.
+- **Packet loss in `status`** ([ServerHost.ts:357](../source/engine/server/ServerHost.ts#L357)): the column is always 0;
+  nothing measures loss.
+- **Allocation per entity update with game fields**
+  ([ClientServerCommandHandlers.ts:499](../source/engine/client/ClientServerCommandHandlers.ts#L499)): measure first;
+  belongs with "More than 1k NPCs" above.
+- **A switch for the beam's look** (no TODO left): the engine lights a lightning beam blue and draws it fullbright, not as
+  in Quake ([ClientEntities.ts](../source/engine/client/ClientEntities.ts), `#emitBeams`); the old TODO asked for a feature flag.
+- **Navigation for flying and swimming monsters** (no TODO left): a non-goal of
+  [monster-chase-navigation.md](monster-chase-navigation.md); links per hull size have shipped.
+
 **Existing plans to resume:** [monster-chase-navigation.md](monster-chase-navigation.md) Phase 3,
 [nav-dynamic-mover-awareness.md](nav-dynamic-mover-awareness.md) (plats and trains),
 [profile-and-gamification.md](profile-and-gamification.md) (identity, K/D, accuracy),

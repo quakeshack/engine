@@ -601,16 +601,16 @@ void describe('ClientEntities.emit with attachments', () => {
   });
 
   void describe('what hangs on the view model', () => {
-    const previousViewmodel = clientRuntimeState.viewent;
+    const previousViewmodel = clientRuntimeState.viewmodelEntity;
     let viewmodel: ClientEdict;
 
     beforeEach(() => {
       viewmodel = createEntity(createFlashModel());
-      clientRuntimeState.viewent = viewmodel;
+      clientRuntimeState.viewmodelEntity = viewmodel;
     });
 
     afterEach(() => {
-      clientRuntimeState.viewent = previousViewmodel;
+      clientRuntimeState.viewmodelEntity = previousViewmodel;
     });
 
     void test('is kept out of the world pass and placed on the view model\'s tag once the view model has its place', () => {

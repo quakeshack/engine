@@ -566,7 +566,8 @@ export class ServerPhysics {
 
   /**
    * Updates `watertype` and `waterlevel` of a toss or step entity, and tells the entity when it enters or leaves a
-   * liquid (`enteringWater`, `leavingWater`).
+   * liquid (`enteringWater`, `leavingWater`). Unlike a player's (`checkWater`), the level is only
+   * `WATERLEVEL_FEET` in a liquid or `WATERLEVEL_NONE` out of it, as in Quake.
    */
   checkWaterTransition(ent: ServerEdict): void {
     const entity = ent.entity!;
@@ -583,17 +584,18 @@ export class ServerPhysics {
         entity.enteringWater?.(cont);
       }
       entity.watertype = cont;
-      entity.waterlevel = Defs.waterlevel.WATERLEVEL_WAIST;
+      entity.waterlevel = Defs.waterlevel.WATERLEVEL_FEET;
       return;
     }
 
     if (entity.watertype !== Defs.content.CONTENT_EMPTY) {
-      // just walked into water
+      // just left the liquid
       entity.leavingWater?.(entity.watertype);
     }
 
+    // Quake sets the level to the contents here (-1 for empty), which every comparison of it treats like none
     entity.watertype = Defs.content.CONTENT_EMPTY;
-    entity.waterlevel = Defs.waterlevel.WATERLEVEL_NONE; // FIXME: double check if this is correct, used to be `cont` before
+    entity.waterlevel = Defs.waterlevel.WATERLEVEL_NONE;
   }
 
   /**

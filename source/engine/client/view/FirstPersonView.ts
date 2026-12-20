@@ -110,8 +110,8 @@ export default class FirstPersonView {
     Camera.refdef.viewangles[0] = finiteOrZero(ent.angles[0]) + Math.sin(clientRuntimeState.time * viewCvars.ipitch_cycle.value) * viewCvars.ipitch_level.value;
     Camera.refdef.viewangles[1] = finiteOrZero(ent.angles[1]) + Math.sin(clientRuntimeState.time * viewCvars.iyaw_cycle.value) * viewCvars.iyaw_level.value;
     Camera.refdef.viewangles[2] = finiteOrZero(ent.angles[2]) + Math.sin(clientRuntimeState.time * viewCvars.iroll_cycle.value) * viewCvars.iroll_level.value;
-    console.assert(clientRuntimeState.viewent !== null, 'View entity is required for intermission view calculations');
-    clientRuntimeState.viewent!.model = null;
+    console.assert(clientRuntimeState.viewmodelEntity !== null, 'View entity is required for intermission view calculations');
+    clientRuntimeState.viewmodelEntity!.model = null;
   }
 
   /**
@@ -119,7 +119,7 @@ export default class FirstPersonView {
    * calculates it when it has a `calcView` and the engine's own `Calculate` is used when it has not. Then the
    * model and frame of the weapon, the game's `updateRefDef` and the chase camera, in that order.
    */
-  static CalcRefdef(): void { // TODO: Client
+  static CalcRefdef(): void {
     if (viewCvars.pitchdrift.value) {
       PitchDrift.Update();
     }
@@ -127,7 +127,7 @@ export default class FirstPersonView {
     const ent = clientRuntimeState.playerentity!;
     console.assert(ent !== null, 'Player entity is required for view calculations');
 
-    const view = clientRuntimeState.viewent!;
+    const view = clientRuntimeState.viewmodelEntity!;
     console.assert(view !== null, 'View entity is required for view calculations');
 
     const input = FirstPersonView.#input;

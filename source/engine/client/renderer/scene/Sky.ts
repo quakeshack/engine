@@ -1,5 +1,5 @@
 import W from '../../../common/W.ts';
-import { BrushModel } from '../../../common/Mod.ts';
+import { BrushModel } from '../../../common/model/BSP.ts';
 import Host from '../../../common/Host.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import Vector from '../../../../shared/Vector.ts';

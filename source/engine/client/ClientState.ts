@@ -4,7 +4,7 @@ import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Vector from '../../shared/Vector.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
-import type { BrushModel } from '../common/Mod.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import type { SerializedParticle } from './renderer/effects/Particles.ts';
 import type { ClientGameInterface, ClientSerializableType, SFX } from '../../shared/GameInterfaces.ts';
 import type ClientDemos from './ClientDemos.ts';
@@ -203,8 +203,8 @@ class ClientRuntimeState {
   last_received_message = 0.0;
   /** effectively the player’s edict number */
   viewentity = 0;
-  /** view model reference (TODO: rename to viewmodel) */
-  viewent: ClientEdict | null = null;
+  /** The entity the weapon model in the player’s hands is drawn with (`ClientEngineAPI.GetViewmodelEntity`). */
+  viewmodelEntity: ClientEdict | null = null;
   cdtrack = 0;
   looptrack = 0;
   model_precache: BaseModel[] = [];
@@ -324,7 +324,7 @@ class ClientRuntimeState {
     this.time = 0.0;
     this.last_received_message = 0.0;
     this.viewentity = 0;
-    this.viewent = new ClientEdict(-1);
+    this.viewmodelEntity = new ClientEdict(-1);
     this.cdtrack = 0;
     this.looptrack = 0;
     this.model_precache.length = 0;

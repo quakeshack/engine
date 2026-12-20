@@ -2,17 +2,17 @@
 
 ## Status
 
-Planned 2026-12-19. Phases 1 to 4 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+Planned 2026-12-19. Phases 1 to 5 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
 "Mechanical cleanup" group: one phase per item, in the order of G1.
 
 - **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
   one per plan). No game repo is touched by any phase here.
 - **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
   dead id1 leftovers that plan's search found in the engine.
-- **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class), Phase 3 (magic numbers) and
-  Phase 4 (`writeEntitiesToClient`), 2026-12-20; see their logs below. All four are committed on
-  `engine-structure`.
-- **Next:** Phase 5, the TODO/FIXME sweep (Design E); Phases 1 to 4 are done, so nothing blocks it.
+- **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class), Phase 3 (magic numbers),
+  Phase 4 (`writeEntitiesToClient`) and Phase 5 (TODO/FIXME sweep), 2026-12-20; see their logs below. Phases 1 to 4
+  are committed on `engine-structure`; Phase 5 is uncommitted in the working tree until the developer says yes.
+- **Next:** Phase 6, the `// CR:` port comments (Design F). Nothing blocks it; Phase 7 does not depend on it either.
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
 
@@ -327,6 +327,15 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
 3. **Phase 3, 2026-12-20:** the shared character codes are `export const enum CharacterCode` in
    `source/shared/CharacterCodes.ts`, only the codes a parser uses. The console's legacy color codes are a separate,
    file-local `const enum LegacyColorCode` in `Console.ts` (a console feature, not ASCII).
+4. **Phase 5, 2026-12-20:** `ServerPhysics.checkWaterTransition` sets `WATERLEVEL_FEET` in a liquid, as Quake does
+   (checked against FTEQW's `WPhys_CheckWaterTransition`), not `WATERLEVEL_WAIST`; the 2025-11-29 "server code
+   cleanup" had turned Quake's `1.0` into WAIST by mistake. Out of a liquid it stays `WATERLEVEL_NONE` (Quake's
+   `cont`, -1, compares the same everywhere).
+5. **Phase 5, 2026-12-20:** the eye heights Pmove uses for the "head under water" check are `PmoveConfiguration`
+   fields (`viewHeight = 22`, `duckedViewHeight = -2`, inherited unchanged by the Quake 2 subclass), not constants.
+6. **Phase 5, 2026-12-20:** TODOs that name a feature and had no plan are listed in
+   [plan-file-sync.md](plan-file-sync.md) G2, "Features named by TODOs in the code"; the comment stays in the code
+   where its place matters.
 
 ## Open questions
 
@@ -505,3 +514,62 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
   unit tests and the existing attachment tests (`server-attachments.test.ts`) go through the method.
 - **Docs:** JSDoc on `writeEntitiesToClient`; nothing else, as planned.
 - **Left open:** the three "seen" items above for G1 design item 8; nothing for Phase 5.
+
+### What actually shipped in Phase 5 (2026-12-20)
+
+- **Shipped** (uncommitted in the working tree, on `engine-structure`). 41 TODO/FIXME at the start, not 50: Phases 1
+  and 3 took six, game-entity-contract.md took the `FL_ITEM`, `BaseEntity` and beam event ones. 19 are left, every one
+  true and tracked.
+  - **Deleted as stale:** `ClientMessages.ts` "stateTime, parsecounttime" (no prediction reads either); `CL.Draw` "put
+    that into M?"; the two "TODO: Client" on `CL.AppendChatMessage` and `FirstPersonView.CalcRefdef` (from 2025: "move
+    it into the client game"; both are, through `client.chat.message` and the game's `calcView`);
+    `ClientEdict` "extends Protocol.EntityState" (the shapes diverged: `attachmentParent` is an edict there, a number in
+    `EntityState`); `#emitBeams` "rework"; `Particles.ts` "Particle Class" (G2's particles on the sprite path);
+    `ServerEngineAPI.FindByFieldAndValue` "turn it into yield"; `Server.dropClient` "refactor into ServerClient"
+    (dropping a client is the server's work: the game API, the other clients, the connection count); `Server.ts`
+    "consolidate into a single message" (four messages, about a dozen bytes once per disconnect, against a new protocol
+    message; a comment now says what they do); `Navigation.ts` "graphs per entity type" (links per hull size shipped,
+    flying and swimming are a non-goal of monster-chase-navigation.md).
+  - **Resolved by a change:**
+    - `MeshModelRenderer`: the empty `_loadTexture` and its call are gone; `WavefrontOBJLoader` loads the PNG into a
+      `PBRMaterial` already.
+    - `AliasModelRenderer.prepareModel`: printed "TODO - implement" as a debug line; now an empty override with JSDoc
+      (the MDL loader uploads the buffer, `R` prepares only brush and mesh models).
+    - `ClientState.viewent` is `viewmodelEntity` (the TODO said `viewmodel`, but `gameAPI.viewmodel` is the game's
+      description read next to it in `R.ts`; the new name matches `ClientEngineAPI.GetViewmodelEntity`). Engine and
+      tests only; no game reads the field.
+    - `Mod.ts`: the four model class re-exports are gone; the 19 files that imported `BrushModel` (one also
+      `AliasModel` and `MeshModel`) through them import the model files.
+    - `COM.cmdline` is a `Cvar | null`; the command line string lives in the private `#commandLine` until `Init`.
+    - `ServerPhysics.checkWaterTransition`: `WATERLEVEL_FEET` in a liquid (Decisions 4). **Behavior change:** monsters
+      and tossed entities in a liquid report level 1, not 2; with id1's `monsters-dangerous-liquids` flag a monster's
+      lava and slime damage halves to 10 and 4 a second. The FIXME on the other branch is gone with a comment on
+      Quake's value; the wrong "just walked into water" comment on leaving says "left" now.
+    - `PmoveConfiguration.viewHeight` and `duckedViewHeight` (Decisions 5); Pmove's three `// TODO: config` and the
+      constructor read them.
+    - `W.LoadLump`: the "type parameter" TODO is gone; every caller loads a picture lump, the JSDoc says so.
+  - **Reworded to say what is true** (and listed in plan-file-sync.md G2): `Host.ts` above `HandleCrash` (boot errors
+    skip it), `W.ts` Wad2 lump types, the center print's `\x03`, `ClientServerCommandHandlers.ts` "optimize this" (two
+    arrays per entity update, measure first). `ClientEntities.ts` beam: the "feature flag" TODO and `// <<< this too`
+    became a comment on what is not Quake.
+  - **Kept, tracked by a G1 design item:** `ClientEngineAPI.ts` `time` (2), `#emitProjectiles` (9), `Com.CheckRegistered`
+    (10), `Cvar.ts` x3 (4), `ServerEngineAPI.ts` maps (7) and `startEdictId` x2 (2), `Defs.ts` `moveTypes` (2).
+  - **Kept, tracked in plan-file-sync.md G2:** `reconnect`, the loading graphic, fog cvars as cheats, ladders in Pmove,
+    loss in `status`.
+  - `plans/plan-file-sync.md` G2: new list "Features named by TODOs in the code".
+- **Deviations:** the design table expected comments only; two TODOs became changes after asking (Decisions 4 and 5),
+  and the rename took `viewmodelEntity`, not `viewmodel` (above).
+- **Tests:** `test/physics/server-physics.test.ts`: the entering-a-liquid test pinned WAIST, now expects FEET.
+  `test/physics/pmove.test.ts`, `_checkDuck`: the configured eye height decides between level 3 and 2 (fails with the
+  old hard-coded 22). The renamed field in five client and renderer tests. ESLint clean on every touched file,
+  `npm run typecheck` zero, `npm test` 3944/3944, both production builds succeed.
+- **Verification:** no browser run. The visible changes are a rename and import paths (typecheck, tests, both builds)
+  and the alias model debug line no longer printed. The waterlevel change shows only with id1's
+  `monsters-dangerous-liquids` flag; not checked in a game.
+- **Docs:** none, as planned; JSDoc on `PmoveConfiguration`'s two fields, `ClientState.viewmodelEntity`, `COM.cmdline`,
+  `W.LoadLump`, `AliasModelRenderer.prepareModel`, `checkWaterTransition`.
+- **Left open:**
+  - `ClientMessages.ts`: `stateTime` is computed per player update and read by nothing (the msec byte must still be
+    read). Not removed here.
+  - id1's `client/HUD.ts:428` carries the same `\x03` TODO; a comment in the game repo, left for the next id1 commit
+    (with Phase 2's `Menu.ts:170`).
