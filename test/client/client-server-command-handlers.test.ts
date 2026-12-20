@@ -606,6 +606,33 @@ void describe('parseServerMessage serverdata game construction', () => {
     assert.ok(gameAPI instanceof ClientGameAPI);
   });
 
+  // A changelevel replaces an initialized game with a new one: leaving while the new map loads must not shut down a
+  // game whose init() has not run yet.
+  void test('a new game counts as not initialized, even after an initialized one', () => {
+    const { ClientGameAPI } = createRecordingClientGame();
+    const mockedRegistry = createMockClientRegistry({
+      CL: { ClearState() {}, state: { onground: true, gameAPI: null, gameInitialized: true, maxclients: 0 } },
+    });
+
+    writeServerData(mockedRegistry.NET.message);
+
+    let initialized: boolean | null = null;
+    const restorePageServices = installPageServices({ engineApi: createClientEngineApi() });
+
+    try {
+      void withMockClientRegistry(mockedRegistry, () => {
+        withActiveGameModule(ClientGameAPI, () => {
+          assert.throws(() => { parseServerMessage(); }, /Bad maxclients \(0\)/);
+          initialized = clientRuntimeState.gameInitialized;
+        });
+      });
+    } finally {
+      restorePageServices();
+    }
+
+    assert.equal(initialized, false);
+  });
+
   void test('rejects an incompatible server before constructing the client game', () => {
     const { ClientGameAPI, constructedWith } = createRecordingClientGame({ compatible: false });
     const mockedRegistry = createMockClientRegistry({

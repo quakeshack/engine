@@ -270,6 +270,32 @@ None.
   `ClientHost.Shutdown`, not compared against `ae53956d~1`. No real remote peer was connected (no master server reached),
   so a `quit` with one is left to a live check.
 - **Docs:** the code-style line and plan-file-sync.md, as the Documentation section lists. No `docs/events.md` change.
-- **Left open:** the one-shot `CL.ReadFromServer: lost server connection` after `quit` (above), probably pre-existing,
-  worth its own look; nothing else from this plan beyond the live check above and Phase 1's own open items (the 5 s flush deadline
+- **Left open:** nothing from this plan beyond the live check above and Phase 1's own open items (the 5 s flush deadline
   of `WebRTCDriver.Close` after `Shutdown`, bounded and harmless).
+
+### After the plan: the error after `quit` (2026-12-20)
+
+The one-shot `CL.ReadFromServer: lost server connection` of Phase 2's browser run was pre-existing, and had two
+siblings in the same run: `quit` typed in the console runs inside the frame's `Cmd.Execute()`. The Enter key's release
+queues `-jump` behind it, so (1) `Host.WriteConfiguration` saw a pending command and did not write `config.cfg`
+("Writing configuration dismissed"), (2) the same `Execute` then ran `-jump` against the commands `Cmd.Shutdown` had
+removed ("Unknown command"), and (3) the frame went on, still `connected`, and read from the closed socket. Fixed as a
+bug, no plan: `Cmd.ClearBuffer()` (new), called by both hosts' `Shutdown` before writing the configuration;
+`Cmd.Shutdown` also drops the buffer and the pending `exec` files; `ClientHost.ForceQuit` disconnects first (as
+Quake's `Host_Quit_f`); `ClientHost.Frame` ends after its commands when the host is down. Tests: `cmd.test.ts`,
+"ClearBuffer", and `client-host.test.ts`, "ends after a command that shut the host down" (both fail on the code before,
+in a separate worktree). `docs/console.md`, "Command buffer and scripts". Not run in a browser again.
+
+A headless run of that fix (2026-12-20) confirmed it: after `quit` on a loaded map, no "Writing configuration
+dismissed", no `Unknown command "-jump"`, no lost connection, and "Wrote configuration". A first attempt quit while the
+map was still loading and found one more (pre-existing, reachable before by `disconnect` during a load, by `quit` only
+since `ForceQuit` disconnects): `ClientConnection.disconnect` called the client game's `shutdown()` though its `init()`
+had not run (the game exists from `svc.serverdata`, `init()` follows the precache), and Hellwave's HUD threw on a member
+only `init()` creates. Fixed in the engine: `ClientState.gameInitialized` (set after `init()`, cleared by a new
+instance and by the disconnect), and `shutdown()` only for an initialized game. Contract in `GameInterfaces.ts`
+(`shutdown`) and `docs/game-module-contract.md`, "Client, per map". Tests: `client-connection.test.ts`, "drops a game
+whose init never ran without shutting it down", and `client-server-command-handlers.test.ts`, "a new game counts as
+not initialized, even after an initialized one" (both fail on the code before). Quitting mid-load was not run in a
+browser again. Two oddities of that run, not looked into: "Only the server may changelevel" printed during the
+shutdown, and `SessionDiscovery` reconnecting to the master server after `Sys.Quit` (the menu's session list, whose
+timer and socket do not end with the page's engine).

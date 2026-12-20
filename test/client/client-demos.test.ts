@@ -123,8 +123,8 @@ interface TeardownRecord {
 }
 
 /**
- * Gives the client a game instance that records its shutdown, as the server data of a demo builds one, and counts
- * the disconnects, for as long as the callback runs.
+ * Gives the client an initialized game instance that records its shutdown, as the server data of a demo builds one
+ * and the end of its precache initializes, and counts the disconnects, for as long as the callback runs.
  * @param callback Test body, given the record.
  * @returns Settles when the callback did.
  */
@@ -134,6 +134,7 @@ async function recordingTeardown(callback: (record: TeardownRecord) => Promise<v
 
   // The connection only shuts the game down.
   clientRuntimeState.gameAPI = { shutdown() { record.shutdowns.push('shutdown'); } } as unknown as typeof clientRuntimeState.gameAPI;
+  clientRuntimeState.gameInitialized = true;
 
   try {
     await callback(record);

@@ -112,6 +112,7 @@ function parseServerData() {
   }
 
   clientRuntimeState.gameAPI = new activeGameModule.ClientGameAPI(engineApi);
+  clientRuntimeState.gameInitialized = false;
 
   clientRuntimeState.maxclients = net.message.readByte();
   if ((clientRuntimeState.maxclients <= 0) || (clientRuntimeState.maxclients > 32)) {
@@ -259,6 +260,7 @@ function parseServerData() {
     PostProcess.clearStack();
     if (clientRuntimeState.gameAPI) {
       clientRuntimeState.gameAPI.init();
+      clientRuntimeState.gameInitialized = true;
       if (clientRuntimeState.loadClientData && clientRuntimeState.loadClientData[0]) {
         clientRuntimeState.gameAPI.loadGame(clientRuntimeState.loadClientData[0]);
       }

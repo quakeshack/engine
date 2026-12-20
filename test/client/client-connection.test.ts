@@ -183,6 +183,7 @@ void describe('ClientConnection', () => {
     });
     // The connection only shuts the game down.
     clientRuntimeState.gameAPI = { shutdown() { order.push('shutdown'); } } as unknown as typeof clientRuntimeState.gameAPI;
+    clientRuntimeState.gameInitialized = true;
 
     try {
       void withMockClientRegistry(createMockClientRegistry(), () => {
@@ -196,6 +197,30 @@ void describe('ClientConnection', () => {
       assert.equal(clientRuntimeState.eventBus.listenerCount, 0);
     } finally {
       gameListener();
+      resetClientConnectionState();
+    }
+  });
+
+  // `quit` while the map was still loading: the game existed since `svc.serverdata` but its `init()` had not run, and
+  // Hellwave's HUD threw from `shutdown()` on a member only `init()` creates.
+  void test('drops a game whose init never ran without shutting it down', () => {
+    resetClientConnectionState();
+
+    let shutdowns = 0;
+    // The connection only shuts the game down.
+    clientRuntimeState.gameAPI = { shutdown() { shutdowns++; } } as unknown as typeof clientRuntimeState.gameAPI;
+    clientRuntimeState.gameInitialized = false;
+
+    try {
+      void withMockClientRegistry(createMockClientRegistry(), () => {
+        const connection = new ClientConnection({ clientDemos: createMockClientDemos() });
+
+        connection.disconnect();
+      });
+
+      assert.equal(shutdowns, 0);
+      assert.equal(clientRuntimeState.gameAPI, null);
+    } finally {
       resetClientConnectionState();
     }
   });

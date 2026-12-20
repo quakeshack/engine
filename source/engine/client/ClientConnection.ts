@@ -176,10 +176,13 @@ export default class ClientConnection {
     this.setConnectingStep(null, null);
     S.StopAllSounds();
 
-    if (this.state.gameAPI !== null) {
+    // a client that leaves while the map still loads has a game whose `init()` never ran, so there is nothing to shut down
+    if (this.state.gameAPI !== null && this.state.gameInitialized) {
       this.state.gameAPI.shutdown();
-      this.state.gameAPI = null;
     }
+
+    this.state.gameAPI = null;
+    this.state.gameInitialized = false;
 
     if (this.cls.demoplayback) {
       this.clientDemos.stopPlayback();

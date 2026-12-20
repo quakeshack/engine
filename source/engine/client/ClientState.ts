@@ -207,6 +207,8 @@ class ClientRuntimeState {
   inwater = false;
   nodrift = false;
   gameAPI: ClientGameInterface | null = null;
+  /** Whether `gameAPI.init()` ran: the game exists from `svc.serverdata` on, but is initialized only once the map loaded, and only an initialized game is shut down. */
+  gameInitialized = false;
   paused = false;
   /** The lifetime of one map: from one `svc.serverdata` to the next. Its bus is `ClientEngineAPI.eventBus`. */
   readonly #mapScope: Scope<ClientGameEventMap>;
