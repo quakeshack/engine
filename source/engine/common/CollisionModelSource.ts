@@ -1,6 +1,6 @@
-import type { ServerEdict } from '../server/Edict.ts';
 import type { BaseModel } from './model/BaseModel.ts';
 import type { BrushModel } from './model/BSP.ts';
+import type { CollisionEdict } from './collision/CollisionContracts.ts';
 
 /**
  * Where collision code gets the world and the models from.
@@ -10,14 +10,16 @@ import type { BrushModel } from './model/BSP.ts';
  * so a server in a worker, in this thread or on its own sees the same thing, and the static-world helpers of
  * `EntityCollision` (`traceStaticWorldLine`, `pointContents`, ...) answer for the world of whichever realm they were
  * built for: the server's collision (`ServerCollision`) or the client's (`clientCollision` in `ClientPhysics.ts`).
+ *
+ * Generic on the edict of that realm (`ServerEdict`, `ClientCollisionTarget`), which is what its world entity is.
  */
-export interface CollisionModelSource {
+export interface CollisionModelSource<TEdict extends CollisionEdict> {
   /**
    * Returns the entity of the static world, which a trace result points to when it hits the world.
    * @returns The world entity, or null when this realm has none (a client has no entities of the server, and a server
    * has none before a map is loaded). Callers treat null as "no entity to attach to the result", not as an error.
    */
-  getWorldEntity(): ServerEdict | null;
+  getWorldEntity(): TEdict | null;
 
   /**
    * Returns the static-world model of this realm.

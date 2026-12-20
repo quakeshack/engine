@@ -5,7 +5,7 @@ import Vector from '../../../shared/Vector.ts';
 import type { moveTypes } from '../../../shared/Defs.ts';
 
 export class MoveClip {
-  trace: CollisionTrace;
+  trace: CollisionTrace<ServerEdict>;
   start: Vector;
   end: Vector;
   mins: Vector;
@@ -29,7 +29,7 @@ export class MoveClip {
    * @param passedict Entity to skip during tracing.
    */
   constructor(
-    trace: CollisionTrace,
+    trace: CollisionTrace<ServerEdict>,
     start: Vector,
     end: Vector,
     mins: Vector,

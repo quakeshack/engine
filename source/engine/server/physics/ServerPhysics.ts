@@ -14,7 +14,7 @@ import type Server from '../Server.ts';
 
 interface FlyMoveResult {
   readonly blocked: number;
-  readonly steptrace: CollisionTrace | null;
+  readonly steptrace: CollisionTrace<ServerEdict> | null;
 }
 
 interface MovedEntityState {
@@ -185,7 +185,7 @@ export class ServerPhysics {
     const newVelocity = new Vector();
     let timeLeft = time;
     let blocked = BlockedFlags.NONE;
-    let steptrace: CollisionTrace | null = null;
+    let steptrace: CollisionTrace<ServerEdict> | null = null;
 
     for (let bumpCount = 0; bumpCount < MAX_BUMP_COUNT; bumpCount++) {
       if (entity.velocity.isOrigin()) {
@@ -301,7 +301,7 @@ export class ServerPhysics {
    * Pushes an entity by the provided vector and performs collision handling.
    * @returns Resulting trace.
    */
-  pushEntity(ent: ServerEdict, pushVector: Vector): CollisionTrace {
+  pushEntity(ent: ServerEdict, pushVector: Vector): CollisionTrace<ServerEdict> {
     const entity = ent.entity!;
     const end = entity.origin.copy().add(pushVector);
     const solid = entity.solid;
@@ -599,7 +599,7 @@ export class ServerPhysics {
   /**
    * Applies wall friction to prevent jittering when sliding along geometry.
    */
-  wallFriction(ent: ServerEdict, trace: CollisionTrace): void {
+  wallFriction(ent: ServerEdict, trace: CollisionTrace<ServerEdict>): void {
     const entity = ent.entity!;
     const viewAngles = entity.v_angle ?? entity.angles;
     const { forward } = viewAngles.angleVectors();

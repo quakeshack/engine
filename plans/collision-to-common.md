@@ -9,11 +9,16 @@ second design item after the game entity contract, 2026-12-20).
   imports any of this (games reach collision through `ServerEngineAPI`/`ClientEngineAPI` traces, unchanged here), so
   neither `source/game/id1` nor Hellwave needs a branch.
 - **Decided 2026-12-20:** Q1 and Q2 (see "Decisions").
-- **Done:** Phase 1 (2026-12-20), committed on `engine-structure`; Phase 2 (2026-12-20, run in the same session as
-  Phase 1 at the developer's request), committed on `engine-structure`. See "What actually shipped in Phase N".
-- **Next:** Phase 3 (the typed contract) in a fresh session. Nothing blocks it. It removes the two `TODO` casts Phase 2
-  left (`ClientEngineAPI.ts`'s entity trace, `asEdict` in `client-collision.test.ts`).
-- **Open follow-up** (decision 6): the `_` members of `EntityCollision`/`ServerCollision` that tests reach into.
+- **Done: all three phases.** Phase 1 (2026-12-20), committed on `engine-structure`; Phase 2 (2026-12-20, run in the
+  same session as Phase 1 at the developer's request), committed on `engine-structure`; Phase 3 (2026-12-20, a fresh
+  session), committed on `engine-structure`. See "What actually shipped in Phase N". G1 item 3 in
+  [plan-file-sync.md](plan-file-sync.md) is marked done.
+- **Next:** nothing in this plan's phases. No PR of its own: `engine-structure` carries all of G1 and stays open
+  (plan-file-sync.md decision 3).
+- **Open follow-up** (decision 6): the `_` members of `EntityCollision`/`ServerCollision` that tests reach into. A
+  session of its own when the developer picks it; nothing else depends on it.
+- **Not verified live:** the client's entity traces (`Traceline` with `includeEntities`) and decals; see Phase 2's
+  verification. Phase 3 changed no behavior there, but nobody has seen them work in a browser since Phase 2.
 - Line references in "Context" and "Design" are as of `8e638ca0`. Since then `ServerCollisionSupport.ts` was split
   (Phase 1), `ServerCollision.ts` split into `common/collision/EntityCollision.ts` and the broad phase, and
   `client/ClientCollision.ts` deleted (Phase 2); the phase logs say where everything went.
@@ -130,6 +135,18 @@ Taken in Phase 2 (2026-12-20):
    `createClientCollision(modelSource)` live in `ClientPhysics.ts` next to `clientCollision`; `ClientEngineAPI`'s
    duplicate `ClientTraceEntityAdapter` became `ClientCollisionTarget`. `scripts/measure-probe-influence.mts` and the
    test build through the factory.
+
+Taken in Phase 3 (2026-12-20):
+
+8. **`CollisionEdict` is `{ entity: CollisionEntity | null }`, no `num`.** Design E listed `num`; Phase 2 moved its
+   only narrow-phase reader (the debug log of a point trace hit) into `ServerCollision`, so by the design's own rule
+   (fields only the broad phase reads stay off) it went. `ClientCollisionTarget` lost `num` and `equals` with it:
+   nothing read them.
+9. **No default type argument**, on `CollisionTrace`, `CollisionModelSource` or `EntityCollision`. A default of
+   `CollisionEdict` would let a server site that forgets `<ServerEdict>` compile and lose its type silently, which
+   the design ruled out; without one, forgetting is a compile error. About 20 source sites name the edict. Code
+   that does not care about it says `<CollisionEdict>` (`EntityHulls`, `BrushEnvProbeWorld`,
+   `CollisionTriangle.fromTraceContext`).
 
 ## Goals
 
@@ -391,6 +408,52 @@ client's collision is `EntityCollision<ClientCollisionTarget>` from `createClien
 - **Left open:** the two `TODO` casts (Phase 3 removes them), decision 6's follow-up, and the unverified browser paths
   above.
 
+### What actually shipped in Phase 3 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`):
+  - `common/collision/CollisionContracts.ts`: `CollisionEntity` (classname, modelindex, solid, movetype, frame,
+    origin, angles, mins, maxs, all `readonly`) and `CollisionEdict` (`entity: CollisionEntity | null`), decision 8.
+  - Generic on `TEdict extends CollisionEdict`: `CollisionTrace` (and its options, `empty`, `hullInitial`,
+    `fromSharedTrace`), every collision state and `TriangleTraceContext` (`CollisionStates.ts`), `EntityCollision`
+    (and its `StaticWorldSource`), `CollisionModelSource`. `EntityHulls` takes any `CollisionEdict` and a
+    `CollisionModelSource<CollisionEdict>`.
+  - Server: `ServerCollision extends EntityCollision<ServerEdict>`; `ServerCollisionModelSource implements
+    CollisionModelSource<ServerEdict>`; `ServerArea`, `MoveClip`, `GroundSupport`, `Navigation`, `ServerMovement`,
+    `ServerPhysics` name `CollisionTrace<ServerEdict>`/`CollisionModelSource<ServerEdict>`. No logic changed.
+  - Client: `ClientCollisionTarget` is `{ entity: ClientEdict }`; `ClientCollisionModelSource implements
+    CollisionModelSource<ClientCollisionTarget>`; `createClientCollision` returns
+    `EntityCollision<ClientCollisionTarget>`. The `TODO` cast in `ClientEngineAPI.ts`'s `traceClientEntities` is
+    gone, and the two `as InternalTraceLike` casts there became annotations (they were upcasts once the trace was
+    typed). `ClientEntityPhysics`, `BrushEnvProbeWorld` name their trace types.
+  - Nothing under `common/collision/` or in `common/CollisionModelSource.ts` imports from `client/` or `server/` any
+    more, type imports included. `GameApiSupport.internalTraceToGameTrace` takes both realms' traces with no cast.
+  - `scripts/simulate-monster-chase.mts` (outside the typecheck): its model source cast names `<ServerEdict>`.
+- **Deviations:** decisions 8 and 9. Design E's `num` is not on the contract.
+- **Tests:**
+  - New boundary test (`engine-boundaries.test.ts`, "collision does not know the client or the server, not even a
+    type of theirs"): fails before the change on exactly the five files the plan named (`CollisionStates`,
+    `CollisionTrace`, `EntityCollision`, `EntityHulls`, `CollisionModelSource`), passes after.
+  - `client-collision.test.ts`: `asEdict` gone, targets are `{ entity }`; the box-entity test now also checks
+    `trace.ent` is the target, through a `ClientCollisionTarget | null` annotation (compile-time) and
+    `assert.equal` (runtime), the test the Testing section asked for.
+  - Type arguments only, no assertion changed: the server tests build traces as `new CollisionTrace<ServerEdict>(…)`
+    and `CollisionTrace.empty<ServerEdict>(…)` (collision-regressions, server-collision, server-movement,
+    server-physics, game-apis, `fixtures.ts`), because a mock built from options with `ent: null` cannot infer the
+    edict; client tests name `CollisionTrace<ClientCollisionTarget>`; entity-collision, entity-hulls and the
+    fixture's model source name theirs.
+  - Last runs: `npm test` 3933 pass, 0 fail (a first run failed the two `workers.test.ts` checks of
+    `dist/dedicated/workers/`: stale build output, green after `dedicated:build:production`); `npm run typecheck`
+    zero errors; ESLint clean on every touched file; `npm run build:production` and
+    `npm run dedicated:build:production` succeed.
+- **Verification:** no browser run, none needed: types only, every type argument is erased, and the one runtime
+  difference (the client's target object has no `num`/`equals`) is something the typecheck proves nobody read.
+- **Docs:** JSDoc of `CollisionEntity`, `CollisionEdict`, `CollisionTrace` (class and `ent`), `CollisionModelSource`,
+  `EntityCollision`, `ClientCollisionTarget`. `docs/traceline.md` and the other `docs/` pages name no edict type or
+  cast: unchanged. [track-e-collision-and-movement.md](track-e-collision-and-movement.md) says where its cast went;
+  [plan-file-sync.md](plan-file-sync.md) marks G1 item 3 done.
+- **Left open:** decision 6's follow-up and the live checks listed in Status. `CollisionStates.ts` stays one file
+  (Phase 1's reason still holds).
+
 ## Documentation
 
 - [docs/bspx.md:37-38](../docs/bspx.md): names `ServerCollision._canUseHullPointFallback`/`_shouldPreferHullPointTrace`
@@ -425,6 +488,5 @@ client's collision is `EntityCollision<ClientCollisionTarget>` from `createClien
 
 ## Open questions
 
-None open. The three design points left to the phases (whether `CollisionStates.ts` splits in two, whether
-`CollisionTrace` gets a default type argument, the fate of `pointContents` vs `staticWorldContents`) are
-implementation details the phase decides and logs.
+None open. The three design points left to the phases are settled: `CollisionStates.ts` stays one file (Phase 1),
+one contents query `pointContents` (decision 5), no default type argument (decision 9).

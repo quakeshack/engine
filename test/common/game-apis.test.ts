@@ -50,13 +50,13 @@ void describe('ClientEngineAPI.Traceline', () => {
       collision: {
         clipMoveToEntity() {
           clipMoveCalls += 1;
-          return CollisionTrace.empty(Vector.origin);
+          return CollisionTrace.empty<ServerEdict>(Vector.origin);
         },
       },
     }, {
       collision: {
         traceStaticWorldLine(_start: Vector, end: Vector) {
-          return CollisionTrace.empty(end);
+          return CollisionTrace.empty<ServerEdict>(end);
         },
       },
       state: {
@@ -90,7 +90,7 @@ void describe('ClientEngineAPI.Traceline', () => {
     }, {
       collision: {
         traceStaticWorldLine(_start: Vector, end: Vector) {
-          return CollisionTrace.empty(end);
+          return CollisionTrace.empty<ServerEdict>(end);
         },
         clipMoveToEntity: collision.clipMoveToEntity.bind(collision),
       },
@@ -135,7 +135,7 @@ void describe('ClientEngineAPI.Traceline', () => {
     }, {
       collision: {
         traceStaticWorldLine(_start: Vector, end: Vector) {
-          return CollisionTrace.empty(end);
+          return CollisionTrace.empty<ServerEdict>(end);
         },
         clipMoveToEntity: collision.clipMoveToEntity.bind(collision),
       },
@@ -170,7 +170,7 @@ void describe('ServerEngineAPI.Traceline', () => {
       calls: [] as Array<{ start: Vector; mins: Vector; maxs: Vector; end: Vector; type: number; passedict: ServerEdict | null }>,
       move(start: Vector, mins: Vector, maxs: Vector, end: Vector, type: number, passedict: ServerEdict | null) {
         this.calls.push({ start, mins, maxs, end, type, passedict });
-        return CollisionTrace.empty(end);
+        return CollisionTrace.empty<ServerEdict>(end);
       },
     };
 

@@ -5,7 +5,7 @@ import type { CollisionTrace } from '../common/collision/CollisionTrace.ts';
 import Vector, { Quaternion } from '../../shared/Vector.ts';
 import PhysicsMath from '../common/PhysicsMath.ts';
 import { moveType } from '../../shared/Defs.ts';
-import { clientCollision, clientPmove } from './ClientPhysics.ts';
+import { clientCollision, clientPmove, type ClientCollisionTarget } from './ClientPhysics.ts';
 
 
 /**
@@ -85,7 +85,7 @@ export default class ClientEntityPhysics {
     clent.rest();
   }
 
-  static #toGameTrace(trace: CollisionTrace): GameTrace {
+  static #toGameTrace(trace: CollisionTrace<ClientCollisionTarget>): GameTrace {
     return {
       solid: { all: trace.allsolid, start: trace.startsolid },
       fraction: trace.fraction,

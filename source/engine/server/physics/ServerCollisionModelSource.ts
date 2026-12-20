@@ -16,7 +16,7 @@ interface ServerModelState {
  * The world and models of a server, as the server itself holds them. It never looks at a client, there is none in
  * a server worker, and in the same thread the client's copy of the map is not the server's.
  */
-export class ServerCollisionModelSource implements CollisionModelSource {
+export class ServerCollisionModelSource implements CollisionModelSource<ServerEdict> {
   readonly #sv: ServerModelState;
 
   /**

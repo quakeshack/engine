@@ -2,6 +2,7 @@ import type { content } from '../../../../shared/Defs.ts';
 import Vector from '../../../../shared/Vector.ts';
 import type { BrushModel, Visibility } from '../../../common/model/BSP.ts';
 import type { CollisionTrace } from '../../../common/collision/CollisionTrace.ts';
+import type { CollisionEdict } from '../../../common/collision/CollisionContracts.ts';
 import type { EnvProbeFace, EnvProbeWorld } from './EnvProbePlacement.ts';
 
 /** What the world adapter asks of collision. */
@@ -10,7 +11,7 @@ export interface EnvProbeCollision {
   pointContents(point: Vector): content;
 
   /** Traces a point along a line against the static world. */
-  traceStaticWorldLine(start: Vector, end: Vector): Pick<CollisionTrace, 'fraction'>;
+  traceStaticWorldLine(start: Vector, end: Vector): Pick<CollisionTrace<CollisionEdict>, 'fraction'>;
 }
 
 /**

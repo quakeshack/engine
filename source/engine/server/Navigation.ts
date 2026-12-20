@@ -15,6 +15,7 @@ import WorkerManager from '../common/WorkerManager.ts';
 import { eventBus } from '../common/EventBus.ts';
 import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import type { CollisionTrace } from '../common/collision/CollisionTrace.ts';
+import type { ServerEdict } from './Edict.ts';
 import { GroundSupport, type GroundProbe } from './physics/GroundSupport.ts';
 import type Server from './Server.ts';
 import type { ConsoleOutput } from '../common/Services.ts';
@@ -435,7 +436,7 @@ export class Navigation {
   readonly #walkerBox: NavigationBox = { mins: this.walkerMins, maxs: this.walkerMaxs };
   /** The static world under a box, for {@link GroundSupport} while building. */
   readonly #groundProbe: GroundProbe = {
-    traceLine: (start: Vector, end: Vector): CollisionTrace => this.sv.collision.traceStaticWorld(start, Vector.origin, Vector.origin, end),
+    traceLine: (start: Vector, end: Vector): CollisionTrace<ServerEdict> => this.sv.collision.traceStaticWorld(start, Vector.origin, Vector.origin, end),
     pointContents: (point: Vector): Def.content => this.sv.collision.pointContents(point),
   };
   /** units of headroom required above waypoint */
@@ -931,7 +932,7 @@ export class Navigation {
    * Traces the player-sized walker through the static world.
    * @returns The resulting static-world collision trace.
    */
-  #traceWalkerStatic(startpos: Vector, endpos: Vector): CollisionTrace {
+  #traceWalkerStatic(startpos: Vector, endpos: Vector): CollisionTrace<ServerEdict> {
     return this.sv.collision.traceStaticWorld(
       startpos.copy(),
       this.walkerMins,

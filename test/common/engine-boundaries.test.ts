@@ -142,6 +142,19 @@ void describe('engine boundaries', () => {
       assert.equal(/from\s+'\.\.\/client\//.test(code), false);
       assert.equal(/import\s+(?!type)[^;]*from\s+'\.\.\/server\//.test(code), false);
     });
+
+    // Collision is typed on the CollisionEdict contract; each realm hands in its own edict as the type argument.
+    void test('collision does not know the client or the server, not even a type of theirs', () => {
+      const realmImport = /from\s+'(?:\.\.\/)+(?:client|server)\//;
+      const modelSource = 'common/CollisionModelSource.ts';
+      const offenders = filesMatching('common/collision', realmImport);
+
+      if (realmImport.test(readCode(join(ENGINE_ROOT, modelSource)))) {
+        offenders.push(modelSource);
+      }
+
+      assert.deepEqual(offenders, []);
+    });
   });
 
   void describe('client runtime', () => {

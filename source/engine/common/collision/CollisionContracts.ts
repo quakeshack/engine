@@ -1,6 +1,37 @@
 import type Vector from '../../../shared/Vector.ts';
-import type { content } from '../../../shared/Defs.ts';
+import type { content, moveType, solid } from '../../../shared/Defs.ts';
 import type { Trace } from '../Pmove.ts';
+
+/**
+ * What the narrow phase of entity collision (`EntityCollision`) reads of an entity it traces against. A server's game
+ * entity and a client's `ClientEdict` both are one.
+ */
+export interface CollisionEntity {
+  /** Named in the warning about a `SOLID_MESH` model precached without collision geometry. */
+  readonly classname: string | null;
+  readonly modelindex: number;
+  readonly solid: solid;
+  /** Checked only by an assertion: a `SOLID_BSP` entity must not be `MOVETYPE_NONE`. */
+  readonly movetype: moveType;
+  /** Poses alias and skeletal models traced as triangles (`SOLID_MESH`). */
+  readonly frame: number;
+  readonly origin: Vector;
+  readonly angles: Vector;
+  /** Bounding box relative to `origin`, the box a non-BSP entity is traced as. */
+  readonly mins: Vector;
+  /** See `mins`. */
+  readonly maxs: Vector;
+}
+
+/**
+ * An entity slot the narrow phase traces against; a trace that hits it hands back the same slot as `CollisionTrace.ent`.
+ * Collision code is generic on it, so each realm gets its own type back: the server its `ServerEdict`, the client its
+ * `ClientCollisionTarget`.
+ */
+export interface CollisionEdict {
+  /** The entity in the slot; null for a freed server slot, which nothing traces against. */
+  readonly entity: CollisionEntity | null;
+}
 
 /**
  * Collision entity contract used by movement code.

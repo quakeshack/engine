@@ -617,7 +617,7 @@ export function withMockServerPhysics(callback: (context: MockServerPhysicsConte
       collision: {
         move(start: Vector, mins: Vector, maxs: Vector, end: Vector) {
           moveCalls.push({ start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
-          return new CollisionTrace(end.copy());
+          return new CollisionTrace<ServerEdict>(end.copy());
         },
         testEntityPosition(edict: MockEdict) {
           testCalls.push(edict);
@@ -691,22 +691,22 @@ export function mockedServer(): Server {
  * A collision model source that resolves the world and the models through whatever server is mocked at the time of the call.
  * @returns The model source.
  */
-export function mockedCollisionModelSource(): CollisionModelSource {
+export function mockedCollisionModelSource(): CollisionModelSource<ServerEdict> {
   const mockedServer = (): MockServerState | undefined => (engineMocks.SV as MockServer | undefined)?.server;
 
   return {
     getWorldEntity: () => (mockedServer()?.edicts as CollisionWorldEntities | undefined)?.[0] ?? null,
-    getWorldModel: () => (mockedServer()?.worldmodel as ReturnType<CollisionModelSource['getWorldModel']> | undefined) ?? null,
+    getWorldModel: () => (mockedServer()?.worldmodel as ReturnType<CollisionModelSource<ServerEdict>['getWorldModel']> | undefined) ?? null,
     getModelByIndex: (modelIndex) => {
       const model = (mockedServer()?.models as unknown[] | undefined)?.[modelIndex];
 
-      return model instanceof Promise ? null : (model as ReturnType<CollisionModelSource['getModelByIndex']> | undefined) ?? null;
+      return model instanceof Promise ? null : (model as ReturnType<CollisionModelSource<ServerEdict>['getModelByIndex']> | undefined) ?? null;
     },
   };
 }
 
 /** The first edict of a mocked server is the world's. */
-type CollisionWorldEntities = Array<ReturnType<CollisionModelSource['getWorldEntity']>>;
+type CollisionWorldEntities = Array<ReturnType<CollisionModelSource<ServerEdict>['getWorldEntity']>>;
 
 /**
  * The services a `Navigation` is built from, forwarding to the mocked server like `mockedSV()` does.

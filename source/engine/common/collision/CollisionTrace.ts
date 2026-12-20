@@ -1,5 +1,5 @@
 import type { Trace as SharedBrushTrace } from '../Pmove.ts';
-import type { ServerEdict } from '../../server/Edict.ts';
+import type { CollisionEdict } from './CollisionContracts.ts';
 
 import Vector from '../../../shared/Vector.ts';
 
@@ -8,12 +8,12 @@ interface CollisionPlaneSource {
   readonly dist: number;
 }
 
-interface CollisionTraceOptions {
+interface CollisionTraceOptions<TEdict extends CollisionEdict> {
   readonly fraction?: number;
   readonly allsolid?: boolean;
   readonly startsolid?: boolean;
   readonly plane?: CollisionPlane;
-  readonly ent?: ServerEdict | null;
+  readonly ent?: TEdict | null;
   readonly inopen?: boolean;
   readonly inwater?: boolean;
 }
@@ -40,13 +40,18 @@ export class CollisionPlane {
   }
 }
 
-export class CollisionTrace {
+/**
+ * The result of a collision trace. Generic on the edict, so a trace hands back the slot of whichever realm traced it
+ * (`CollisionTrace<ServerEdict>` on a server, `CollisionTrace<ClientCollisionTarget>` on a client), with no cast.
+ */
+export class CollisionTrace<TEdict extends CollisionEdict> {
   fraction: number;
   allsolid: boolean;
   startsolid: boolean;
   endpos: Vector;
   plane: CollisionPlane;
-  ent: ServerEdict | null;
+  /** What the trace hit, null when it hit nothing or something with no slot (the world of a client). */
+  ent: TEdict | null;
   inopen: boolean;
   inwater: boolean;
   /** The joint of a skeletal model whose triangle the trace hit (`SOLID_MESH`), -1 for anything else. */
@@ -56,7 +61,7 @@ export class CollisionTrace {
    * @param endpos Final trace end position.
    * @param options Trace initialization options.
    */
-  constructor(endpos: Vector, options: CollisionTraceOptions = {}) {
+  constructor(endpos: Vector, options: CollisionTraceOptions<TEdict> = {}) {
     this.fraction = options.fraction ?? 1.0;
     this.allsolid = options.allsolid ?? false;
     this.startsolid = options.startsolid ?? false;
@@ -71,16 +76,16 @@ export class CollisionTrace {
    * @param end End position.
    * @returns Empty trace.
    */
-  static empty(end: Vector): CollisionTrace {
-    return new CollisionTrace(end.copy());
+  static empty<TEdict extends CollisionEdict>(end: Vector): CollisionTrace<TEdict> {
+    return new CollisionTrace<TEdict>(end.copy());
   }
 
   /**
    * @param end End position.
    * @returns Hull-initialized trace.
    */
-  static hullInitial(end: Vector): CollisionTrace {
-    return new CollisionTrace(end.copy(), { allsolid: true });
+  static hullInitial<TEdict extends CollisionEdict>(end: Vector): CollisionTrace<TEdict> {
+    return new CollisionTrace<TEdict>(end.copy(), { allsolid: true });
   }
 
   /**
@@ -89,8 +94,8 @@ export class CollisionTrace {
    * world of a client, a brush model traced at rest).
    * @returns Collision trace, with `allsolid` counted as `startsolid`.
    */
-  static fromSharedTrace(brushTrace: SharedBrushTrace, ent: ServerEdict | null): CollisionTrace {
-    const trace = new CollisionTrace(brushTrace.endpos.copy(), {
+  static fromSharedTrace<TEdict extends CollisionEdict>(brushTrace: SharedBrushTrace, ent: TEdict | null): CollisionTrace<TEdict> {
+    const trace = new CollisionTrace<TEdict>(brushTrace.endpos.copy(), {
       fraction: brushTrace.fraction,
       allsolid: brushTrace.allsolid,
       startsolid: brushTrace.startsolid,

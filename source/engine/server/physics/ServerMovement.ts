@@ -27,7 +27,7 @@ class MonsterGroundProbe implements GroundProbe {
     this.#sv = sv;
   }
 
-  traceLine(start: Vector, end: Vector): CollisionTrace {
+  traceLine(start: Vector, end: Vector): CollisionTrace<ServerEdict> {
     return this.#sv.collision.move(start, Vector.origin, Vector.origin, end, Defs.moveTypes.MOVE_NOMONSTERS, this.monster);
   }
 

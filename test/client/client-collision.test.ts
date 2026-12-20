@@ -6,7 +6,6 @@ import { content, solid } from '../../source/shared/Defs.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import { createClientCollision, type ClientCollisionTarget } from '../../source/engine/client/ClientPhysics.ts';
 import type { EntityCollision } from '../../source/engine/common/collision/EntityCollision.ts';
-import type { ServerEdict } from '../../source/engine/server/Edict.ts';
 
 import { createBoxBrushModel, createBrushWorldModel, createLegacyWorldModel, type BrushWorldModelOptions } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
@@ -19,7 +18,7 @@ import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
  * @param [models] the client's precached models by index
  * @returns the collision under test
  */
-function createCollision(worldModel: BrushModel | null, models: Array<BaseModel | null> = []): EntityCollision {
+function createCollision(worldModel: BrushModel | null, models: Array<BaseModel | null> = []): EntityCollision<ClientCollisionTarget> {
   return createClientCollision({ getWorldEntity: () => null, getWorldModel: () => worldModel, getModelByIndex: (modelIndex) => models[modelIndex] ?? null });
 }
 
@@ -125,22 +124,18 @@ void describe('client collision', () => {
       entity.maxs.setTo(16, 16, 32);
       entity.solid = solid.SOLID_BBOX;
 
-      return { entity, num: 2, equals(other) { return this === other; } };
-    }
-
-    /**
-     * TODO: the narrow phase is still typed on ServerEdict; Phase 3 of plans/collision-to-common.md makes it generic on
-     * the edict and this cast goes, as the one in ClientEngineAPI does.
-     * @param target a client entity in the form the narrow phase takes
-     * @returns the same target
-     */
-    function asEdict(target: ClientCollisionTarget): ServerEdict {
-      return target as unknown as ServerEdict;
+      return { entity };
     }
 
     void test('stops a trace at a box entity without needing a server', () => {
       const collision = createCollision(null);
-      const trace = collision.clipMoveToEntity(asEdict(createTarget(new Vector(64, 0, 0))), new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
+      const target = createTarget(new Vector(64, 0, 0));
+      const trace = collision.clipMoveToEntity(target, new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
+
+      // Typed as the client's own target, not a server edict: this line does not compile when the trace loses its type.
+      const hit: ClientCollisionTarget | null = trace.ent;
+
+      assert.equal(hit, target, 'the trace hands back the target it hit');
 
       // The box starts 16 units before its origin, so 48 of 128 units; a trace stops a hair before the surface.
       assertNear(trace.fraction, (64 - 16) / 128, 0.005);
@@ -156,7 +151,7 @@ void describe('client collision', () => {
       target.entity.modelindex = 1;
       target.entity.angles.clear();
 
-      const trace = collision.clipMoveToEntity(asEdict(target), new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
+      const trace = collision.clipMoveToEntity(target, new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
 
       assert.ok(trace.fraction < 1.0);
       assertNear(trace.endpos[0], 56, 0.1);
@@ -164,7 +159,7 @@ void describe('client collision', () => {
 
     void test('lets a trace pass an entity that is out of the way', () => {
       const collision = createCollision(null);
-      const trace = collision.clipMoveToEntity(asEdict(createTarget(new Vector(64, 200, 0))), new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
+      const trace = collision.clipMoveToEntity(createTarget(new Vector(64, 200, 0)), new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
 
       assert.equal(trace.fraction, 1.0);
     });

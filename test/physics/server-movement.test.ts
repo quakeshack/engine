@@ -32,7 +32,7 @@ void describe('ServerMovement', () => {
           },
           move(...args: unknown[]) {
             moveCalls.push(args);
-            return new CollisionTrace(new Vector(), { fraction: 1.0 });
+            return new CollisionTrace<ServerEdict>(new Vector(), { fraction: 1.0 });
           },
         },
       }), () => {
@@ -64,10 +64,10 @@ void describe('ServerMovement', () => {
             moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
 
             if (moveCalls.length === 1) {
-              return new CollisionTrace(new Vector(start[0], start[1], 0), { fraction: 0.5 });
+              return new CollisionTrace<ServerEdict>(new Vector(start[0], start[1], 0), { fraction: 0.5 });
             }
 
-            return new CollisionTrace(new Vector(start[0], start[1], -19), { fraction: 0.5 });
+            return new CollisionTrace<ServerEdict>(new Vector(start[0], start[1], -19), { fraction: 0.5 });
           },
         },
       }), () => {
@@ -101,7 +101,7 @@ void describe('ServerMovement', () => {
         collision: {
           move(start, mins, maxs, end, type, passedict) {
             moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
-            return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
+            return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
           },
         },
       }), () => {
@@ -140,7 +140,7 @@ void describe('ServerMovement', () => {
           move(start, mins, maxs, end, type, passedict) {
             moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
 
-            return new CollisionTrace(end.copy(), { allsolid: false, startsolid: true, fraction: 0.0, ent: null });
+            return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: true, fraction: 0.0, ent: null });
           },
         },
       }), () => {
@@ -264,7 +264,7 @@ void describe('ServerMovement', () => {
             },
             move(start, mins, maxs, end, type, passedict) {
               moveCalls.push({ start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy(), type, passedict });
-              return new CollisionTrace(new Vector(10, 32, 30), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
+              return new CollisionTrace<ServerEdict>(new Vector(10, 32, 30), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
             },
           },
         }), () => {
@@ -406,10 +406,10 @@ void describe('ServerMovement', () => {
               moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
 
               if (end[0] < 0) {
-                return new CollisionTrace(end.copy(), { allsolid: true, startsolid: false, fraction: 0.0, ent: null });
+                return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: true, startsolid: false, fraction: 0.0, ent: null });
               }
 
-              return new CollisionTrace(new Vector(Math.SQRT1_2 * 12, Math.SQRT1_2 * 12, 0), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
+              return new CollisionTrace<ServerEdict>(new Vector(Math.SQRT1_2 * 12, Math.SQRT1_2 * 12, 0), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
             },
           },
         }), () => {

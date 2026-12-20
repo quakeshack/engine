@@ -1,5 +1,4 @@
 import type { Hull } from './Hull.ts';
-import type { ServerEdict } from '../../server/Edict.ts';
 
 import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
@@ -22,11 +21,12 @@ import { CollisionTrace } from './CollisionTrace.ts';
 import { pointContents as legacyPointContents } from './LegacyHullCollision.ts';
 import { EntityHulls } from './EntityHulls.ts';
 import type { ConsoleOutput } from '../Services.ts';
+import type { CollisionEdict } from './CollisionContracts.ts';
 
 type CollisionModel = BrushModel | MeshModel | AliasModel | SkeletalModel | object | null;
 
-interface StaticWorldSource {
-  readonly worldEntity: ServerEdict | null;
+interface StaticWorldSource<TEdict extends CollisionEdict> {
+  readonly worldEntity: TEdict | null;
   readonly worldModel: BrushModel | null;
 }
 
@@ -50,17 +50,20 @@ export interface EntityCollisionHost {
  *
  * Which world and models it sees is up to its `CollisionModelSource`: the server's, or the page's copy of the map.
  * The world entity, which a trace against the world hands back, comes from there as well (`null` on a client).
+ *
+ * Generic on the edict of its realm (`ServerEdict`, `ClientCollisionTarget`): the entities it traces against are of
+ * that type, and so is `ent` of every trace it returns.
  */
-export class EntityCollision {
+export class EntityCollision<TEdict extends CollisionEdict> {
   readonly #host: EntityCollisionHost;
-  readonly #modelSource: CollisionModelSource;
+  readonly #modelSource: CollisionModelSource<TEdict>;
   readonly #warnedMissingGeometry = new Set<string>();
 
   /**
    * @param host Console, hulls and time of the realm this collision answers for.
    * @param modelSource World and models of that realm.
    */
-  constructor(host: EntityCollisionHost, modelSource: CollisionModelSource) {
+  constructor(host: EntityCollisionHost, modelSource: CollisionModelSource<TEdict>) {
     this.#host = host;
     this.#modelSource = modelSource;
   }
@@ -77,7 +80,7 @@ export class EntityCollision {
    * Resolve the model used by an entity for collision.
    * @returns The collision model associated with the entity.
    */
-  _getEntityModel(ent: ServerEdict): CollisionModel {
+  _getEntityModel(ent: TEdict): CollisionModel {
     if (ent === this.#modelSource.getWorldEntity()) {
       return this._getStaticWorldSource().worldModel;
     }
@@ -89,7 +92,7 @@ export class EntityCollision {
    * Tells the developer, once per model, that a `SOLID_MESH` entity is traced as its bounding box because
    * the game precached the model without `{ meshCollision: true }`.
    */
-  #warnMissingCollisionGeometry(ent: ServerEdict, model: AliasModel | SkeletalModel): void {
+  #warnMissingCollisionGeometry(ent: TEdict, model: AliasModel | SkeletalModel): void {
     if (this.#warnedMissingGeometry.has(model.name)) {
       return;
     }
@@ -102,7 +105,7 @@ export class EntityCollision {
    * Resolve the collision state used by an entity during tracing.
    * @returns The resolved collision state, or `null` when the entity cannot be traced.
    */
-  _getEntityCollisionState(ent: ServerEdict): CollisionState | null {
+  _getEntityCollisionState(ent: TEdict): CollisionState<TEdict> | null {
     const entity = ent.entity!;
 
     if (entity.solid === Defs.solid.SOLID_MESH) {
@@ -150,7 +153,7 @@ export class EntityCollision {
    * Build a hull fallback state for callers that want a guaranteed collision mode.
    * @returns The legacy hull collision state for the entity.
    */
-  _getHullFallbackState(ent: ServerEdict): HullCollisionState {
+  _getHullFallbackState(ent: TEdict): HullCollisionState<TEdict> {
     return new HullCollisionState(ent);
   }
 
@@ -158,7 +161,7 @@ export class EntityCollision {
    * Resolve the static world of this realm: its entity (none on a client) and its model.
    * @returns The active world entity and world model.
    */
-  _getStaticWorldSource(): StaticWorldSource {
+  _getStaticWorldSource(): StaticWorldSource<TEdict> {
     return {
       worldEntity: this.#modelSource.getWorldEntity(),
       worldModel: this.#modelSource.getWorldModel(),
@@ -210,7 +213,7 @@ export class EntityCollision {
    * hull BSP paths disagree about the first finite hit.
    * @returns True when the legacy hull result should override the brush result.
    */
-  _shouldPreferHullPointTrace(brushTrace: CollisionTrace, hullTrace: CollisionTrace): boolean {
+  _shouldPreferHullPointTrace(brushTrace: CollisionTrace<TEdict>, hullTrace: CollisionTrace<TEdict>): boolean {
     if (hullTrace.fraction >= 1.0) {
       return false;
     }
@@ -233,7 +236,7 @@ export class EntityCollision {
    * which has no clipnodes/hulls at all) have nothing to cross-check against.
    * @returns True when the legacy hull fallback is safe for this trace.
    */
-  _canUseHullPointFallback(state: BrushCollisionState, mins: Vector, maxs: Vector): boolean {
+  _canUseHullPointFallback(state: BrushCollisionState<TEdict>, mins: Vector, maxs: Vector): boolean {
     if (!this._isPointTrace(mins, maxs)) {
       return false;
     }
@@ -255,12 +258,12 @@ export class EntityCollision {
    * @returns The preferred collision trace for the BSP entity.
    */
   _clipMoveToBrushStateWithHullFallback(
-    state: BrushCollisionState,
+    state: BrushCollisionState<TEdict>,
     start: Vector,
     mins: Vector,
     maxs: Vector,
     end: Vector,
-  ): CollisionTrace {
+  ): CollisionTrace<TEdict> {
     const brushTrace = this._traceBrushModel(
       state.model,
       start,
@@ -336,7 +339,7 @@ export class EntityCollision {
    * Trace against an entity through the shared brush path.
    * @returns The collision trace against the brush-backed entity.
    */
-  _clipMoveToBrushState(state: BrushCollisionState, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace {
+  _clipMoveToBrushState(state: BrushCollisionState<TEdict>, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace<TEdict> {
     return this._clipMoveToBrushStateWithHullFallback(state, start, mins, maxs, end);
   }
 
@@ -344,8 +347,8 @@ export class EntityCollision {
    * Trace against an entity through the legacy hull path.
    * @returns The collision trace against the legacy hull-backed entity.
    */
-  _clipMoveToHullState(state: HullCollisionState, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace {
-    const trace = CollisionTrace.hullInitial(end);
+  _clipMoveToHullState(state: HullCollisionState<TEdict>, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace<TEdict> {
+    const trace = CollisionTrace.hullInitial<TEdict>(end);
 
     const offset = new Vector();
     const hull = this.#host.hulls.forEntity(state.ent, mins, maxs, offset);
@@ -370,8 +373,8 @@ export class EntityCollision {
    * to higher-level callers.
    * @returns The collision trace through the legacy hull.
    */
-  _traceLegacyHullLine(hull: Hull, start: Vector, end: Vector): CollisionTrace {
-    const trace = CollisionTrace.hullInitial(end);
+  _traceLegacyHullLine(hull: Hull, start: Vector, end: Vector): CollisionTrace<TEdict> {
+    const trace = CollisionTrace.hullInitial<TEdict>(end);
     hull.trace(trace, start, end, false);
     return trace;
   }
@@ -432,7 +435,7 @@ export class EntityCollision {
    * map.
    * @returns The collision trace through static world geometry.
    */
-  traceStaticWorld(start: Vector, mins: Vector, maxs: Vector, end: Vector, hullNum = 0): CollisionTrace {
+  traceStaticWorld(start: Vector, mins: Vector, maxs: Vector, end: Vector, hullNum = 0): CollisionTrace<TEdict> {
     const { worldEntity, worldModel } = this._getStaticWorldSource();
 
     if (worldModel === null) {
@@ -467,7 +470,7 @@ export class EntityCollision {
    * @param modelIndex The brush model's index, `*1` and up for a map's submodels.
    * @returns The collision trace against the model; an empty one when the index is no brush model.
    */
-  traceModelAtRest(modelIndex: number, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace {
+  traceModelAtRest(modelIndex: number, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace<TEdict> {
     const model = this._getModelByIndex(modelIndex);
 
     if (!this._isBrushModel(model)) {
@@ -475,10 +478,10 @@ export class EntityCollision {
     }
 
     if (model.hasBrushData) {
-      return CollisionTrace.fromSharedTrace(this._traceBrushModel(model, start, mins, maxs, end, Vector.origin, Vector.origin), null);
+      return CollisionTrace.fromSharedTrace<TEdict>(this._traceBrushModel(model, start, mins, maxs, end, Vector.origin, Vector.origin), null);
     }
 
-    const trace = CollisionTrace.hullInitial(end);
+    const trace = CollisionTrace.hullInitial<TEdict>(end);
     const offset = new Vector();
     const hull = EntityHulls.forBrushModel(model, mins, maxs, Vector.origin, offset);
 
@@ -495,7 +498,7 @@ export class EntityCollision {
    * Trace a point-sized line against the static world.
    * @returns The collision trace through the static world line segment.
    */
-  traceStaticWorldLine(start: Vector, end: Vector, hullNum = 0): CollisionTrace {
+  traceStaticWorldLine(start: Vector, end: Vector, hullNum = 0): CollisionTrace<TEdict> {
     return this.traceStaticWorld(start, Vector.origin, Vector.origin, end, hullNum);
   }
 
@@ -521,8 +524,8 @@ export class EntityCollision {
    * Update a trace with start-solid information for a triangle-backed entity.
    */
   _updateTriangleStartSolid(
-    trace: CollisionTrace,
-    triangleTrace: TriangleTraceContext,
+    trace: CollisionTrace<TEdict>,
+    triangleTrace: TriangleTraceContext<TEdict>,
     triangle: CollisionTriangle,
     startDistance: number,
     supportRadius: number,
@@ -547,8 +550,8 @@ export class EntityCollision {
    * Try to record a nearer face impact from a triangle-backed entity.
    */
   _updateTriangleImpact(
-    trace: CollisionTrace,
-    triangleTrace: TriangleTraceContext,
+    trace: CollisionTrace<TEdict>,
+    triangleTrace: TriangleTraceContext<TEdict>,
     triangle: CollisionTriangle,
     startDistance: number,
     approach: number,
@@ -582,12 +585,12 @@ export class EntityCollision {
    * @returns The triangle trace context, or `null` when triangle tracing is unavailable.
    */
   _createTriangleTraceContext(
-    state: TriangleCollisionState,
+    state: TriangleCollisionState<TEdict>,
     start: Vector,
     mins: Vector,
     maxs: Vector,
     end: Vector,
-  ): TriangleTraceContext | null {
+  ): TriangleTraceContext<TEdict> | null {
     const triangleAdapter = state.createTriangleAdapter(this.#host.time);
 
     if (triangleAdapter === null || triangleAdapter.triangleCount === 0) {
@@ -606,13 +609,13 @@ export class EntityCollision {
    * @returns The collision trace against the triangle-backed entity.
    */
   _clipMoveToTriangleState(
-    state: TriangleCollisionState,
+    state: TriangleCollisionState<TEdict>,
     start: Vector,
     mins: Vector,
     maxs: Vector,
     end: Vector,
-  ): CollisionTrace {
-    const trace = CollisionTrace.empty(end);
+  ): CollisionTrace<TEdict> {
+    const trace = CollisionTrace.empty<TEdict>(end);
 
     const triangleTrace = this._createTriangleTraceContext(state, start, mins, maxs, end);
     if (triangleTrace === null) {
@@ -648,7 +651,7 @@ export class EntityCollision {
    * Traces a moving box against a mesh entity.
    * @returns The collision trace against the mesh entity.
    */
-  clipMoveToMesh(ent: ServerEdict, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace {
+  clipMoveToMesh(ent: TEdict, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace<TEdict> {
     const state = this._getEntityCollisionState(ent);
 
     if (!(state instanceof MeshCollisionState)) {
@@ -662,7 +665,7 @@ export class EntityCollision {
    * Traces a moving box against a target entity.
    * @returns The collision trace against the target entity.
    */
-  clipMoveToEntity(ent: ServerEdict, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace {
+  clipMoveToEntity(ent: TEdict, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace<TEdict> {
     const state = this._getEntityCollisionState(ent) ?? this._getHullFallbackState(ent);
 
     return this._clipMoveToEntityWithState(state, start, mins, maxs, end);
@@ -672,7 +675,7 @@ export class EntityCollision {
    * Trace against a target entity using its pre-resolved collision state.
    * @returns The collision trace against the target entity.
    */
-  _clipMoveToEntityWithState(state: CollisionState, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace {
+  _clipMoveToEntityWithState(state: CollisionState<TEdict>, start: Vector, mins: Vector, maxs: Vector, end: Vector): CollisionTrace<TEdict> {
     if (state instanceof TriangleCollisionState) {
       return this._clipMoveToTriangleState(state, start, mins, maxs, end);
     }

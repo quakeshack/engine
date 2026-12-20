@@ -2,6 +2,7 @@ import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import { STEPSIZE } from '../../common/Pmove.ts';
 import type { CollisionTrace } from '../../common/collision/CollisionTrace.ts';
+import type { ServerEdict } from '../Edict.ts';
 
 /**
  * The world as the ground check sees it: point traces and point contents. Monster movement probes the
@@ -12,7 +13,7 @@ export interface GroundProbe {
    * Traces a point-sized line, ignoring monsters.
    * @returns The trace.
    */
-  traceLine(start: Vector, end: Vector): CollisionTrace;
+  traceLine(start: Vector, end: Vector): CollisionTrace<ServerEdict>;
 
   /**
    * Reads the contents at a point.

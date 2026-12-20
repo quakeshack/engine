@@ -14,7 +14,7 @@ import type Server from '../Server.ts';
  */
 export class ServerArea {
   tree: Octree<ServerEdict> | null = null;
-  readonly _modelSource: CollisionModelSource;
+  readonly _modelSource: CollisionModelSource<ServerEdict>;
   /** The hulls to clip against for the entities of this server. */
   readonly hulls: EntityHulls;
   readonly sv: Server;
@@ -23,7 +23,7 @@ export class ServerArea {
    * @param sv The server this area belongs to.
    * @param modelSource Runtime model resolver.
    */
-  constructor(sv: Server, modelSource: CollisionModelSource) {
+  constructor(sv: Server, modelSource: CollisionModelSource<ServerEdict>) {
     this.sv = sv;
     this._modelSource = modelSource;
     this.hulls = new EntityHulls(modelSource);
@@ -35,7 +35,7 @@ export class ServerArea {
    * @param modelIndex Precached model index.
    * @returns Resolved model, if any.
    */
-  _getModelByIndex(modelIndex: number): ReturnType<CollisionModelSource['getModelByIndex']> {
+  _getModelByIndex(modelIndex: number): ReturnType<CollisionModelSource<ServerEdict>['getModelByIndex']> {
     return this._modelSource.getModelByIndex(modelIndex);
   }
 

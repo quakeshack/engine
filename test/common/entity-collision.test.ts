@@ -19,8 +19,8 @@ const WALL_FRONT = 56;
  * @param source the world and the models
  * @returns the collision under test
  */
-function createCollision(source: CollisionModelSource): EntityCollision {
-  return new EntityCollision({ con: { PrintWarning() {} }, hulls: new EntityHulls(source), time: 0 }, source);
+function createCollision(source: CollisionModelSource<ServerEdict>): EntityCollision<ServerEdict> {
+  return new EntityCollision<ServerEdict>({ con: { PrintWarning() {} }, hulls: new EntityHulls(source), time: 0 }, source);
 }
 
 /**

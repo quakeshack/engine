@@ -3,7 +3,7 @@ import type { BrushModel } from '../model/BSP.ts';
 import type { MeshModel } from '../model/MeshModel.ts';
 import type { SkeletalMeshData, SkeletalModel } from '../model/SkeletalModel.ts';
 import { SkeletalAnimation } from '../model/SkeletalAnimation.ts';
-import type { ServerEdict } from '../../server/Edict.ts';
+import type { CollisionEdict } from './CollisionContracts.ts';
 
 import Vector from '../../../shared/Vector.ts';
 import { Octree, type OctreeItem, type OctreeNode } from '../../../shared/Octree.ts';
@@ -569,13 +569,13 @@ class TriangleSpatialIndex {
   }
 }
 
-export class CollisionState {
-  readonly ent: ServerEdict;
+export class CollisionState<TEdict extends CollisionEdict> {
+  readonly ent: TEdict;
 
   /**
    * @param ent Entity being traced against.
    */
-  constructor(ent: ServerEdict) {
+  constructor(ent: TEdict) {
     this.ent = ent;
   }
 }
@@ -593,7 +593,7 @@ interface TriangleCollisionAdapter {
   getCandidateTriangleIndices(queryMins: Vector, queryMaxs: Vector): IterableIterator<number>;
 }
 
-export abstract class TriangleCollisionState extends CollisionState {
+export abstract class TriangleCollisionState<TEdict extends CollisionEdict> extends CollisionState<TEdict> {
   /**
    * Build the triangle adapter for the entity's current collision pose.
    */
@@ -702,14 +702,14 @@ class AliasCollisionAdapter implements TriangleCollisionAdapter {
   }
 }
 
-export class MeshCollisionState extends TriangleCollisionState {
+export class MeshCollisionState<TEdict extends CollisionEdict> extends TriangleCollisionState<TEdict> {
   readonly model: MeshModel;
 
   /**
    * @param ent Entity being traced against.
    * @param model Collision model for the mesh entity.
    */
-  constructor(ent: ServerEdict, model: MeshModel) {
+  constructor(ent: TEdict, model: MeshModel) {
     super(ent);
     this.model = model;
   }
@@ -728,14 +728,14 @@ export class MeshCollisionState extends TriangleCollisionState {
   }
 }
 
-export class AliasCollisionState extends TriangleCollisionState {
+export class AliasCollisionState<TEdict extends CollisionEdict> extends TriangleCollisionState<TEdict> {
   readonly model: AliasModel;
 
   /**
    * @param ent Entity being traced against.
    * @param model Collision model for the alias entity.
    */
-  constructor(ent: ServerEdict, model: AliasModel) {
+  constructor(ent: TEdict, model: AliasModel) {
     super(ent);
     this.model = model;
   }
@@ -812,14 +812,14 @@ class SkeletalCollisionAdapter implements TriangleCollisionAdapter {
  * The server poses by `frame` only: a sequence the entity plays (`sequence`, `animtime`) and the joint rotations a client
  * game adds are not seen here, as for tags on the server.
  */
-export class SkeletalCollisionState extends TriangleCollisionState {
+export class SkeletalCollisionState<TEdict extends CollisionEdict> extends TriangleCollisionState<TEdict> {
   readonly model: SkeletalModel;
 
   /**
    * @param ent Entity being traced against.
    * @param model Its skeletal model, loaded with its mesh.
    */
-  constructor(ent: ServerEdict, model: SkeletalModel) {
+  constructor(ent: TEdict, model: SkeletalModel) {
     super(ent);
     this.model = model;
   }
@@ -848,7 +848,7 @@ export class SkeletalCollisionState extends TriangleCollisionState {
   }
 }
 
-export class BrushCollisionState extends CollisionState {
+export class BrushCollisionState<TEdict extends CollisionEdict> extends CollisionState<TEdict> {
   readonly model: BrushModel;
   readonly origin: Vector;
   readonly angles: Vector;
@@ -859,7 +859,7 @@ export class BrushCollisionState extends CollisionState {
    * @param origin Brush-model origin.
    * @param angles Brush-model angles.
    */
-  constructor(ent: ServerEdict, model: BrushModel, origin: Vector, angles: Vector) {
+  constructor(ent: TEdict, model: BrushModel, origin: Vector, angles: Vector) {
     super(ent);
     this.model = model;
     this.origin = origin;
@@ -867,11 +867,11 @@ export class BrushCollisionState extends CollisionState {
   }
 }
 
-export class HullCollisionState extends CollisionState {
+export class HullCollisionState<TEdict extends CollisionEdict> extends CollisionState<TEdict> {
 }
 
-export class TriangleTraceContext {
-  readonly ent: ServerEdict;
+export class TriangleTraceContext<TEdict extends CollisionEdict> {
+  readonly ent: TEdict;
   readonly adapter: TriangleCollisionAdapter;
   readonly start: Vector;
   readonly end: Vector;
@@ -893,7 +893,7 @@ export class TriangleTraceContext {
    * @param maxs Maximum extents of the moving box.
    * @param end End position.
    */
-  constructor(ent: ServerEdict, adapter: TriangleCollisionAdapter, start: Vector, mins: Vector, maxs: Vector, end: Vector) {
+  constructor(ent: TEdict, adapter: TriangleCollisionAdapter, start: Vector, mins: Vector, maxs: Vector, end: Vector) {
     this.ent = ent;
     this.adapter = adapter;
     this.start = start;
@@ -1029,7 +1029,7 @@ export class CollisionTriangle {
    * @param triangleIndex Triangle index within the adapter.
    * @returns Transformed triangle, or null for degenerate faces.
    */
-  static fromTraceContext(triangleTrace: TriangleTraceContext, triangleIndex: number): CollisionTriangle | null {
+  static fromTraceContext(triangleTrace: TriangleTraceContext<CollisionEdict>, triangleIndex: number): CollisionTriangle | null {
     const indices = triangleTrace.adapter.getTriangleVertexIndices(triangleIndex);
 
     if (indices === null) {

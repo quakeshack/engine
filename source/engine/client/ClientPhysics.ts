@@ -7,11 +7,12 @@ import type { ClientEdict } from './ClientEntities.ts';
 import ClientCollisionModelSource from './ClientCollisionModelSource.ts';
 import { clientRuntimeState } from './ClientState.ts';
 
-/** A client entity as the narrow phase of entity collision sees it. */
+/**
+ * A client entity as the narrow phase of entity collision sees it: the client's `CollisionEdict`, which a trace that
+ * hits the entity hands back as `CollisionTrace.ent`.
+ */
 export interface ClientCollisionTarget {
   readonly entity: ClientEdict;
-  readonly num: number;
-  equals(other: unknown): boolean;
 }
 
 /**
@@ -21,8 +22,8 @@ export interface ClientCollisionTarget {
  * @param modelSource The world and the models to trace against.
  * @returns Collision that answers static-world queries and traces against one client entity at a time.
  */
-export function createClientCollision(modelSource: CollisionModelSource): EntityCollision {
-  return new EntityCollision({
+export function createClientCollision(modelSource: CollisionModelSource<ClientCollisionTarget>): EntityCollision<ClientCollisionTarget> {
+  return new EntityCollision<ClientCollisionTarget>({
     // Read at the time of a warning: the console may not be evaluated yet while this module is.
     get con() {
       return Con;

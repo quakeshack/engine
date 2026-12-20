@@ -71,9 +71,15 @@ stays open for the rest of G1):
 - 2026-12-20: the developer picked G1 design item 3 (collision out of `server/physics/`) as the next design item.
   Plan written: [collision-to-common.md](collision-to-common.md), its Q1 (move, split and a typed contract, three
   phases) and Q2 (a trace generic on the edict) decided. No code changed.
-- Next: Phase 1 of [collision-to-common.md](collision-to-common.md) in a fresh session. The cleanup's phases
-  can run before, after or between design items, each in a fresh session (`ServerMessages.ts` is in cleanup Phase 4
-  and design item 8; not in parallel).
+- G1 design item 3 done 2026-12-20: all three phases of [collision-to-common.md](collision-to-common.md),
+  each phase committed on `engine-structure`.
+  Collision lives in `common/collision/`, typed on a `CollisionEdict` contract; nothing under `client/` imports
+  `server/physics/`, nothing in `common/collision/` imports `client/` or `server/`. Left open there: its decision 6
+  (tests reaching into `_` members of the collision classes) and a live check of the client's entity traces and decals.
+  Last run: `npm test` 3933 of 3933, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed.
+- Next: the developer picks the next G1 design item or cleanup phase. The cleanup's phases can run before, after or
+  between design items, each in a fresh session (`ServerMessages.ts` is in cleanup Phase 4 and design item 8; not in
+  parallel).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -457,7 +463,8 @@ comes first; the order of the rest is open.
    they belong in `common/collision/`. *Plan written 2026-12-20, [collision-to-common.md](collision-to-common.md):
    the shared files move, `ServerCollision` splits into a shared `EntityCollision` (narrow phase and static world,
    which also replaces the client's duplicate of it) and a server broad phase, and a `CollisionEdict` contract
-   removes the client's cast to `ServerEdict`. Three phases, Q1 and Q2 decided.*
+   removes the client's cast to `ServerEdict`. Three phases, Q1 and Q2 decided.* *Done 2026-12-20, all three phases;
+   decision 6 of that plan (tests that reach into `_` members) is its open follow-up.*
 4. **Cvar system:** change hooks, `DEFERRED` (prints "applied on the next map" but applies at
    once), min/max clamping ([Cvar.ts:32](../source/engine/common/Cvar.ts#L32), [:121](../source/engine/common/Cvar.ts#L121), [:220](../source/engine/common/Cvar.ts#L220); triage Tier 4).
 5. **Timers bound to scopes:** 16 raw `setTimeout`/`setInterval` in the engine (7 in

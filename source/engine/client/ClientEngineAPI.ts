@@ -33,7 +33,6 @@ import type { PostProcessPulseDescriptor, PostProcessPulseOptions, PostProcessSt
 import ConsoleOverlay from './ConsoleOverlay.ts';
 import { clientRuntimeState, clientStaticState } from './ClientState.ts';
 import { clientCollision, clientPmove, type ClientCollisionTarget } from './ClientPhysics.ts';
-import type { ServerEdict } from '../server/Edict.ts';
 import CL from './CL.ts';
 import Particles from './renderer/effects/Particles.ts';
 import Decals from './renderer/effects/Decals.ts';
@@ -195,22 +194,14 @@ function traceClientEntities(
       continue;
     }
 
-    const target: ClientCollisionTarget = {
-      entity,
-      num: entity.num,
-      equals(other: unknown): boolean {
-        return this === other;
-      },
-    };
-    // TODO: the narrow phase is still typed on ServerEdict; Phase 3 of plans/collision-to-common.md makes it generic
-    // on the edict and drops this cast.
-    const trace = clientCollision.clipMoveToEntity(
-      target as unknown as ServerEdict,
+    const target: ClientCollisionTarget = { entity };
+    const trace: InternalTraceLike = clientCollision.clipMoveToEntity(
+      target,
       start,
       Vector.origin,
       Vector.origin,
       bestTrace.endpos,
-    ) as InternalTraceLike;
+    );
 
     if (trace.allsolid || trace.startsolid || trace.fraction < bestTrace.fraction) {
       bestTrace = trace;
@@ -410,7 +401,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @returns The trace result.
    */
   Traceline(start: Vector, end: Vector, options: ClientTraceOptions | null = null): GameTrace {
-    const worldTrace = clientCollision.traceStaticWorldLine(start, end) as InternalTraceLike;
+    const worldTrace: InternalTraceLike = clientCollision.traceStaticWorldLine(start, end);
 
     if (options === null || !options.includeEntities) {
       return internalTraceToGameTrace(worldTrace);

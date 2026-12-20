@@ -644,10 +644,10 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
 
     collision._clipMoveToHullState = (state, start, mins, maxs, end) => {
       if (state.ent !== worldEdict) {
-        return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+        return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
       }
 
-      return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
+      return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
     };
 
     const trace = collision.move(
@@ -1230,7 +1230,7 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
         invalidNormal[1] = Number.NaN;
         invalidNormal[2] = Number.NaN;
 
-        return new CollisionTrace(invalidEnd, { allsolid: false, startsolid: true, fraction: Number.NaN, plane: new CollisionPlane(invalidNormal, Number.NaN), ent: badTouch, inopen: false, inwater: false });
+        return new CollisionTrace<ServerEdict>(invalidEnd, { allsolid: false, startsolid: true, fraction: Number.NaN, plane: new CollisionPlane(invalidNormal, Number.NaN), ent: badTouch, inopen: false, inwater: false });
       };
 
       console.assert = (condition, ...args) => {
@@ -1314,10 +1314,10 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
 
     collision._clipMoveToHullState = (state, _start, _mins, _maxs, end) => {
       if (state.ent !== bspEdict) {
-        return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+        return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
       }
 
-      return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
+      return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
     };
 
     const trace = collision.move(
@@ -1441,10 +1441,10 @@ void test('ServerCollision.move expands missile traces for monster broadphase an
       traceCalls.push({ ent: state.ent, mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
       if (state.ent === worldEdict) {
-        return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
+        return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
       }
 
-      return new CollisionTrace(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
+      return new CollisionTrace<ServerEdict>(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
     };
 
     const start = new Vector(0, 0, 0);
@@ -1545,7 +1545,7 @@ void test('ServerPhysics.pushEntity uses MOVE_MISSILE and preserves origin on al
             type,
             passedict,
           });
-          return new CollisionTrace(new Vector(999, 999, 999), { allsolid: true, startsolid: true, fraction: 0.0, ent: null });
+          return new CollisionTrace<ServerEdict>(new Vector(999, 999, 999), { allsolid: true, startsolid: true, fraction: 0.0, ent: null });
         },
       },
       server: { frametime: 0.1,
@@ -1590,7 +1590,7 @@ void test('ServerPhysics.flyMove clips against a wall and records steptrace', ()
       collision: {
         move(start, mins, maxs, end, type, passedict) {
           moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
-          return new CollisionTrace(new Vector(5, 0, 0), { allsolid: false, startsolid: false, fraction: 0.5, plane: new CollisionPlane(new Vector(-1, 0, 0), 5), ent: blocker });
+          return new CollisionTrace<ServerEdict>(new Vector(5, 0, 0), { allsolid: false, startsolid: false, fraction: 0.5, plane: new CollisionPlane(new Vector(-1, 0, 0), 5), ent: blocker });
         },
       },
       server: { frametime: 0.1,
@@ -1641,10 +1641,10 @@ void test('ServerPhysics.flyMove stops in a two-plane crease', () => {
           moveCallCount += 1;
 
           if (moveCallCount === 1) {
-            return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
+            return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
           }
 
-          return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
+          return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
         },
       },
       server: { frametime: 0.1,
@@ -1692,14 +1692,14 @@ void test('ServerPhysics.flyMove dead-stops when clipped by three non-coplanar p
           moveCallCount += 1;
 
           if (moveCallCount === 1) {
-            return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
+            return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
           }
 
           if (moveCallCount === 2) {
-            return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
+            return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
           }
 
-          return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, -1), 0), ent: blockerC });
+          return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, -1), 0), ent: blockerC });
         },
       },
       server: { frametime: 0.1,
@@ -1745,7 +1745,7 @@ void test('ServerPhysics.flyMove keeps state finite when a degenerate wall norma
         move() {
           moveCallCount += 1;
 
-          return new CollisionTrace(new Vector(5, 6, 7), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, 0), 0), ent: blocker });
+          return new CollisionTrace<ServerEdict>(new Vector(5, 6, 7), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, 0), 0), ent: blocker });
         },
       },
       server: { frametime: 0.1,
@@ -1809,7 +1809,7 @@ void test('ServerPhysics.pushEntity uses MOVE_NOMONSTERS for trigger and non-sol
         collision: {
           move(start, mins, maxs, end, type, passedict) {
             moveCalls.push({ solidType, type, passedict, end: end.copy() });
-            return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, plane: new CollisionPlane(new Vector(), 0.0), ent: touchedEdict });
+            return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, plane: new CollisionPlane(new Vector(), 0.0), ent: touchedEdict });
           },
         },
         server: { frametime: 0.1,
@@ -2036,7 +2036,7 @@ void test('ServerPhysics.pushMove restores earlier riders when a later rider blo
       },
       collision: {
         move(start, mins, maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
         },
         testEntityPosition(edict) {
           return edict === riderBEdict;
@@ -2108,7 +2108,7 @@ void test('ServerPhysics.pushMove collapses trigger bounds instead of rolling ba
       },
       collision: {
         move(start, mins, maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
         },
         testEntityPosition(edict) {
           return edict === triggerEdict;
@@ -2525,7 +2525,7 @@ void test('ServerPhysics.physicsToss keeps a bounce entity moving after a hard f
       },
       collision: {
         move(_start, _mins, _maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
         },
         pointContents() {
           return content.CONTENT_EMPTY;
@@ -2584,7 +2584,7 @@ void test('ServerPhysics.physicsToss settles non-bounce tosses on walkable groun
       },
       collision: {
         move(_start, _mins, _maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
         },
         pointContents() {
           return content.CONTENT_EMPTY;
@@ -2653,7 +2653,7 @@ void test('ServerPhysics.physics applies gravity and toss movement for one frame
       collision: {
         move(start, mins, maxs, end) {
           moveCalls.push({ start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null, plane: new CollisionPlane(new Vector(), 0.0) });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null, plane: new CollisionPlane(new Vector(), 0.0) });
         },
         pointContents() {
           return content.CONTENT_EMPTY;

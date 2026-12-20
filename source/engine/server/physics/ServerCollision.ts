@@ -36,7 +36,7 @@ export interface CollisionHost {
  * move may touch in the area's tree, skips the ones the move ignores (its owner, triggers, ...) and keeps the nearest
  * hit (`move`).
  */
-export class ServerCollision extends EntityCollision {
+export class ServerCollision extends EntityCollision<ServerEdict> {
   static readonly MISSILE_MINS = new Vector(-15.0, -15.0, -15.0);
   static readonly MISSILE_MAXS = new Vector(15.0, 15.0, 15.0);
 
@@ -46,7 +46,7 @@ export class ServerCollision extends EntityCollision {
    * @param sv The server whose entities, area and time the traces use.
    * @param modelSource World and models of that server.
    */
-  constructor(sv: CollisionHost, modelSource: CollisionModelSource) {
+  constructor(sv: CollisionHost, modelSource: CollisionModelSource<ServerEdict>) {
     super({
       get con() {
         return sv.con;
@@ -65,7 +65,7 @@ export class ServerCollision extends EntityCollision {
    * Emit a developer-only summary for point-trace hits so live repros can
    * distinguish world hull issues from dynamic-entity hits.
    */
-  _debugLogPointTraceHit(trace: CollisionTrace, start: Vector, end: Vector, mins: Vector, maxs: Vector): void {
+  _debugLogPointTraceHit(trace: CollisionTrace<ServerEdict>, start: Vector, end: Vector, mins: Vector, maxs: Vector): void {
     if (!this._isPointTrace(mins, maxs)) {
       return;
     }
@@ -181,7 +181,7 @@ export class ServerCollision extends EntityCollision {
    * Run narrow-phase tracing against a touched entity using the correct extents.
    * @returns The collision trace against the touched entity.
    */
-  _traceTouch(clip: MoveClip, touch: ServerEdict): CollisionTrace {
+  _traceTouch(clip: MoveClip, touch: ServerEdict): CollisionTrace<ServerEdict> {
     const touchState = this._shouldUseHullFallbackForTouch(clip, touch)
       ? this._getHullFallbackState(touch)
       : (this._getEntityCollisionState(touch) ?? this._getHullFallbackState(touch));
@@ -206,7 +206,7 @@ export class ServerCollision extends EntityCollision {
   /**
    * Replace the current best clip trace when a touched entity produced a nearer hit.
    */
-  _updateClipTrace(clip: MoveClip, touch: ServerEdict, trace: CollisionTrace): void {
+  _updateClipTrace(clip: MoveClip, touch: ServerEdict, trace: CollisionTrace<ServerEdict>): void {
     if (trace.allsolid || trace.startsolid || trace.fraction < clip.trace.fraction) {
       trace.ent = touch;
       clip.trace = trace;
@@ -310,7 +310,7 @@ export class ServerCollision extends EntityCollision {
     end: Vector,
     type: Defs.moveTypes,
     passedict: ServerEdict | null,
-  ): CollisionTrace {
+  ): CollisionTrace<ServerEdict> {
     const clip = this._createMoveClip(start, mins, maxs, end, type, passedict);
 
     this.clipToLinks(clip);

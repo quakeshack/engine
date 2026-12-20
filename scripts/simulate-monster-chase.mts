@@ -93,7 +93,7 @@ async function loadWorld(mapname: string): Promise<World> {
     getWorldEntity: () => worldEdict,
     getWorldModel: () => model,
     getModelByIndex: () => model,
-  } as unknown as CollisionModelSource;
+  } as unknown as CollisionModelSource<ServerEdict>;
   // ServerCollision asks its host for the edict list (the world is edict 0) and for the area tree, which is empty here.
   const host = {
     server: { edicts: [worldEdict], time: 0 },

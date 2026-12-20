@@ -190,7 +190,7 @@ function assertMonsterTouchUsesMeshHullFallback({
     assert.ok(collisionState instanceof expectedStateCtor);
 
     const trace = collision._traceTouch({
-      trace: new CollisionTrace(new Vector(80, 16, 16), {
+      trace: new CollisionTrace<ServerEdict>(new Vector(80, 16, 16), {
         fraction: 1.0,
         allsolid: false,
         startsolid: false,
@@ -283,8 +283,8 @@ function withSkeletalEntity(
  * Traces a line through a `SOLID_MESH` entity that has the model, at the entity's frame.
  * @returns The trace and the collision state the entity got.
  */
-function traceSkeletalEntity(model: IQMModel, frame: number, start: Vector, end: Vector): { trace: CollisionTrace; state: unknown } {
-  let result: { trace: CollisionTrace; state: unknown } | null = null;
+function traceSkeletalEntity(model: IQMModel, frame: number, start: Vector, end: Vector): { trace: CollisionTrace<ServerEdict>; state: unknown } {
+  let result: { trace: CollisionTrace<ServerEdict>; state: unknown } | null = null;
 
   withSkeletalEntity(model, frame, [], (collision, edict) => {
     result = { state: collision._getEntityCollisionState(edict), trace: collision.clipMoveToEntity(edict, start, Vector.origin, Vector.origin, end) };
@@ -441,10 +441,10 @@ void describe('ServerCollision', () => {
 
         collision._clipMoveToHullState = (state, start, mins, maxs, end) => {
           if (state.ent !== worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
           }
 
-          return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
+          return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
         };
 
         const trace = collision.move(
@@ -631,10 +631,10 @@ void describe('ServerCollision', () => {
 
         collision._clipMoveToHullState = (state, _start, _mins, _maxs, end) => {
           if (state.ent !== bspEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
           }
 
-          return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
+          return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
         };
 
         const trace = collision.move(
@@ -698,10 +698,10 @@ void describe('ServerCollision', () => {
           traceCalls.push({ ent: state.ent, mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
           if (state.ent === worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
+            return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
           }
 
-          return new CollisionTrace(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
+          return new CollisionTrace<ServerEdict>(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
         };
 
         const start = new Vector(0, 0, 0);
@@ -799,10 +799,10 @@ void describe('ServerCollision', () => {
           traceCalls.push({ ent: state.ent, start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
           if (state.ent === worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
           }
 
-          return new CollisionTrace(new Vector(20, 40, 40), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: state.ent, inopen: true, inwater: false });
+          return new CollisionTrace<ServerEdict>(new Vector(20, 40, 40), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: state.ent, inopen: true, inwater: false });
         };
 
         const start = new Vector(10, 20, 30);
@@ -869,14 +869,14 @@ void describe('ServerCollision', () => {
           traceCalls.push({ ent: state.ent, start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
           if (state.ent === worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
           }
 
           if (state.ent === farEdict) {
-            return new CollisionTrace(new Vector(60, 0, 0), { fraction: 0.6, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -60), ent: farEdict });
+            return new CollisionTrace<ServerEdict>(new Vector(60, 0, 0), { fraction: 0.6, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -60), ent: farEdict });
           }
 
-          return new CollisionTrace(new Vector(20, 0, 0), { fraction: 0.2, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: nearEdict, inopen: true, inwater: false });
+          return new CollisionTrace<ServerEdict>(new Vector(20, 0, 0), { fraction: 0.2, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: nearEdict, inopen: true, inwater: false });
         };
 
         const trace = collision.move(

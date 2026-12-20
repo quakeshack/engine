@@ -13,6 +13,7 @@ import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts'
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
+import type { ClientCollisionTarget } from '../../source/engine/client/ClientPhysics.ts';
 import { assertNear } from '../support/assertions.ts';
 
 /**
@@ -401,7 +402,7 @@ void describe('ClientEntities.emit keeps the light of an entity out of the walls
    * @param wallX where the wall is
    * @returns a traceStaticWorldLine() mock
    */
-  function wallAt(wallX: number): (start: Vector, end: Vector) => CollisionTrace {
+  function wallAt(wallX: number): (start: Vector, end: Vector) => CollisionTrace<ClientCollisionTarget> {
     return (start: Vector, end: Vector) => {
       if (start[0] >= wallX) {
         return new CollisionTrace(start.copy(), { fraction: 0, allsolid: true, startsolid: true });
@@ -424,7 +425,7 @@ void describe('ClientEntities.emit keeps the light of an entity out of the walls
    * @param before What to do with the registry before the pass.
    * @returns The registry after the pass.
    */
-  function emitWorld(trace: (start: Vector, end: Vector) => CollisionTrace, flashing = true, before: (clientEntities: ClientEntities) => void = () => {}): ClientEntities {
+  function emitWorld(trace: (start: Vector, end: Vector) => CollisionTrace<ClientCollisionTarget>, flashing = true, before: (clientEntities: ClientEntities) => void = () => {}): ClientEntities {
     const clientEntities = new ClientEntities();
 
     withEngineMocks({
