@@ -54,7 +54,7 @@ never edited by hand. Transport code that only has a name at run time (worker me
 
 | Event | Arguments | Description |
 | - | - | - |
-| console.print-line | 1. line | When a full line has been written to the console. |
+| console.print-line | 1. line, 2. severity (`info`, `warning` or `error`) | When a full line has been written to the console. The severity is the most serious of the `Con.Print*` calls that wrote the line (`PrintWarning` is `warning`, `PrintError` is `error`, the rest `info`); the browser prints the line with `console.info`/`warn`/`error` (development builds only), the dedicated server to stdout, or to stderr for a warning or an error. |
 
 ### Cvars
 

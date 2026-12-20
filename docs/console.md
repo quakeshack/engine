@@ -16,6 +16,10 @@ built without dependencies and given a clock and the `developer` switch through 
 somewhere else (a server worker prints to the console of the page) hands it over with `Con.useDelegate()`; everything the
 shared code prints then goes there instead of into a buffer nobody sees.
 
+Every finished line is also published as `console.print-line` with a severity: `PrintWarning` and `PrintError` reach the
+browser's developer tools as `console.warn` and `console.error` (everything else as `console.info`; a production build strips
+all `console.*` calls, see `vite.config.mjs`), and a dedicated server writes them to stderr instead of stdout. A line written by several calls takes the most serious of them.
+
 `client/ConsoleOverlay.ts` is what shows the buffer and nothing else: `isOpen`, `forcedup`, `vislines`, the toggle and message
 mode commands, and the `Draw*` methods below. Everything on this page called `ConsoleOverlay.isOpen`, `ConsoleOverlay.forcedup`, `ConsoleOverlay.vislines`,
 `ConsoleOverlay.ToggleConsole_f`, `ConsoleOverlay.DrawNotify`, `ConsoleOverlay.DrawInput` or `ConsoleOverlay.DrawConsole` is a member of `ConsoleOverlay`.

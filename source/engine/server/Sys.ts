@@ -2,7 +2,7 @@
 
 import type { AddressInfo } from 'node:net';
 import type { REPLEval } from 'node:repl';
-import { argv, stdout, exit } from 'node:process';
+import { argv, stdout, stderr, exit } from 'node:process';
 import { start } from 'repl';
 
 import express from 'express';
@@ -16,6 +16,7 @@ import Q from '../../shared/Q.ts';
 import type COM from '../common/Com.ts';
 import type NET from '../network/Network.ts';
 import type { SystemServices } from '../common/Services.ts';
+import type { ConsoleSeverity } from '../../shared/EngineEvents.ts';
 import WorkerManager from '../common/WorkerManager.ts';
 import workerFactories from '../common/WorkerFactories.ts';
 
@@ -108,8 +109,9 @@ export default class DedicatedSys implements SystemServices {
     // Initialize command-line arguments
     this.#dependencies.com().InitArgv(argv);
 
-    eventBus.subscribe('console.print-line', (line: string) => {
-      stdout.write(line + '\n');
+    // Warnings and errors are diagnostics, which go to stderr, so that a log collector can tell them apart.
+    eventBus.subscribe('console.print-line', (line: string, severity: ConsoleSeverity) => {
+      (severity === 'info' ? stdout : stderr).write(`${line}\n`);
     });
 
     // Record the initial time

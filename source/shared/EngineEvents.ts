@@ -48,6 +48,13 @@ export type CrashEventReason =
     };
 
 /**
+ * How serious a line written to the console is, as `console.print-line` carries it: `warning` and `error` come from
+ * `Con.PrintWarning` and `Con.PrintError` and go to the platform's own channel for them (`console.warn` and
+ * `console.error` in a browser, stderr on a dedicated server), everything else is `info`.
+ */
+export type ConsoleSeverity = 'info' | 'warning' | 'error';
+
+/**
  * Every event the engine publishes on its realm bus: the event name and, as a labeled tuple, its arguments.
  *
  * This is the one place that says what an event looks like. `docs/events.md` documents the same names, and
@@ -89,7 +96,7 @@ export interface EngineEventMap {
   'menu.closed': [name: string | null];
 
   // Console
-  'console.print-line': [line: string];
+  'console.print-line': [line: string, severity: ConsoleSeverity];
 
   // Cvars
   'cvar.registered': [name: string];

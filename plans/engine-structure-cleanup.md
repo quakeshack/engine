@@ -2,14 +2,15 @@
 
 ## Status
 
-Planned 2026-12-19, nothing implemented. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+Planned 2026-12-19. Phase 1 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
 "Mechanical cleanup" group: one phase per item, in the order of G1.
 
 - **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
   one per plan). No game repo is touched by any phase here.
 - **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
   dead id1 leftovers that plan's search found in the engine.
-- **Next:** Phase 1, console warnings and errors.
+- **Done:** Phase 1 (console warnings and errors), 2026-12-20; see its log below.
+- **Next:** Phase 2, errors with a class. Ask open question 2 first.
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
 
@@ -311,10 +312,52 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
 - Phase 7: none (deletions of things nothing reads; `npm run typecheck` with Hellwave checked out
   is the check).
 
+## Decisions
+
+1. **Phase 1, 2026-12-20:** `console.print-line` carries a severity as its second argument
+   (`ConsoleSeverity = 'info' | 'warning' | 'error'`, in `source/shared/EngineEvents.ts`), not direct
+   `console.warn`/`error` calls. A line written by several calls takes the most serious of them, not the severity of
+   the call that ends it (decided with the developer in the same question; this replaces the rule in Design A).
+
 ## Open questions
 
-1. Phase 1: a severity argument on `console.print-line` (recommended) or direct `console.warn`/`error`?
+1. *(Phase 1: decided, see Decisions 1.)*
 2. Phase 2: may a bad temp entity type (`ClientServerCommandHandlers.ts:492`) drop the connection
    (`HostError`) instead of crashing the page? What replaces the two `Host.Error` calls?
 3. Phase 3: where the shared character code names live (a `const enum` in `source/shared/`, name
    to pick).
+
+## Phase log
+
+### What actually shipped in Phase 1 (2026-12-20)
+
+- **Shipped** (committed on `engine-structure`):
+  - `source/shared/EngineEvents.ts`: `ConsoleSeverity` type; `console.print-line` is `[line, severity]`.
+  - `source/engine/common/Console.ts`: `Print` and the new private `#print(msg, color, severity)`; `PrintWarning` and
+    `PrintError` go through `#print` with `'warning'`/`'error'`. `ConsoleLine` has a `severity`, raised to the most
+    serious call that writes to the line (`SEVERITY_RANK`), published with the line. The two TODOs (old lines 167 and
+    177) are gone. `Print`'s signature is unchanged.
+  - `source/engine/client/Sys.ts`: the subscriber prints through `Sys.#printToDevTools` (`console.info`/`warn`/`error`);
+    `Sys.Print` publishes `'info'`.
+  - `source/engine/server/Sys.ts`: `info` to stdout, `warning` and `error` to stderr.
+  - Workers: nothing to change. Worker output arrives on the page through `con.PrintWarning`/`PrintError` already
+    (`WorkerManager.ts:105-110`, `WorkerServerController.ts:418-421`), checked by reading.
+- **Deviations:** the line takes the most serious severity of its calls (Decisions 1), not that of the call ending it.
+- **Tests:** `test/common/console.test.ts`, `describe('console.print-line')`: each `Print*` method's severity, a line
+  built from several calls (error in the middle, warning at the start), and that a severity does not carry over to the
+  next line. ESLint clean on every touched file, `npm run typecheck` zero, `npm test` 3936/3936 passing.
+- **Verification:**
+  - Browser (one headless Chromium run, development build): boot lines arrive as `info`, `reset nosuchcvar_xyz` and
+    `exec doesnotexist.cfg` print their `Con.PrintWarning` line as `warning`, each line once. **Not seen:** a
+    `Con.PrintError` line as `console.error`; nothing printed one in that run (same `switch`, untested in a browser).
+  - **Production browser builds strip every `console.*` call** (`vite.config.mjs:56`, `:93`), so the dev tools channel
+    only exists in development builds. Written into `docs/console.md` and the `docs/events.md` row.
+  - Dedicated server (the dev build, started with `+exec doesnotexist.cfg +reset nosuchcvar_xyz`): stderr got exactly
+    the two warnings, stdout everything else.
+- **Docs:** `docs/events.md` (`console.print-line` row: arguments and where it goes), `docs/console.md` (one
+  paragraph under "Text buffer and overlay").
+- **Left open:**
+  - The legacy color code block in `Console.#print` (Phase 3 names its codes) also reassigns its `msg` parameter, has
+    no `default: break;`, and `lineColor.set(...)` changes the caller's `Vector` when a color and a code `1`/`2` come
+    together. Phase 3 tidies that block while it is there.
+  - The HTML `#console` list in `client/Sys.ts` shows every line the same; giving warning lines a class was not asked.
