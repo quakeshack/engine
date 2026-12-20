@@ -83,7 +83,10 @@ stays open for the rest of G1):
 - [engine-structure-cleanup.md](engine-structure-cleanup.md): all seven phases done 2026-12-20 (the "Mechanical
   cleanup" group of G1 below); see that plan's Status for which are committed. Last run: `npm test` 3947 of 3947,
   `npm run typecheck` 0 errors, ESLint clean, both production builds succeed.
-- Next: the developer picks the next G1 design item, or opens the PR for `engine-structure` first.
+- 2026-12-20: the developer picked G1 design item 4 (cvar system) as the next design item. Plan written:
+  [cvar-system.md](cvar-system.md), its Q1 to Q4 decided (declared ranges that every `set()` clamps, `DEFERRED` as a
+  latch for the next map, an `onChange` callback for the owner, engine and both games), four phases. No code changed.
+- Next: Phase 1 of [cvar-system.md](cvar-system.md) in a fresh session.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -471,6 +474,9 @@ comes first; the order of the rest is open.
    (Phase 4 was decision 6 of that plan: tests no longer reach into `_` members of the collision classes).*
 4. **Cvar system:** change hooks, `DEFERRED` (prints "applied on the next map" but applies at
    once), min/max clamping ([Cvar.ts:32](../source/engine/common/Cvar.ts#L32), [:121](../source/engine/common/Cvar.ts#L121), [:220](../source/engine/common/Cvar.ts#L220); triage Tier 4).
+   *Plan written 2026-12-20, [cvar-system.md](cvar-system.md): ranges declared on the variable and clamped by every
+   `set()`, `DEFERRED` renamed `LATCH` and kept as a latch for the next map, an `onChange` callback for the owner;
+   four phases, the last moves both games.*
 5. **Timers bound to scopes:** 16 raw `setTimeout`/`setInterval` in the engine (7 in
    `NetworkDrivers.ts`); find which must die with a connection or map and give them a `Scope`.
 6. **Model precache during play** (F2): a protocol message like `svc.loadsound`, client loading,
