@@ -1,0 +1,254 @@
+# Engine API names: one naming rule for what a game calls, Quake's client namespaces gone
+
+## Status
+
+Planned 2026-12-20. G1 design item 2 ("Client API names") in [plan-file-sync.md](plan-file-sync.md), picked by the
+developer as the next design item after cvar-system.md (2026-12-20). No code changed.
+
+- **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3), and the same branch in
+  both games: `source/game/id1` and Hellwave (each on its own `engine-structure` since cvar-system Phase 4).
+- **Decided 2026-12-20:** Q1 to Q4, each as recommended (see "Decisions"): PascalCase methods and camelCase
+  properties on both APIs, the topic namespaces `View`, `Screen`, `Time`, `Session`, an `Iterate` prefix for
+  generators, and the full reach (both APIs, `ServerEngineAPI extends CommonEngineAPI`, the engine's and games' own
+  generators).
+- **Next:** Phase 1 (the client API) in a fresh session. Nothing blocks it.
+- Line references are as of `99b0131a`.
+
+## Context
+
+Researched 2026-12-20 from the code at `99b0131a` (engine, id1 and Hellwave read by hand). Nothing was run.
+
+### What G1 item 2 asks
+
+From the retired `.plan` ("Code smell"): "go over the client API again, too much confusing lingo here and there after
+me hacking in lots of features", and "make clear that a function is a generator: `getFaces()` --> `facesIter()`".
+The audit named the `CL`, `SV`, `VID`, `SCR` namespaces in `ClientEngineAPI`, `ModForName`, `ModById`, `AllocDlight`,
+`CL.time` to `localtime` (a FIXME at [ClientEngineAPI.ts:685](../source/engine/client/ClientEngineAPI.ts#L685),
+handed to this item by engine-structure-cleanup.md Phase 5), `CL.intermission` next to `CL.intermissionState`, and a
+naming rule for generators. It changes the game contract, so both games move with it in the same step (the
+TypeScript rules: "Change both sides of a shared contract in one step").
+
+### Two naming styles side by side
+
+[ClientEngineAPI.ts](../source/engine/client/ClientEngineAPI.ts) (1323 lines, extends
+[CommonEngineAPI.ts](../source/engine/common/CommonEngineAPI.ts)) has grown in two layers:
+
+- **Quake's layer**: flat PascalCase methods (`DrawPic`, `LoadSound`, `ModForName`, `AllocDlight`, `Traceline`, 38 in
+  all, :230-642) and four namespaces named after Quake's C modules, holding properties in Quake's lowercase-joined
+  spelling: `CL` (:648, 16 members: `viewangles`, `vieworigin`, `maxclients`, `paused`, `viewContents`, `levelname`,
+  `entityNum`, `time`, `gametime`, `frametime`, `intermission` get and set, `intermissionState`, `score()`,
+  `serverInfo`, `connected`, `gravity`), `SV` (:739, `active`), `VID` (:748, `width`, `height`, `pixelRatio`), `SCR`
+  (:770, `viewsize`, `viewRect`).
+- **The newer layer**: namespaces named for a topic: `Key` (:760), `View` (:793), `Effects` (:810), `PostProcess`
+  (:878), `Menu` (:920), `Multiplayer` (:1261), `SaveSlots` (:1293). Their method casing is mixed: `Menu`,
+  `Multiplayer` and `SaveSlots` use PascalCase (`Menu.RegisterPage`, `SaveSlots.List`), `Key`, `View`, `Effects` and
+  `PostProcess` use camelCase (`Key.getKeyForBinding`, `View.calculateDefault`, `Effects.particleBurst`,
+  `PostProcess.setStack`).
+
+[ServerEngineAPI.ts](../source/engine/server/ServerEngineAPI.ts) is PascalCase throughout (51 members) and does not
+extend `CommonEngineAPI`: it repeats `registered`, `gameFlavors`, `AppendConsoleText`, `GetCvar`, `SetCvar`,
+`RegisterCvar`, the four console prints and `ParseQC` (:77-164) with the same bodies. Nothing in the games names the
+`CommonEngineAPI` type (`GameInterfaces.ts:33` exports it, nobody imports it).
+
+### What the games use
+
+Non-test call sites at `99b0131a`, id1 / Hellwave:
+
+| Member | id1 | Hellwave | Notes |
+|---|---|---|---|
+| `CL.time` | 41 together | | local time: client entity lifetimes, light `die`, animations |
+| `CL.gametime` | 14 together | | the server's time of the last message |
+| `CL.connected`, `paused`, `maxclients`, `intermission`, `intermissionState`, `viewContents`, `frametime`, `entityNum`, `vieworigin`, `score()`, `viewangles`, `levelname` | 2 to 7 each | | `CL.` in 14 files of the two games |
+| `CL.intermission = true/false` | 2 | 0 | id1's HUD switches the engine's intermission view itself ([HUD.ts:627](../source/game/id1/client/HUD.ts#L627), [:698](../source/game/id1/client/HUD.ts#L698)), because id1 starts its intermission with its own client event, not `svc.intermission` |
+| `SV.active` | 6 together | | |
+| `VID.width`/`height`, `SCR.viewsize`/`viewRect` | 1 to 2 each | | |
+| `ModForName` | 5 | 1 | |
+| `AllocDlight` | 6 | 0 | |
+| `Effects.*`, `PostProcess.*`, `View.*` | 9, 10, 1 together | | |
+| `Menu.*` | 133 together | | PascalCase already |
+| `GetEntities`, `GetVisibleEntities` | 0 / 1 | 2 / 0 | generators |
+| `FindAllByFieldAndValue`, `FindAllByFilter`, `GetClients` (server) | 3 / 5 / 8 together | | generators |
+| `FindByFieldAndValue` (server, `@deprecated`) | 2 | 0 | id1's `BaseEntity.findFirstEntityByFieldAndValue` and the QuakeC-style `find` chain ([BaseEntity.ts:833](../source/game/id1/entity/BaseEntity.ts#L833), [:847](../source/game/id1/entity/BaseEntity.ts#L847)) |
+| `ModById`, `AllocEntity` (client), `TracelineLegacy` (server) | 0 | 0 | no caller in the engine either |
+| `SetPmoveConfiguration` (both) | 0 | 0 | kept: the documented switch for a Quake 2 style game ([game-module-contract.md:164](../docs/game-module-contract.md#L164)) |
+
+Test doubles of the client API in id1's and Hellwave's tests (`source/game/id1/test/client/fixtures.ts` and about ten
+more) build `CL: { time, ... }` objects; the compiler lists them when the shape changes
+(game-module-contract.md, "Changing the contract", step 4).
+
+### Generators
+
+The engine API has five: `ClientEngineAPI.GetEntities`, `GetVisibleEntities`, `ServerEngineAPI.FindAllByFieldAndValue`,
+`FindAllByFilter`, `GetClients`. Nothing in their names says they are lazy, and laziness is what bites:
+`FindInRadius` returns an array because, as its comment says, "used to be a generator, but we need to return an array
+due to changing linked lists in between" ([ServerEngineAPI.ts:388](../source/engine/server/ServerEngineAPI.ts#L388)).
+TypeScript now rejects `.length` or an index on a generator, which was the original JavaScript worry; what it does not
+catch is a loop that changes what it walks, or a generator iterated twice.
+
+Elsewhere in engine and `source/shared/` there are about 15 more, named every way: `facesIter`, `sidesIter`
+(`BSP.ts`, the `.plan`'s own suggestion), `leafFaces`, `queryAABB`, `querySphere`, `queryAll` (`Octree.ts`,
+`CollisionStates.ts`), `traversePVS`, `spawnedClients`, `getEntities`, `getVisibleEntities` (`ClientEntities.ts`),
+`ParseEntityLump`, `Cvar.Filter`, `values` (`EnvProbeVariantCache.ts`, the iterator protocol's own name). In the games:
+id1's `BaseEntity.findAllEntitiesByFieldAndValue` and four private ones in Hellwave's `Zones.ts`.
+
+### The intermission pair
+
+`CL.intermission` reads `clientRuntimeState.intermission > 0` and writes `value ? 1 : 0`; `CL.intermissionState`
+reads the number itself (0 none, 1 map exit, 2 finale, 3 cutscene, set by `svc.intermission`, `svc.finale`,
+`svc.cutscene` in [ClientServerCommandHandlers.ts:845-862](../source/engine/client/ClientServerCommandHandlers.ts#L845-L862)).
+A getter and a setter of one name that read and write different things, next to a second getter for the real value.
+
+## Decisions
+
+Asked and answered by the developer, 2026-12-20 (the options are kept under "Open questions" for the record):
+
+- **Q1 (a):** on both engine APIs methods are PascalCase, properties camelCase (Design A).
+- **Q2 (a):** `CL`, `SV`, `VID`, `SCR` become the topic namespaces `View`, `Screen`, `Time`, `Session` (Design B).
+- **Q3 (a):** a generator's name starts with `Iterate` (`iterate` inside the engine); `Find*` returns one or `null`,
+  a plural noun or `Get*` an array (Design D).
+- **Q4 (a):** both engine APIs, `ServerEngineAPI extends CommonEngineAPI` (Design E), and the engine's and the games'
+  own generators in Phase 3.
+
+Settled without asking (implementation detail or a project rule already covers it):
+
+1. **No aliases.** The old names go in the same step as the new ones come, in engine and both games, as the protocol
+   44 sequence renames did (game-module-contract.md). `npm run typecheck` with both games checked out finds every
+   caller.
+2. **Unused members go:** `ClientEngineAPI.ModById`, `AllocEntity`, `ServerEngineAPI.TracelineLegacy` (no caller
+   anywhere). `SetPmoveConfiguration` stays (documented extension point).
+3. **`FindByFieldAndValue` loses its `@deprecated`**: a single first match is a legitimate question, and the naming rule
+   (D below) tells it apart from the generator. Its `startEdictId` FIXMEs (`:421`, `:443`) are answered in Phase 2.
+4. **Intermission:** one read-only `intermission` of a shared enum (none, map exit, finale, cutscene) and a method to
+   set it, which id1's HUD calls with "map exit" and "none". id1's behavior does not change.
+5. **Property spelling:** camelCase words (`maxClients`, `levelName`), no Quake run-togethers.
+
+## Goals
+
+- One rule for names on both engine APIs, written where the next member's author finds it.
+- `CL`, `SV`, `VID` and `SCR` replaced by namespaces named for what they hold.
+- Abbreviations gone from the API (`Mod`, `Dlight`, `Alloc`), and the time triple named for what each time is.
+- A generator says it is one by its name.
+- `ServerEngineAPI` extends `CommonEngineAPI` instead of repeating it.
+
+## Non-goals (this pass)
+
+- Regrouping the flat top level of `ClientEngineAPI` (`Draw*`, `Load*`, sounds, models) into namespaces: a much larger
+  move of every game file for little gain; the rule (A) applies to the members as they are.
+- The data editions (`registered`, `gameFlavors`, `ShowSellScreen`: G1 item 10) and `teamplay` (G1 item 11): their
+  own plans, which will name new members by this plan's rule.
+- `ClientEngineAPI.Menu`'s widget class getters (`Menu.Slider`, ...): already PascalCase class names.
+- Behavior: nothing a player sees changes.
+
+## Design
+
+Written for the answers to Q1 to Q4 (all as recommended).
+
+### A. The rule (Q1)
+
+Into `.github/instructions/code-style-guide.instructions.md` (a cross-cutting rule, one or two lines) and, with the
+reasoning, a "Naming" section of [game-module-contract.md](../docs/game-module-contract.md):
+
+- On `ClientEngineAPI`, `ServerEngineAPI` and `CommonEngineAPI` every **method** is PascalCase, every **property**
+  (getter) camelCase, every **namespace** PascalCase and named for a topic. A static facade's convention (`Con.Print`),
+  and the one the server side and most of the client side already follow.
+- No abbreviations except acronyms (`PVS`, `RGB`). Quake's terms that are words in their own right stay (`Pic`,
+  `Traceline`, `Lightstyle`).
+- Generators: rule D.
+
+What renames under it, besides B to E: `Key.getKeyForBinding` → `Key.GetKeyForBinding`, `View.calculateDefault` →
+`View.CalculateDefault`, the seven `Effects.*` (`Effects.ParticleBurst`, ...), the four `PostProcess.*`
+(`PostProcess.SetStack`, ...), `ServerEngineAPI.maxplayers` → `maxPlayers`.
+
+### B. The Quake namespaces (Q2)
+
+| Today | New |
+|---|---|
+| `CL.viewangles`, `CL.vieworigin`, `CL.viewContents` | `View.angles`, `View.origin`, `View.contents` |
+| `CL.entityNum` | `View.entityNum` (the entity the view is from) |
+| `SCR.viewsize`, `SCR.viewRect` | `View.size`, `View.rect` |
+| `VID.width`, `VID.height`, `VID.pixelRatio` | `Screen.width`, `Screen.height`, `Screen.pixelRatio` |
+| `CL.time`, `CL.gametime`, `CL.frametime` | `Time.local`, `Time.game`, `Time.frame` (resolves the FIXME at :685) |
+| `CL.connected`, `CL.paused`, `CL.maxclients`, `CL.levelname`, `CL.serverInfo`, `CL.gravity` | `Session.connected`, `.paused`, `.maxClients`, `.levelName`, `.serverInfo`, `.gravity` |
+| `SV.active` | `Session.hosting` (this client runs the server it plays on) |
+| `CL.score(num)` | `Session.GetScore(num)` |
+| `CL.intermission`, `CL.intermissionState` | `Session.intermission` (read-only, the enum of decision 4), `Session.SetIntermission(mode)` |
+
+`View` exists already (`calculateDefault`); the view's state joins it. The JSDoc of each member says what it is read
+from and when it changes, and gets a return type where it has none (`score`, `serverInfo` at :711-716).
+
+### C. Renamed top-level members
+
+`ModForName` → `GetModel` (the model must be precached, as today), `AllocDlight` → `AllocateDynamicLight`, and the
+removals of decision 2. The rest of the flat top level keeps its names.
+
+### D. Generators (Q3)
+
+A generator's name starts with `Iterate`: `IterateEntities`, `IterateVisibleEntities` (client), `IterateClients`,
+`IterateByFieldAndValue`, `IterateByFilter` (server), with a JSDoc line that the walk is lazy and sees changes made
+during it. `Find*` returns one or `null`, a plural noun or `Get*` an array. Under Q4 (a) the same goes for the engine's
+own generators (camelCase there: `iterateFaces`, `iterateLeafFaces`, ...) and the games' (`iterateAllEntitiesByFieldAndValue`
+in id1's `BaseEntity`, Hellwave's private ones); `values()` keeps its name (iterator protocol).
+
+### E. `ServerEngineAPI extends CommonEngineAPI`
+
+The server API drops its copies of the common members (:77-164) and calls `super(edition)`. `GameInterfaces.ts`
+needs nothing: its types are derived from the classes.
+
+## Phasing
+
+Each phase moves the engine and both games together and ends with `npm run typecheck` at zero with both games checked
+out, `npm test` and ESLint green.
+
+1. **The client API**: rule A written down, B, C, D on the client API, the client side of A (`Key`, `View`,
+   `Effects`, `PostProcess`), decision 4. id1 and Hellwave and their test doubles. Browser pass with both games (HUD,
+   intermission at the end of a map, effects, menus). Commits: id1, Hellwave, outer with the pointer.
+2. **The server API**: E, D on the server API, `maxPlayers`, decision 3 and the `startEdictId` FIXMEs,
+   `TracelineLegacy`. Both games. A short browser pass (a map with triggers, a level change).
+3. **The engine's own generators** (Q4 (a)): the ~15 internal ones and the games' own, rule D. No contract
+   change; no browser pass needed beyond the tests.
+
+## Documentation
+
+- `.github/instructions/code-style-guide.instructions.md`: the rule (Phase 1), the generator line (Phase 1; it
+  holds for the whole code base, which Phase 3 makes true).
+- `docs/game-module-contract.md`: a "Naming" section (Phase 1); its mentions of `ModForName`, `AllocDlight` and
+  `Effects.*` (Phase 1), of server members (Phase 2).
+- `docs/client-entities.md` (8 mentions), `docs/color-shifts.md`, `docs/sprites.md`, `docs/skeletal-models.md`,
+  `docs/browser-verification.md`, `docs/post-process-effects.md`: the renamed members (Phase 1).
+- id1 and Hellwave: no `docs/` page mentions these members (checked); their `CLAUDE.md` neither.
+- JSDoc of every renamed member, and of `GameInterfaces.ts` where it names one.
+- `README.md`: no change (nothing a player or modder sees as a feature).
+
+## Testing
+
+Renames are checked by the compiler; the tests below cover what it cannot.
+
+- `test/common/client-engine-api-*.test.ts`: `Time.local`, `Time.game` and `Time.frame` read the three different
+  clocks (a swap would compile and break every client entity lifetime); `Session.intermission` reports each mode
+  `svc.intermission`/`finale`/`cutscene` set, and `SetIntermission` writes it.
+- id1 `test/client/`: the intermission event sets the engine's mode to map exit and clearing it to none (the HUD
+  path at `HUD.ts:627`/`:698` has no test today).
+- Phase 2: `ServerEngineAPI` still answers `registered`, `gameFlavors` and the cvar methods through
+  `CommonEngineAPI` (an existing server API test extended, not a copy of the source).
+- Browser: Phase 1 with id1 (HUD, `timedemo`-free normal play, the end-of-map intermission, an explosion, the options
+  menu) and Hellwave (HUD, buy menu); Phase 2 a level change with id1.
+
+## Open questions
+
+None open. Q1 to Q4 were answered 2026-12-20, each with its option (a) (see "Decisions"); the options as they were
+put:
+
+1. **Method casing on the engine APIs.** (a) PascalCase methods, camelCase properties, everywhere on both APIs
+   (*recommended*: what the server API and most of the client API do; renames 13 methods in `Key`, `View`, `Effects`,
+   `PostProcess`). (b) camelCase methods everywhere (the convention of the engine's newer classes; renames about 100
+   members and touches nearly every game file).
+2. **What replaces `CL`, `SV`, `VID`, `SCR`.** (a) Topic namespaces `View`, `Screen`, `Time`, `Session` as in B
+   (*recommended*: matches the newer layer, `View` exists). (b) Flat properties on the API (`engine.localTime`,
+   `engine.viewAngles`). (c) The same four groups spelled out (`Client`, `Server`, `Video`, `Screen`): least churn, but
+   `Client` on the client API says nothing.
+3. **How a generator says it is one.** (a) An `Iterate` prefix (*recommended*). (b) An `Iter` suffix, as `BSP.ts` and
+   the `.plan` have it (an abbreviation, against the style guide). (c) No naming rule: the return type says it.
+4. **How far the rule reaches.** (a) Both engine APIs, `ServerEngineAPI extends CommonEngineAPI`, and the engine's and
+   games' own generators in a third phase (*recommended*: about 15 internal names, mechanical, and the rule is then
+   true everywhere). (b) Both engine APIs and E, internal generators when touched. (c) The client API only, as the item
+   is titled, plus the rule for the server's five generators.

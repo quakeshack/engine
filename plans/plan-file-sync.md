@@ -98,7 +98,14 @@ stays open for the rest of G1):
   options sliders, Hellwave's latched `hw_rounds`, `hw_quiet_time` and its new-game menu; a browser pass with each
   game verified), committed as id1 `cfcd494`, Hellwave `2d14848` and the outer commit with the id1 pointer. The plan is done, and with it G1 design item 4. Last run: `npm test` 3969 of
   3969, `npm run typecheck` 0 errors, ESLint clean.
-- Next: the developer picks the next G1 item.
+- 2026-12-20: the developer picked G1 design item 2 (client API names) as the next design item. Plan written:
+  [engine-api-names.md](engine-api-names.md), its Q1 to Q4 decided (PascalCase methods and camelCase properties on both
+  engine APIs, `CL`/`SV`/`VID`/`SCR` replaced by the topic namespaces `View`, `Screen`, `Time`, `Session`, an `Iterate`
+  prefix for generators, reaching both APIs, `ServerEngineAPI extends CommonEngineAPI` and the engine's and games' own
+  generators), three phases, each moving engine and both games together. No code changed.
+- Left open from cvar-system.md Phase 4: a live check of mouse clicks and drags on id1's options sliders and
+  Hellwave's new-game number fields (the headless runs used the keyboard only).
+- Next: [engine-api-names.md](engine-api-names.md) Phase 1, in a fresh session.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -477,6 +484,10 @@ comes first; the order of the rest is open.
    `ModById`, `AllocDlight`, `CL.time` to `localtime`, `CL.intermission` next to
    `CL.intermissionState`, and a naming rule for generators (`*GetEntities`,
    `*FindAllByFieldAndValue`). This changes the game contract, so both games move with it.
+   *Plan written 2026-12-20, [engine-api-names.md](engine-api-names.md): one naming rule for both engine APIs
+   (PascalCase methods, camelCase properties, `Iterate` for generators), `CL`/`SV`/`VID`/`SCR` replaced by `View`,
+   `Screen`, `Time` and `Session`, `ServerEngineAPI extends CommonEngineAPI`, the engine's own generators renamed too;
+   three phases, Q1 to Q4 decided.*
 3. **Collision out of `server/physics/`:** `ServerCollision`, `ServerCollisionSupport` and the
    legacy hull code are used by the client as well ([ClientCollision.ts:9-13](../source/engine/client/ClientCollision.ts#L9-L13));
    they belong in `common/collision/`. *Plan written 2026-12-20, [collision-to-common.md](collision-to-common.md):
