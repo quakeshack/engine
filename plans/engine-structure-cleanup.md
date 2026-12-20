@@ -11,7 +11,7 @@ Planned 2026-12-19. Phases 1 to 5 done 2026-12-20. Part of G1 in [plan-file-sync
   dead id1 leftovers that plan's search found in the engine.
 - **Done:** Phase 1 (console warnings and errors), Phase 2 (errors with a class), Phase 3 (magic numbers),
   Phase 4 (`writeEntitiesToClient`) and Phase 5 (TODO/FIXME sweep), 2026-12-20; see their logs below. Phases 1 to 4
-  are committed on `engine-structure`; Phase 5 is uncommitted in the working tree until the developer says yes.
+  are committed on `engine-structure`; Phase 5 is committed too (`c3c410dd`).
 - **Next:** Phase 6, the `// CR:` port comments (Design F). Nothing blocks it; Phase 7 does not depend on it either.
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
@@ -517,7 +517,7 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
 
 ### What actually shipped in Phase 5 (2026-12-20)
 
-- **Shipped** (uncommitted in the working tree, on `engine-structure`). 41 TODO/FIXME at the start, not 50: Phases 1
+- **Shipped** (committed on `engine-structure`, `c3c410dd`). 41 TODO/FIXME at the start, not 50: Phases 1
   and 3 took six, game-entity-contract.md took the `FL_ITEM`, `BaseEntity` and beam event ones. 19 are left, every one
   true and tracked.
   - **Deleted as stale:** `ClientMessages.ts` "stateTime, parsecounttime" (no prediction reads either); `CL.Draw` "put
