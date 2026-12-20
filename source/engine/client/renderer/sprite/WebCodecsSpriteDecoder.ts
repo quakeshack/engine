@@ -3,6 +3,7 @@ import type { DecodedSpriteImages } from '../../../common/model/sprite/SpriteIma
 import { SpritePixels } from '../../../common/model/sprite/SpritePixels.ts';
 import { BrowserImagePixels } from './BrowserImagePixels.ts';
 import { SpriteImageDecoder } from './SpriteImageDecoder.ts';
+import { SysError } from '../../../common/Errors.ts';
 
 /**
  * Animated WebP through WebCodecs' `ImageDecoder`, which hands out every frame composited. It is the one format
@@ -20,7 +21,7 @@ export class WebCodecsSpriteDecoder extends SpriteImageDecoder {
 
   override async decode(buffer: ArrayBuffer, _format: ImageFormat, header: ImageHeader, _name: string): Promise<DecodedSpriteImages> {
     if (!(await ImageDecoder.isTypeSupported('image/webp'))) {
-      throw new Error('ImageDecoder does not take image/webp');
+      throw new SysError('ImageDecoder does not take image/webp');
     }
 
     const decoder = new ImageDecoder({ data: buffer, type: 'image/webp', colorSpaceConversion: 'none', preferAnimation: true });

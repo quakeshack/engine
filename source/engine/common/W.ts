@@ -1,5 +1,5 @@
 import { eventBus } from './EventBus.ts';
-import { CorruptedResourceError, MissingResourceError, NotImplementedError } from './Errors.ts';
+import { CorruptedResourceError, MissingResourceError, NotImplementedError, SysError } from './Errors.ts';
 import Q from '../../shared/Q.ts';
 
 /** Where WAD files, lumps and the palette are read from. */
@@ -38,7 +38,7 @@ export class WadLumpTexture {
     canvas.height = this.height;
     const ctx = canvas.getContext('2d');
     if (ctx === null) {
-      throw new Error('WadLumpTexture.toDataURL: 2D canvas context unavailable');
+      throw new SysError('WadLumpTexture.toDataURL: 2D canvas context unavailable');
     }
     const data = ctx.createImageData(canvas.width, canvas.height);
     data.data.set(new Uint8Array(this.data));

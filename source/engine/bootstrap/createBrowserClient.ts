@@ -28,6 +28,7 @@ import ScreenFrame from '../client/screen/ScreenFrame.ts';
 import COM from '../common/Com.ts';
 import Con from '../common/Console.ts';
 import Host from '../common/Host.ts';
+import { HostError } from '../common/Errors.ts';
 import Mod from '../common/Mod.ts';
 import NET from '../network/Network.ts';
 import InThreadServerController from '../server/InThreadServerController.ts';
@@ -144,7 +145,7 @@ export async function createBrowserClient(urls: URLs, buildConfig: BuildConfig):
       onNoclipAnglehack: (enabled) => { Host.noclip_anglehack = enabled; },
       publish: (name, ...args) => { eventBus.publishUntyped(name, ...args); },
       onSessionRequest: (request) => { ClientHost.HandleSessionRequest(request); },
-      onError: (message) => { relay?.closeAll(); Host.Error(message); },
+      onError: (message) => { relay?.closeAll(); Host.HandleCrash(new HostError(message)); },
       onCrash: (error) => { relay?.stop(); Host.HandleCrash(error); },
     });
 

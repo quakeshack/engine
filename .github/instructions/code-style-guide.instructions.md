@@ -28,6 +28,7 @@ Never reach into another class's private, protected or merely-public-for-tests m
 - More than three standalone functions become a class with static methods. `for...of` over `forEach`; `{}` over `Map` for a few fixed string keys.
 - **No old-style global objects** (`const GL = {}; GL.Foo = function`): a class with static members, no wrapper functions around simple operations. A static facade refers to itself as `ClassName.foo`, not `this.foo`; `CL.ts` and `ClientHost.ts` still mix both, standardize when tidying.
 - Console commands and cvars: conventions in `docs/console.md`.
+- Throw a class from `Errors.ts`, never a bare `Error`: `HostError` when the engine can drop the game and go on (bad server data, a map that fails to load), `SysError` or a subclass for anything it cannot recover from (`Host.HandleCrash` decides by class).
 - Abstract methods throw `NotImplementedError`. Strategy pattern (abstract base, implementations, registry) for polymorphism; composition over inheritance, shallow hierarchies.
 
 ### Comments

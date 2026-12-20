@@ -14,6 +14,7 @@ import Host from '../common/Host.ts';
 import ClientHost from './ClientHost.ts';
 import Key from './Key.ts';
 import { com } from './PageServices.ts';
+import { SysError } from '../common/Errors.ts';
 
 interface LegacyWheelEvent extends Event {
   readonly wheelDeltaY: number;
@@ -294,7 +295,7 @@ function unregisterWindowListeners(): void {
 function getRequiredElement(id: string): HTMLElement {
   const element = document.getElementById(id);
   if (element === null) {
-    throw new Error(`Missing required element #${id}`);
+    throw new SysError(`Missing required element #${id}`);
   }
   return element;
 }

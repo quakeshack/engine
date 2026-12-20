@@ -1,6 +1,7 @@
 import type { WebRTCDriver } from '../../network/NetworkDrivers.ts';
 import Con from '../../common/Console.ts';
 import { com, net, urls } from '../PageServices.ts';
+import { SysError } from '../../common/Errors.ts';
 
 /** Fixed reconnect delay for the `/browser` push channel, matching `WebRTCDriver`'s signaling reconnect. */
 const RECONNECT_DELAY_MS = 5000;
@@ -117,7 +118,7 @@ export default class SessionDiscovery {
    */
   static async listSessions(): Promise<DiscoveredSession[]> {
     if (!urls?.signalingURL) {
-      throw new Error('Signaling URL is unavailable');
+      throw new SysError('Signaling URL is unavailable');
     }
 
     const signalingUrl = new URL(urls.signalingURL);

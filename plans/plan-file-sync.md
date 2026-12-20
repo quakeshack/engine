@@ -80,7 +80,11 @@ stays open for the rest of G1):
   go through public behavior or a test subclass (`ScriptedServerCollision`). Its follow-ups (duplicate tests across
   two files, other classes' `_` members) are listed in that plan's Phase 4 log.
   Last run: `npm test` 3933 of 3933, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed.
-- Next: the developer picks the next G1 design item or cleanup phase. The cleanup's phases can run before, after or
+- [engine-structure-cleanup.md](engine-structure-cleanup.md) Phase 1 (console warnings and errors) committed 2026-12-20
+  (`eb84392e`); Phase 2 (errors with a class, `Host.Error` folded into `Host.HandleCrash`) done 2026-12-20, see that
+  plan's Status for whether it is committed. Last run: `npm test` 3938 of 3938, `npm run typecheck` 0 errors, ESLint
+  clean, both production builds succeed. Next there: Phase 3.
+- Next: the developer picks the next G1 design item or cleanup phase (cleanup Phase 3 is next in that plan's order). The cleanup's phases can run before, after or
   between design items, each in a fresh session (`ServerMessages.ts` is in cleanup Phase 4 and design item 8; not in
   parallel).
 
@@ -554,11 +558,9 @@ sessions after that commit work from it, and the last of them deletes it.
 
 ## Open questions
 
-1. **The cleanup**, three questions at the end of
-   [engine-structure-cleanup.md](engine-structure-cleanup.md), each needed only by its phase: Q1
-   (Phase 1) a severity argument on `console.print-line`; Q2 (Phase 2) `HostError` for a bad temp
-   entity type and what replaces the two `Host.Error` calls; Q3 (Phase 3) where the character code
-   names live.
+1. **The cleanup**, one question left at the end of
+   [engine-structure-cleanup.md](engine-structure-cleanup.md): Q3 (Phase 3) where the character code
+   names live. Q1 and Q2 were answered in Phases 1 and 2.
 
 Answered 2026-12-19: `cl_areaportals` (decision 12), more than 1k NPCs (13), the contract's Q6 (10),
 F12 and F13 (11).

@@ -10,6 +10,7 @@ import FrameProfiler from './FrameProfiler.ts';
 import clientCvars from './ClientCvars.ts';
 import Host from '../common/Host.ts';
 import { com } from './PageServices.ts';
+import { SysError } from '../common/Errors.ts';
 
 const MAX_DYNAMIC_CHANNELS = 64;
 
@@ -849,7 +850,7 @@ export default class Sound {
     const masterGain = Sound._masterGain;
 
     if (context === null || masterGain === null) {
-      throw new Error('Sound graph is not initialized');
+      throw new SysError('Sound graph is not initialized');
     }
 
     return new Channel(context, masterGain);

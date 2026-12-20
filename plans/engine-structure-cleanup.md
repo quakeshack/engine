@@ -2,15 +2,17 @@
 
 ## Status
 
-Planned 2026-12-19. Phase 1 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
+Planned 2026-12-19. Phases 1 and 2 done 2026-12-20. Part of G1 in [plan-file-sync.md](plan-file-sync.md), the
 "Mechanical cleanup" group: one phase per item, in the order of G1.
 
 - **Branch:** `engine-structure`, shared by all of G1 (decided 2026-12-12: one branch for G1, not
   one per plan). No game repo is touched by any phase here.
 - **Phase 7 added 2026-12-19** (decided with the developer, game-entity-contract.md decision 7): the
   dead id1 leftovers that plan's search found in the engine.
-- **Done:** Phase 1 (console warnings and errors), 2026-12-20; see its log below.
-- **Next:** Phase 2, errors with a class. Ask open question 2 first.
+- **Done:** Phase 1 (console warnings and errors) and Phase 2 (errors with a class), 2026-12-20; see their logs
+  below.
+- **Phase 2:** committed on `engine-structure`, checked in one browser run (see its log).
+- **Next:** Phase 3, magic numbers. Ask open question 3 first (where the character code names live).
 - Every place listed below was counted from the source at `39dcb34c` (2026-12-19). A phase checks
   its list against the tree before starting (`grep` lines are given) and notes what moved.
 
@@ -318,12 +320,15 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
    (`ConsoleSeverity = 'info' | 'warning' | 'error'`, in `source/shared/EngineEvents.ts`), not direct
    `console.warn`/`error` calls. A line written by several calls takes the most serious of them, not the severity of
    the call that ends it (decided with the developer in the same question; this replaces the rule in Design A).
+2. **Phase 2, 2026-12-20:** `Host.Error` is folded into `Host.HandleCrash`: it becomes the private `Host.#recoverFrom`,
+   and the server worker's `onError` calls `Host.HandleCrash(new HostError(message))`. One public entry decides by class
+   whether the engine recovers or crashes. The temp entity half of the question had gone: game-entity-contract.md Phase 4
+   removed that throw.
 
 ## Open questions
 
 1. *(Phase 1: decided, see Decisions 1.)*
-2. Phase 2: may a bad temp entity type (`ClientServerCommandHandlers.ts:492`) drop the connection
-   (`HostError`) instead of crashing the page? What replaces the two `Host.Error` calls?
+2. *(Phase 2: decided, see Decisions 2.)*
 3. Phase 3: where the shared character code names live (a `const enum` in `source/shared/`, name
    to pick).
 
@@ -361,3 +366,58 @@ Phases 3, 4, 6 and 7 do not depend on each other; 5 comes after 1 to 4.
     no `default: break;`, and `lineColor.set(...)` changes the caller's `Vector` when a color and a code `1`/`2` come
     together. Phase 3 tidies that block while it is there.
   - The HTML `#console` list in `client/Sys.ts` shows every line the same; giving warning lines a class was not asked.
+
+### What actually shipped in Phase 2 (2026-12-20)
+
+- **Shipped** (uncommitted until the developer says yes, see Status):
+  - `source/engine/common/Errors.ts`: new `ShaderError extends SysError` (a shader that does not preprocess, compile or
+    link).
+  - `source/engine/common/Host.ts`: `Host.Error` is gone, `HandleCrash` has JSDoc and hands a `HostError` to the private
+    `#recoverFrom`, anything else to the private `#crash` (the old crash body). `Host.inerror` became the private
+    `#recovering`. Two fixes on the way: a recovery that throws (`recoverFromError`) now crashes through `#crash`
+    instead of throwing out of `HandleCrash`, and the flag is reset in a `finally`, so the next `HostError` is
+    recovered from again (before, it stayed set and every later `HostError` threw "recursively entered"). A `HostError`
+    reported while one is being recovered from crashes with a `SysError`.
+  - `source/engine/bootstrap/createBrowserClient.ts`: the server worker's `onError` calls
+    `Host.HandleCrash(new HostError(message))`.
+  - The 37 bare throws (one fewer than counted: game-entity-contract.md Phase 4 removed the temp entity one), each with
+    its message unchanged unless noted:
+    - `SysError`: `VID.ts` (2), `Sys.ts`, `Draw.ts`, `GL.ts` (`requireValue`, sources unavailable, unknown attribute
+      type, WebGL2 init twice), `W.ts`, `BrowserImagePixels.ts`, `WebCodecsSpriteDecoder.ts` (its caller tries the next
+      decoder), `ShaderLibrary.ts`, `GameModule.ts` (3), `ClientLifecycle.ts`, `MSG.ts`, `SessionDiscovery.ts`,
+      `Tools.ts` (both popups; an async console command, so `Cmd` prints the error), `Lightmaps.ts`, `Sound.ts`,
+      `Navigation.ts` (writing the `.nav`; its one caller catches and prints).
+    - `ShaderError`: `GL.ts` (compile twice, link; the link message is a template literal now),
+      `ShaderPreprocessor.ts` (4).
+    - `CorruptedResourceError`: `SpriteAssets.ts` (a file that is no sprite: message now "`<file>` is corrupted: not a
+      sprite (...)", `@throws` updated), `Tools.ts` (a wad entry that does not decode: "`<entry>` is corrupted: the wad
+      entry cannot be decoded as a picture").
+    - `NotImplementedError`: `PostProcessEffect.apply`.
+    - Kept on purpose, with a comment saying why: `Host.ts` `fatalerror` and `DummyWorker.ts` (a plain error stands for
+      an unexpected fault).
+  - `.github/instructions/code-style-guide.instructions.md`: one rule, which class to throw.
+- **Deviations:** the failed-recovery fix above was not in the design; it is the recursion guard the design names, made
+  to work. Nothing became a `HostError`, so no site changed from crash to recover.
+- **Tests:** `test/common/host-alert.test.ts` calls `Host.HandleCrash(new HostError(...))` instead of `Host.Error`, plus
+  "recovers without crashing" (no `host.crash`, no quit). New `test/common/host-handle-crash.test.ts` (a file of its own,
+  because a crash leaves `Host.crashing` set for the process): a recovery that throws crashes instead of throwing, and
+  the next `HostError` is recovered from; it fails on the code before this phase (checked in a separate worktree).
+  ESLint clean on every touched file, `npm run typecheck` zero, `npm test` 3938/3938, both production builds succeed.
+- **Verification:** one headless Chromium run 2026-12-20 (development build, id1, worker server, software GL): boot to
+  the main menu with no `ShaderError`/`SysError`/crash; after `map start`, `error test` prints `Host Error: test` (as a
+  console error), leaves the game and opens id1's alert page "Host Error"/"test", no `host.crash`; `map nosuchmap` prints
+  `SV.SpawnServer: Cannot start server, unable to load map nosuchmap` and then, through the worker's `onError`,
+  `Host Error: Could not spawn server with map nosuchmap` and the alert page; `map start` afterwards loads the map. Not
+  checked: `?serverthread`, the production build, the dedicated server's crash path.
+- **Docs:** `docs/events.md` and `docs/menu-system.md` (`host.alert` rows, the test list), `HostAlertEvent` JSDoc in
+  `GameInterfaces.ts`, the comment in `ServerWorkerRuntime.#failFrame`.
+- **Left open:**
+  - id1's `client/Menu.ts:170` comment still says `Host.EndGame/Host.Error`: a comment in the game repo, left for the
+    next id1 commit.
+  - `Cmd` catches every error of an async console command and prints it, a `HostError` included, so an async command
+    cannot drop the game by throwing one. Not changed here; seen while checking the `Tools.ts` popups.
+  - The TODO above `HandleCrash` ("Sys.Init can handle a crash now") is Phase 5's.
+  - Seen in the browser run, not caused by this phase (not investigated): an alert opened while another alert is still
+    showing does not draw (black screen, `isShowing('alert')` true, key destination `game`); once the first is
+    dismissed with Enter, the next one shows. id1's alert page closes with Enter only, not Escape. Boot also printed
+    `Unknown command "menu_multiplayer"`.

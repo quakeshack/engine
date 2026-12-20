@@ -1,6 +1,6 @@
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
-import { MissingResourceError } from '../common/Errors.ts';
+import { MissingResourceError, ShaderError, SysError } from '../common/Errors.ts';
 import { WadLumpTexture } from '../common/W.ts';
 import { SpriteFilter } from '../common/model/sprite/SpriteTypes.ts';
 import { eventBus } from '../common/EventBus.ts';
@@ -69,7 +69,7 @@ export interface ShaderSourceProvider {
  */
 function requireValue<T>(value: T | null, message: string): T {
   if (value === null) {
-    throw new Error(message);
+    throw new SysError(message);
   }
   return value;
 }
@@ -149,7 +149,7 @@ class GL {
     } as GLProgramMutable;
 
     if (GL.shaderLibrary === null) {
-      throw new Error('Shader sources are unavailable in this runtime');
+      throw new SysError('Shader sources are unavailable in this runtime');
     }
 
     const { vertex, fragment } = GL.shaderLibrary.build(identifier);
@@ -158,14 +158,14 @@ class GL {
     gl.shaderSource(vsh, vertex.source);
     gl.compileShader(vsh);
     if (!gl.getShaderParameter(vsh, gl.COMPILE_STATUS)) {
-      throw new Error(`Error compiling shader: ${vertex.mapInfoLog(gl.getShaderInfoLog(vsh) ?? '')}`);
+      throw new ShaderError(`Error compiling shader: ${vertex.mapInfoLog(gl.getShaderInfoLog(vsh) ?? '')}`);
     }
 
     const fsh = requireValue(gl.createShader(gl.FRAGMENT_SHADER), 'Failed to create fragment shader');
     gl.shaderSource(fsh, fragment.source);
     gl.compileShader(fsh);
     if (!gl.getShaderParameter(fsh, gl.COMPILE_STATUS)) {
-      throw new Error(`Error compiling shader: ${fragment.mapInfoLog(gl.getShaderInfoLog(fsh) ?? '')}`);
+      throw new ShaderError(`Error compiling shader: ${fragment.mapInfoLog(gl.getShaderInfoLog(fsh) ?? '')}`);
     }
 
     gl.attachShader(p, vsh);
@@ -180,7 +180,7 @@ class GL {
 
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-      throw new Error('Error linking program: ' + gl.getProgramInfoLog(p));
+      throw new ShaderError(`Error linking program: ${gl.getProgramInfoLog(p) ?? ''}`);
     }
 
     gl.useProgram(p);
@@ -207,7 +207,7 @@ class GL {
       } else if (attrib.type === gl.BYTE || attrib.type === gl.UNSIGNED_BYTE) {
         program.vertexSize += 4;
       } else {
-        throw new Error('Unknown vertex attribute type');
+        throw new SysError('Unknown vertex attribute type');
       }
       program.attribBits |= 1 << attrib.location;
     }
@@ -507,9 +507,9 @@ class GL {
       gl = requireValue(VID.mainwindow.getContext('webgl2', options) as WebGL2RenderingContext | null, 'Unable to initialize WebGL2. Your browser may not support it.');
     } catch (error) {
       if (error instanceof Error) {
-        throw new Error(`Unable to initialize WebGL2. ${error.message}`);
+        throw new SysError(`Unable to initialize WebGL2. ${error.message}`);
       }
-      throw new Error('Unable to initialize WebGL2.');
+      throw new SysError('Unable to initialize WebGL2.');
     }
 
     GL.maxtexturesize = gl.getParameter(gl.MAX_TEXTURE_SIZE);

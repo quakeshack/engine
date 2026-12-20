@@ -6,7 +6,7 @@ import Vector from '../../shared/Vector.ts';
 import Cmd from '../common/Cmd.ts';
 // import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
-import { CorruptedResourceError, MissingResourceError } from '../common/Errors.ts';
+import { CorruptedResourceError, MissingResourceError, SysError } from '../common/Errors.ts';
 import type { BrushModel } from '../common/Mod.ts';
 import { MIN_STEP_NORMAL, STEPSIZE } from '../common/Pmove.ts';
 import type { Face } from '../common/model/BaseModel.ts';
@@ -901,7 +901,7 @@ export class Navigation {
     }
 
     if (!await this.files.WriteGeneratedFile(filename, new Uint8Array(bytes))) {
-      throw new Error(`could not write ${filename}`);
+      throw new SysError(`could not write ${filename}`);
     }
 
     // Keep the worker in sync after every successful rebuild, including listen-server sessions.

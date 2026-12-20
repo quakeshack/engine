@@ -522,7 +522,7 @@ how) a game module chooses to present them (see [`events.md`](events.md#host) fo
 
 | Event | Arguments | When |
 | - | - | - |
-| `host.alert` | `HostAlertEvent` (`title`, `message`, `severity`) | `ClientHost.EndGame`/`Host.Error` reporting a fault or an expected end-of-game condition. id1 subscribes and opens its `'alert'` page. |
+| `host.alert` | `HostAlertEvent` (`title`, `message`, `severity`) | `ClientHost.EndGame`, or `Host.HandleCrash` recovering from a `HostError`, reporting a fault or an expected end-of-game condition. id1 subscribes and opens its `'alert'` page. |
 | `host.quit-requested` | - | The `quit` command wants confirmation. id1 subscribes and opens its `'quit'` page. |
 
 ## Testing
@@ -547,7 +547,7 @@ how) a game module chooses to present them (see [`events.md`](events.md#host) fo
   `test/common/client-engine-api-connection-state.test.ts` — `ClientEngineAPI.Menu`/
   `.Multiplayer`/`.SaveSlots`/`.CL.connected`/`.SV.active` register/open/add-item round-trips,
   using the same `engineMocks` pattern as other client API tests.
-- `test/common/host-alert.test.ts` — `ClientHost.EndGame`/`Host.Error` publish `host.alert` with the
+- `test/common/host-alert.test.ts` — `ClientHost.EndGame` and `Host.HandleCrash` (for a `HostError`) publish `host.alert` with the
   right severity, and `Con.PrintError`/`PrintSuccess` still fire even with nothing subscribed.
 - `source/game/id1/test/client/menu.test.ts` — `Id1Menu.Init()`: every built-in page registers
   and the root is `'main'`; each page's actual behavior (main menu navigation, new-game/load/save

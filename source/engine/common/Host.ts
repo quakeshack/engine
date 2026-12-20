@@ -12,7 +12,7 @@ import Cvar from './Cvar.ts';
 import * as Def from './Def.ts';
 import Cmd, { ConsoleCommand } from './Cmd.ts';
 import { eventBus } from './EventBus.ts';
-import { HostError } from './Errors.ts';
+import { HostError, SysError } from './Errors.ts';
 import Con from './Console.ts';
 import { ModelInfoCommand } from './model/ModelInfoCommand.ts';
 
@@ -89,7 +89,6 @@ export default class Host {
 
   /** The host of the server that runs in this process, installed by the launcher. `null` while the server runs in a worker. */
   static serverHost: ServerHost | null = null;
-  static inerror = false;
   static isdown = false;
   static noclip_anglehack = false;
   static oldrealtime = 0.0;
@@ -122,23 +121,33 @@ export default class Host {
 
   static #inHandleCrash = false;
 
+  /** Whether a `HostError` is being recovered from. */
+  static #recovering = false;
+
   /**
-   * Reports an error the engine recovers from: prints it, lets the process clean up and tells the game.
-   * @param error What went wrong.
+   * Reports an error the engine recovers from: prints it, lets the process clean up and tells the game. An error the
+   * clean-up raises, or one reported while it runs, crashes the engine instead.
+   * @param message What went wrong.
    */
-  static Error(error: string): never | void {
-    if (Host.inerror) {
-      throw new Error('throw new HostError: recursively entered');
+  static #recoverFrom(message: string): void {
+    if (Host.#recovering) {
+      Host.#crash(new SysError(`Host error while recovering from another: ${message}`));
+      return;
     }
 
-    Host.inerror = true;
+    Host.#recovering = true;
+    Con.PrintError(`Host Error: ${message}\n`);
 
-    Con.PrintError(`Host Error: ${error}\n`);
+    try {
+      Host.recoverFromError();
+    } catch (error) {
+      Host.#crash(error as CrashLike);
+      return;
+    } finally {
+      Host.#recovering = false;
+    }
 
-    Host.recoverFromError();
-
-    Host.inerror = false;
-    eventBus.publish('host.alert', { title: 'Host Error', message: error, severity: 'error' });
+    eventBus.publish('host.alert', { title: 'Host Error', message, severity: 'error' });
   }
 
   /**
@@ -268,12 +277,26 @@ export default class Host {
   }
 
   // TODO: Sys.Init can handle a crash now since we are main looping without setInterval.
+  /**
+   * Handles an error nothing else caught. A `HostError` is recovered from: it is printed, the process leaves the game
+   * (`recoverFromError`) and `host.alert` tells the game. Anything else crashes the engine: it is printed,
+   * `host.crash` is published and the process quits.
+   * @param error What went wrong.
+   */
   static HandleCrash(error: CrashLike): void {
     if (error instanceof HostError) {
-      Host.Error(error.message);
+      Host.#recoverFrom(error.message);
       return;
     }
 
+    Host.#crash(error);
+  }
+
+  /**
+   * Reports an error the engine does not recover from and ends the process.
+   * @param error What went wrong.
+   */
+  static #crash(error: CrashLike): void {
     if (Host.#inHandleCrash) {
       console.error(error);
       // eslint-disable-next-line no-debugger
@@ -324,6 +347,7 @@ export default class Host {
 
     Cmd.AddCommand('fatalerror', class HostFatalErrorCommand extends ConsoleCommand {
       override run(message = ''): void {
+        // Deliberately not a SysError or HostError: a plain error is what an unexpected fault looks like.
         throw new Error(message);
       }
     });

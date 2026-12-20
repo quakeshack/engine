@@ -143,7 +143,7 @@ export type HostAlertSeverity = 'info' | 'error';
 
 /**
  * Payload for the `host.alert` event, published by `ClientHost.EndGame` (`info`: the server
- * dropped the player; not at the end of a demo) and `Host.Error` (`error`) instead of calling
+ * dropped the player; not at the end of a demo) and `Host.HandleCrash` recovering from a `HostError` (`error`) instead of calling
  * into the menu system directly -- game code decides independently whether/how to present it
  * (see docs/events.md#host).
  */

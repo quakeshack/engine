@@ -13,6 +13,7 @@ import clientCvars from './ClientCvars.ts';
 import { EntityTagCommand } from './EntityTagCommand.ts';
 import { clientPmove } from './ClientPhysics.ts';
 import Host from '../common/Host.ts';
+import { SysError } from '../common/Errors.ts';
 
 
 /** The client game can tell the menu what to do when a new game is requested. */
@@ -52,7 +53,7 @@ export default class ClientLifecycle {
     console.assert(hostVersion !== null, 'Host.version must be registered before initGame');
 
     if (activeGameModule === null) {
-      throw new Error('ClientLifecycle.initGame requires an active game module.');
+      throw new SysError('ClientLifecycle.initGame requires an active game module.');
     }
 
     document.title = `${activeGameModule.identification.name} (${activeGameModule.identification.version.join('.')}) on ${Def.productName} (${hostVersion?.string ?? ''})`;
