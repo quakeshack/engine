@@ -16,6 +16,7 @@ import { PmovePlayer } from '../common/Pmove.ts';
 import type Server from './Server.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
 import { PrecacheMessage, type PrecacheKind } from '../network/PrecacheMessage.ts';
+import { SoundMessage, type SoundStart } from '../network/SoundMessage.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 
 type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
@@ -157,10 +158,18 @@ export class ServerMessages {
     datagram.writeByte(color);
   }
 
+  /**
+   * Sends a sound on an entity's channel to every spawned client that can hear it, after a `svc.stopsound` for the
+   * same pair to every spawned client. Any entity number and channel goes (`SoundMessage`).
+   * @param edict The entity the sound plays on, from its center.
+   * @param channel The entity's channel, 0 to 255.
+   * @param sample A precached sound.
+   * @param volume 0 to 255.
+   * @param attenuation 0 to 4.
+   */
   startSound(edict: ServerEdict, channel: number, sample: string, volume: number, attenuation: number): void {
     console.assert(volume >= 0 && volume <= 255, 'volume out of range', volume);
     console.assert(attenuation >= 0.0 && attenuation <= 4.0, 'attenuation out of range', attenuation);
-    console.assert(channel >= 0 && channel <= 7, 'channel out of range', channel);
 
     const soundIndex = this.sv.server.soundPrecache.indexOf(sample);
     console.assert(soundIndex > 0, 'ServerMessages.startSound: sound must be precached', sample);
@@ -173,15 +182,6 @@ export class ServerMessages {
     // or it would arrive first, in the datagram, and the client would drop an index it does not know yet (FTE does the
     // same). Later plays go unreliably as usual.
     const reliable = this.sv.server.soundsAnnouncedThisFrame.has(soundIndex);
-
-    let fieldMask = 0;
-
-    if (volume !== 255) {
-      fieldMask |= 1;
-    }
-    if (attenuation !== 1.0) {
-      fieldMask |= 2;
-    }
 
     const entity = requireEntity(edict);
     const origin = entity.origin.copy().add(entity.mins.copy().add(entity.maxs).multiply(0.5));
@@ -206,6 +206,7 @@ export class ServerMessages {
     const phs = edict.leafnums.length > 0
       ? worldmodel!.getPhsByLeafs(edict.leafnums)
       : worldmodel!.getPhsByPoint(origin);
+    const sound: SoundStart = { entity: edict.num, channel, soundIndex, origin, volume, attenuation };
 
     for (const client of this.sv.svs.iterateSpawnedClients()) {
       const message = reliable ? client.message : client.expedited_message;
@@ -218,31 +219,19 @@ export class ServerMessages {
       // svc.stopsound is an idempotent no-op client-side when no channel matches this pair
       // (Sound.StopSound), so broadcast it unconditionally to guarantee no channel is ever
       // left orphaned, regardless of whether this new sound is itself audible to the client.
-      if (message.hasRoom(3)) {
-        message.writeByte(Protocol.svc.stopsound);
-        message.writeShort((edict.num << 3) + channel);
+      if (message.hasRoom(SoundMessage.MAX_STOP_SIZE)) {
+        SoundMessage.writeStop(message, edict.num, channel);
       }
 
       if (!client.edict.isInPXS(phs)) {
         continue;
       }
 
-      // svc.sound(1) + fieldmask(1) + volume(1) + attenuation(1) + entchannel(2) + index(1) + origin coordvector(12)
-      if (!message.hasRoom(19)) {
+      if (!message.hasRoom(SoundMessage.MAX_START_SIZE)) {
         continue;
       }
 
-      message.writeByte(Protocol.svc.sound);
-      message.writeByte(fieldMask);
-      if ((fieldMask & 1) !== 0) {
-        message.writeByte(volume);
-      }
-      if ((fieldMask & 2) !== 0) {
-        message.writeByte(Math.floor(attenuation * 64.0));
-      }
-      message.writeShort((edict.num << 3) + channel);
-      message.writeByte(soundIndex);
-      message.writeCoordVector(origin);
+      SoundMessage.writeStart(message, sound);
     }
   }
 

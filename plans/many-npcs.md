@@ -4,9 +4,12 @@
 
 Plan written 2026-12-21 on the branch `many-npcs` (engine, id1 and Hellwave), stacked on `engine-structure` while
 G1's PRs are in review (quakeshack/engine#20, quakeshack/game#3, quakeshack/hellwave-game#2); rebased onto `main` once
-they merge. Q1 to Q3 decided (see "Decisions"). No code changed.
+they merge. Q1 to Q3 decided (see "Decisions").
 
-Next: **Phase 1** (sound messages for edicts above 4095), engine only.
+Done: **Phase 1** (2026-12-21, sounds for every edict number, protocol 48), committed on `many-npcs`. Checked in a browser with small entity numbers only (see its entry).
+
+Next: **Phase 2** (measuring tools: `spawn`, `sv_speeds`, the headless benchmark, client counters), engine with
+`canSpawn` in id1 and Hellwave.
 
 ## Context
 
@@ -119,7 +122,7 @@ Client, per frame:
 FTE's and DarkPlaces' shape (`NQSND_LARGEENTITY`, bit 3 of the field mask): when the edict is 8192 or more, or the
 channel 8 or more, the flag is set and the entity goes as a `uint16` and the channel as a byte; otherwise the packed
 short as now, read **unsigned** on the client (8191 instead of today's 4095). `svc.stopsound` gets the same treatment
-(its own encoding checked against FTE in the phase). Protocol 48. Both ends in `ServerMessages.ts` and
+(neither FTE nor DarkPlaces has a large form of it: decision 6). Protocol 48. Both ends in `ServerMessages.ts` and
 `ClientServerCommandHandlers.ts`; the stop-sound parse too.
 
 ### B. The `spawn` cheat (Phase 2, Q2)
@@ -213,8 +216,60 @@ fix phase that touches the client; one run at a time, asked for first.
    `canSpawn`; id1's `give` rules stay.
 3. (2026-12-21, Q3) The sound limit is fixed **in this plan, as Phase 1**, protocol 48, in the FTE/DarkPlaces shape.
 
+6. (2026-12-21, Phase 1) **`svc.stopsound` opens with the field mask of `svc.sound`** and takes the same large form:
+   FTE and DarkPlaces send it as a bare short and have nothing for large entities, so there was no standard to adopt. It
+   costs one byte more than protocol 47 for every stop (4 instead of 3, 5 in the large form); the alternative, a
+   sentinel short (0xffff) followed by the large form, keeps 3 bytes but needs entity 8191 channel 7 to go large too,
+   which is the kind of cleverness the style guide rules out. Every `startSound` broadcasts a stop to every spawned
+   client, so the byte is paid per sound per client; Phase 3's numbers say whether that matters.
+
 ## Open questions
 
 4. **Budgets** (after Phase 3): what the server frame may cost at 1k monsters and 4 clients (proposed: half the 50 ms
    tick, in Node on the developer's machine), and the client's frame rate with how many in view.
 5. **Order of the fix phases** (after Phase 3), from section G.
+
+## Phase log
+
+### What actually shipped in Phase 1 (2026-12-21)
+
+**Shipped** (committed on `many-npcs`; engine only, no game repo touched):
+
+- `source/engine/network/SoundMessage.ts` (new): `SoundMessage.writeStart`/`readStart` and `writeStop`/`readStop`, the
+  `SoundField` bits (`volume`, `attenuation`, `largeEntity` = bit 3), `MAX_START_SIZE` (20) and `MAX_STOP_SIZE` (5) for
+  the `hasRoom` checks. The server writer and the client reader share it, as `PrecacheMessage` does. The packed form is
+  read with `readUint16` now.
+- `ServerMessages.startSound` writes both messages through it and lost its own field mask code; its `channel` assert
+  (0 to 7) went, the codec asserts 0 to 255 and entities 0 to 65535. JSDoc added (it had none).
+- `ClientServerCommandHandlers`: `parseStartSoundPacket` and `handleStopSound` read through it.
+- `Protocol.version` 48.
+
+**Deviations**: `svc.stopsound` gained a field mask byte (decision 6); the design had left its encoding to the phase.
+Channels 8 to 255 are accepted end to end (FTE's shape); no game uses them, `Sound` treats a channel as an opaque number.
+
+**Tests**: `test/common/sound-message.test.ts` (new): every entity of 0, 1, 4095, 4096, 8191, 8192, 65000, 65535 with
+channels 0, 1, 7, 8, 255 round-trips through both messages with nothing left over; volume and attenuation survive the
+large form; a sound that fits is byte for byte protocol 47's; only entity ≥ 8192 or channel ≥ 8 goes large, one byte
+longer. `test/client/client-server-command-handlers.test.ts`: a stop and a start for entities 4095, 4096, 8191, 8192,
+65000 reach the mocked `S.StopSound`/`S.StartSound` with the right entity and channel (fails with the old reader: 4096
+became -4096, and the stop's new mask byte misaligned it). `test/physics/server-messages.test.ts`: the stop's mask byte
+in the existing tests, and edict 65000 goes out in the large form through `startSound`. `test/common/protocol.test.ts`:
+48. Last runs: `npm test` 4094/4094 passing, `npm run typecheck` zero errors, ESLint clean on every touched file.
+
+**Verification**: one headless Chromium pass (2026-12-21, through the `browser-ui-verification` subagent) against the
+running watch build (rebuilt after the last edit, its bundle contains `SoundMessage`), which is built for Hellwave, so
+`map hw_doom` stood in for id1's `e1m1`: the listen server in the worker spawned the map and the client reached signon
+4 under protocol 48. With `S.StartSound` wrapped, axe swings, hits and jumps arrived with entity 1 and channels 1 and 4,
+the right sounds, volume and attenuation 1; no `Unknown server message`, bad read, protocol mismatch or `HostError` in
+the browser or game console. `svc.stopsound` was not hooked, but every sound is preceded by one, and a stop read with
+the wrong length would have misaligned the sound after it: so the new stop format parses too. Not reached in a
+browser: entities from 4096 on (needs Phase 2's `spawn`; worth one run there) and anything audible (no real audio
+device).
+
+**Docs**: `docs/game-module-contract.md`, a bullet after the sound precache one (any entity number, channels 0 to 255,
+protocol 48, the large form). There is no protocol reference in `docs/`; protocol changes are documented in that page,
+as 43 to 47 were. JSDoc on `SoundMessage` and `ServerMessages.startSound`.
+
+**Left open**: nothing for Phase 1. Saved games keep edict references as `writeShort(num)` (32767 at most, Context,
+"Limits"), unchanged. Demos recorded with protocol 47 no longer play (the version check refuses them), as with every
+protocol bump.
