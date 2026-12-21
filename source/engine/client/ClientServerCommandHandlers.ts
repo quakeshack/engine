@@ -1034,6 +1034,23 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.setportalstate]: handleSetPortalState,
 };
 
+/** The name of each server message by its number, for `cl_shownet 2` and the last messages printed after an error. */
+const serverMessageNames: readonly (string | undefined)[] = nameServerMessages();
+
+/**
+ * Indexes the names of `Protocol.svc` by number.
+ * @returns A sparse array, a number no message has is `undefined`.
+ */
+function nameServerMessages(): (string | undefined)[] {
+  const names: (string | undefined)[] = [];
+
+  for (const [name, command] of Object.entries(Protocol.svc)) {
+    names[command] = name;
+  }
+
+  return names;
+}
+
 /**
  * Dispatches one in-flight server message through dedicated opcode handlers.
  */
@@ -1075,14 +1092,12 @@ export function parseServerMessage() {
       break;
     }
 
-    const commandEntry = (CL.svc_strings ?? []).find(([, value]) => value === cmd);
+    const command = serverMessageNames[cmd];
 
-    if (!commandEntry) {
+    if (command === undefined) {
       CL.PrintLastServerMessages();
       throw new HostError(`CL.ParseServerMessage: Unknown server message ${cmd}`);
     }
-
-    const command = commandEntry[0];
 
     if (clientCvars.shownet.value === 2) {
       messages.push(command);

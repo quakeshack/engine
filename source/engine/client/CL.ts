@@ -4,7 +4,7 @@ import * as Protocol from '../network/Protocol.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import type { PmovePlayer } from '../common/Pmove.ts';
 import { eventBus } from '../common/EventBus.ts';
-import { solid } from '../../shared/Defs.ts';
+import { intermissionMode, solid } from '../../shared/Defs.ts';
 import ClientDemos from './ClientDemos.ts';
 import { ClientPlayerState } from './ClientMessages.ts';
 import VID from './VID.ts';
@@ -41,12 +41,6 @@ export default class CL {
   static get moduleEventBus(): typeof moduleEventBus {
     return moduleEventBus;
   }
-  static svc_strings: Array<[string, number]> = [];
-
-  static {
-    CL.svc_strings = Object.entries(Protocol.svc);
-  }
-
   static nullcmd = new Protocol.UserCmd();
 
   static StartDemos(demos: string[]): void {
@@ -400,7 +394,7 @@ export default class CL {
       return;
     }
 
-    if (CL.state.intermission !== 0) {
+    if (CL.state.intermission !== intermissionMode.NONE) {
       // The server freezes the player entity during intermission (movetype
       // none, fixed origin) and never re-sends its origin. Prediction has no
       // notion of that and would keep replaying gravity/collision from the

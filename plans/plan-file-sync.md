@@ -39,6 +39,8 @@ Decided with the developer (2026-12-12):
     `HostError`, like a brush model precached during play (model-precache-in-play.md Q4). Not sent to the connected
     clients as well (that would still be lost after a savegame load, and could overflow the 16 KiB signon during play),
     and not just a warning. id1's `debug_marker` is static only while the map loads (asked while fixing it).
+16. (2026-12-21) G1 design items 9 then 11 are next. Item 9 needs no plan: everything it names is deleted, together
+    with every `svc` and `clc` name nothing sends or reads (the engine's own reserved ones included).
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -182,7 +184,10 @@ stays open for the rest of G1):
   4062, `npm run test:game` 537 of 537, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No
   browser run; worth checking in the next one: the sell screen at the end of e1m7 on shareware data, and Hellwave with
   `hw_debug_spawnpoints 1` on a map whose `INACTIVE` monster spawn zone is used during play (markers appear, no error).
-- Next: the developer picks the next G1 design item (7, 8, 9 and 11 are left).
+- 2026-12-21: the developer picked G1 design items 9 and 11, in that order (decision 16). Item 9 done and committed
+  (see G1 design item 9). Last run: `npm test` 4063 of 4063, `npm run test:game` 537 of 537, `npm run typecheck`
+  0 errors, ESLint clean, both production builds succeed. No browser run.
+- Next: G1 design item 11 (`teamplay`); then 7 and 8 are left.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -619,6 +624,17 @@ comes first; the order of the rest is open.
 9. **Dead ends, implement or delete:** the `#emitProjectiles` stub and the unused `svc.nails`
    ([ClientEntities.ts:1611](../source/engine/client/ClientEntities.ts#L1611)); the empty
    `WorkerCOM` ([WorkerFramework.ts:69](../source/engine/common/WorkerFramework.ts#L69)).
+   *Done 2026-12-21, one commit, engine only, no plan (decision 16): all deleted. `svc.nails` was one of 23 names in
+   `Protocol.svc` nothing sent or read (QuakeWorld's `spawnbinary`, `smallkick`, `bigkick`, `chokecount`, `modellist`,
+   `packetentities`, `maxspeed`, `setinfo`, `serverinfo` and the rest, the engine's own `null`, `obituary`,
+   `pmovevars`, `gamestateupdate`, `clientstateupdate`); four of them shared their number with a message in use
+   (`updateentertime` 7 with `time`, `updatestatlong` 8 with `print`, `updateuserinfo` 0 with `null`, `smallkick` 34
+   with `cutscene`). `clc.delta` and `clc.qwmove` went too. Nothing on the wire changed, so protocol 47 stays. The
+   client names a message from a table indexed by number (`serverMessageNames` in `ClientServerCommandHandlers.ts`)
+   instead of a `find` over `CL.svc_strings` for every message it reads; `CL.svc_strings` is gone. The browser worker
+   builds a plain `COM`. Test: `test/common/protocol.test.ts`, every `svc` and `clc` has a number of its own (fails on
+   the old table). Also fixed in passing: an enum comparison ESLint refused in `CL.PredictMove`. Not checked in a
+   browser.*
 10. **Quake's data editions** (added 2026-12-19, game-entity-contract.md decision 7):
     `COM.CheckRegistered` and its `pop.lmp` checksum, `-rogue`/`-hipnotic`, `registered` and
     `gameFlavors` for games, `ShowSellScreen` and the `help` the sell screen runs. Details in

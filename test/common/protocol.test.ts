@@ -19,6 +19,17 @@ void describe('Protocol', () => {
     assert.equal(bits.reduce((all, bit) => all | bit, 0) >>> 0, 0x3ffff);
   });
 
+  // Until 2026-12 four unused QuakeWorld names shared their numbers with real messages (`updateentertime` was `time`),
+  // and a client looking a message up by number could get either name.
+  void test('gives every server message and every client message a number of its own', () => {
+    const serverMessages = Object.values(Protocol.svc);
+    const clientMessages = Object.values(Protocol.clc).filter((value): value is number => typeof value === 'number');
+
+    assert.equal(new Set(serverMessages).size, serverMessages.length);
+    assert.equal(new Set(clientMessages).size, clientMessages.length);
+    assert.ok([...serverMessages, ...clientMessages].every((command) => command > 0 && command <= 0xff));
+  });
+
   void test('names the fields of the sequence block by distinct bits that fit in the byte the block starts with', () => {
     const fields = Object.values(Protocol.sequenceField).filter((value): value is number => typeof value === 'number');
 

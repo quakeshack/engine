@@ -59,8 +59,11 @@ export const CMD_BUFFER_MASK = CMD_BUFFER_SIZE - 1;
 
 export const default_viewheight = 22;
 
+/**
+ * The server's messages to the client. A number no line names was never sent by this engine (some are QuakeWorld's);
+ * a comment names a message an earlier protocol retired. Each number names one message.
+ */
 export const svc = Object.freeze({
-  null: 0,
   nop: 1,
   disconnect: 2,
   // 3 was updatestat: a game sends its stats as clientdata fields or client events.
@@ -81,7 +84,6 @@ export const svc = Object.freeze({
   particle: 18,
   damage: 19,
   spawnstatic: 20,
-  spawnbinary: 21,
   spawnbaseline: 22,
   // 23 was temp_entity until protocol 45; a game sends its effects as client events and draws them with `ClientEngineAPI.Effects`.
   setpause: 24,
@@ -94,37 +96,14 @@ export const svc = Object.freeze({
   cdtrack: 32,
   // 33 was sellscreen until protocol 46: a game shows its own sell screen, with a client event.
   cutscene: 34,
-  smallkick: 34,
-  bigkick: 35,
-  updateping: 36,
-  updateentertime: 7,
-  updatestatlong: 8,
-  muzzleflash: 39,
-  updateuserinfo: 0,
-  download: 41,
   playerinfo: 42,
-  nails: 43,
-  chokecount: 44,
-  modellist: 45,
-  soundlist: 46,
-  packetentities: 47,
   deltapacketentities: 48,
-  maxspeed: 49,
-  entgravity: 50,
-  setinfo: 51,
-  serverinfo: 52,
-  updatepl: 53,
   updatepings: 101,
   // 102 was loadsound until protocol 46: a model or sound precached during play is `precache` now.
   chatmsg: 103,
-  obituary: 104,
-  /** Reserved, nothing sends or reads it: the movement variables travel as `cvar` like every other server cvar. */
-  pmovevars: 105,
   cvar: 106,
   changelevel: 107,
   clientevent: 108,
-  gamestateupdate: 109,
-  clientstateupdate: 110,
   setportalstate: 111,
   /** A model or sound the server precached while its map runs (`PrecacheMessage`). */
   precache: 112,
@@ -136,8 +115,6 @@ export enum clc {
   move = 3,
   stringcmd = 4,
   rconcmd = 5,
-  delta = 6,
-  qwmove = 7,
   sync = 8,
 }
 

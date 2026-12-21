@@ -62,7 +62,6 @@ function createMockClientRegistry(overrides: { [Part in keyof MockClientRegistry
         state: Def.clientConnectionState.connected,
         signon: 0,
       },
-      svc_strings: Object.entries(Protocol.svc),
       PrintLastServerMessages() {},
       SignonReply() {},
       ...overrides.CL,

@@ -1634,10 +1634,6 @@ export default class ClientEntities {
     return this.#viewVisibility === null || clent.leafs.length === 0 || this.#viewVisibility.areRevealed(clent.leafs);
   }
 
-  #emitProjectiles(): void {
-    // TODO: implement
-  }
-
   #emitTempEntities(): void {
     for (let i = 0; i < this.num_temp_entities; i++) {
       const ent = this.temp_entities[i];
@@ -1661,7 +1657,6 @@ export default class ClientEntities {
     this.#hiddenBodyEntities.length = 0;
 
     this.#emitEntities();
-    this.#emitProjectiles();
     this.#emitAttachedEntities();
     this.#emitBeams();
     this.#emitTempEntities();
