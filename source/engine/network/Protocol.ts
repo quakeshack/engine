@@ -92,7 +92,7 @@ export const svc = Object.freeze({
   intermission: 30,
   finale: 31,
   cdtrack: 32,
-  sellscreen: 33,
+  // 33 was sellscreen until protocol 46: a game shows its own sell screen, with a client event.
   cutscene: 34,
   smallkick: 34,
   bigkick: 35,

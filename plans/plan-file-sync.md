@@ -177,7 +177,12 @@ stays open for the rest of G1):
 - 2026-12-21, one session at the developer's request: G1 bug 8 (F14) fixed and committed (see G1 bug 8), then
   [quake-data-editions.md](quake-data-editions.md) Phase 1 (see that plan's phase log; it also fixes the dedicated
   server's `LoadOptionalFile`, which found nothing, so image sprite sidecars were never read there).
-- Next: [quake-data-editions.md](quake-data-editions.md) Phase 2. G1 design items 7, 8, 9 and 11 are left after item 10.
+- Then, in the same session, [quake-data-editions.md](quake-data-editions.md) Phase 2: the sell screen is id1's own
+  client event, `svc.sellscreen` gone. The plan is done, and with it G1 design item 10. Last run: `npm test` 4062 of
+  4062, `npm run test:game` 537 of 537, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No
+  browser run; worth checking in the next one: the sell screen at the end of e1m7 on shareware data, and Hellwave with
+  `hw_debug_spawnpoints 1` on a map whose `INACTIVE` monster spawn zone is used during play (markers appear, no error).
+- Next: the developer picks the next G1 design item (7, 8, 9 and 11 are left).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -619,7 +624,8 @@ comes first; the order of the rest is open.
     `gameFlavors` for games, `ShowSellScreen` and the `help` the sell screen runs. Details in
     game-entity-contract.md, "Bigger than this plan". *Plan written 2026-12-21, [quake-data-editions.md](quake-data-editions.md):
     `registered` when `gfx/pop.lmp` exists (FTE's way, no checksum, no boot error), the mission packs and
-    `gameFlavors` deleted, the sell screen an id1 client event; two phases, Q1 to Q3 decided.*
+    `gameFlavors` deleted, the sell screen an id1 client event; two phases, Q1 to Q3 decided.* *Done 2026-12-21, both
+    phases.*
 11. **`teamplay`** (added 2026-12-19, same source): a game cvar the engine registers for `aim` and
     `say_team` ([Server.ts:298](../source/engine/server/Server.ts#L298)).
 12. **Temp entities as client events** (added 2026-12-19, same source): the direction after

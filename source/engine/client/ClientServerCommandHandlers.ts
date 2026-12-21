@@ -951,13 +951,6 @@ function handleCutscene() {
 }
 
 /**
- * Calls the help command when the server requests the sell screen.
- */
-function handleSellScreen() {
-  void Cmd.ExecuteString('help');
-}
-
-/**
  * Updates player-specific interpolation data.
  */
 function handlePlayerInfo() {
@@ -1034,7 +1027,6 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.intermission]: handleIntermission,
   [Protocol.svc.finale]: handleFinale,
   [Protocol.svc.cutscene]: handleCutscene,
-  [Protocol.svc.sellscreen]: handleSellScreen,
   [Protocol.svc.playerinfo]: handlePlayerInfo,
   [Protocol.svc.deltapacketentities]: handleDeltaPacketEntities,
   [Protocol.svc.cvar]: handleCvar,
@@ -1145,5 +1137,4 @@ export {
   handleIntermission,
   handleFinale,
   handleCutscene,
-  handleSellScreen,
 };

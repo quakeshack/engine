@@ -11,7 +11,9 @@ the developer as the next design item after model-precache-in-play.md (2026-12-2
 - **Phase 1 done (2026-12-21)**, committed on `engine-structure` (see its entry below): `registered` when
   `gfx/pop.lmp` exists, the mission packs, `gameFlavors` and the dead code gone, and the dedicated server's
   `LoadOptionalFile` fixed on the way.
-- **Next: Phase 2** (the sell screen as an id1 client event), in the same session at the developer's request.
+- **Phase 2 done (2026-12-21)**, in the same session at the developer's request, committed on `engine-structure` in
+  both repos (see its entry below): the sell screen is id1's `SELL_SCREEN` client event, `svc.sellscreen` is gone.
+- **The plan is done**, and with it G1 design item 10. Not checked in a browser (see Phase 2, Verification).
 - Line references are as of `0b2e5837` (engine) and id1 `9eabf21`.
 
 ## Context
@@ -202,4 +204,31 @@ Decided with the developer 2026-12-21, each as recommended:
 - **Docs:** `docs/events.md`, `docs/game-module-contract.md` (`registered` explained, `gameFlavors` out), JSDoc of
   `COM.CheckRegistered`, `COM.registered`, `CommonEngineAPI.registered`, `GameEdition`, `NodeCOM.LoadOptionalFile`.
 - **Left open:** nothing for Phase 2.
+
+### What actually shipped in Phase 2 (2026-12-21)
+
+- **Shipped** (id1 and engine, committed on `engine-structure` in both, the engine commit with the id1 pointer):
+  - id1: `clientEvent.SELL_SCREEN` (23, no arguments) in `Defs.ts` and `Events.ts`. `Player._intermissionExit` on
+    shareware sends it reliably to every spawned client (`IterateClients`, `DispatchClientEvent(client, false, ...)`).
+    `ClientGameAPI.init` subscribes it on the per-connection bus and calls the new `Id1Menu.ShowSellScreen`, which
+    opens the help page when `Init` built one (the classic front end) and does nothing otherwise. The `help` command
+    stays for the F1 bind.
+  - Engine: `ServerEngineAPI.ShowSellScreen`, `handleSellScreen` (and its export) and `Protocol.svc.sellscreen` are
+    gone; Protocol.ts notes that 33 was `sellscreen` until protocol 46. No version bump (see Design D).
+- **Deviations:** the help page check (`Id1Menu.ShowSellScreen` and its flag) was not in the design. A mod without the
+  classic front end (`classicFrontend: false`) has no help page, and the engine's `Menu.Open` of an unknown page logs
+  an error and switches the keys to a menu that is not there.
+- **Tests:** id1 `test/entity/player-lifecycle.test.ts` (shareware: every client gets `SELL_SCREEN` reliably, no map
+  is loaded), `test/client/client.test.ts` (the event opens the help page), `test/client/menu.test.ts` (no sell
+  screen without the classic front end; the `help` test's comment no longer mentions the sell screen). The first two
+  fail on the old code from reading (the old path called `ShowSellScreen`, which the stand-in does not have, and
+  nothing subscribed the event); not run against it, since the worktree has no id1 checkout. `events-docs.test.ts`
+  checks the new row. Last run: `npm test` 4062 of 4062, `npm run test:game` 537 of 537, `npm run typecheck`
+  0 errors, ESLint clean on every changed file, both production builds succeed.
+- **Verification:** no browser run. The real path needs the end of e1m7 on shareware data (`map e1m7`, kill Chthon,
+  wait through the finale and press a key twice); worth doing in the next browser run. The page that opens is the
+  one the browser run of 2026-12-19 opened with `help`.
+- **Docs:** `docs/menu-system.md` ("Commands"), id1 `docs/events.md` (`client.event-received.23`), JSDoc of
+  `Id1Menu.ShowSellScreen`, the comment at the `help` command.
+- **Left open:** Hellwave's F1 bind to `help` (a non-goal, Hellwave's to decide).
 

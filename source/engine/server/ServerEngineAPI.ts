@@ -617,13 +617,6 @@ export class ServerEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Show the shareware sell screen to all clients.
-   */
-  ShowSellScreen(): void {
-    this.#sv.server.reliable_datagram.writeByte(Protocol.svc.sellscreen);
-  }
-
-  /**
    * Dispatch a client event to the specified destination buffer.
    */
   #DispatchClientEventOnDestination(destination: SzBuffer, eventCode: number, ...args: SerializableType[]): void {
