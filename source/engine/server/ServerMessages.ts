@@ -21,6 +21,16 @@ import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
 type DynamicEntityFieldValue = SerializableType | undefined;
 
+/** What became of one entity's delta in a datagram. */
+const enum DeltaOutcome {
+  /** Nothing changed, nothing to write. */
+  unchanged,
+  /** Written into the datagram. */
+  written,
+  /** Did not fit, waits for a later datagram. */
+  pending,
+}
+
 /**
  * Returns a live entity view for an edict.
  * @returns The typed entity bound to the edict.
@@ -94,10 +104,21 @@ export class ServerMessages {
    */
   static readonly PAUSED_DATAGRAM_INTERVAL = 0.1;
 
+  /**
+   * The largest datagram a client is sent: the most the 16-bit length the stream drivers frame a message with can
+   * say.
+   */
+  static readonly MAX_DATAGRAM = 0xffff;
+
   readonly nullcmd: Protocol.UserCmd;
   private readonly sv: Server;
-  /** The edict numbers `writeEntitiesToClient` wrote in its PVS pass, reused for every client and frame. */
-  readonly #sentEdictNumbers = new Set<number>();
+  /**
+   * The edict numbers `writeEntitiesToClient` found in a client's view, written or left pending, reused for every
+   * client and frame.
+   */
+  readonly #visibleEdictNumbers = new Set<number>();
+  /** Where one entity delta is written before it is known to fit into the datagram. */
+  readonly #deltaScratch = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'ServerMessages entity delta');
 
   /**
    * @param sv The server whose clients are served.
@@ -493,7 +514,8 @@ export class ServerMessages {
   }
 
   /**
-   * Writes delta between two entity states to the message.
+   * Writes the delta between two entity states to the message. Changes neither state: taking `to` as what the client
+   * holds is the caller's step, once the delta is sent.
    * @returns True when any entity state data was written.
    */
   writeDeltaEntity(msg: SzBuffer, from: ServerEntityState, to: ServerEntityState): boolean {
@@ -649,10 +671,9 @@ export class ServerMessages {
     }
 
     if (bits & Protocol.u.nextthink) {
-      if (from.nextthink <= 0) {
-        from.nextthink = this.sv.server.time;
-      }
-      msg.writeByte(to.nextthink - from.nextthink < 0.250 ? Math.min(255, (to.nextthink - from.nextthink) * 255.0) : 0);
+      // A client that holds no think time takes the interval from now.
+      const thinkInterval = to.nextthink - (from.nextthink > 0 ? from.nextthink : this.sv.server.time);
+      msg.writeByte(thinkInterval < 0.250 ? Math.min(255, thinkInterval * 255.0) : 0);
     }
 
     if (this.sv.server.clientEntityFields[to.classname!]) {
@@ -684,96 +705,164 @@ export class ServerMessages {
 
   /**
    * Writes the players and a delta of every other entity to a client: the entities in its fat PVS (and the client's
-   * own edict, with what hangs on it) as they are, every other edict as free.
+   * own edict, with what hangs on it) as they are, every other edict as free. A delta that does not fit leaves what
+   * the server believes the client holds as it was, so the change waits for a later datagram, and the entity stays on
+   * the client as it was until then.
    * @param clientEdict The edict of the client the message goes to.
    * @param msg The message to write into.
+   * @param reservedBytes Bytes of `msg` the entities leave free for what is written after them.
    * @returns Whether anything the client holds changed.
    */
-  writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer): boolean {
+  writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer, reservedBytes: number): boolean {
     const clientEntity = requireEntity(clientEdict);
     const origin = clientEntity.origin.copy().add(clientEntity.view_ofs);
     const pvs = this.sv.server.worldmodel!.getFatPvsByPoint(origin);
 
-    let changes = this.writePlayersToClient(clientEdict, pvs, msg) ? 1 : 0;
+    let changes = this.writePlayersToClient(clientEdict, pvs, msg);
 
     const client = this.sv.svs.clients[clientEdict.num - 1];
 
     msg.writeByte(Protocol.svc.deltapacketentities);
 
-    const sentEdictNumbers = this.#sentEdictNumbers;
+    // The entities end with a short 0, which always has to fit.
+    const limit = msg.maxsize - reservedBytes - 2;
+    const visibleEdictNumbers = this.#visibleEdictNumbers;
+    let pending = 0;
 
-    sentEdictNumbers.clear();
+    visibleEdictNumbers.clear();
 
     for (const edict of this.iterateEdictsInPVS(pvs, [], [clientEdict.num])) {
-      if (!msg.hasRoom(16)) {
-        this.sv.con.PrintWarning('ServerMessages.writeEntitiesToClient: packet overflow, not writing more entities\n');
-        break;
+      visibleEdictNumbers.add(edict.num);
+
+      switch (this.#writeDeltaWithin(msg, limit, client.getEntityState(edict.num), this.#captureEntityState(edict))) {
+        case DeltaOutcome.written:
+          changes = true;
+          break;
+        case DeltaOutcome.pending:
+          pending++;
+          break;
+        default:
+          break;
       }
-
-      const entity = requireEntity(edict);
-      const toState = new ServerEntityState(edict.num);
-      toState.classname = entity.classname;
-      toState.modelindex = entity.model ? entity.modelindex : 0;
-      toState.frame = entity.frame;
-      toState.colormap = entity.colormap || 0;
-      toState.skin = entity.skin;
-      toState.solid = entity.solid;
-      toState.origin.set(entity.origin);
-      toState.angles.set(entity.angles);
-      toState.velocity.set(entity.velocity);
-      toState.effects = entity.effects;
-      toState.alpha = entity.alpha;
-      toState.sequence = entity.sequence ?? -1;
-      toState.animtime = entity.animtime ?? null;
-      toState.framerate = entity.framerate ?? 1.0;
-      toState.attachmentParent = edict.attachmentParent?.num ?? 0;
-      toState.attachmentTag = edict.attachmentTagIndex();
-      toState.free = false;
-      toState.maxs.set(entity.maxs);
-      toState.mins.set(entity.mins);
-      toState.nextthink = entity.nextthink || 0;
-
-      if (this.sv.server.clientEntityFields[entity.classname]) {
-        const entityFields = this.sv.server.clientEntityFields[entity.classname];
-        const fields = entityFields.fields;
-        const serializableEntity = entity as ServerEntity & Record<string, DynamicEntityFieldValue>;
-
-        for (const field of fields) {
-          const value = serializableEntity[field];
-
-          if (value !== undefined) {
-            toState.extended[field] = value;
-          }
-        }
-      }
-
-      const fromState = client.getEntityState(edict.num);
-
-      changes |= this.writeDeltaEntity(msg, fromState, toState) ? 1 : 0;
-
-      fromState.set(toState);
-
-      sentEdictNumbers.add(edict.num);
     }
 
-    // Every edict the PVS pass did not write, also those it did not reach after an overflow, is free on the client
-    // for this frame.
+    // Every edict out of view is free on the client for this frame.
     for (let edictNumber = 1; edictNumber < this.sv.server.num_edicts; edictNumber++) {
-      if (sentEdictNumbers.has(edictNumber)) {
+      if (visibleEdictNumbers.has(edictNumber)) {
         continue;
       }
 
-      const fromState = client.getEntityState(edictNumber);
       const toState = new ServerEntityState(edictNumber);
       toState.freeEdict();
 
-      changes |= this.writeDeltaEntity(msg, fromState, toState) ? 1 : 0;
-      fromState.set(toState);
+      switch (this.#writeDeltaWithin(msg, limit, client.getEntityState(edictNumber), toState)) {
+        case DeltaOutcome.written:
+          changes = true;
+          break;
+        case DeltaOutcome.pending:
+          pending++;
+          break;
+        default:
+          break;
+      }
     }
 
     msg.writeShort(0);
 
-    return changes > 0;
+    this.#reportPendingEntityUpdates(client, pending);
+
+    return changes;
+  }
+
+  /**
+   * Takes what a client is sent of an entity.
+   * @param edict The edict, in use.
+   * @returns A new state of it.
+   */
+  #captureEntityState(edict: ServerEdict): ServerEntityState {
+    const entity = requireEntity(edict);
+    const state = new ServerEntityState(edict.num);
+
+    state.classname = entity.classname;
+    state.modelindex = entity.model ? entity.modelindex : 0;
+    state.frame = entity.frame;
+    state.colormap = entity.colormap || 0;
+    state.skin = entity.skin;
+    state.solid = entity.solid;
+    state.origin.set(entity.origin);
+    state.angles.set(entity.angles);
+    state.velocity.set(entity.velocity);
+    state.effects = entity.effects;
+    state.alpha = entity.alpha;
+    state.sequence = entity.sequence ?? -1;
+    state.animtime = entity.animtime ?? null;
+    state.framerate = entity.framerate ?? 1.0;
+    state.attachmentParent = edict.attachmentParent?.num ?? 0;
+    state.attachmentTag = edict.attachmentTagIndex();
+    state.free = false;
+    state.maxs.set(entity.maxs);
+    state.mins.set(entity.mins);
+    state.nextthink = entity.nextthink || 0;
+
+    const entityFields = this.sv.server.clientEntityFields[entity.classname];
+
+    if (entityFields) {
+      const serializableEntity = entity as ServerEntity & Record<string, DynamicEntityFieldValue>;
+
+      for (const field of entityFields.fields) {
+        const value = serializableEntity[field];
+
+        if (value !== undefined) {
+          state.extended[field] = value;
+        }
+      }
+    }
+
+    return state;
+  }
+
+  /**
+   * Writes the delta between what the client holds and an entity's state into `msg` when it fits below `limit`, and
+   * only then takes the state as what the client holds.
+   * @param msg The datagram.
+   * @param limit The size `msg` may grow to.
+   * @param from What the client holds, advanced when the delta is written or empty.
+   * @param to The state to send.
+   * @returns What became of the delta.
+   */
+  #writeDeltaWithin(msg: SzBuffer, limit: number, from: ServerEntityState, to: ServerEntityState): DeltaOutcome {
+    const scratch = this.#deltaScratch;
+
+    scratch.clear();
+
+    if (!this.writeDeltaEntity(scratch, from, to)) {
+      from.set(to);
+      return DeltaOutcome.unchanged;
+    }
+
+    if (msg.cursize + scratch.cursize > limit) {
+      return DeltaOutcome.pending;
+    }
+
+    msg.write(new Uint8Array(scratch.data, 0, scratch.cursize), scratch.cursize);
+    from.set(to);
+
+    return DeltaOutcome.written;
+  }
+
+  /**
+   * Warns once when a client's entity updates start to not fit into its datagrams, and says when they fit again.
+   * @param client The client.
+   * @param pending How many updates the datagram just written left waiting.
+   */
+  #reportPendingEntityUpdates(client: ServerClient, pending: number): void {
+    if (pending > 0 && client.entityUpdatesPending === 0) {
+      this.sv.con.PrintWarning(`ServerMessages.writeEntitiesToClient: datagram full, ${pending} entity updates wait for the next ones\n`);
+    } else if (pending === 0 && client.entityUpdatesPending > 0) {
+      this.sv.con.DPrint('ServerMessages.writeEntitiesToClient: every entity update fits again\n');
+    }
+
+    client.entityUpdatesPending = pending;
   }
 
   writeClientdataToMessage(client: ServerClient, msg: SzBuffer): boolean {
@@ -903,7 +992,7 @@ export class ServerMessages {
   sendClientDatagram(client: ServerClient): boolean {
     client.last_datagram_realtime = this.sv.svs.realtime;
 
-    const msg = new SzBuffer(65536, 'SV.SendClientDatagram');
+    const msg = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'SV.SendClientDatagram');
     msg.writeByte(Protocol.svc.time);
     msg.writeFloat(this.sv.server.time);
 
@@ -939,7 +1028,8 @@ export class ServerMessages {
     }
 
     changes |= this.writeClientdataToMessage(client, msg) ? 1 : 0;
-    changes |= this.writeEntitiesToClient(client.edict, msg) ? 1 : 0;
+    // The entities leave room for the frame's sounds and events: an entity's change can wait, they cannot.
+    changes |= this.writeEntitiesToClient(client.edict, msg, this.sv.server.datagram.cursize) ? 1 : 0;
 
     if (client.state !== ServerClient.STATE.SPAWNED) {
       this.sv.con.DPrint('SV.SendClientDatagram: not spawned\n');

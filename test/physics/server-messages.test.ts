@@ -117,6 +117,27 @@ void describe('ServerMessages.writeDeltaEntity', () => {
       context.restore();
     }
   });
+
+  void test('leaves the state it compares against as it was, so a delta that is not sent changes nothing', () => {
+    const context = installWriteDeltaEntityContext();
+
+    try {
+      const messages = new ServerMessages(context.sv);
+      const from = new ServerEntityState(1);
+      const to = new ServerEntityState(1);
+
+      // The client holds no think time yet: the interval counts from now (server time 1), 0.1 s, as 25 of 255.
+      to.nextthink = 1.1;
+
+      const buffer = new SzBuffer(64, 'ServerMessages.writeDeltaEntity nextthink');
+
+      assert.equal(messages.writeDeltaEntity(buffer, from, to), true);
+      assert.equal(from.nextthink, 0);
+      assert.equal(new DataView(buffer.data).getUint8(buffer.cursize - 1), Math.floor(0.1 * 255));
+    } finally {
+      context.restore();
+    }
+  });
 });
 
 void describe('ServerMessages.startParticle', () => {
@@ -488,9 +509,22 @@ void describe('ServerMessages.writeDeltaEntity sequence block', () => {
 });
 
 void describe('ServerMessages.writeEntitiesToClient', () => {
-  /** What the server believes one client holds, by edict number, as `ServerClient.getEntityState` keeps it. */
+  /** What the server believes one client holds, by edict number, as `ServerClient` keeps it. */
   interface FakeClient {
+    entityUpdatesPending: number;
     getEntityState(num: number): ServerEntityState;
+  }
+
+  /** What a test drives the writer with. */
+  interface Context {
+    messages: ServerMessages;
+    clientEdict: ServerEdict;
+    client: FakeClient;
+    /** The three entities that are sent, by edict number: the client (1), one in leaf 5 (2), one in leaf 9 (3). */
+    edicts: ServerEdict[];
+    /** Every warning the server printed. */
+    warnings: string[];
+    reveal: (leafs: number[]) => void;
   }
 
   /**
@@ -530,12 +564,16 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
 
   /**
    * Builds a server with one client (edict 1) and two entities: edict 2 in leaf 5, edict 3 in leaf 9.
-   * @returns The messages under test, the client's edict, what the client holds, and a way to set the revealed leaves.
+   * @returns The messages under test and what drives them.
    */
-  function createContext(): { messages: ServerMessages; clientEdict: ServerEdict; client: FakeClient; reveal: (leafs: number[]) => void } {
-    const sv = createTestServer();
+  function createContext(): Context {
+    const warnings: string[] = [];
+    const sv = createTestServer({
+      con: { Print() {}, DPrint() {}, PrintWarning(message: string) { warnings.push(message); }, PrintError() {}, PrintSuccess() {}, StartCapturing() {}, StopCapturing: () => '' },
+    });
     const states = new Map<number, ServerEntityState>();
     const client: FakeClient = {
+      entityUpdatesPending: 0,
       getEntityState(num) {
         if (!states.has(num)) {
           states.set(num, new ServerEntityState(num));
@@ -562,17 +600,47 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
       messages: sv.messages,
       clientEdict: edicts[1],
       client,
+      edicts,
+      warnings,
       reveal: (leafs: number[]) => {
         revealed = leafs;
       },
     };
   }
 
-  void test('sends an entity in the PVS as it is and one outside it as free', () => {
+  /**
+   * Moves every entity 10 units along x. Each one's update is then the edict number (2 bytes), the bits (4) and one
+   * coordinate (4): 10 bytes.
+   * @param context The test's context.
+   */
+  function moveAll(context: Context): void {
+    for (const edict of context.edicts.slice(1)) {
+      edict.entity!.origin[0] += 10;
+    }
+  }
+
+  /**
+   * The datagram of one frame after {@link moveAll} with room for the updates of the first two entities only: the
+   * message byte, two 10-byte updates and the terminating short.
+   * @returns The datagram.
+   */
+  function datagramForTwoMoves(): SzBuffer {
+    return new SzBuffer(1 + 10 + 10 + 2, 'writeEntitiesToClient, room for two moves');
+  }
+
+  /**
+   * Asserts that a datagram ends its entities with the terminating short.
+   * @param msg The datagram.
+   */
+  function assertTerminated(msg: SzBuffer): void {
+    assert.equal(new DataView(msg.data).getUint16(msg.cursize - 2, true), 0);
+  }
+
+void test('sends an entity in the PVS as it is and one outside it as free', () => {
     const { messages, clientEdict, client, reveal } = createContext();
 
     reveal([5]);
-    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient'));
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient'), 0);
 
     assert.equal(client.getEntityState(2).free, false);
     assertNear(client.getEntityState(2).origin[0], 2);
@@ -583,13 +651,103 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
     const { messages, clientEdict, client, reveal } = createContext();
 
     reveal([5, 9]);
-    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient frame 1'));
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient frame 1'), 0);
     assert.equal(client.getEntityState(3).free, false);
 
     reveal([5]);
-    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient frame 2'));
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'writeEntitiesToClient frame 2'), 0);
 
     assert.equal(client.getEntityState(2).free, false);
     assert.equal(client.getEntityState(3).free, true, 'what was written the frame before does not count for this one');
+  });
+
+  // Before, the entities a full datagram did not reach were sent as free, and the free pass wrote with no room check
+  // into the full buffer, which threw.
+  void test('an entity whose update does not fit stays on the client as it was, and goes in the next datagram', () => {
+    const context = createContext();
+    const { messages, clientEdict, client, reveal } = context;
+
+    reveal([5, 9]);
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+    moveAll(context);
+
+    const full = datagramForTwoMoves();
+
+    messages.writeEntitiesToClient(clientEdict, full, 0);
+
+    assertNear(client.getEntityState(2).origin[0], 12);
+    assert.equal(client.getEntityState(3).free, false);
+    // The update that did not fit is not taken as sent.
+    assertNear(client.getEntityState(3).origin[0], 3);
+    assertTerminated(full);
+
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 3'), 0);
+
+    assertNear(client.getEntityState(3).origin[0], 13);
+  });
+
+  void test('an entity that left the view while the datagram is full is freed in a later one', () => {
+    const context = createContext();
+    const { messages, clientEdict, client, edicts, reveal } = context;
+
+    reveal([5, 9]);
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+
+    // The client's own move (10 bytes) and one removal: number, bits, then the classname cleared (1), free (1) and the
+    // model (1), 9 bytes.
+    reveal([]);
+    edicts[1].entity!.origin[0] += 10;
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(1 + 10 + 9 + 2, 'frame 2'), 0);
+
+    assert.equal(client.getEntityState(2).free, true);
+    assert.equal(client.getEntityState(3).free, false, 'the removal that did not fit waits');
+
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 3'), 0);
+
+    assert.equal(client.getEntityState(3).free, true);
+  });
+
+  void test('a new entity whose update is larger than the room left waits instead of overflowing the datagram', () => {
+    const { messages, clientEdict, client, reveal } = createContext();
+    // Room for 29 bytes of entities, more than the old 16-byte check asked for, less than a whole new entity: its
+    // classname alone and the three coordinates of its origin are 17 bytes after the 6 of number and bits.
+    const msg = new SzBuffer(32, 'writeEntitiesToClient, too small for a new entity');
+
+    reveal([5, 9]);
+
+    assert.doesNotThrow(() => messages.writeEntitiesToClient(clientEdict, msg, 0));
+    assert.equal(client.getEntityState(1).classname, null, 'nothing of the client\'s own entity was taken as sent');
+    assert.equal(msg.cursize, 3, 'the message byte and the terminator');
+    assertTerminated(msg);
+  });
+
+  void test('leaves the reserved bytes free for what is written after the entities', () => {
+    const context = createContext();
+    const { messages, clientEdict, client, reveal } = context;
+    const msg = new SzBuffer(4096, 'writeEntitiesToClient with a reserve');
+    const reserved = 4096 - datagramForTwoMoves().maxsize;
+
+    reveal([5, 9]);
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+    moveAll(context);
+    messages.writeEntitiesToClient(clientEdict, msg, reserved);
+
+    assert.ok(msg.cursize <= 4096 - reserved, `${msg.cursize} bytes written`);
+    assertNear(client.getEntityState(3).origin[0], 3);
+  });
+
+  void test('warns once when updates start to wait, and again only after a datagram where all fit', () => {
+    const context = createContext();
+    const { messages, clientEdict, warnings, reveal } = context;
+
+    reveal([5, 9]);
+    messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+
+    for (const fits of [false, false, true, false]) {
+      moveAll(context);
+      messages.writeEntitiesToClient(clientEdict, fits ? new SzBuffer(4096, 'room') : datagramForTwoMoves(), 0);
+    }
+
+    assert.equal(warnings.length, 2);
   });
 });

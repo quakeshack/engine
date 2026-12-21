@@ -413,6 +413,7 @@ void describe('ServerMessages.writeEntitiesToClient with attachments', () => {
     const states = new Map<number, ServerEntityState>();
     const client = {
       state: 0,
+      entityUpdatesPending: 0,
       getEntityState(num: number): ServerEntityState {
         if (!states.has(num)) {
           states.set(num, new ServerEntityState(num));
@@ -432,7 +433,7 @@ void describe('ServerMessages.writeEntitiesToClient with attachments', () => {
     }
 
     // edict 0 is the world and edict 1 the client, which is always included; the others follow the PVS
-    new ServerMessages(sv).writeEntitiesToClient(world.edicts[1], new SzBuffer(4096, 'attachment test'));
+    new ServerMessages(sv).writeEntitiesToClient(world.edicts[1], new SzBuffer(4096, 'attachment test'), 0);
 
     return (num) => client.getEntityState(num);
   }

@@ -90,6 +90,32 @@ void describe('NetworkDrivers', () => {
     assert.equal(clientSock.transportState?.kind, 'loopback');
     assert.equal(clientSock.transportState?.peer, serverSock);
   });
+
+  // Before, the second datagram threw HostError, which ended the game in a frame whose entities filled the datagram.
+  void test('LoopDriver drops an unreliable message the receive buffer has no room for, and carries the next one', () => {
+    const net = createTestNetwork();
+    net.message = new SzBuffer(65536, 'net message with room for a datagram');
+    const driver = new LoopDriver(net);
+    const serverSock = driver.Connect('local')!;
+    const clientSock = driver.CheckNewConnections()!;
+    // Two of these do not fit the 64 KiB receive buffer together.
+    const large = new SzBuffer(40000, 'large datagram');
+    const small = new SzBuffer(16, 'small datagram');
+
+    large.cursize = large.maxsize;
+    new Uint8Array(large.data)[0] = 1;
+    small.writeByte(2);
+
+    assert.equal(serverSock.SendUnreliableMessage(large), 1);
+    assert.equal(serverSock.SendUnreliableMessage(large), 1);
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(net.message.cursize, 40000);
+    assert.equal(clientSock.GetMessage(), 0, 'the second one was dropped');
+
+    assert.equal(serverSock.SendUnreliableMessage(small), 1);
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(new Uint8Array(net.message.data)[0], 2);
+  });
 });
 
 /** Minimal mock browser `WebSocket` for a game connection: records every send with the ready state it happened in. */

@@ -576,6 +576,11 @@ export class LoopDriver extends BaseDriver {
     return 1;
   }
 
+  /**
+   * Queues an unreliable message for the peer. One the peer's receive buffer has no room for (it also holds the
+   * reliable message of the frame and whatever the peer has not read yet) is dropped, as a lossy transport would.
+   * @returns 1 when queued or dropped, -1 without a peer.
+   */
   SendUnreliableMessage(sock: QSocket, data: NetworkPayload): number {
     const peer = getLoopbackState(sock)?.peer ?? null;
     const peerState = peer === null ? null : getLoopbackState(peer);
@@ -585,13 +590,13 @@ export class LoopDriver extends BaseDriver {
     }
 
     const bufferLength = peerState.receiveLength;
-    peerState.receiveLength += data.cursize + 3;
-
     const buffer = peerState.receiveBuffer;
 
-    if (peerState.receiveLength > buffer.length) {
-      throw new HostError('LoopDriver.SendUnreliableMessage: overflow');
+    if (bufferLength + data.cursize + 3 > buffer.length) {
+      return 1;
     }
+
+    peerState.receiveLength += data.cursize + 3;
 
     buffer[bufferLength] = 2;
     buffer[bufferLength + 1] = data.cursize & 0xff;
