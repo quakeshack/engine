@@ -47,6 +47,9 @@ Decided with the developer (2026-12-12):
 18. (2026-12-21) G1 design item 8: when a datagram is full, entity updates go by DarkPlaces-style priority (own, new,
     removed and muzzle-flash entities first, then distance plus waiting time); what does not fit waits instead of
     being freed (entity-update-overflow.md).
+19. (2026-12-21) G1 design item 7: id1's entity index is deleted, not finished. Nothing read it, and the lookups (mostly
+    when a trigger fires) scan the edicts in the engine; whether an index pays is measured under "More than 1k NPCs"
+    (G2) before one is built, and then in the engine behind `FindByFieldAndValue`, for both games.
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -202,8 +205,14 @@ stays open for the rest of G1):
   [entity-update-overflow.md](entity-update-overflow.md), Q1 decided (DarkPlaces-style priority, decision 18), both
   phases done and committed in the same session at the developer's request. G1 design item 8 is done. Last run:
   `npm test` 4085 of 4085, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No browser run.
-- Next: G1 design item 7 (entity index), the last of G1: mostly an id1 cleanup (nothing reads the index; the live
-  `EntityIndex` is a no-op and `EntityIndexWIP` unused), see G1 design item 7.
+- 2026-12-21: G1 design item 7 (entity index), decided with the developer (decision 19): deleted, no plan, one commit in
+  id1 and the outer commit with the id1 pointer (see G1 design item 7). Last run: `npm test` 4086 of 4086,
+  `npm run test:game` 541 of 541, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No browser
+  run (nothing a player sees changed).
+- **G1 is done**: all bugs, the mechanical cleanup and design items 1 to 12. Next: a PR from `engine-structure` to
+  `main` (and one from id1's and Hellwave's `engine-structure` branches), when the developer gives the go-ahead; the
+  browser checks listed above as "worth checking in the next one" are still open and belong in its description. Then G2,
+  broken out plan by plan. Still open: the cleanup's Q3 under "Open questions".
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -372,7 +381,7 @@ hand. Nothing was run and nothing was checked in a browser.
 | Gameplay touch controls, virtual joystick and keyboard | Nothing, and no plan |
 | Runtime fog changes from game code | [id1 Misc.ts:22](../source/game/id1/entity/props/Misc.ts#L22) still has the TODO; `func_fog` volumes are read once at map load, global fog once from worldspawn. Client game code can only set `r_fog_*` cvars |
 | LOD considering fog | No LOD or culling by fog distance |
-| Entity cache for `target`/`targetname`/`classname` | [EntityIndex.ts](../source/game/id1/helper/EntityIndex.ts) is an empty stub with an unused `EntityIndexWIP` next to it; lookups scan every edict ([ServerEngineAPI.ts:407](../source/engine/server/ServerEngineAPI.ts#L407)). `deprecated-todo-triage.md` Tier 2a |
+| Entity cache for `target`/`targetname`/`classname` | [EntityIndex.ts](../source/game/id1/helper/EntityIndex.ts) is an empty stub with an unused `EntityIndexWIP` next to it; lookups scan every edict ([ServerEngineAPI.ts:407](../source/engine/server/ServerEngineAPI.ts#L407)). `deprecated-todo-triage.md` Tier 2a. *The stub was deleted 2026-12-21 (G1 design item 7); an index waits for a measurement (G2).* |
 | LibreQuake: missing or broken brush models | No trace of an investigation |
 | Quake 2: PCX, `colormap.pcx`, MD2, game port | None. `.wal` uses Quake's palette; `README.md` Roadmap lists MD2 and `baseq2` |
 | VitePress docs site | `docs/` is plain markdown with `docs/README.md` as the index |
@@ -421,6 +430,7 @@ hand. Nothing was run and nothing was checked in a browser.
    [ClientServerCommandHandlers.ts:310](../source/engine/client/ClientServerCommandHandlers.ts#L310), [:550](../source/engine/client/ClientServerCommandHandlers.ts#L550)).
 3. **The `EntityIndex` stub costs without giving anything.** id1 still calls `reindexEntity` and
    `freeEntity` on it (`MiscHelpers.ts`, `BaseEntity.ts`, `GameAPI.ts`) while it does nothing.
+   *Deleted 2026-12-21 (G1 design item 7).*
 4. **`writeEntitiesToClient`:** the overflow warning still says `SV.WriteEntitiesToClient`, and the
    quadratic `visedicts.includes` could be a `Set` (section C).
 5. **`cl_areaportals` defaults to `0`**, so area portal culling is off for everyone unless they
@@ -636,6 +646,13 @@ comes first; the order of the rest is open.
    or remove the stub. *Checked 2026-12-21: the stub and `EntityIndexWIP` are id1's own now
    (id1 `helper/EntityIndex.ts`, moved by game-entity-contract.md), so this is mostly a game-side cleanup;
    whether an index pays is a measurement for the "More than 1k NPCs" target (G2).*
+   *Done 2026-12-21, one commit in id1, no plan (decision 19): deleted. Gone: `helper/EntityIndex.ts` (`EntityIndex`
+   and `EntityIndexWIP`), the `@indexed` decorator (it replaced `target` and `targetname` with a getter and setter on
+   every entity, each write calling the no-op), `ServerGameAPI.entityIndex` and its calls in `spawnPreparedEntity`,
+   `shutdown` and `BaseEntity.free`, and the line in id1's `README.md`. `free()` no longer spares `game` and `engine`
+   in its loop (only the decorator's setter needed them) and nulls every field in one pass. The engine's TODO on
+   indexing the lookups (`ServerEngineAPI.IterateByFieldAndValue`) stays. Test: id1 `test/entity/base-entity.test.ts`,
+   "BaseEntity.free" (no field left set, the game and the engine included). Not checked in a browser.*
 8. **`writeEntitiesToClient` on overflow:** what is written first when the packet is full. *Plan written and done
    2026-12-21, [entity-update-overflow.md](entity-update-overflow.md), two phases: an update that does not fit waits
    (the entity stays on the client as it was) instead of being freed, nothing throws on a full datagram, the frame's
@@ -688,7 +705,9 @@ A proposal to discuss, not decisions.
   on the server (entity sends and sound filtering), then the `cl_areaportals` default.
 - **More than 1k NPCs** (a target, decision 13): measure first (CLAUDE.md), starting with what section C
   lists (`Edict.Alloc` scanning every slot, the unused `Def.limits.entities`, the per-entity
-  allocations of `writeEntitiesToClient`).
+  allocations of `writeEntitiesToClient`), and the lookups by field (`FindByFieldAndValue` and
+  `IterateByFieldAndValue` scan every edict; an index for `classname`/`target`/`targetname` belongs in the engine if it
+  pays, decision 19).
 - **Acknowledged entity deltas** (found 2026-12-21 by entity-update-overflow.md): the server takes an entity delta as
   held by the client once written, not once it arrived, so a datagram lost on the WebRTC `unreliable` channel leaves
   that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's
