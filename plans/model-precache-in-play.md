@@ -9,8 +9,11 @@ Planned 2026-12-21. G1 design item 6 ("Model precache during play", finding F2) 
 - **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3). Engine only: no game
   precaches a model during play today (see "Context"), and the decisions change neither game.
 - **Decided 2026-12-21:** Q1 to Q7, each as recommended (see "Decisions"). No open questions.
-- **Phases 1 and 2 done 2026-12-21**, in the plan's own session at the developer's request ("in one rush" while
-  away). **Next:** Phase 3 (savegames).
+- **Phases 1 to 3 done 2026-12-21**, all three in the plan's own session at the developer's request ("in one rush"
+  while away), not one per fresh session. Reviewed by the developer and committed on `engine-structure`, one commit
+  per phase. See the phase entries below.
+- **The plan is done**, and with it G1 design item 6. Not checked in a browser (Q7, and no run was asked for):
+  see each phase's Verification.
 - Line references are as of `1c07fe34`. Nothing was run for this plan; everything below was read from the code.
 
 ## Context
@@ -414,3 +417,27 @@ Same session as Phase 1.
   the precache bullet (`FindModel`).
 - **Left open**: the client game is not told when a late model arrives (no event; a handler that wants it polls
   `FindModel`). `viewmodel` still overwrites a shared slot on the client (Design H).
+
+### What actually shipped in Phase 3 (2026-12-21)
+
+Same session as Phases 1 and 2.
+
+- **Shipped**: `ServerSavegame.restore` hands `#applyEdicts` a lookup (`#modelIndexOf`) that, after each entity's
+  `deserialize` and before it is linked, sets a non-zero `modelindex` from the entity's `model` name; a model missing
+  from the fresh list is precached first (`meshCollision` for a `SOLID_MESH` entity) with `server.loading` set for
+  that call only, so it is not announced and a brush model is not refused, and goes out in `serverdata` when the page
+  connects. No save format change.
+- **Deviations**: the design left the brush model case to the phase ("before the server counts as running, or a
+  path that skips the refusal"): it is the second, by setting `loading` around the one precache. An entity saved
+  with index 0 keeps it, whatever name its `model` holds (a hidden entity stays hidden).
+- **Tests**: `test/server/server-savegame.test.ts`, "ServerSavegame.restore" › "model indexes": a model precached
+  during play before the save is precached again and the index names it (fails on the old code: not precached), a
+  model now at another index gets its index from its name (fails on the old code), a missing brush model is
+  precached, an entity hidden with index 0 stays at 0. Last run: `npm test` 4057 of 4057, `npm run test:game` 532 of
+  532, `npm run typecheck` 0 errors, ESLint clean on every changed file, `npm run build:production` and
+  `npm run dedicated:build:production` succeed.
+- **Verification**: unit tests only. A real save and load of a game that precached a model during play needs a game
+  that does, which neither does.
+- **Docs**: none beyond Phase 2's (the save format did not change).
+- **Left open**: nothing of this plan. For a live check later: a game precaching a model during play, seen on a
+  second client, in a demo, and across a save and load; id1's sounds precached during play heard on a remote client.

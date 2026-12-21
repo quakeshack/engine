@@ -7,6 +7,8 @@ import { ServerClient } from '../../source/engine/server/Client.ts';
 import ServerSavegame from '../../source/engine/server/ServerSavegame.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import { SpawnStopped, createServerStoppingAtMapLoad, createTestServer, useRealmStateOf } from '../support/fixtures.ts';
+import type { ServerDependencies } from '../../source/engine/server/ServerDependencies.ts';
+import type { ServerSaveState } from '../../source/engine/common/ServerController.ts';
 
 /**
  * Builds a server with one connected player, ready to be saved.
@@ -120,6 +122,91 @@ void describe('ServerSavegame.restore', () => {
       restoreRealmState();
       Cvar.Shutdown();
     }
+  });
+
+  void describe('model indexes', () => {
+    /** A restored entity: the fields the restore reads, filled from the savegame by `deserialize`. */
+    interface RestoredEntity {
+      classname: string;
+      model: string | null;
+      modelindex: number;
+      solid: number;
+      serialize(): object;
+      deserialize(data: object): void;
+    }
+
+    /**
+     * Restores a savegame of one entity into a map whose spawn functions precached `freshList`.
+     * @returns The restored entity, the precache list afterwards, the server's loading flag and the loads started.
+     */
+    async function restoreOne(freshList: string[], saved: { model: string | null; modelindex: number }): Promise<{ entity: RestoredEntity; list: string[]; loading: boolean; loads: string[] }> {
+      const loads: string[] = [];
+      const sv = createTestServer({
+        // The restore only starts loads; nothing here needs them to finish.
+        mod: { ForNameAsync: (name: string) => { loads.push(name); return new Promise(() => {}); } } as unknown as ServerDependencies['mod'],
+      });
+      const entity: RestoredEntity = {
+        classname: 'monster_late',
+        model: null,
+        modelindex: 0,
+        solid: 0,
+        serialize: () => ({}),
+        deserialize(data: object) {
+          Object.assign(this, data);
+        },
+      };
+
+      sv.SpawnServer = () => {
+        sv.server.gameVersion = '1.0.0';
+        sv.server.loading = false;
+        sv.server.modelPrecache = [...freshList];
+        sv.server.modelPrecacheFlags = freshList.map(() => 0);
+        sv.server.models = freshList.map(() => null);
+        // The restore reads the game's entity factory and globals, and asks each edict to take its entity and link.
+        sv.server.gameAPI = { prepareEntity: () => entity, deserialize() {} } as unknown as ReturnType<typeof createTestServer>['server']['gameAPI'];
+        sv.server.edicts = [{ entity: null, isFree: () => false, freeEdict() {}, linkEdict() {} }] as unknown as ServerEdict[];
+        sv.svs.clients = [{ spawn_parms: null }] as unknown as ServerClient[];
+
+        return Promise.resolve(true);
+      };
+
+      const savedEdict = ['monster_late', saved] as unknown as ServerSaveState['edicts'][number];
+
+      await ServerSavegame.restore(sv, { ...state, edicts: [savedEdict], num_edicts: 1 }, 'quick.json');
+
+      return { entity, list: sv.server.modelPrecache, loading: sv.server.loading, loads };
+    }
+
+    void test('a model the game precached during play before the save is precached again, and the index names it', async () => {
+      // The saved index 3 was the late model's; in the fresh list 3 does not exist, it would have drawn nothing or another model.
+      const { entity, list, loading, loads } = await restoreOne(['', 'maps/e1m1.bsp', 'progs/player.mdl'], { model: 'progs/late.mdl', modelindex: 3 });
+
+      assert.deepEqual(list, ['', 'maps/e1m1.bsp', 'progs/player.mdl', 'progs/late.mdl']);
+      assert.equal(entity.modelindex, 3);
+      assert.deepEqual(loads, ['progs/late.mdl']);
+      assert.equal(loading, false);
+    });
+
+    void test('a model that sits elsewhere in the fresh list gets its index from its name', async () => {
+      const { entity, loads } = await restoreOne(['', 'maps/e1m1.bsp', 'progs/ogre.mdl', 'progs/player.mdl'], { model: 'progs/player.mdl', modelindex: 2 });
+
+      assert.equal(entity.modelindex, 3);
+      assert.deepEqual(loads, []);
+    });
+
+    void test('a brush model missing from the fresh list is precached too, which during play would be refused', async () => {
+      const { entity, list } = await restoreOne(['', 'maps/e1m1.bsp'], { model: 'maps/b_bh100.bsp', modelindex: 5 });
+
+      assert.equal(list[2], 'maps/b_bh100.bsp');
+      assert.equal(entity.modelindex, 2);
+    });
+
+    void test('an entity hidden with index 0 stays hidden, whatever model name it keeps', async () => {
+      const { entity, list } = await restoreOne(['', 'maps/e1m1.bsp'], { model: 'progs/late.mdl', modelindex: 0 });
+
+      assert.equal(entity.modelindex, 0);
+      assert.deepEqual(list, ['', 'maps/e1m1.bsp']);
+    });
   });
 
   void test('warns about a saved cvar that does not exist any more and goes on', async () => {

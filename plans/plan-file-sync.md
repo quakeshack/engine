@@ -155,8 +155,15 @@ stays open for the rest of G1):
   engine only. Found while researching it: sounds precached during play are broken today (id1's `startSound`
   precaches first, so `svc.loadsound` never goes out, and where it does it is unreliable and arrives after the
   sound; that plan's Phase 1), and F14 below. No code changed.
-- Next: [model-precache-in-play.md](model-precache-in-play.md) Phase 1 (the message, and sounds), in a fresh
-  session.
+- [model-precache-in-play.md](model-precache-in-play.md) Phases 1 to 3 done 2026-12-21, in one session at the
+  developer's request: `svc.precache` (protocol 47) replaces `svc.loadsound`; sounds and models precached during play
+  reach every connected client reliably, a sound's first play goes after its announcement, the client loads a late
+  model without blocking and fills it in on the entities that have its index, brush models are refused during play,
+  `ClientEngineAPI.FindModel`, savegames remap `modelindex` by name. G1 design item 6 is done. Reviewed by the
+  developer and committed, one commit per phase. Last run: `npm test` 4057 of 4057,
+  `npm run test:game` 532 of 532, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No
+  browser run.
+- Next: the developer picks the next G1 design item (7 to 11 are left) and answers F14 (Open questions).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -571,6 +578,7 @@ comes first; the order of the rest is open.
    one `svc.precache` (FTE/DarkPlaces shape) for models and sounds, sent reliably when a precache happens while the
    map runs; the client loads the model without blocking and fills it in on the entities that already have its
    index; sounds precached during play, broken today, are fixed in its Phase 1. Three phases, Q1 to Q7 decided.*
+   *Done 2026-12-21, all three phases.*
 7. **Entity index** (triage Tier 2a): finish `EntityIndexWIP` and back the server lookups with it,
    or remove the stub.
 8. **`writeEntitiesToClient` on overflow:** what is written first when the packet is full.
