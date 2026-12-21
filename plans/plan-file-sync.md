@@ -38,7 +38,7 @@ Decided with the developer (2026-12-12):
 15. (2026-12-21) F14 is G1 bug 8: a static entity or ambient sound made while the map runs is refused with
     `HostError`, like a brush model precached during play (model-precache-in-play.md Q4). Not sent to the connected
     clients as well (that would still be lost after a savegame load, and could overflow the 16 KiB signon during play),
-    and not just a warning.
+    and not just a warning. id1's `debug_marker` is static only while the map loads (asked while fixing it).
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -472,7 +472,8 @@ hand. Nothing was run and nothing was checked in a browser.
     client reads once while connecting. Neither checks `IsLoading()`, so one made while the map runs is silently
     missing on every connected client. Not in model-precache-in-play.md (a non-goal there). Quake, DarkPlaces and FTE
     behave the same (FTE keeps a list it sends at prespawn); no game makes one during play today (every call is in a
-    `spawn()`). *G1 bug 8, decided 2026-12-21 (decision 15): refused during play with `HostError`. Not fixed yet.*
+    `spawn()`). *G1 bug 8, decided 2026-12-21 (decision 15): refused during play with `HostError`. Fixed 2026-12-21,
+    see G1 bug 8; the from-reading claim missed one: Hellwave's debug markers of a spawn zone used during play.*
 
 ## G. Breaking it out
 
@@ -533,8 +534,15 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
    after a build with the graph shown, checks the refresh still works).*
 8. Static entities and ambient sounds made during play (F14). *Decided 2026-12-21 (decision 15): `Edict.makeStatic`
    and `ServerEngineAPI.SpawnAmbientSound` throw `HostError` once the map runs ("make it a normal entity, or do it
-   while loading"), as a brush model precached during play does. One commit, engine only, with a test that fails
-   without the fix. Not done yet.*
+   while loading"), as a brush model precached during play does. Done 2026-12-21, one commit with the id1 pointer:
+   both check `server.loading` first and write nothing when they refuse. One game path hit it: Hellwave's
+   `func_spawnzone_monsters` with `INACTIVE`, used during play with `hw_debug_spawnpoints 1`, spawns id1's
+   `debug_marker` without an owner, which made itself static. id1's `debug_marker` now stays an entity when placed
+   during play (asked, decided by the developer 2026-12-21: static only while loading). Tests:
+   `test/physics/server-edict.test.ts` and `test/common/server-engine-api.test.ts` (refused while the map runs, with
+   nothing written: both fail without the fix, run in a separate worktree; the ambient sound while loading still goes
+   into the signon); id1's `test/entity/misc.test.ts` (`debug_marker` static while loading, an entity during play).
+   Docs: `docs/game-module-contract.md`, `docs/client-entities.md`. Not checked in a browser.*
 
 **Mechanical cleanup, one plan ([engine-structure-cleanup.md](engine-structure-cleanup.md), written 2026-12-19 with every place listed), a phase per item** (a seventh, the dead id1 leftovers, added 2026-12-19 from game-entity-contract.md decision 7):
 

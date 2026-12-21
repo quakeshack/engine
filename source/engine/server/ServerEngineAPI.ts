@@ -89,7 +89,18 @@ export class ServerEngineAPI extends CommonEngineAPI {
     this.#sv.messages.startParticle(origin, direction, color, count);
   }
 
+  /**
+   * Starts a looping sound at a fixed place for every client, sent with the signon. Only while the map loads: the
+   * signon reaches a client once, when it connects, so one started during play would be missing on every client
+   * already connected, and on a loaded savegame as well. A sound looping on an entity does that job during play.
+   * @returns False when the sound was not precached.
+   * @throws HostError while the map runs.
+   */
   SpawnAmbientSound(origin: Vector, sfxName: string, volume: number, attenuation: number): boolean {
+    if (!this.#sv.server.loading) {
+      throw new HostError(`ServerEngineAPI.SpawnAmbientSound: ${sfxName} started while the map runs, start it while the map loads`);
+    }
+
     let index = 0;
 
     for (; index < this.#sv.server.soundPrecache.length; index++) {

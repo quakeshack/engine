@@ -7,6 +7,7 @@ import { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { ServerEdict } from '../../source/engine/server/Edict.ts';
+import { HostError } from '../../source/engine/common/Errors.ts';
 import { Mod, ModelScope } from '../../source/engine/common/Mod.ts';
 
 import { defaultMockEngine, withMockEngine, mockedSV } from '../support/fixtures.ts';
@@ -173,7 +174,7 @@ void describe('ServerEdict', () => {
         area: { unlinkEdict() {}, linkEdict() {} },
         ModelIndex: (name: string) => ['', 'gfx/flame.gif'].indexOf(name),
         ed: { Free() {} },
-        server: { signon, modelPrecache: ['', 'gfx/flame.gif'], models: [] },
+        server: { signon, modelPrecache: ['', 'gfx/flame.gif'], models: [], loading: true },
       }), () => {
         const edict = new ServerEdict(1, mockedSV());
 
@@ -183,6 +184,28 @@ void describe('ServerEdict', () => {
 
       return signon;
     }
+
+    void test('is refused while the map runs, since the signon it writes never reaches the clients already connected', () => {
+      const signon = new SzBuffer(256, 'makeStatic signon');
+      let freed = 0;
+
+      withMockEngine(defaultMockEngine({
+        area: { unlinkEdict() {}, linkEdict() {} },
+        ModelIndex: (name: string) => ['', 'gfx/flame.gif'].indexOf(name),
+        ed: { Free() { freed++; } },
+        server: { signon, modelPrecache: ['', 'gfx/flame.gif'], models: [], loading: false },
+      }), () => {
+        const edict = new ServerEdict(1, mockedSV());
+
+        edict.entity = Object.assign(createTestEntity()!, { model: 'gfx/flame.gif', classname: 'light_flame', alpha: 1 });
+
+        assert.throws(() => { edict.makeStatic(); }, HostError);
+        assert.equal(edict.free, false, 'the entity is left as it was');
+      });
+
+      assert.equal(signon.cursize, 0);
+      assert.equal(freed, 0);
+    });
 
     /**
      * @param signon The message.

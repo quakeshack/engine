@@ -2,6 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import Cmd from '../../source/engine/common/Cmd.ts';
+import Vector from '../../source/shared/Vector.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import { GameFlavors } from '../../source/engine/common/GameApiSupport.ts';
 import { ServerEdict } from '../../source/engine/server/Edict.ts';
@@ -259,6 +260,30 @@ void describe('ServerEngineAPI', () => {
 
       assert.throws(() => { server.engineAPI.PrecacheSound('one-too-many.wav'); }, HostError);
       assert.equal(server.server.soundPrecache.length, 256);
+    });
+  });
+
+  void describe('SpawnAmbientSound', () => {
+    void test('while the map loads, goes into the signon every client reads when it connects', () => {
+      const server = createTestServer();
+
+      server.server.soundPrecache = ['', 'ambience/hum1.wav'];
+      server.server.loading = true;
+
+      assert.equal(server.engineAPI.SpawnAmbientSound(new Vector(1, 2, 3), 'ambience/hum1.wav', 0.5, 3), true);
+
+      server.server.signon.beginReading();
+      assert.equal(server.server.signon.readByte(), Protocol.svc.spawnstaticsound);
+    });
+
+    void test('is refused while the map runs, since the signon never reaches the clients already connected', () => {
+      const server = createTestServer();
+
+      server.server.soundPrecache = ['', 'ambience/hum1.wav'];
+      server.server.loading = false;
+
+      assert.throws(() => { server.engineAPI.SpawnAmbientSound(new Vector(1, 2, 3), 'ambience/hum1.wav', 0.5, 3); }, HostError);
+      assert.equal(server.server.signon.cursize, 0);
     });
   });
 

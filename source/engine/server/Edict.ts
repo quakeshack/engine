@@ -799,10 +799,18 @@ export class ServerEdict {
   }
 
   /**
-   * Converts this edict into a static entity for client signon.
+   * Converts this edict into a static entity for client signon and frees the edict. Only while the map loads: the
+   * signon reaches a client once, when it connects, so a static entity made during play would be missing on every
+   * client already connected, and on a loaded savegame as well.
+   * @throws HostError while the map runs.
    */
   makeStatic(): void {
     const entity = this.entity!;
+
+    if (!this[SERVER].server.loading) {
+      throw new HostError(`Edict.makeStatic: ${entity.classname} made static while the map runs, make it static while the map loads or keep it an entity`);
+    }
+
     const message = this[SERVER].server.signon;
     const modelIndex = this[SERVER].ModelIndex(entity.model)!;
     console.assert(modelIndex !== null, `Edict.makeStatic: model ${entity.model} not precached`);

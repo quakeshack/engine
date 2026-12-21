@@ -72,7 +72,7 @@ The server does not spawn client-only entities directly. It sends a client event
 
 ### Map entities that become client entities
 
-A server entity can turn itself into a static client entity by calling `makeStatic()` in its `spawn()`. The server edict is freed, the client gets an entity with the same classname, and its handler can keep producing effects on its own, with no network traffic afterwards. `makeStatic()` needs a model, so a pure effect source uses a small model with `EF_NODRAW`.
+A server entity can turn itself into a static client entity by calling `makeStatic()` in its `spawn()` while the map loads (during play it throws `HostError`: the signon it goes into reaches a client only when it connects). The server edict is freed, the client gets an entity with the same classname, and its handler can keep producing effects on its own, with no network traffic afterwards. `makeStatic()` needs a model, so a pure effect source uses a small model with `EF_NODRAW`.
 
 ## Building blocks
 
