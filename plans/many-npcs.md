@@ -1,0 +1,220 @@
+# More than 1k NPCs: measure, then fix what the numbers name
+
+## Status
+
+Plan written 2026-12-21 on the branch `many-npcs` (engine, id1 and Hellwave), stacked on `engine-structure` while
+G1's PRs are in review (quakeshack/engine#20, quakeshack/game#3, quakeshack/hellwave-game#2); rebased onto `main` once
+they merge. Q1 to Q3 decided (see "Decisions"). No code changed.
+
+Next: **Phase 1** (sound messages for edicts above 4095), engine only.
+
+## Context
+
+"More than 1k NPCs" is a target of the developer's (plan-file-sync.md decision 13, G2). Nothing targets it yet, and
+nothing measures it: CLAUDE.md asks for measured attribution before any performance fix, so this plan builds the
+measuring first and decides the fixes from the numbers. plan-file-sync.md decision 19 sends the question whether an
+index for the lookups by field pays here as well.
+
+Researched 2026-12-21 at `37cff62b` (two read-only sweeps, the claims below re-checked by hand where marked ✓).
+
+### Limits
+
+- **No cap on edicts.** `Edict.Alloc` grows the array by `Def.limits.edicts` (64) whenever it runs out
+  ([Edict.ts:152-160](../source/engine/server/Edict.ts#L152-L160)) ✓; `Def.limits.entities` (1024) is used nowhere ✓.
+  `Alloc` scans for a free slot from `maxclients + 1` on, and a freed slot waits 0.5 s before reuse
+  ([Edict.ts:142-150](../source/engine/server/Edict.ts#L142-L150)).
+- **Entity numbers on the wire are 16 bits** in entity updates (`writeDeltaEntity`,
+  [ServerMessages.ts:614-619](../source/engine/server/ServerMessages.ts#L614-L619)), 65535 at most.
+- **Sounds break above edict 4095** ✓: `svc.sound` and `svc.stopsound` write `(edict.num << 3) + channel` with
+  `writeShort` ([ServerMessages.ts:223](../source/engine/server/ServerMessages.ts#L223), [:243](../source/engine/server/ServerMessages.ts#L243)),
+  whose `console.assert` is stripped from production builds, and the client reads it with the signed `readShort`
+  ([ClientServerCommandHandlers.ts:304-306](../source/engine/client/ClientServerCommandHandlers.ts#L304-L306)): edict
+  4096 plays its sounds on a wrong, negative entity, silently. 1k monsters with their gibs, heads, projectiles and the
+  0.5 s reuse delay can pass 4096 edicts.
+- Edict references in saved data are `writeShort(num)` ([Edict.ts:1091](../source/engine/server/Edict.ts#L1091)),
+  32767 at most: far off, noted only.
+
+### What scales with the number of entities (hypotheses until Phase 3 measures them)
+
+Server, per frame (`sys_ticrate` 0.05 s):
+
+- **Player movement**, likely the worst ✓: `ServerClientPhysics._setupPhysents` adds *every* solid edict to pmove, for
+  every player and every usercmd ([ServerClientPhysics.ts:37-67](../source/engine/server/physics/ServerClientPhysics.ts#L37-L67)),
+  though its JSDoc says "near the player"; each pmove trace then clips against every physent in turn
+  ([Pmove.ts:2180](../source/engine/common/Pmove.ts#L2180)). Clients × usercmds × edicts.
+- **Entity sends**, per client: `iterateEdictsInPVS` walks every edict with an `includes` and a PVS test
+  ([ServerMessages.ts:377-406](../source/engine/server/ServerMessages.ts#L377-L406)), a second walk frees what left view
+  (:759-767), every visible entity allocates a `ServerEntityState` (:866-910), and the client's states are a `Map` keyed
+  by `num.toString()` ([Client.ts:185-192](../source/engine/server/Client.ts#L185-L192)). `sendClientMessages` walks
+  every edict once more to clear muzzle flashes (:1215-1221).
+- **The physics loop** visits every edict every tick, with no think queue (`ServerPhysics.physics`,
+  [ServerPhysics.ts:734](../source/engine/server/physics/ServerPhysics.ts#L734); `runThink` :133-150).
+- **Monster movement**: `movestep` traces 1 or 2 hulls plus up to 5 ground checks, `newChaseDir` up to about 12
+  `stepDirection`s ([ServerMovement.ts:72-350](../source/engine/server/physics/ServerMovement.ts#L72)); every trace
+  clips against the broad phase's items in its box ([ServerCollision.ts:277-301](../source/engine/server/physics/ServerCollision.ts#L277-L301)).
+  The broad phase is an octree whose straddling items stay in the parent node
+  ([Octree.ts:164-170](../source/shared/Octree.ts#L164-L170)): a crowd piles up in high nodes. `linkEdict` allocates
+  and walks every overlapping item for touches ([ServerArea.ts:137-256](../source/engine/server/physics/ServerArea.ts#L137)).
+- **Navigation**: `ChaseNavigator` asks at most once a second per monster, through one `NavigationWorker` that answers
+  one request at a time, A* allocating arrays sized to the graph each time, no path shared or cached
+  ([ChaseNavigator.ts:42-46](../source/game/id1/helper/ChaseNavigator.ts#L42-L46), [Navigation.ts:2131-2175](../source/engine/server/Navigation.ts#L2131)).
+  1k chasing monsters: up to 1k requests a second on one thread.
+- **AI**: `findTarget` follows QuakeC's `checkclient` (one cached PVS, a leaf test and at most one traceline per
+  monster, [AI.ts:478-550](../source/game/id1/helper/AI.ts#L478-L550)); no full scan inside a monster's think was found.
+- **Lookups by field** (`FindByFieldAndValue`, `IterateByFieldAndValue`) walk every edict
+  ([ServerEngineAPI.ts:295-358](../source/engine/server/ServerEngineAPI.ts#L295)); Hellwave calls them twice per spawn
+  attempt (`canSpawnChoice`, [GameManager.ts:161-167](../source/game/hellwave/GameManager.ts#L161-L167)).
+
+Network:
+
+- An updated entity costs 6 bytes of header (number, bit mask) plus its fields; coordinates are 4 bytes per axis and an
+  angle 2 plus a 4-byte velocity coordinate. Estimated 28 to 38 bytes for a walking monster, not measured. At 20 Hz,
+  1k monsters in view are some 600 KiB/s per client, more than the 64 KiB datagram holds per frame: since
+  entity-update-overflow.md the rest waits, by priority. No rate limit, no acknowledged deltas (G2).
+- WebRTC sends a datagram as one message on the `unreliable` channel; nothing checks `sctp.maxMessageSize`.
+
+Client, per frame:
+
+- **Rendering**: no instancing; each alias model costs a program switch, about 10 uniforms, attribute setup and 3 to 7
+  texture binds ([AliasModelRenderer.ts:100-205](../source/engine/client/renderer/models/AliasModelRenderer.ts#L100-L205)),
+  and `EntityLighting` traces the BSP for its light and reads `lerp.origin` once per dlight slot (32), each read a new
+  `Vector` ✓ ([EntityLighting.ts:50-61](../source/engine/client/renderer/lighting/EntityLighting.ts#L50-L61),
+  [ClientEntities.ts:410-450](../source/engine/client/ClientEntities.ts#L410-L450)). Shadow maps, planar reflections
+  and the transparent pass walk the visible entities again. IQM models skin on the CPU, cached per pose.
+- **Prediction**: `#setupPredictionPhysents` builds a `new PhysEnt` per solid entity every frame
+  ([CL.ts:473-500](../source/engine/client/CL.ts#L473-L500)), the client's version of the server's physents problem.
+- `R.DrawEntities` groups by renderer into a new `Map` and new arrays each call ([R.ts:93-109](../source/engine/client/R.ts#L93-L109)).
+
+### What there is to measure with
+
+- Client: `r_speeds` sections, `r_bench`, `gpu-bench.mjs` (docs/frame-profiling.md). The draw call counter counts brush
+  draws only; `c_entities` also counts culled entities ([R.ts:123-128](../source/engine/client/R.ts#L123-L128)).
+- Server: nothing numeric. `host_speeds` wraps the server frame in `console.profile`; `status` and `edictcount` count
+  edicts. No bytes-per-frame counter anywhere (`cl_shownet` prints per message).
+- No way to spawn many monsters: `give` places one entity, and id1's `canGive` allows `item_*` and `weapon_*` only.
+  Hellwave keeps 20 monsters alive per player (`hw_monsters_alive`) and spawns one every 0.5 s at most.
+- `scripts/simulate-monster-chase.mts` runs real `ServerMovement` and `Navigation` headlessly, against world collision
+  only (no entities); a model for the benchmark's loading code.
+
+## Goals
+
+- Edicts above 4095 play their sounds on the right entity (Phase 1).
+- A repeatable headless measurement of the server with N monsters chasing K clients on a Hellwave map, broken down by
+  section, and the counters and spawn command to measure the client in a browser.
+- Baseline numbers at several N, recorded here, and the fix phases ordered by them.
+- Then: 1k monsters chasing up to 4 coop players inside the budgets decided after Phase 3.
+
+## Non-goals (this pass)
+
+- Hellwave's own pacing (`hw_monsters_alive`, the round totals, its spawn rate): game design, decided by the
+  developer in Hellwave once the engine copes.
+- Acknowledged entity deltas and a per-client rate limit (G2's "Acknowledged entity deltas"); this plan measures the
+  bandwidth and names it, a protocol redesign gets its own plan.
+- Fixes not named by a measurement.
+
+## Design
+
+### A. Sounds for every edict number (Phase 1)
+
+FTE's and DarkPlaces' shape (`NQSND_LARGEENTITY`, bit 3 of the field mask): when the edict is 8192 or more, or the
+channel 8 or more, the flag is set and the entity goes as a `uint16` and the channel as a byte; otherwise the packed
+short as now, read **unsigned** on the client (8191 instead of today's 4095). `svc.stopsound` gets the same treatment
+(its own encoding checked against FTE in the phase). Protocol 48. Both ends in `ServerMessages.ts` and
+`ClientServerCommandHandlers.ts`; the stop-sound parse too.
+
+### B. The `spawn` cheat (Phase 2, Q2)
+
+`spawn <classname> [count]`, an engine cheat next to `give` in `ServerHost.ts`: places `count` entities on free spots in
+front of and around the player (each spot checked with a hull trace and the world's contents at the point, as `give`
+does), asking the game through a new optional `ServerGameInterface.canSpawn(classname)` (no hook: nothing may be
+spawned). id1 and Hellwave answer for `monster_*`. A spot that does not fit is skipped and counted in the reply.
+Documented in `docs/console.md` per its conventions.
+
+### C. Server frame timers (Phase 2)
+
+A small server-side counterpart of the client's frame sections: `sv_speeds 1` prints, once a second, the average
+milliseconds per server frame of the sections physics and thinks, player movement, entity sends (summed over clients),
+navigation requests issued, plus the edict count and the average datagram bytes per client. Lives in `server/`, works
+in the worker and on the dedicated server, costs nothing when off. (`host_speeds` keeps its `console.profile` meaning.)
+Docs in `docs/frame-profiling.md`, a new "Server" section.
+
+### D. The headless benchmark (Phase 2)
+
+`scripts/measure-horde.mts`: boots the server realm in Node on a Hellwave map (`hw_e1m2` by default), connects K
+stub clients over the loopback driver that send a still or circling usercmd each frame and read their datagrams,
+spawns N monsters through the game (as `spawn` does), lets them wake and chase, runs F frames and prints per section the
+median and p95 milliseconds (from C), the edict count, bytes per client datagram, waiting entity updates, navigation
+requests per second, and the heap. `--cpu-prof` gives a profile for attribution. Arguments `map=`, `monsters=`,
+`clients=`, `frames=`. How much of the dedicated server's boot it reuses is worked out in the phase; it must load the
+real game code, not mocks.
+
+### E. Client counters (Phase 2)
+
+`r_speeds` counts alias, mesh and skeletal draw calls with the brush ones, the visible entities (`num_visedicts`)
+and only entities actually drawn; the client counts bytes received per frame, shown with `r_speeds 2`. Docs in
+`docs/frame-profiling.md`.
+
+### F. Baseline (Phase 3)
+
+The benchmark at N = 100, 250, 500, 1000, 2000 with K = 1 and 4, three runs each, on the developer's machine; the
+numbers and a CPU profile's top functions at N = 1000 recorded here. One browser run (asked for first: GPU runs heat the
+notebook) with the server in the worker, `spawn monster_* 1000` in batches, `r_speeds 2`, a few views. From these the
+developer decides the budgets (Q4) and the fix phases' order.
+
+### G. Fix candidates (Phase 4 on, chosen by Phase 3's numbers)
+
+Named so the numbers can be read against them; none is built unless a measurement names it:
+
+1. Player movement against the physents the move can reach, through the server's broad phase (and the same on the
+   client's prediction), instead of every solid edict.
+2. Entity sends in one walk over the PVS, states reused instead of allocated, the client's states indexed by number.
+3. Navigation: share paths between monsters chasing the same player (a flow field from each player over the graph, the
+   usual answer for hordes), more than one worker, or both.
+4. A think queue instead of visiting every edict each tick.
+5. The broad phase: crowds in high octree nodes.
+6. Client: lerp values computed once per frame, entity light cached per frame, alias model batching or instancing.
+7. `Edict.Alloc` with a free list; an index for the lookups by field (plan-file-sync.md decision 19), engine-side.
+8. Bandwidth: smaller coordinates or a rate, handed to a protocol plan if it dominates.
+
+## Phasing
+
+1. **Sounds above edict 4095** (A). Engine only, protocol 48. Tests: a sound and a stop-sound for edicts 4095, 4096,
+   8191, 8192 and 65000 reach the client with the right entity and channel (fails today), an unchanged small one keeps
+   its old size.
+2. **Measuring tools** (B to E). Engine, with `canSpawn` in id1 and Hellwave. Tests: `spawn` refuses without cheats and
+   without the game's yes, places `count` entities and skips spots that do not fit; `sv_speeds` sections add up and
+   cost nothing when off; the benchmark runs in CI-free form only (not an npm test). Browser: `spawn` and the new
+   `r_speeds` counters, one run.
+3. **Baseline** (F). No code beyond fixes to the tools. Numbers recorded here; the developer picks the budgets and the
+   order of the fix phases, written into this plan as Phases 4 and on.
+4. and on: from G, one candidate per phase, each re-measured with the same benchmark before and after.
+
+## Documentation
+
+- Phase 1: the protocol version and `svc.sound`/`svc.stopsound` wherever the protocol is documented (`docs/` checked in
+  the phase); JSDoc on the changed writers and readers.
+- Phase 2: `docs/console.md` (`spawn`), `docs/frame-profiling.md` (a "Server" section for `sv_speeds`, the new
+  `r_speeds` counters, the benchmark script), `docs/game-module-contract.md` and `GameInterfaces.ts` JSDoc
+  (`canSpawn`), `README.md` feature list not affected.
+- Phase 3: numbers in this plan only.
+- Later phases: per fix.
+
+## Testing
+
+Unit tests per phase as listed under Phasing. The benchmark is a dev tool, run by hand, like
+`simulate-monster-chase.mts`. Browser runs: Phase 2 (the command and counters), Phase 3 (the client baseline), each
+fix phase that touches the client; one run at a time, asked for first.
+
+## Decisions
+
+1. (2026-12-21, Q1) The target scene is a **Hellwave horde**: 1k monsters chasing 1 to 4 coop players on a Hellwave
+   map, many in view, with the server in the browser's worker and on a dedicated server.
+2. (2026-12-21, Q2) In-game spawning is an **engine `spawn` cheat** with a count, the game answering through
+   `canSpawn`; id1's `give` rules stay.
+3. (2026-12-21, Q3) The sound limit is fixed **in this plan, as Phase 1**, protocol 48, in the FTE/DarkPlaces shape.
+
+## Open questions
+
+4. **Budgets** (after Phase 3): what the server frame may cost at 1k monsters and 4 clients (proposed: half the 50 ms
+   tick, in Node on the developer's machine), and the client's frame rate with how many in view.
+5. **Order of the fix phases** (after Phase 3), from section G.

@@ -50,6 +50,8 @@ Decided with the developer (2026-12-12):
 19. (2026-12-21) G1 design item 7: id1's entity index is deleted, not finished. Nothing read it, and the lookups (mostly
     when a trigger fires) scan the edicts in the engine; whether an index pays is measured under "More than 1k NPCs"
     (G2) before one is built, and then in the engine behind `FindByFieldAndValue`, for both games.
+20. (2026-12-21) G2 starts with "More than 1k NPCs", measured first: [many-npcs.md](many-npcs.md), on its own branch
+    `many-npcs` stacked on `engine-structure` until G1's PRs merge.
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -209,10 +211,14 @@ stays open for the rest of G1):
   id1 and the outer commit with the id1 pointer (see G1 design item 7). Last run: `npm test` 4086 of 4086,
   `npm run test:game` 541 of 541, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No browser
   run (nothing a player sees changed).
-- **G1 is done**: all bugs, the mechanical cleanup and design items 1 to 12. Next: a PR from `engine-structure` to
-  `main` (and one from id1's and Hellwave's `engine-structure` branches), when the developer gives the go-ahead; the
-  browser checks listed above as "worth checking in the next one" are still open and belong in its description. Then G2,
-  broken out plan by plan. Still open: the cleanup's Q3 under "Open questions".
+- **G1 is done**: all bugs, the mechanical cleanup and design items 1 to 12. Pushed and in review since 2026-12-21:
+  quakeshack/engine#20, quakeshack/game#3 (id1, merged first and not squashed: the engine's pointer names its head) and
+  quakeshack/hellwave-game#2 (merged together with the engine; it also carries two game-entity-contract commits that had
+  sat unpushed on Hellwave's local `main`). The browser checks still open are listed in the engine PR. Next: G2, broken
+  out plan by plan. Still open: the cleanup's Q3 under "Open questions".
+- 2026-12-21: G2 began with "More than 1k NPCs" (decision 20): [many-npcs.md](many-npcs.md) written, its Q1 to Q3
+  decided (a Hellwave horde, an engine `spawn` cheat, the sound limit above edict 4095 fixed as its Phase 1). No code
+  changed.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -703,7 +709,7 @@ A proposal to discuss, not decisions.
 - **Area portals, redone** (decision 12): the client's areas are an unfinished prototype (BSP29 areas
   built by a heuristic, `cl_areaportals` off because it is buggy). Redo them properly first, then areas
   on the server (entity sends and sound filtering), then the `cl_areaportals` default.
-- **More than 1k NPCs** (a target, decision 13): measure first (CLAUDE.md), starting with what section C
+- **More than 1k NPCs** (a target, decision 13; plan [many-npcs.md](many-npcs.md), decision 20): measure first (CLAUDE.md), starting with what section C
   lists (`Edict.Alloc` scanning every slot, the unused `Def.limits.entities`, the per-entity
   allocations of `writeEntitiesToClient`), and the lookups by field (`FindByFieldAndValue` and
   `IterateByFieldAndValue` scan every edict; an index for `classname`/`target`/`targetname` belongs in the engine if it
