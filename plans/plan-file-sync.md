@@ -33,6 +33,12 @@ Decided with the developer (2026-12-12):
 12. (2026-12-19) `cl_areaportals` stays `0` for now: area portals are an unfinished prototype, buggy as
     the developer remembers them, and have to be redone properly before they are turned on (F5, G2).
 13. (2026-12-19) More than 1k NPCs is still a target (section C, G2).
+14. (2026-12-21) G1 design item 10 (Quake's data editions) is the next design item:
+    [quake-data-editions.md](quake-data-editions.md).
+15. (2026-12-21) F14 is G1 bug 8: a static entity or ambient sound made while the map runs is refused with
+    `HostError`, like a brush model precached during play (model-precache-in-play.md Q4). Not sent to the connected
+    clients as well (that would still be lost after a savegame load, and could overflow the 16 KiB signon during play),
+    and not just a warning.
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -163,7 +169,13 @@ stays open for the rest of G1):
   developer and committed, one commit per phase. Last run: `npm test` 4057 of 4057,
   `npm run test:game` 532 of 532, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No
   browser run.
-- Next: the developer picks the next G1 design item (7 to 11 are left) and answers F14 (Open questions).
+- 2026-12-21: the developer picked G1 design item 10 (Quake's data editions) as the next design item and decided
+  F14 (decisions 14 and 15). Plan written: [quake-data-editions.md](quake-data-editions.md), its Q1 to Q3 decided,
+  each as recommended (`registered` when `gfx/pop.lmp` exists, FTE's way, with no checksum and no boot error;
+  `-rogue`/`-hipnotic`, `GameFlavors` and `gameFlavors` deleted; the sell screen an id1 client event, `svc.sellscreen`
+  gone). Two phases: engine only, then id1 with the engine. No code changed.
+- Next, in any order, one session each: G1 bug 8 (F14, one commit, engine only), and
+  [quake-data-editions.md](quake-data-editions.md) Phase 1. G1 design items 7, 8, 9 and 11 are left after item 10.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -458,8 +470,9 @@ hand. Nothing was run and nothing was checked in a browser.
     ([Edict.ts:804](../source/engine/server/Edict.ts#L804)) and `ServerEngineAPI.SpawnAmbientSound`
     ([ServerEngineAPI.ts:91](../source/engine/server/ServerEngineAPI.ts#L91)) write to `server.signon`, which a
     client reads once while connecting. Neither checks `IsLoading()`, so one made while the map runs is silently
-    missing on every connected client. Not in model-precache-in-play.md (a non-goal there); not decided yet whether
-    it is a G1 bug or a refusal during play.
+    missing on every connected client. Not in model-precache-in-play.md (a non-goal there). Quake, DarkPlaces and FTE
+    behave the same (FTE keeps a list it sends at prespawn); no game makes one during play today (every call is in a
+    `spawn()`). *G1 bug 8, decided 2026-12-21 (decision 15): refused during play with `HostError`. Not fixed yet.*
 
 ## G. Breaking it out
 
@@ -518,6 +531,10 @@ section C) and `null` vs `undefined` (the rule exists; fix it where code is touc
    a second later. Tests: `test/physics/navigation.test.ts`, "Navigation debug dots" (a build and a load with the dots
    off leave no timer, `shutdown` cancels a pending refresh: 3 of 4 fail without the fix; the fourth, the dots a second
    after a build with the graph shown, checks the refresh still works).*
+8. Static entities and ambient sounds made during play (F14). *Decided 2026-12-21 (decision 15): `Edict.makeStatic`
+   and `ServerEngineAPI.SpawnAmbientSound` throw `HostError` once the map runs ("make it a normal entity, or do it
+   while loading"), as a brush model precached during play does. One commit, engine only, with a test that fails
+   without the fix. Not done yet.*
 
 **Mechanical cleanup, one plan ([engine-structure-cleanup.md](engine-structure-cleanup.md), written 2026-12-19 with every place listed), a phase per item** (a seventh, the dead id1 leftovers, added 2026-12-19 from game-entity-contract.md decision 7):
 
@@ -580,7 +597,9 @@ comes first; the order of the rest is open.
    index; sounds precached during play, broken today, are fixed in its Phase 1. Three phases, Q1 to Q7 decided.*
    *Done 2026-12-21, all three phases.*
 7. **Entity index** (triage Tier 2a): finish `EntityIndexWIP` and back the server lookups with it,
-   or remove the stub.
+   or remove the stub. *Checked 2026-12-21: the stub and `EntityIndexWIP` are id1's own now
+   (id1 `helper/EntityIndex.ts`, moved by game-entity-contract.md), so this is mostly a game-side cleanup;
+   whether an index pays is a measurement for the "More than 1k NPCs" target (G2).*
 8. **`writeEntitiesToClient` on overflow:** what is written first when the packet is full.
 9. **Dead ends, implement or delete:** the `#emitProjectiles` stub and the unused `svc.nails`
    ([ClientEntities.ts:1611](../source/engine/client/ClientEntities.ts#L1611)); the empty
@@ -588,7 +607,9 @@ comes first; the order of the rest is open.
 10. **Quake's data editions** (added 2026-12-19, game-entity-contract.md decision 7):
     `COM.CheckRegistered` and its `pop.lmp` checksum, `-rogue`/`-hipnotic`, `registered` and
     `gameFlavors` for games, `ShowSellScreen` and the `help` the sell screen runs. Details in
-    game-entity-contract.md, "Bigger than this plan".
+    game-entity-contract.md, "Bigger than this plan". *Plan written 2026-12-21, [quake-data-editions.md](quake-data-editions.md):
+    `registered` when `gfx/pop.lmp` exists (FTE's way, no checksum, no boot error), the mission packs and
+    `gameFlavors` deleted, the sell screen an id1 client event; two phases, Q1 to Q3 decided.*
 11. **`teamplay`** (added 2026-12-19, same source): a game cvar the engine registers for `aim` and
     `say_team` ([Server.ts:298](../source/engine/server/Server.ts#L298)).
 12. **Temp entities as client events** (added 2026-12-19, same source): the direction after
@@ -694,8 +715,6 @@ sessions after that commit work from it, and the last of them deletes it.
 1. **The cleanup**, one question left at the end of
    [engine-structure-cleanup.md](engine-structure-cleanup.md): Q3 (Phase 3) where the character code
    names live. Q1 and Q2 were answered in Phases 1 and 2.
-2. **F14** (static entities and ambient sounds made during play): a G1 bug, sending them to the connected clients
-   as well (one commit), or refused while the map runs (`HostError`, like brush models in model-precache-in-play.md)?
 
-Answered 2026-12-19: `cl_areaportals` (decision 12), more than 1k NPCs (13), the contract's Q6 (10),
+Answered 2026-12-21: F14 (decision 15). Answered 2026-12-19: `cl_areaportals` (decision 12), more than 1k NPCs (13), the contract's Q6 (10),
 F12 and F13 (11).
