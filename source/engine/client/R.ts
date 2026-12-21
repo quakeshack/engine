@@ -12,6 +12,7 @@ import { MeshModelRenderer } from './renderer/models/MeshModelRenderer.ts';
 import { SkeletalModelRenderer } from './renderer/models/SkeletalModelRenderer.ts';
 import { BrushModel } from '../common/model/BSP.ts';
 import { MeshModel } from '../common/model/MeshModel.ts';
+import type { BaseModel } from '../common/model/BaseModel.ts';
 import { SpriteModel } from '../common/model/SpriteModel.ts';
 import { IQMModel } from '../common/model/IQMModel.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
@@ -737,6 +738,25 @@ class R {
     }
 
     Lightmaps.Upload();
+  }
+
+  /**
+   * Prepares a model the server precached while the map runs, as {@link R.PrepareModels} does for the models of the
+   * map. A brush model cannot be: its faces need room in the lightmap atlas, which is built once per map.
+   * @returns Whether the model can be drawn.
+   */
+  static PrepareModel(model: BaseModel): boolean {
+    if (model instanceof BrushModel) {
+      return false;
+    }
+
+    if (model instanceof MeshModel) {
+      const meshRenderer = modelRendererRegistry.getRendererForModelClass(MeshModel);
+      console.assert(meshRenderer !== null, 'mesh renderer required');
+      meshRenderer!.prepareModel(model);
+    }
+
+    return true;
   }
 }
 

@@ -9,8 +9,8 @@ Planned 2026-12-21. G1 design item 6 ("Model precache during play", finding F2) 
 - **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3). Engine only: no game
   precaches a model during play today (see "Context"), and the decisions change neither game.
 - **Decided 2026-12-21:** Q1 to Q7, each as recommended (see "Decisions"). No open questions.
-- **Phase 1 done 2026-12-21** (the message, and sounds), in the plan's own session at the developer's request ("in
-  one rush" while away). **Next:** Phase 2 (models), then Phase 3 (savegames).
+- **Phases 1 and 2 done 2026-12-21**, in the plan's own session at the developer's request ("in one rush" while
+  away). **Next:** Phase 3 (savegames).
 - Line references are as of `1c07fe34`. Nothing was run for this plan; everything below was read from the code.
 
 ## Context
@@ -376,3 +376,41 @@ not in a fresh session.
 - **Docs**: `docs/game-module-contract.md`, "A sound can be precached at any time".
 - **Left open**: a later play of an announced sound goes unreliably and can still overtake the announcement when
   the reliable channel is waiting for an acknowledgement (FTE has the same window).
+
+### What actually shipped in Phase 2 (2026-12-21)
+
+Same session as Phase 1.
+
+- **Shipped**: server: `ServerEngineAPI.PrecacheModel` announces a new model while `!server.loading` with its
+  `ModelPrecacheFlags` (`#announceModel`, through `ServerMessages.broadcastPrecache`), and again when a later precache
+  changes the flags (`sidecar`, `playerColors`; collision geometry alone announces nothing); it refuses a `.bsp`
+  while the map runs and the 256th model in any state (`HostError`); a brush model is never announced. Client:
+  `ClientState.model_precache` is `Array<BaseModel | null>`, with `modelNames`, `modelFlags` (filled from
+  `serverdata` too) and `modelLoads`, all cleared by `clear()`. `loadPrecachedModel` in
+  `ClientServerCommandHandlers.ts` starts `Mod.ForNameAsync` without blocking, ignores an announcement it already has
+  (loaded or loading, same flags), keeps the slot's old model while a re-announced one reloads, and on arrival (only
+  if `modelLoads[index]` is still that load, so a map change or disconnect drops it) calls the new
+  `R.PrepareModel(model)` (mesh buffers; `false` for a brush model, which then stays out with a warning), stores the
+  model and calls the new `ClientEntities.assignLateModel(index, model, previous)` (server and static entities with
+  that index and no model, or the slot's previous one; sync base as the parsers set it). `ClientEngineAPI.FindModel`
+  (`null` while not loaded); `GetModel` goes through it and says "has not loaded" for a known name. Null-safe readers:
+  `ClientCollisionModelSource`'s state type; the others already were (`?.`/`instanceof`), except `GetModel`.
+- **Deviations**: none from the design. The design's guard ("map `Scope` or a generation number") became the
+  pending load itself in `modelLoads`, which `clear()` empties.
+- **Tests**: `test/common/server-engine-api.test.ts`, "PrecacheModel": announced with its hints during play, nothing
+  while loading, announced again only for changed hints, a brush model refused during play and taken while loading,
+  the 256th refused. `test/client/client-server-command-handlers.test.ts`, "svc.precache": an entity that got the
+  index first gets the model once it has loaded (with `FindModel` `null` and `GetModel` saying "has not loaded"
+  while it loads; fails on Phase 1's code, which only printed), a load finishing after a map change is dropped (the
+  next map's entity with the same index stays empty), a repeat announcement starts no second load, a model the
+  renderer cannot prepare stays out with a warning. The real `Mod` is patched with `patchMembers` (the engine mocks
+  only hold `Mod`). `alias-collision-geometry.test.ts` and `precache-sidecar.test.ts`: their server stand-ins say
+  `loading: false` and have a `broadcastPrecache` stub; `entity-tags.test.ts` and `sprite-sequence-queries.test.ts`
+  follow the slot type. Last run: `npm test` 4053 of 4053, `npm run test:game` 532 of 532, `npm run typecheck` 0
+  errors, ESLint clean on every changed file.
+- **Verification**: unit tests only (Q7). Not seen in a browser: a model arriving during play, mesh models
+  (`R.PrepareModel` uploads their buffers outside `R.NewMap` for the first time), a demo carrying the message.
+- **Docs**: `docs/game-module-contract.md`, "A model can be precached while the map runs"; `docs/client-entities.md`,
+  the precache bullet (`FindModel`).
+- **Left open**: the client game is not told when a late model arrives (no event; a handler that wants it polls
+  `FindModel`). `viewmodel` still overwrites a shared slot on the client (Design H).

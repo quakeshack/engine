@@ -82,7 +82,7 @@ async function createClientAsker(models: readonly string[]): Promise<Asker> {
 
 for (const [side, createAsker] of [['ServerEngineAPI', createServerAsker], ['ClientEngineAPI', createClientAsker]] as const) {
   void describe(`${side} sequence queries`, () => {
-    let previousPrecache: BaseModel[] = [];
+    let previousPrecache: Array<BaseModel | null> = [];
 
     beforeEach(() => {
       previousPrecache = clientRuntimeState.model_precache;

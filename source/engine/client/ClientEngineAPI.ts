@@ -467,20 +467,42 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Gets a model the server precached, by its file name.
+   * Gets a model the server precached, by its file name. A model the server precached while the map runs arrives a
+   * little later than its announcement: code that can run before then asks {@link ClientEngineAPI.FindModel}.
    * @returns The model.
-   * @throws HostError when the server did not precache it.
+   * @throws HostError when the server did not precache it, or it has not loaded (yet).
    */
   GetModel(modelName: string): BaseModel {
-    console.assert(typeof modelName === 'string', 'modelName must be a string');
+    const model = this.FindModel(modelName);
 
-    for (let index = 1; index < clientRuntimeState.model_precache.length; index++) {
-      if (clientRuntimeState.model_precache[index].name === modelName) {
-        return clientRuntimeState.model_precache[index];
-      }
+    if (model !== null) {
+      return model;
+    }
+
+    if (clientRuntimeState.modelNames.includes(modelName)) {
+      throw new HostError(`ClientEngineAPI.GetModel: ${modelName} has not loaded, it is still loading or failed to load`);
     }
 
     throw new HostError(`ClientEngineAPI.GetModel: ${modelName} not precached`);
+  }
+
+  /**
+   * Finds a model the server precached, by its file name.
+   * @returns The model, `null` when the server did not precache it or it has not loaded (yet), as a model the server
+   * precached while the map runs until it arrives.
+   */
+  FindModel(modelName: string): BaseModel | null {
+    console.assert(typeof modelName === 'string', 'modelName must be a string');
+
+    for (let index = 1; index < clientRuntimeState.model_precache.length; index++) {
+      const model = clientRuntimeState.model_precache[index] ?? null;
+
+      if (model !== null && model.name === modelName) {
+        return model;
+      }
+    }
+
+    return null;
   }
 
   /**

@@ -8,7 +8,7 @@ import { ModelType } from '../common/Mod.ts';
 /** The part of the client's state that its collision model source reads. */
 interface ClientModelState {
   readonly worldmodel: BrushModel | null;
-  readonly model_precache: readonly BaseModel[];
+  readonly model_precache: ReadonlyArray<BaseModel | null>;
 }
 
 /**

@@ -304,6 +304,8 @@ interface PrecacheServer {
   modelPrecache: string[];
   modelPrecacheFlags: number[];
   models: Array<BaseModel | Promise<BaseModel | null> | null>;
+  /** False: the precaches happen while the map runs, which announces each new model to the clients. */
+  loading: boolean;
 }
 
 void describe('Mod with player colors', () => {
@@ -325,8 +327,9 @@ void describe('ServerEngineAPI.PrecacheModel', () => {
    */
   function createApi(): { api: ServerEngineAPI, server: PrecacheServer, reads: () => number } {
     const { mod, reads } = createServerMod();
-    const server: PrecacheServer = { modelPrecache: [''], modelPrecacheFlags: [], models: [null] };
-    const sv = { server, mod } as unknown as Server;
+    const server: PrecacheServer = { modelPrecache: [''], modelPrecacheFlags: [], models: [null], loading: false };
+    // There are no clients to announce a model to.
+    const sv = { server, mod, messages: { broadcastPrecache() {} } } as unknown as Server;
 
     return { api: new ServerEngineAPI(sv, () => ({ registered: true, hipnotic: false, rogue: false })), server, reads };
   }

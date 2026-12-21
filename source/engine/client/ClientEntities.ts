@@ -1188,6 +1188,33 @@ export default class ClientEntities {
   }
 
   /**
+   * Gives a model that arrived during play to the entities that use its index: the server's entities and the static
+   * ones that got the index before the model had loaded, and those still wearing the slot's previous model when the
+   * server announced the model again with other hints. Sets the sync base as the entity parsers do.
+   * @param modelIndex The model's entry in the precache list.
+   * @param model The model that has loaded.
+   * @param previous What the slot held before, `null` for nothing.
+   */
+  assignLateModel(modelIndex: number, model: BaseModel, previous: BaseModel | null): void {
+    for (const clent of this.entities) {
+      ClientEntities.#assignLateModelTo(clent, modelIndex, model, previous);
+    }
+
+    for (const clent of this.static_entities) {
+      ClientEntities.#assignLateModelTo(clent, modelIndex, model, previous);
+    }
+  }
+
+  static #assignLateModelTo(clent: ClientEdict, modelIndex: number, model: BaseModel, previous: BaseModel | null): void {
+    if (clent.free || clent.modelindex !== modelIndex || (clent.model !== null && clent.model !== previous)) {
+      return;
+    }
+
+    clent.model = model;
+    clent.syncbase = model.random ? Math.random() : 0.0;
+  }
+
+  /**
    * Returns a client entity by its number.
    * If the entity does not exist, it will be allocated as a null entity.
    * @param num entity number

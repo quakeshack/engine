@@ -21,6 +21,10 @@ import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import { engineMocks } from '../support/engineMocks.ts';
 import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
+import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
+import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
+import Mod from '../../source/engine/common/Mod.ts';
+import { patchMembers } from '../support/clientState.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 
 /** The engine parts the server message handlers read, as the tests mock them. */
@@ -174,6 +178,154 @@ void describe('svc.precache', () => {
     } finally {
       clientRuntimeState.sound_precache = previousSounds;
     }
+  });
+
+  interface LateModelScene {
+    /** The server's entity 3, wearing model index 5 since an update that came before the announcement. */
+    readonly entity: ClientEdict;
+    /** The names the client started loading. */
+    readonly loads: string[];
+    readonly warnings: string[];
+    /** Parses what was written into the message, then lets the pending load finish with the given model. */
+    parseAndLoad(model: BaseModel | null, beforeLoad?: () => void): Promise<void>;
+    readonly message: SzBuffer;
+  }
+
+  /**
+   * Runs a test body against a client whose model loads finish when the test says so.
+   * @param body The test.
+   * @param prepare Whether the renderer can draw the model.
+   */
+  async function withLateModelScene(body: (scene: LateModelScene) => Promise<void>, prepare = true): Promise<void> {
+    const loads: string[] = [];
+    const warnings: string[] = [];
+    const pending: Array<(model: BaseModel | null) => void> = [];
+    const mockedRegistry = createMockClientRegistry({
+      Con: {
+        PrintWarning(text: string) {
+          warnings.push(text);
+        },
+      },
+      R: {
+        PrepareModel: () => prepare,
+      },
+    });
+    const previousEntities = clientRuntimeState.clientEntities;
+    const clientEntities = new ClientEntities();
+
+    clientRuntimeState.clientEntities = clientEntities;
+    clientRuntimeState.clear();
+
+    // The engine mocks only hold Mod, so the real model cache is patched, and put back below.
+    const restoreMod = patchMembers(Mod, {
+      ForNameAsync(name: string): Promise<BaseModel | null> {
+        loads.push(name);
+
+        return new Promise((resolve) => {
+          pending.push(resolve);
+        });
+      },
+    });
+
+    const entity = clientEntities.getEntity(3);
+
+    // What an entity update with an index the client does not know leaves behind.
+    entity.modelindex = 5;
+    entity.model = null;
+
+    const scene: LateModelScene = {
+      entity,
+      loads,
+      warnings,
+      message: mockedRegistry.NET.message,
+      async parseAndLoad(model: BaseModel | null, beforeLoad?: () => void): Promise<void> {
+        parseServerMessage();
+        beforeLoad?.();
+
+        for (const resolve of pending.splice(0)) {
+          resolve(model);
+        }
+
+        await Promise.resolve();
+        await Promise.resolve();
+      },
+    };
+
+    try {
+      // The registry puts the client state back when the callback settles, so the assertions run inside it.
+      await withMockClientRegistry(mockedRegistry, () => body(scene));
+    } finally {
+      restoreMod();
+      clientRuntimeState.clear();
+      clientRuntimeState.clientEntities = previousEntities;
+    }
+  }
+
+  void test('an entity that got the index before the announcement gets the model once it has loaded', async () => {
+    // Before protocol 47 the client never heard of a model precached during play: the entity stayed invisible.
+    await withLateModelScene(async (scene) => {
+      const model = createBoundsModel(new Vector(-8, -8, -8), new Vector(8, 8, 8), 'progs/ogre.mdl');
+
+      PrecacheMessage.write(scene.message, PrecacheKind.model, 5, 'progs/ogre.mdl', ModelPrecacheFlags.noSidecar);
+      await scene.parseAndLoad(model, () => {
+        // While it loads, a client game asking for it learns that, rather than that it was never precached.
+        assert.equal(createClientEngineApi().FindModel('progs/ogre.mdl'), null);
+        assert.throws(() => createClientEngineApi().GetModel('progs/ogre.mdl'), /has not loaded/);
+        assert.throws(() => createClientEngineApi().GetModel('progs/never.mdl'), /not precached/);
+      });
+
+      assert.deepEqual(scene.loads, ['progs/ogre.mdl']);
+      assert.equal(scene.entity.model, model);
+      assert.equal(clientRuntimeState.model_precache[5], model);
+      assert.equal(createClientEngineApi().FindModel('progs/ogre.mdl'), model);
+    });
+  });
+
+  void test('a load that finishes after the map changed is dropped', async () => {
+    await withLateModelScene(async (scene) => {
+      const model = createBoundsModel(new Vector(-8, -8, -8), new Vector(8, 8, 8), 'progs/ogre.mdl');
+      let nextMapEntity: ClientEdict | null = null;
+
+      PrecacheMessage.write(scene.message, PrecacheKind.model, 5, 'progs/ogre.mdl');
+      await scene.parseAndLoad(model, () => {
+        // The map changes while the model loads, and the next map has an entity with the same index.
+        clientRuntimeState.clear();
+        nextMapEntity = clientRuntimeState.clientEntities.getEntity(3);
+        nextMapEntity.modelindex = 5;
+      });
+
+      assert.equal(clientRuntimeState.model_precache[5] ?? null, null);
+      assert.equal(nextMapEntity!.model, null);
+    });
+  });
+
+  void test('an announcement the client already has starts no second load', async () => {
+    await withLateModelScene(async (scene) => {
+      const model = createBoundsModel(new Vector(-8, -8, -8), new Vector(8, 8, 8), 'progs/ogre.mdl');
+
+      PrecacheMessage.write(scene.message, PrecacheKind.model, 5, 'progs/ogre.mdl');
+      PrecacheMessage.write(scene.message, PrecacheKind.model, 5, 'progs/ogre.mdl');
+      await scene.parseAndLoad(model);
+
+      scene.message.clear();
+      PrecacheMessage.write(scene.message, PrecacheKind.model, 5, 'progs/ogre.mdl');
+      await scene.parseAndLoad(model);
+
+      assert.deepEqual(scene.loads, ['progs/ogre.mdl']);
+    });
+  });
+
+  void test('a model the renderer cannot prepare (a brush model) stays out, with a warning', async () => {
+    await withLateModelScene(async (scene) => {
+      const model = createBoundsModel(new Vector(-8, -8, -8), new Vector(8, 8, 8), 'maps/b_bh100.bsp');
+
+      PrecacheMessage.write(scene.message, PrecacheKind.model, 5, 'maps/b_bh100.bsp');
+      await scene.parseAndLoad(model);
+
+      assert.equal(scene.entity.model, null);
+      assert.equal(clientRuntimeState.model_precache[5] ?? null, null);
+      assert.equal(scene.warnings.length, 1);
+    }, false);
   });
 
   void test('svc 102, loadsound until protocol 46, is refused as an unknown server message', () => {

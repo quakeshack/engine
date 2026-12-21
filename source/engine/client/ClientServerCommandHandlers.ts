@@ -243,6 +243,12 @@ function parseServerData() {
     clientRuntimeState.model_precache.push(...models);
     clientRuntimeState.sound_precache.push(...sounds);
 
+    // Known by name and hints, also where a load failed, so a repeat announcement during play is recognized.
+    for (let index = 1; index < model_precache.length; index++) {
+      clientRuntimeState.modelNames[index] = model_precache[index];
+      clientRuntimeState.modelFlags[index] = modelPrecacheFlags[index];
+    }
+
     CL.connection.processingServerDataState = 2;
     clientRuntimeState.worldmodel = clientRuntimeState.model_precache[1] as BrushModel;
     clientPmove.setWorldmodel(clientRuntimeState.worldmodel);
@@ -712,12 +718,69 @@ function handlePrecache() {
       loadPrecachedSound(precache.index, precache.name);
       break;
     case PrecacheKind.model:
-      // TODO: load it and give it to the entities that have its index (model-precache-in-play.md, Phase 2).
-      Con.DPrint(`CL.ParseServerMessage: model ${precache.name} precached during play on slot ${precache.index}, not loaded\n`);
+      loadPrecachedModel(precache.index, precache.name, precache.flags);
       break;
     default:
       break;
   }
+}
+
+/**
+ * Loads a model the server precached during play without holding up the messages after it; the entities that already
+ * have its index (their updates come unreliably, ahead of this message) get it once it has loaded, until then they show
+ * no model. A load that finishes after the map changed or the client left is dropped. An announcement the client
+ * already has, loaded or loading, changes nothing; one with other hints loads the model again, and the entities keep
+ * the old one until the new one is there.
+ */
+function loadPrecachedModel(index: number, name: string, flags: ModelPrecacheFlags) {
+  const state = clientRuntimeState;
+
+  if (state.modelNames[index] === name && state.modelFlags[index] === flags
+    && ((state.model_precache[index] ?? null) !== null || (state.modelLoads[index] ?? null) !== null)) {
+    return;
+  }
+
+  const previous = state.modelNames[index] === name ? state.model_precache[index] ?? null : null;
+
+  state.modelNames[index] = name;
+  state.modelFlags[index] = flags;
+  state.model_precache[index] = previous;
+
+  const loading = Mod.ForNameAsync(name, false, ModelScope.client, {
+    collisionGeometry: false,
+    sidecar: (flags & ModelPrecacheFlags.noSidecar) === 0,
+    playerColors: (flags & ModelPrecacheFlags.playerColors) !== 0,
+  });
+
+  state.modelLoads[index] = loading;
+
+  void loading.then((model) => {
+    if (state.modelLoads[index] !== loading) {
+      return;
+    }
+
+    state.modelLoads[index] = null;
+
+    if (model === null) {
+      Con.PrintWarning(`Could not load ${name}, precached by the server during play\n`);
+      return;
+    }
+
+    if (!R.PrepareModel(model)) {
+      Con.PrintWarning(`Cannot draw ${name}: a brush model has to be precached while the map loads\n`);
+      return;
+    }
+
+    state.model_precache[index] = model;
+    state.clientEntities.assignLateModel(index, model, previous);
+    Con.DPrint(`CL.ParseServerMessage: model ${name} precached during play has loaded on slot ${index}\n`);
+  }, (error: unknown) => {
+    if (state.modelLoads[index] === loading) {
+      state.modelLoads[index] = null;
+    }
+
+    Con.PrintWarning(`Could not load ${name}, precached by the server during play: ${error instanceof Error ? error.message : String(error)}\n`);
+  });
 }
 
 /**

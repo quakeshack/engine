@@ -5,6 +5,7 @@ import * as Def from '../common/Def.ts';
 import Vector from '../../shared/Vector.ts';
 import { intermissionMode } from '../../shared/Defs.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
+import type { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import type { BrushModel } from '../common/model/BSP.ts';
 import type { SerializedParticle } from './renderer/effects/Particles.ts';
 import type { ClientGameInterface, ClientSerializableType, SFX } from '../../shared/GameInterfaces.ts';
@@ -196,7 +197,17 @@ class ClientRuntimeState {
   viewmodelEntity: ClientEdict | null = null;
   cdtrack = 0;
   looptrack = 0;
-  model_precache: BaseModel[] = [];
+  /**
+   * The models of the server's precache list, by index; `null` (or a hole) for one that has not loaded, failed to load,
+   * or was precached during play and is still loading.
+   */
+  model_precache: Array<BaseModel | null> = [];
+  /** The name of each entry of the server's model list, by index, also for a model that has not loaded. */
+  readonly modelNames: string[] = [];
+  /** The hints the server sent with each model, by index. */
+  readonly modelFlags: ModelPrecacheFlags[] = [];
+  /** The load of each model precached during play that is still running, by index; it only lands while it is still here. */
+  readonly modelLoads: Array<Promise<BaseModel | null> | null> = [];
   sound_precache: SFX[] = [];
   levelname: string | null = null;
   onground = false;
@@ -313,6 +324,9 @@ class ClientRuntimeState {
     this.cdtrack = 0;
     this.looptrack = 0;
     this.model_precache.length = 0;
+    this.modelNames.length = 0;
+    this.modelFlags.length = 0;
+    this.modelLoads.length = 0;
     this.sound_precache.length = 0;
     this.levelname = null;
     this.onground = false;

@@ -399,21 +399,38 @@ export class ServerEngineAPI extends CommonEngineAPI {
    * a skeletal model's posed ones), so whoever precaches its model has to pass `{ meshCollision: true }`. Precaching a model again with the option reloads
    * it with its geometry. A `SOLID_MESH` entity whose model was precached without it falls back to its
    * bounding box and the server prints a warning. A model players wear passes `{ playerColors: true }`.
+   *
+   * A model can be precached while the map runs as well: it is announced to every connected client (`svc.precache`),
+   * which loads it and draws it on the entities that use it once it has loaded; until then they show no model. Brush
+   * models (`.bsp`) are the exception, their faces need room in the clients' lightmap atlas, which is built when the map
+   * loads.
+   * @throws HostError for a brush model while the map runs, and when the list is full: entity updates carry the index
+   * as a byte.
    */
   PrecacheModel(modelName: string, options: PrecacheModelOptions = {}): void {
     console.assert(typeof modelName === 'string', 'modelName must be a string');
 
+    const server = this.#sv.server;
     const loadOptions: ModelLoadOptions = {
       collisionGeometry: options.meshCollision === true,
       sidecar: options.sidecar !== false,
       playerColors: options.playerColors === true,
     };
-    const index = this.#sv.server.modelPrecache.indexOf(modelName);
+    const index = server.modelPrecache.indexOf(modelName);
 
     if (index === -1) {
-      this.#sv.server.modelPrecache.push(modelName);
-      this.#sv.server.modelPrecacheFlags[this.#sv.server.modelPrecache.length - 1] = ServerEngineAPI.#precacheFlagsOf(loadOptions);
-      this.#storeLoadingModel(this.#sv.server.modelPrecache.length - 1, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, loadOptions));
+      if (!server.loading && ServerEngineAPI.#isBrushModel(modelName)) {
+        throw new HostError(`ServerEngineAPI.PrecacheModel: ${modelName} is a brush model, precache it while the map loads`);
+      }
+
+      if (server.modelPrecache.length > PrecacheMessage.MAX_INDEX) {
+        throw new HostError(`ServerEngineAPI.PrecacheModel: no room for ${modelName}, a map has at most ${PrecacheMessage.MAX_INDEX} models`);
+      }
+
+      const newIndex = server.modelPrecache.push(modelName) - 1;
+      server.modelPrecacheFlags[newIndex] = ServerEngineAPI.#precacheFlagsOf(loadOptions);
+      this.#storeLoadingModel(newIndex, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, loadOptions));
+      this.#announceModel(newIndex);
       return;
     }
 
@@ -434,9 +451,35 @@ export class ServerEngineAPI extends CommonEngineAPI {
         playerColors: loadOptions.playerColors || hadPlayerColors,
       };
 
-      this.#sv.server.modelPrecacheFlags[index] = ServerEngineAPI.#precacheFlagsOf(mergedOptions);
+      const mergedFlags = ServerEngineAPI.#precacheFlagsOf(mergedOptions);
+
+      server.modelPrecacheFlags[index] = mergedFlags;
       this.#storeLoadingModel(index, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, mergedOptions));
+
+      // Collision geometry is the server's own; the clients only hear of hints that change what they load.
+      if (mergedFlags !== flags) {
+        this.#announceModel(index);
+      }
     }
+  }
+
+  /**
+   * Tells the connected clients about a model precached while the map runs; nothing while it loads, the clients get
+   * the whole list in `serverdata` then. Brush models are left out: they are only precached while the map loads.
+   */
+  #announceModel(index: number): void {
+    const server = this.#sv.server;
+    const modelName = server.modelPrecache[index];
+
+    if (server.loading || ServerEngineAPI.#isBrushModel(modelName)) {
+      return;
+    }
+
+    this.#sv.messages.broadcastPrecache(PrecacheKind.model, index, modelName, server.modelPrecacheFlags[index]);
+  }
+
+  static #isBrushModel(modelName: string): boolean {
+    return modelName.toLowerCase().endsWith('.bsp');
   }
 
   /**

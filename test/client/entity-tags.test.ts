@@ -167,7 +167,7 @@ void describe('ClientEngineAPI tags', () => {
 
   void test('GetTagIndex finds a tag of a precached model, -1 for a missing one and for a model that has none', () => {
     const api = createClientEngineApi();
-    const [, flash] = clientRuntimeState.model_precache;
+    const flash = clientRuntimeState.model_precache[1]!;
 
     assert.equal(api.GetTagIndex(flash.name, 'tag_flash'), 1);
     assert.equal(api.GetTagIndex(flash.name, 'tag_weapon'), -1);

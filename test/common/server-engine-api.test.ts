@@ -11,7 +11,9 @@ import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import { createTestServer } from '../support/fixtures.ts';
 import { HostError } from '../../source/engine/common/Errors.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
-import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
+import { PrecacheKind, PrecacheMessage, type ReceivedPrecache } from '../../source/engine/network/PrecacheMessage.ts';
+import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
+import type { ServerDependencies } from '../../source/engine/server/ServerDependencies.ts';
 import * as Protocol from '../../source/engine/network/Protocol.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 
@@ -257,6 +259,104 @@ void describe('ServerEngineAPI', () => {
 
       assert.throws(() => { server.engineAPI.PrecacheSound('one-too-many.wav'); }, HostError);
       assert.equal(server.server.soundPrecache.length, 256);
+    });
+  });
+
+  void describe('PrecacheModel', () => {
+    interface ModelScene {
+      readonly server: Server;
+      /** The reliable message of the one connected client. */
+      readonly message: SzBuffer;
+    }
+
+    /**
+     * Builds a running server with one connected client and a model cache whose loads never finish.
+     * @returns The server and its client's reliable message.
+     */
+    function createModelScene(): ModelScene {
+      // PrecacheModel only starts loads; nothing here needs them to finish.
+      const server = createTestServer({ mod: { ForNameAsync: () => new Promise(() => {}) } as unknown as ServerDependencies['mod'] });
+      const message = new SzBuffer(256);
+
+      // The announcement reads only the state and the reliable message of each client.
+      server.svs.clients = [{ state: ServerClient.STATE.SPAWNED, message }] as unknown as ServerClient[];
+      server.server.modelPrecache = ['', 'maps/start.bsp'];
+      server.server.modelPrecacheFlags = [0, 0];
+      server.server.models = [null, null];
+      server.server.loading = false;
+
+      return { server, message };
+    }
+
+    /**
+     * @returns The announcements in a reliable message.
+     */
+    function announcementsIn(message: SzBuffer): ReceivedPrecache[] {
+      const announcements: ReceivedPrecache[] = [];
+
+      message.beginReading();
+
+      while (message.readcount < message.cursize) {
+        assert.equal(message.readByte(), Protocol.svc.precache);
+        announcements.push(PrecacheMessage.read(message));
+      }
+
+      return announcements;
+    }
+
+    void test('during play, announces a new model with its hints', () => {
+      const { server, message } = createModelScene();
+
+      server.engineAPI.PrecacheModel('progs/ogre.mdl', { playerColors: true });
+
+      assert.deepEqual(announcementsIn(message), [
+        { kind: PrecacheKind.model, index: 2, name: 'progs/ogre.mdl', flags: ModelPrecacheFlags.playerColors },
+      ]);
+    });
+
+    void test('while the map loads, announces nothing: the clients get the list in serverdata', () => {
+      const { server, message } = createModelScene();
+
+      server.server.loading = true;
+      server.engineAPI.PrecacheModel('progs/ogre.mdl');
+
+      assert.equal(message.cursize, 0);
+      assert.deepEqual(server.server.modelPrecache, ['', 'maps/start.bsp', 'progs/ogre.mdl']);
+    });
+
+    void test('announces a model again when a later precache changes its hints, not for collision geometry', () => {
+      const { server, message } = createModelScene();
+
+      server.engineAPI.PrecacheModel('progs/ogre.mdl', { sidecar: false });
+      server.engineAPI.PrecacheModel('progs/ogre.mdl', { sidecar: false, meshCollision: true });
+      server.engineAPI.PrecacheModel('progs/ogre.mdl', { sidecar: false, playerColors: true });
+
+      assert.deepEqual(announcementsIn(message).map(({ flags }) => flags), [
+        ModelPrecacheFlags.noSidecar,
+        ModelPrecacheFlags.noSidecar | ModelPrecacheFlags.playerColors,
+      ]);
+    });
+
+    void test('refuses a brush model during play, which the clients could not light, and takes it while the map loads', () => {
+      const { server, message } = createModelScene();
+
+      assert.throws(() => { server.engineAPI.PrecacheModel('maps/b_bh100.bsp'); }, HostError);
+      assert.deepEqual(server.server.modelPrecache, ['', 'maps/start.bsp']);
+      assert.equal(message.cursize, 0);
+
+      server.server.loading = true;
+      server.engineAPI.PrecacheModel('maps/b_bh100.bsp');
+      assert.equal(server.server.modelPrecache[2], 'maps/b_bh100.bsp');
+    });
+
+    void test('a model that would be number 256 is refused, since entity updates carry the index as a byte', () => {
+      const { server } = createModelScene();
+
+      server.server.loading = true;
+      server.server.modelPrecache = ['', ...Array.from({ length: 255 }, (_unused, index) => `m${index}.mdl`)];
+
+      assert.throws(() => { server.engineAPI.PrecacheModel('one-too-many.mdl'); }, HostError);
+      assert.equal(server.server.modelPrecache.length, 256);
     });
   });
 });
