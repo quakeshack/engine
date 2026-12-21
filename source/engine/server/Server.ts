@@ -66,6 +66,11 @@ interface ServerState {
   clientEntityFields: Record<string, ClientEntityFieldConfig>;
   models: ServerModel[];
   soundPrecache: string[];
+  /**
+   * Sounds precached while the map runs whose `svc.precache` went into the clients' reliable messages since those were
+   * last sent: a sound started from one of them is sent reliably as well, after its announcement.
+   */
+  readonly soundsAnnouncedThisFrame: Set<number>;
   modelPrecache: string[];
   /** Hints sent with each model of `modelPrecache`, by the same index. */
   modelPrecacheFlags: ModelPrecacheFlags[];
@@ -175,6 +180,7 @@ export default class Server {
     clientEntityFields: {},
     models: [],
     soundPrecache: [],
+    soundsAnnouncedThisFrame: new Set(),
     modelPrecache: [],
     modelPrecacheFlags: [],
     lightstyles: [],
@@ -855,6 +861,7 @@ export default class Server {
 
     this.server.soundPrecache.length = 1;
     this.server.soundPrecache[0] = '';
+    this.server.soundsAnnouncedThisFrame.clear();
 
     this.server.modelPrecacheFlags.length = 0;
     this.server.modelPrecache.length = 2 + worldmodel.submodels.length;

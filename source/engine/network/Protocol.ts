@@ -1,6 +1,6 @@
 import Vector from '../../shared/Vector.ts';
 
-export const version = 46;
+export const version = 47;
 
 export const update_backup = 64;
 export const update_mask = update_backup - 1;
@@ -115,7 +115,7 @@ export const svc = Object.freeze({
   serverinfo: 52,
   updatepl: 53,
   updatepings: 101,
-  loadsound: 102,
+  // 102 was loadsound until protocol 46: a model or sound precached during play is `precache` now.
   chatmsg: 103,
   obituary: 104,
   /** Reserved, nothing sends or reads it: the movement variables travel as `cvar` like every other server cvar. */
@@ -126,6 +126,8 @@ export const svc = Object.freeze({
   gamestateupdate: 109,
   clientstateupdate: 110,
   setportalstate: 111,
+  /** A model or sound the server precached while its map runs (`PrecacheMessage`). */
+  precache: 112,
 } as const);
 
 export enum clc {

@@ -9,6 +9,11 @@ import { ServerEngineAPI } from '../../source/engine/server/ServerEngineAPI.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import { createTestServer } from '../support/fixtures.ts';
+import { HostError } from '../../source/engine/common/Errors.ts';
+import { SzBuffer } from '../../source/engine/network/MSG.ts';
+import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
+import * as Protocol from '../../source/engine/network/Protocol.ts';
+import { ServerClient } from '../../source/engine/server/Client.ts';
 
 /**
  * Puts edicts with the given class names on a test server, edict 0 first; `null` leaves an edict free.
@@ -223,6 +228,35 @@ void describe('ServerEngineAPI', () => {
       server.engineAPI.PrecacheSound('misc/null.wav');
 
       assert.deepEqual(server.server.soundPrecache, ['misc/null.wav']);
+    });
+
+    void test('during play, announces a new sound to every connected client and nobody else', () => {
+      const server = createTestServer();
+      const connected = { state: ServerClient.STATE.CONNECTED, message: new SzBuffer(64) };
+      const connecting = { state: ServerClient.STATE.CONNECTING, message: new SzBuffer(64) };
+
+      // The announcement reads only the state and the reliable message of each client.
+      server.svs.clients = [connected, connecting] as unknown as ServerClient[];
+      server.server.soundPrecache = [''];
+      server.server.loading = false;
+
+      server.engineAPI.PrecacheSound('misc/null.wav');
+      server.engineAPI.PrecacheSound('misc/null.wav');
+
+      connected.message.beginReading();
+      assert.equal(connected.message.readByte(), Protocol.svc.precache);
+      assert.deepEqual(PrecacheMessage.read(connected.message), { kind: PrecacheKind.sound, index: 1, name: 'misc/null.wav', flags: 0 });
+      assert.equal(connected.message.readcount, connected.message.cursize, 'announced once');
+      assert.equal(connecting.message.cursize, 0);
+    });
+
+    void test('a sound that would be number 256 is refused, since sound messages carry the index as a byte', () => {
+      const server = createTestServer();
+
+      server.server.soundPrecache = ['', ...Array.from({ length: 255 }, (_unused, index) => `s${index}.wav`)];
+
+      assert.throws(() => { server.engineAPI.PrecacheSound('one-too-many.wav'); }, HostError);
+      assert.equal(server.server.soundPrecache.length, 256);
     });
   });
 });

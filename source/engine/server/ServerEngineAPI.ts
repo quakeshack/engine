@@ -17,6 +17,7 @@ import { ModelScope } from '../common/Mod.ts';
 import type { ModelLoadOptions } from '../common/model/ModelLoadContext.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { HostError } from '../common/Errors.ts';
+import { PrecacheKind, PrecacheMessage } from '../network/PrecacheMessage.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
 import { ServerEdict } from './Edict.ts';
 import type { ServerEntity } from '../../shared/ServerEntity.ts';
@@ -112,7 +113,17 @@ export class ServerEngineAPI extends CommonEngineAPI {
     return true;
   }
 
+  /**
+   * Plays a sound on an entity's channel for the clients that can hear it. A sound that was not precached is precached
+   * now (a developer message says so), which reaches every client before the sound does.
+   * @returns Always `true`.
+   */
   StartSound(edict: ServerEdict, channel: number, sfxName: string, volume: number, attenuation: number): boolean {
+    if (!this.#sv.server.soundPrecache.includes(sfxName)) {
+      this.#sv.con.DPrint(`ServerEngineAPI.StartSound: ${sfxName} was not precached\n`);
+      this.PrecacheSound(sfxName);
+    }
+
     this.#sv.messages.startSound(edict, channel, sfxName, volume * 255.0, attenuation);
 
     return true;
@@ -352,14 +363,34 @@ export class ServerEngineAPI extends CommonEngineAPI {
     return this.#sv.server.edicts[edictId];
   }
 
+  /**
+   * Precaches a sound for this map. While the map runs, the sound is announced to every connected client
+   * (`svc.precache`), so a sound can be precached at any time; one started in the same frame reaches the clients after
+   * its announcement.
+   * @throws HostError when the list is full: sound messages carry the index as a byte.
+   */
   PrecacheSound(sfxName: string): void {
     console.assert(typeof sfxName === 'string', 'sfxName must be a string');
 
-    if (this.#sv.server.soundPrecache.includes(sfxName)) {
+    const server = this.#sv.server;
+
+    if (server.soundPrecache.includes(sfxName)) {
       return;
     }
 
-    this.#sv.server.soundPrecache.push(sfxName);
+    if (server.soundPrecache.length > PrecacheMessage.MAX_INDEX) {
+      throw new HostError(`ServerEngineAPI.PrecacheSound: no room for ${sfxName}, a map has at most ${PrecacheMessage.MAX_INDEX} sounds`);
+    }
+
+    server.soundPrecache.push(sfxName);
+
+    if (server.loading) {
+      return;
+    }
+
+    const index = server.soundPrecache.length - 1;
+    this.#sv.messages.broadcastPrecache(PrecacheKind.sound, index, sfxName);
+    server.soundsAnnouncedThisFrame.add(index);
   }
 
   /**

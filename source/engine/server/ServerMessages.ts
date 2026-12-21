@@ -15,6 +15,7 @@ import { ServerEntityState } from './ServerEntityState.ts';
 import { PmovePlayer } from '../common/Pmove.ts';
 import type Server from './Server.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
+import { PrecacheMessage, type PrecacheKind } from '../network/PrecacheMessage.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 
 type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
@@ -126,30 +127,17 @@ export class ServerMessages {
     console.assert(attenuation >= 0.0 && attenuation <= 4.0, 'attenuation out of range', attenuation);
     console.assert(channel >= 0 && channel <= 7, 'channel out of range', channel);
 
-    let i;
-    for (i = 1; i < this.sv.server.soundPrecache.length; i++) {
-      if (sample === this.sv.server.soundPrecache[i]) {
-        break;
-      }
+    const soundIndex = this.sv.server.soundPrecache.indexOf(sample);
+    console.assert(soundIndex > 0, 'ServerMessages.startSound: sound must be precached', sample);
+
+    if (soundIndex <= 0) {
+      return;
     }
-    if (i >= this.sv.server.soundPrecache.length) {
-      const datagram = this.sv.server.datagram;
 
-      // svc.loadsound(1) + index(1) + sample string + null terminator(1)
-      if (!datagram.hasRoom(sample.length + 3)) {
-        return;
-      }
-
-      this.sv.con.Print('SV.StartSound: ' + sample + ' was not precached\n');
-      this.sv.server.soundPrecache.push(sample);
-
-      // Broadcast, not PHS-filtered: every client (present or future) needs this
-      // index-to-sample mapping regardless of whether it's in range to hear this
-      // particular trigger of it.
-      datagram.writeByte(Protocol.svc.loadsound);
-      datagram.writeByte(i);
-      datagram.writeString(sample);
-    }
+    // A sound precached during this frame was announced in each client's reliable message: the sound follows it there,
+    // or it would arrive first, in the datagram, and the client would drop an index it does not know yet (FTE does the
+    // same). Later plays go unreliably as usual.
+    const reliable = this.sv.server.soundsAnnouncedThisFrame.has(soundIndex);
 
     let fieldMask = 0;
 
@@ -185,7 +173,7 @@ export class ServerMessages {
       : worldmodel!.getPhsByPoint(origin);
 
     for (const client of this.sv.svs.iterateSpawnedClients()) {
-      const message = client.expedited_message;
+      const message = reliable ? client.message : client.expedited_message;
 
       // Any client may still have a looping channel active for this exact (entity, channel)
       // pair from an earlier startSound call (e.g. a door/plat/train move sound with an
@@ -218,8 +206,27 @@ export class ServerMessages {
         message.writeByte(Math.floor(attenuation * 64.0));
       }
       message.writeShort((edict.num << 3) + channel);
-      message.writeByte(i);
+      message.writeByte(soundIndex);
       message.writeCoordVector(origin);
+    }
+  }
+
+  /**
+   * Tells every connected client about a model or sound precached while the map runs. It goes straight into each
+   * client's reliable message, so whatever the game sends reliably after it in this frame (a sound started from it)
+   * arrives after it; a client that connects later gets the entry in `serverdata`.
+   * @param kind A model or a sound.
+   * @param index Its entry in the precache list.
+   * @param name The file name.
+   * @param flags The hints of a model.
+   */
+  broadcastPrecache(kind: PrecacheKind, index: number, name: string, flags: ModelPrecacheFlags = ModelPrecacheFlags.none): void {
+    for (const client of this.sv.svs.clients) {
+      if (client.state < ServerClient.STATE.CONNECTED) {
+        continue;
+      }
+
+      PrecacheMessage.write(client.message, kind, index, name, flags);
     }
   }
 
@@ -1021,6 +1028,10 @@ export class ServerMessages {
         client.message.clear();
       }
     }
+
+    // The reliable messages of this frame carried the announcements; a sound started from one of them next frame goes
+    // in the datagram again.
+    this.sv.server.soundsAnnouncedThisFrame.clear();
 
     // A muzzle flash is a one-frame effect: it is cleared once a datagram carried it, not before.
     if (datagrams === 0 && this.sv.server.paused) {

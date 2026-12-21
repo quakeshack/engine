@@ -31,6 +31,7 @@ import FirstPersonView from './view/FirstPersonView.ts';
 import { net } from './PageServices.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
+import { PrecacheKind, PrecacheMessage } from '../network/PrecacheMessage.ts';
 
 type ClientSignonState = 0 | 1 | 2 | 3 | 4;
 
@@ -701,16 +702,36 @@ function handleStopSound() {
 }
 
 /**
- * Updates the server-specified sound precache entry.
+ * A model or sound the server precached while its map runs.
  */
-function handleLoadSound() {
-  const index = net.message.readByte();
-  const sound = S.PrecacheSound(net.message.readString());
+function handlePrecache() {
+  const precache = PrecacheMessage.read(net.message);
+
+  switch (precache.kind) {
+    case PrecacheKind.sound:
+      loadPrecachedSound(precache.index, precache.name);
+      break;
+    case PrecacheKind.model:
+      // TODO: load it and give it to the entities that have its index (model-precache-in-play.md, Phase 2).
+      Con.DPrint(`CL.ParseServerMessage: model ${precache.name} precached during play on slot ${precache.index}, not loaded\n`);
+      break;
+    default:
+      break;
+  }
+}
+
+/**
+ * Puts a sound into its slot. `S.StartSound` waits for a sound that is still loading.
+ */
+function loadPrecachedSound(index: number, name: string) {
+  const sound = S.PrecacheSound(name);
+
   if (sound === null) {
     return;
   }
+
   clientRuntimeState.sound_precache[index] = sound;
-  Con.DPrint(`CL.ParseServerMessage: load sound "${clientRuntimeState.sound_precache[index].name}" (${clientRuntimeState.sound_precache[index].state}) on slot ${index}\n`);
+  Con.DPrint(`CL.ParseServerMessage: load sound "${sound.name}" (${sound.state}) on slot ${index}\n`);
 }
 
 /**
@@ -935,7 +956,7 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.lightstyle]: handleLightStyle,
   [Protocol.svc.sound]: handleSound,
   [Protocol.svc.stopsound]: handleStopSound,
-  [Protocol.svc.loadsound]: handleLoadSound,
+  [Protocol.svc.precache]: handlePrecache,
   [Protocol.svc.updatename]: handleUpdateName,
   [Protocol.svc.updatefrags]: handleUpdateFrags,
   [Protocol.svc.updatecolors]: handleUpdateColors,

@@ -20,6 +20,7 @@ import { ServerEntityState } from '../../source/engine/server/ServerEntityState.
 import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import { engineMocks } from '../support/engineMocks.ts';
+import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 
 /** The engine parts the server message handlers read, as the tests mock them. */
@@ -136,6 +137,54 @@ void describe('svc 23', () => {
 
     void withMockClientRegistry(mockedRegistry, () => {
       assert.throws(() => { parseServerMessage(); }, /Unknown server message 23/);
+    });
+  });
+});
+
+void describe('svc.precache', () => {
+  void test('a sound announced during play plays from the next message of the same packet', () => {
+    const mockedRegistry = createMockClientRegistry({
+      S: {
+        PrecacheSound(name: string) {
+          return { name, state: 0 };
+        },
+        StartSound(_entity: number, _channel: number, sfx: { name: string }) {
+          started.push(sfx.name);
+        },
+      },
+    });
+    const started: string[] = [];
+    const { message } = mockedRegistry.NET;
+    const previousSounds = clientRuntimeState.sound_precache;
+
+    clientRuntimeState.sound_precache = [];
+    PrecacheMessage.write(message, PrecacheKind.sound, 7, 'weapons/newsound.wav');
+    message.writeByte(Protocol.svc.sound);
+    message.writeByte(0);
+    message.writeShort((5 << 3) + 1);
+    message.writeByte(7);
+    message.writeCoordVector(new Vector(0, 0, 0));
+
+    try {
+      void withMockClientRegistry(mockedRegistry, () => {
+        parseServerMessage();
+      });
+
+      assert.deepEqual(started, ['weapons/newsound.wav']);
+    } finally {
+      clientRuntimeState.sound_precache = previousSounds;
+    }
+  });
+
+  void test('svc 102, loadsound until protocol 46, is refused as an unknown server message', () => {
+    const mockedRegistry = createMockClientRegistry();
+    const { message } = mockedRegistry.NET;
+
+    message.writeByte(102);
+    message.writeByte(1);
+
+    void withMockClientRegistry(mockedRegistry, () => {
+      assert.throws(() => { parseServerMessage(); }, /Unknown server message 102/);
     });
   });
 });

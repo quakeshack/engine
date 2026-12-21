@@ -9,7 +9,8 @@ Planned 2026-12-21. G1 design item 6 ("Model precache during play", finding F2) 
 - **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3). Engine only: no game
   precaches a model during play today (see "Context"), and the decisions change neither game.
 - **Decided 2026-12-21:** Q1 to Q7, each as recommended (see "Decisions"). No open questions.
-- **Next:** Phase 1 (the message, and sounds) in a fresh session. Three phases.
+- **Phase 1 done 2026-12-21** (the message, and sounds), in the plan's own session at the developer's request ("in
+  one rush" while away). **Next:** Phase 2 (models), then Phase 3 (savegames).
 - Line references are as of `1c07fe34`. Nothing was run for this plan; everything below was read from the code.
 
 ## Context
@@ -190,8 +191,9 @@ test covers both ends.
 
 In `ServerEngineAPI.PrecacheModel` and `PrecacheSound`, when `server.loading` is false:
 
-- A new entry writes `svc.precache` to `server.reliable_datagram` (every connected client, Quake 2's
-  `MULTICAST_ALL_R`). A model precached again with more options while the map runs (new `playerColors` or
+- A new entry writes `svc.precache` straight into the reliable `client.message` of every client at `CONNECTED` or
+  later (Quake 2's `MULTICAST_ALL_R`; not `server.reliable_datagram`, which is copied into those messages only after
+  the game wrote the frame's reliable sounds, see Phase 1). A model precached again with more options while the map runs (new `playerColors` or
   sidecar flags) sends the message again with the merged flags; collision geometry is server-only and sends
   nothing.
 - A client that connects in the same frame gets the name in `serverdata` and the message as well; the client's
@@ -333,3 +335,44 @@ Asked 2026-12-21, each answered with the recommended option.
 7. **Q7. Browser check**: unit tests only for the model path in this plan; a live check later, when a game
    precaches a model during play. `viewmodel` stays as it is (H). (Not chosen: `viewmodel` through the server,
    which needs a test map with a `viewthing`; a cheat command `precache`.)
+
+## Phase log
+
+### What actually shipped in Phase 1 (2026-12-21)
+
+Done in the same session as the plan and Phases 2 and 3, at the developer's request ("in one rush", while away), so
+not in a fresh session.
+
+- **Shipped**: `source/engine/network/PrecacheMessage.ts` (`PrecacheKind`, `PrecacheMessage.write`/`read`,
+  `MAX_INDEX` 255). `Protocol.version` 47, `svc.precache` is 112 (102, `loadsound`, left free with a comment, as 23
+  is). Server: `ServerEngineAPI.PrecacheSound` announces a new sound while `!server.loading` through
+  `ServerMessages.broadcastPrecache` (straight into the reliable `client.message` of every client at `CONNECTED` or
+  later, which is the state `sendServerData` leaves a client in) and remembers it in
+  `server.soundsAnnouncedThisFrame`; `ServerEngineAPI.StartSound` precaches a sound that was not precached (a
+  developer print instead of the old `Print`); `ServerMessages.startSound` no longer precaches, asserts the index,
+  and writes the sound to `client.message` instead of `expedited_message` when its index was announced this frame.
+  `sendClientMessages` clears the set after the messages went out, `#setupModelPrecache` at a map start. The 256th
+  sound throws `HostError`. Client: `handlePrecache` replaces `handleLoadSound`; a model announcement only prints a
+  developer message (Phase 2).
+- **Deviations**: the announcement does not go through `server.reliable_datagram` (Design B said so): that buffer is
+  copied into the clients' messages only at the start of `sendClientMessages`, after the game wrote the sound
+  straight into `client.message`, so the sound would have come first. Writing each client's message directly is what
+  FTE's reliable multicast does. Design B is corrected.
+- **Noticed**: `#finalizeServerSpawn` sets `loading = false` and then runs two physics frames before it sends
+  `serverdata` again to the clients that were connected through the map change. A sound precached in those frames is
+  announced to them ahead of the new `serverdata`; harmless (the new list holds it and replaces the client's), and
+  Phase 2's map guard drops a model load started that way.
+- **Tests**: new `test/common/precache-message.test.ts` (round trip, the kind bits as FTE lays them out, unknown
+  kinds and indexes refused). `test/physics/server-messages.test.ts`: the loadsound test replaced by "a sound started
+  during play without a precache is announced first, and goes reliably after it" (fails on the old code: the
+  announcement went to the shared datagram) and "a sound precached while the map loaded goes unreliably".
+  `test/common/server-engine-api.test.ts`: announced once, to `CONNECTED` clients only; the 256th sound refused.
+  `test/client/client-server-command-handlers.test.ts`: a sound announced in a packet plays from the next message of
+  the same packet; svc 102 refused. `test/common/protocol.test.ts` pins 47; `test/server/paused-datagrams.test.ts`'s
+  fake server got the new set. Last run: `npm test` 4044 of 4044, `npm run typecheck` 0 errors, ESLint clean on
+  every changed file.
+- **Verification**: no browser run (not asked for while the developer was away). Whether id1 plays a sound during
+  play that it did not precache at load was not looked for.
+- **Docs**: `docs/game-module-contract.md`, "A sound can be precached at any time".
+- **Left open**: a later play of an announced sound goes unreliably and can still overtake the announcement when
+  the reliable channel is waiting for an acknowledgement (FTE has the same window).

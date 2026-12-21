@@ -6,6 +6,7 @@ import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 import { ServerEntityState } from '../../source/engine/server/ServerEntityState.ts';
 import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
+import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
 import Vector from '../../source/shared/Vector.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
@@ -135,11 +136,13 @@ void describe('ServerMessages.startParticle', () => {
 });
 
 void describe('ServerMessages.startSound', () => {
-  /** A spawned client with a controllable PHS membership answer and its own `expedited_message` buffer to inspect after the call. */
+  /** A spawned client with a controllable PHS membership answer and its own message buffers to inspect after the call. */
   interface FakeClient {
     state: number;
     edict: { isInPXS: (pxs: Visibility) => boolean };
     expedited_message: SzBuffer;
+    /** The reliable message. */
+    message: SzBuffer;
     isInPXSCalls: Visibility[];
   }
 
@@ -160,6 +163,7 @@ void describe('ServerMessages.startSound', () => {
         },
       },
       expedited_message: new SzBuffer(256, 'fake client expedited_message'),
+      message: new SzBuffer(256, 'fake client message'),
       isInPXSCalls,
     };
   }
@@ -288,29 +292,49 @@ void describe('ServerMessages.startSound', () => {
     }
   });
 
-  void test('broadcasts the loadsound notification on the shared datagram regardless of PHS, but still PHS-filters the sound event itself', () => {
-    const farClient = createFakeClient(false);
-    const context = installStartSoundContext({ soundPrecache: [''], clients: [farClient] });
+  void test('a sound started during play without a precache is announced first, and goes reliably after it', () => {
+    // Before protocol 47 the sound went into the expedited message and its svc.loadsound into the shared unreliable
+    // datagram, which is written after it: the client dropped the sound for an index it did not know yet.
+    const nearClient = createFakeClient(true);
+    const context = installStartSoundContext({ soundPrecache: [''], clients: [nearClient] });
 
     try {
-      context.messages.startSound(context.edict, 0, 'weapons/newsound.wav', 255, 1.0);
+      context.sv.server.loading = false;
+      context.sv.engineAPI.StartSound(context.edict, 0, 'weapons/newsound.wav', 1.0, 1.0);
 
-      const datagram = context.sv.server.datagram;
-      datagram.beginReading();
-      assert.equal(datagram.readByte(), Protocol.svc.loadsound);
-      assert.equal(datagram.readByte(), 1);
-      assert.equal(datagram.readString(), 'weapons/newsound.wav');
+      assert.deepEqual(context.sv.server.soundPrecache, ['', 'weapons/newsound.wav']);
+      assert.equal(nearClient.expedited_message.cursize, 0);
 
-      assert.equal(context.sv.server.soundPrecache.length, 2);
-      assert.equal(context.sv.server.soundPrecache[1], 'weapons/newsound.wav');
+      const message = nearClient.message;
+      message.beginReading();
+      assert.equal(message.readByte(), Protocol.svc.precache);
+      assert.deepEqual(PrecacheMessage.read(message), { kind: PrecacheKind.sound, index: 1, name: 'weapons/newsound.wav', flags: 0 });
+      assert.equal(message.readByte(), Protocol.svc.stopsound);
+      message.readShort();
+      assert.equal(message.readByte(), Protocol.svc.sound);
+      message.readByte(); // fieldMask
+      message.readShort(); // entity and channel
+      assert.equal(message.readByte(), 1);
+    } finally {
+      context.restore();
+    }
+  });
 
-      // The client is out of PHS, so it must not receive the actual sound event — but it still
-      // gets the unconditional stopsound guard (see the PHS test above for the rationale).
-      assert.equal(farClient.expedited_message.cursize, 3);
-      const farMessage = farClient.expedited_message;
-      farMessage.beginReading();
-      assert.equal(farMessage.readByte(), Protocol.svc.stopsound);
-      assert.equal(farMessage.readShort(), (context.edict.num << 3) + 0);
+  void test('a sound precached while the map loaded goes unreliably, with no announcement', () => {
+    const nearClient = createFakeClient(true);
+    const context = installStartSoundContext({ soundPrecache: [''], clients: [nearClient] });
+
+    try {
+      context.sv.server.loading = true;
+      context.sv.engineAPI.PrecacheSound('weapons/newsound.wav');
+      context.sv.server.loading = false;
+      context.sv.engineAPI.StartSound(context.edict, 0, 'weapons/newsound.wav', 1.0, 1.0);
+
+      assert.equal(nearClient.message.cursize, 0);
+      nearClient.expedited_message.beginReading();
+      assert.equal(nearClient.expedited_message.readByte(), Protocol.svc.stopsound);
+      nearClient.expedited_message.readShort();
+      assert.equal(nearClient.expedited_message.readByte(), Protocol.svc.sound);
     } finally {
       context.restore();
     }
