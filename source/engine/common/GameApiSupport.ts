@@ -2,21 +2,10 @@ import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import type { ClientEdict } from '../client/ClientEntities.ts';
 import type Vector from '../../shared/Vector.ts';
 
-/** Which editions of the game data are in use. */
-export enum GameFlavors {
-  hipnotic = 'hipnotic',
-  rogue = 'rogue',
-  shareware = 'shareware',
-}
-
-/** The facts about the game data that decide a game's flavors, read when a game asks. */
+/** Which edition of the game data is in use, read when a game asks. */
 export interface GameEdition {
-  /** Whether the registered (non-shareware) data is in use. */
+  /** Whether the registered (non-shareware) data is in use: it has `gfx/pop.lmp` (`COM.CheckRegistered`). */
   readonly registered: boolean;
-  /** Whether the hipnotic mission pack is loaded. */
-  readonly hipnotic: boolean;
-  /** Whether the rogue mission pack is loaded. */
-  readonly rogue: boolean;
 }
 
 /**
@@ -24,8 +13,8 @@ export interface GameEdition {
  * @param com The file system, after it checked which game data it has.
  * @returns The edition in use right now.
  */
-export function editionOf(com: { readonly registered: { readonly value: number | string | boolean } | null; readonly hipnotic: boolean; readonly rogue: boolean }): GameEdition {
-  return { registered: com.registered?.value === 1, hipnotic: com.hipnotic, rogue: com.rogue };
+export function editionOf(com: { readonly registered: { readonly value: number | string | boolean } | null }): GameEdition {
+  return { registered: com.registered?.value === 1 };
 }
 
 /** The result of a trace as a game sees it. */

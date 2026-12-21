@@ -695,7 +695,7 @@ export function mockedSV(): Server {
     has: (_target, key) => key in ((engineMocks.SV ?? {}) as MockServer),
   }) as Server; // A proxy has no way to be a `Server` for the type checker; every member is answered by the mock.
   // The engine API a test server has unless the mock brings its own.
-  const engineAPI = new ServerEngineAPI(forwarding, () => ({ registered: true, hipnotic: false, rogue: false }));
+  const engineAPI = new ServerEngineAPI(forwarding, () => ({ registered: true }));
 
   return forwarding;
 }
@@ -763,7 +763,7 @@ export function createTestServer(overrides: Partial<ServerDependencies> = {}): S
     view: { CalcRoll: () => 0 },
     files: { LoadFile: () => Promise.resolve(null), WriteGeneratedFile: () => Promise.resolve(true) },
     engineVersion: () => 'test',
-    gameEdition: () => ({ registered: true, hipnotic: false, rogue: false }),
+    gameEdition: () => ({ registered: true }),
     dedicated: true,
     ...overrides,
   });

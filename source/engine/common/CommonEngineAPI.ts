@@ -5,7 +5,7 @@ import Vector from '../../shared/Vector.ts';
 import Cmd from './Cmd.ts';
 import Con from './Console.ts';
 import Cvar, { type CvarOptions } from './Cvar.ts';
-import { type GameEdition, GameFlavors } from './GameApiSupport.ts';
+import type { GameEdition } from './GameApiSupport.ts';
 import Mod from './Mod.ts';
 
 /**
@@ -32,34 +32,12 @@ export abstract class CommonEngineAPI {
   }
 
   /**
-   * Whether the registered (non-shareware) game data is in use.
+   * Whether the registered (non-shareware) game data is in use: the data has `gfx/pop.lmp`, as Quake's `pak1.pak`
+   * does. A data set that is not Quake's decides this by carrying the file or not.
    * @returns True when the registered game is running.
    */
   get registered(): boolean {
     return this.#edition().registered;
-  }
-
-  /**
-   * The editions of the game data that are in use.
-   * @returns The flavors of the running game data.
-   */
-  get gameFlavors(): GameFlavors[] {
-    const edition = this.#edition();
-    const flavors: GameFlavors[] = [];
-
-    if (!edition.registered) {
-      flavors.push(GameFlavors.shareware);
-    }
-
-    if (edition.hipnotic) {
-      flavors.push(GameFlavors.hipnotic);
-    }
-
-    if (edition.rogue) {
-      flavors.push(GameFlavors.rogue);
-    }
-
-    return flavors;
   }
 
   /**

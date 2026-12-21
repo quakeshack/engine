@@ -12,7 +12,7 @@ import type { ServerWorkerHandle } from '../../source/engine/client/WorkerServer
 import type { ServerSaveState, SessionRequest } from '../../source/engine/common/ServerController.ts';
 
 const INIT = Object.freeze({
-  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true, hipnotic: false, rogue: false }, argv: [], buildConfig: undefined,
+  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true }, argv: [], buildConfig: undefined,
 });
 
 /** The boot message the controller posts to its worker. */

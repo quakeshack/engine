@@ -174,8 +174,10 @@ stays open for the rest of G1):
   each as recommended (`registered` when `gfx/pop.lmp` exists, FTE's way, with no checksum and no boot error;
   `-rogue`/`-hipnotic`, `GameFlavors` and `gameFlavors` deleted; the sell screen an id1 client event, `svc.sellscreen`
   gone). Two phases: engine only, then id1 with the engine. No code changed.
-- Next, in any order, one session each: G1 bug 8 (F14, one commit, engine only), and
-  [quake-data-editions.md](quake-data-editions.md) Phase 1. G1 design items 7, 8, 9 and 11 are left after item 10.
+- 2026-12-21, one session at the developer's request: G1 bug 8 (F14) fixed and committed (see G1 bug 8), then
+  [quake-data-editions.md](quake-data-editions.md) Phase 1 (see that plan's phase log; it also fixes the dedicated
+  server's `LoadOptionalFile`, which found nothing, so image sprite sidecars were never read there).
+- Next: [quake-data-editions.md](quake-data-editions.md) Phase 2. G1 design items 7, 8, 9 and 11 are left after item 10.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were

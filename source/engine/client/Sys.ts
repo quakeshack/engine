@@ -389,14 +389,6 @@ export default class Sys {
 
     document.body.style.cursor = 'auto';
 
-    if (com.registered?.value !== 0) {
-      // document.getElementById('end2').style.display = 'inline';
-      // parent.unloadContainer();
-    } else {
-      // document.getElementById('end1').style.display = 'inline';
-      // parent.unloadContainer();
-    }
-
     Sys.Print('Sys.Quit: finished, thank you for playing!\n');
   }
 

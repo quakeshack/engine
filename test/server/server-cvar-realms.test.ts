@@ -23,7 +23,7 @@ async function typeLine(line: string): Promise<void> {
 const REALM = new URL('../support/serverCvarRealm.ts', import.meta.url);
 
 const INIT = Object.freeze({
-  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true, hipnotic: false, rogue: false }, argv: [], buildConfig: undefined,
+  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true }, argv: [], buildConfig: undefined,
 });
 
 /** The controller of a realm started by {@link createRealms}, and ways to look into the other realm and play the part of its game. */

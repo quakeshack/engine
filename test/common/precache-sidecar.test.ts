@@ -56,7 +56,7 @@ function createApi(): { api: ServerEngineAPI, server: PrecacheServer, lookups: s
 
   return {
     // There are no clients to announce a model to.
-    api: new ServerEngineAPI({ server, mod, messages: { broadcastPrecache() {} } } as unknown as Server, () => ({ registered: true, hipnotic: false, rogue: false })),
+    api: new ServerEngineAPI({ server, mod, messages: { broadcastPrecache() {} } } as unknown as Server, () => ({ registered: true })),
     server,
     lookups,
   };

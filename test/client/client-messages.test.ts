@@ -91,7 +91,7 @@ void describe('ClientMessages', () => {
 
     void withMockClientMessagesRegistry({
       CL: mockCL,
-      COM: { standard_quake: true },
+      COM: {},
       NET: { message: buffer },
     }, () => {
       messages.parseClient();
@@ -134,7 +134,7 @@ void describe('ClientMessages', () => {
           },
         },
       },
-      COM: { standard_quake: true },
+      COM: {},
       NET: { message: buffer },
     }, () => {
       messages.parseClientEvent();
@@ -185,7 +185,7 @@ void describe('ClientMessages', () => {
 
     void withMockClientMessagesRegistry({
       CL: mockCL,
-      COM: { standard_quake: true },
+      COM: {},
       NET: { message: buffer },
     }, () => {
       messages.parseClient();
@@ -243,7 +243,7 @@ void describe('ClientMessages', () => {
         gameCapabilities: [],
         state: mockState,
       },
-      COM: { standard_quake: true },
+      COM: {},
       NET: net,
     }, () => {
       messages.parseClient();
@@ -256,7 +256,7 @@ void describe('ClientMessages', () => {
         gameCapabilities: [],
         state: mockState,
       },
-      COM: { standard_quake: true },
+      COM: {},
       NET: net,
     }, () => {
       messages.parseClient();

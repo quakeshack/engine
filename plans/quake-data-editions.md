@@ -8,7 +8,10 @@ the developer as the next design item after model-precache-in-play.md (2026-12-2
 - **Branch:** `engine-structure` (all of G1 is on one branch, plan-file-sync.md decision 3); id1's branch
   `engine-structure` for Phase 2. Hellwave is not touched (it reads none of this, see "Context").
 - **Decided 2026-12-21:** Q1 to Q3, each as recommended (see "Decisions").
-- **Next: Phase 1** (engine only). No code changed yet.
+- **Phase 1 done (2026-12-21)**, committed on `engine-structure` (see its entry below): `registered` when
+  `gfx/pop.lmp` exists, the mission packs, `gameFlavors` and the dead code gone, and the dedicated server's
+  `LoadOptionalFile` fixed on the way.
+- **Next: Phase 2** (the sell screen as an id1 client event), in the same session at the developer's request.
 - Line references are as of `0b2e5837` (engine) and id1 `9eabf21`.
 
 ## Context
@@ -91,7 +94,8 @@ engine therefore depends on a game registering a command of that name. That depe
 ### A. `registered`: the file exists (Q1)
 
 `COM.CheckRegistered` sets `registered` to 1 when `gfx/pop.lmp` exists, through `LoadOptionalFile` (no miss printed).
-The CRC, the `CorruptedResourceError` and the TODO go. `CRC16CCITT` stays imported in `Com.ts` for the CDN shards
+The CRC, the `CorruptedResourceError` and the TODO go. (On the dedicated server `LoadOptionalFile` found nothing at
+all; fixed in Phase 1, see its entry.) `CRC16CCITT` stays imported in `Com.ts` for the CDN shards
 ([Com.ts:552](../source/engine/common/Com.ts#L552)). The console line "Playing registered/shareware version." stays.
 The `registered` cvar and `CommonEngineAPI.registered` keep their names and meaning; JSDoc says what decides it.
 
@@ -168,3 +172,34 @@ Decided with the developer 2026-12-21, each as recommended:
    Not kept as FTE's convention, because that leaves the engine running a game command by name.
 
 ## Phase log
+
+### What actually shipped in Phase 1 (2026-12-21)
+
+- **Shipped** (engine only, committed on `engine-structure`):
+  - `COM.CheckRegistered` sets `registered` from whether `gfx/pop.lmp` exists (`LoadOptionalFile`), without a CRC or an
+    error, and prints which version is played as before. The `com.registered` event is gone (no subscriber), out of
+    `EngineEvents.ts` and `docs/events.md`; `com.argv.ready` no longer names the deleted fields.
+  - Deleted: `-rogue`/`-hipnotic` in `InitArgv` and their `AddGameDirectory` calls, `COM.rogue`, `COM.hipnotic`,
+    `COM.standard_quake`, `COM.modified` (also the two places in `server/Com.ts` that set it from the pack's file count
+    and CRC, with the CRC import), `GameFlavors`, `CommonEngineAPI.gameFlavors`, `GameEdition.hipnotic`/`rogue`
+    (`GameEdition` keeps `registered`; `editionOf` reads only that), the empty branches of `Sys.Quit`.
+  - **Found on the way, fixed in the same commit:** `NodeCOM` (the dedicated server) overrode `LoadFile` only, so
+    `LoadOptionalFile` and `LoadOptionalTextFile` went to the browser's stores, which it does not have, and never found
+    anything. The registered check needs it there, and so did `ImageSpriteLoader`'s sidecar (`<image>.json`): a
+    dedicated server never read an image sprite's sidecar (its sequences and regions). `NodeCOM` now searches the same
+    way for both and prints the miss only for `LoadFile`.
+- **Deviations:** the `NodeCOM` fix above. Nothing else.
+- **Tests:** `test/common/com.test.ts`, "CheckRegistered": a `pop.lmp` of any content is registered (fails on the old
+  code, run in a separate worktree), none is shareware; the `-rogue` test and the `modified` assertion gone.
+  `test/server/node-com.test.ts`, "NodeCOM.LoadOptionalFile": finds a file in the game directory (fails on the old
+  code), prints nothing for a miss that `LoadFile` reports. `page-services.test.ts` and `server-engine-api.test.ts`
+  keep one test each that `registered` is read on use; the flavor tests went with the feature. Other tests lost
+  `hipnotic`/`rogue` from their edition literals, `client-messages.test.ts` its `standard_quake` mocks. Last run:
+  `npm test` 4059 of 4059, `npm run test:game` 534 of 534, `npm run typecheck` 0 errors, ESLint clean on every changed
+  file, both production builds succeed.
+- **Verification:** no browser run (nothing visible changed; the console line at boot is the same). Not run on a real
+  dedicated server either: the sidecar fix is covered by the unit test only.
+- **Docs:** `docs/events.md`, `docs/game-module-contract.md` (`registered` explained, `gameFlavors` out), JSDoc of
+  `COM.CheckRegistered`, `COM.registered`, `CommonEngineAPI.registered`, `GameEdition`, `NodeCOM.LoadOptionalFile`.
+- **Left open:** nothing for Phase 2.
+

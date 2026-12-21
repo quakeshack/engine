@@ -307,7 +307,7 @@ void describe('ServerEngineAPI.GetTagIndex', () => {
 
     const server = { modelPrecache: ['', 'player.iqm', 'progs/plain.mdl'], modelPrecacheFlags: [], models: [] };
 
-    return new ServerEngineAPI({ server, mod } as unknown as Server, () => ({ registered: true, hipnotic: false, rogue: false }));
+    return new ServerEngineAPI({ server, mod } as unknown as Server, () => ({ registered: true }));
   }
 
   void test('finds the joints of a skeletal model, the same on the server as the client sees them', async () => {

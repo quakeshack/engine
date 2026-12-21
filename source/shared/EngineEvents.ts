@@ -66,7 +66,6 @@ export type ConsoleSeverity = 'info' | 'warning' | 'error';
 export interface EngineEventMap {
   // Common
   'com.argv.ready': [];
-  'com.registered': [registered: boolean];
   'com.ready': [];
   'com.fs.being': [filename: string];
   'com.fs.end': [filename: string];
@@ -194,7 +193,6 @@ const SERVER_GAME = Object.freeze({ clientGame: false, serverGame: true, crosses
  */
 export const engineEventTable = Object.freeze({
   'com.argv.ready': PAGE_ONLY,
-  'com.registered': PAGE_ONLY,
   'com.ready': PAGE_ONLY,
   'com.fs.being': PAGE_ONLY,
   'com.fs.end': PAGE_ONLY,

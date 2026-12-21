@@ -9,7 +9,6 @@ import { IndexedDbBackend } from './IndexedDbBackend.ts';
 
 import Q from '../../shared/Q.ts';
 import { CharacterCode } from '../../shared/CharacterCodes.ts';
-import { CorruptedResourceError } from './Errors.ts';
 
 import Cvar from './Cvar.ts';
 import W from './W.ts';
@@ -77,11 +76,7 @@ export default class COM {
   argv: string[] = [];
   searchpaths: SearchPath[] = [];
 
-  hipnotic = false;
-  rogue = false;
-  standard_quake = true;
-  modified = false;
-
+  /** The read-only `registered` variable, 1 when the game data has Quake's `gfx/pop.lmp` (see {@link COM#CheckRegistered}). */
   registered: Cvar | null = null;
 
   /** The read-only `cmdline` variable, made by {@link COM#Init} from the command line {@link COM#InitArgv} was given. */
@@ -274,25 +269,17 @@ export default class COM {
     return null;
   }
 
-  async CheckRegistered(): Promise<boolean> { // TODO: consider patching it out or feature flag it
-    const filename = 'gfx/pop.lmp';
-    const h = await this.LoadFile(filename);
+  /**
+   * Sets `registered` when the game data has `gfx/pop.lmp`, which Quake's registered `pak1.pak` carries (and data sets
+   * that stand in for it, such as LibreQuake's), as every Quake engine decides it. Its content is not checked.
+   * @returns True for registered data.
+   */
+  async CheckRegistered(): Promise<boolean> {
+    const registered = await this.LoadOptionalFile('gfx/pop.lmp') !== null;
 
-    if (h === null) {
-      this.con.PrintSuccess('Playing shareware version.\n');
-      eventBus.publish('com.registered', false);
-      return false;
-    }
-
-    // The checksum tells a damaged file from a genuine one; it protects nothing (a file with the same CRC is easy to make).
-    if (CRC16CCITT.Block(new Uint8Array(h)) !== 25990) {
-      throw new CorruptedResourceError(filename, 'not genuine registered version');
-    }
-
-    this.registered!.set(true);
-    this.con.PrintSuccess('Playing registered version.\n');
-    eventBus.publish('com.registered', true);
-    return true;
+    this.registered!.set(registered);
+    this.con.PrintSuccess(registered ? 'Playing registered version.\n' : 'Playing shareware version.\n');
+    return registered;
   }
 
   InitArgv(argv: string[]) {
@@ -301,14 +288,6 @@ export default class COM {
     if (this.CheckParm('-safe')) {
       this.argv.push('-nosound', '-nocdaudio', '-nomouse');
     }
-    if (this.CheckParm('-rogue')) {
-      this.rogue = true;
-      this.standard_quake = false;
-    } else if (this.CheckParm('-hipnotic')) {
-      this.hipnotic = true;
-      this.standard_quake = false;
-    }
-
     eventBus.publish('com.argv.ready');
   }
 
@@ -690,7 +669,6 @@ export default class COM {
     if (buildGameDir) {
       await this.AddGameDirectory(effectiveBaseDir);
       if (buildGameDir !== effectiveBaseDir) {
-        this.modified = true;
         this.game = buildGameDir;
         await this.AddGameDirectory(buildGameDir);
       }
@@ -706,23 +684,15 @@ export default class COM {
       await this.AddGameDirectory(defaultBasedir);
     }
 
-    if (this.rogue) {
-      await this.AddGameDirectory('rogue');
-    } else if (this.hipnotic) {
-      await this.AddGameDirectory('hipnotic');
-    }
-
     const gameIdx = this.CheckParm('-game');
     if (gameIdx !== null) {
       const gameArg = this.argv[gameIdx + 1];
       if (gameArg !== undefined) {
-        this.modified = true;
         this.game = gameArg;
         await this.AddGameDirectory(gameArg);
       }
     } else if (defaultGame !== defaultBasedir) {
       this.game = defaultGame;
-      this.modified = true;
       await this.AddGameDirectory(defaultGame);
     }
 

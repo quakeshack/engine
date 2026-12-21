@@ -3,7 +3,6 @@
 import { promises as fsPromises, existsSync, constants } from 'fs';
 
 import Q from '../../shared/Q.ts';
-import { CRC16CCITT as CRC } from '../common/CRC.ts';
 import COM, { type PackFileEntry, type SearchPath } from '../common/Com.ts';
 
 import { CorruptedResourceError } from '../common/Errors.ts';
@@ -15,6 +14,18 @@ export default class NodeCOM extends COM {
    * @returns The file contents, or null when the file cannot be found.
    */
   override async LoadFile(filename: string): Promise<ArrayBuffer | null> {
+    return await this.#findFile(filename, false);
+  }
+
+  /**
+   * Loads a file that may well not exist, searching the same way as {@link NodeCOM#LoadFile}, but a miss prints nothing.
+   * @returns The file contents, or null when the file cannot be found.
+   */
+  override async LoadOptionalFile(filename: string): Promise<ArrayBuffer | null> {
+    return await this.#findFile(filename, true);
+  }
+
+  async #findFile(filename: string, optional: boolean): Promise<ArrayBuffer | null> {
     filename = filename.toLowerCase();
 
     // Loop over search paths in reverse
@@ -77,7 +88,10 @@ export default class NodeCOM extends COM {
     }
 
     // If we exhaust all search paths and files, the file was not found
-    this.sys.Print(`FindFile: can't find ${filename}\n`);
+    if (!optional) {
+      this.sys.Print(`FindFile: can't find ${filename}\n`);
+    }
+
     return null;
   }
 
@@ -114,10 +128,6 @@ export default class NodeCOM extends COM {
       const dirlen = header.getUint32(8, true);
       const numpackfiles = dirlen >> 6; // Each entry is 64 bytes
 
-      if (numpackfiles !== 339) {
-        this.modified = true;
-      }
-
       const pack: PackFileEntry[] = [];
 
       if (numpackfiles > 0) {
@@ -125,10 +135,6 @@ export default class NodeCOM extends COM {
         await fd.read(infoBuffer, 0, dirlen, dirofs);
 
         const uint8ArrayInfo = new Uint8Array(infoBuffer);
-        if (CRC.Block(uint8ArrayInfo) !== 32981) {
-          this.modified = true;
-        }
-
         const dv = new DataView(uint8ArrayInfo.buffer);
 
         for (let i = 0; i < numpackfiles; i++) {

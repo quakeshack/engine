@@ -331,7 +331,7 @@ void describe('ServerEngineAPI.PrecacheModel', () => {
     // There are no clients to announce a model to.
     const sv = { server, mod, messages: { broadcastPrecache() {} } } as unknown as Server;
 
-    return { api: new ServerEngineAPI(sv, () => ({ registered: true, hipnotic: false, rogue: false })), server, reads };
+    return { api: new ServerEngineAPI(sv, () => ({ registered: true })), server, reads };
   }
 
   /**

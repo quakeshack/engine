@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import Cmd from '../../source/engine/common/Cmd.ts';
 import Vector from '../../source/shared/Vector.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
-import { GameFlavors } from '../../source/engine/common/GameApiSupport.ts';
 import { ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerEngineAPI } from '../../source/engine/server/ServerEngineAPI.ts';
 import type Server from '../../source/engine/server/Server.ts';
@@ -68,45 +67,15 @@ void describe('ServerEngineAPI', () => {
   });
 
   void describe('game edition', () => {
-    void test('registered data has no flavors', () => {
-      const server = createTestServer({ gameEdition: () => ({ registered: true, hipnotic: false, rogue: false }) });
-
-      assert.equal(server.engineAPI.registered, true);
-      assert.deepEqual(server.engineAPI.gameFlavors, []);
-    });
-
-    void test('shareware data is flagged as such', () => {
-      const server = createTestServer({ gameEdition: () => ({ registered: false, hipnotic: false, rogue: false }) });
-
-      assert.equal(server.engineAPI.registered, false);
-      assert.deepEqual(server.engineAPI.gameFlavors, [GameFlavors.shareware]);
-    });
-
-    void test('mission packs are reported as flavors', () => {
-      const hipnotic = createTestServer({ gameEdition: () => ({ registered: true, hipnotic: true, rogue: false }) });
-      const rogue = createTestServer({ gameEdition: () => ({ registered: true, hipnotic: false, rogue: true }) });
-
-      assert.deepEqual(hipnotic.engineAPI.gameFlavors, [GameFlavors.hipnotic]);
-      assert.deepEqual(rogue.engineAPI.gameFlavors, [GameFlavors.rogue]);
-    });
-
     void test('is read when asked, not when the server was built', () => {
-      let edition = { registered: false, hipnotic: false, rogue: false };
+      let edition = { registered: false };
       const server = createTestServer({ gameEdition: () => edition });
 
       assert.equal(server.engineAPI.registered, false);
 
-      edition = { registered: true, hipnotic: false, rogue: false };
+      edition = { registered: true };
 
       assert.equal(server.engineAPI.registered, true);
-    });
-
-    void test('does not accumulate flavors across reads', () => {
-      const server = createTestServer({ gameEdition: () => ({ registered: false, hipnotic: true, rogue: false }) });
-
-      void server.engineAPI.gameFlavors;
-
-      assert.equal(server.engineAPI.gameFlavors.length, 2);
     });
   });
 
