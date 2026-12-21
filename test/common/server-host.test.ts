@@ -371,6 +371,50 @@ void describe('ServerHost', () => {
     });
   });
 
+  void describe('say_team', () => {
+    type Player = 'red' | 'blue' | 'me';
+
+    /**
+     * The sender `me` says something to their team on a server with three connected players. The game, when there is
+     * one with teams, calls two players teammates when they share a team other than 0.
+     * @param teams Each player's team, or `null` for a game without teams.
+     * @returns The players that got the message.
+     */
+    function sayTeam(teams: Record<Player, number> | null): Player[] {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const players: Player[] = ['red', 'blue', 'me'];
+      const clients = players.map((name) => asClient({ name, state: ServerClient.STATE.SPAWNED, edict: { name } }));
+      const teamOf = new Map(clients.map((client, index) => [client.edict, teams?.[players[index]] ?? 0]));
+      const recipients: Player[] = [];
+
+      sv.svs.maxclients = clients.length;
+      sv.svs.clients = clients;
+      // the game of this test has nothing but the hook
+      sv.server.gameAPI = (teams !== null ? {
+        areTeammates: (first: ServerEdict, second: ServerEdict) => teamOf.get(first)! > 0 && teamOf.get(first) === teamOf.get(second),
+      } : {}) as Server['server']['gameAPI'];
+      sv.sendChatMessageToClient = (client: ServerClient) => { recipients.push(client.name as Player); };
+
+      serverHost.sayTeam(asCommand({ client: clients[2], forward: () => false }), 'regroup');
+
+      return recipients;
+    }
+
+    // The engine read its own `teamplay` and `team` until the game took over the rule (G1 design item 11).
+    void test('reaches the sender and the teammates the game names', () => {
+      assert.deepEqual(sayTeam({ red: 1, blue: 2, me: 1 }), ['red', 'me']);
+    });
+
+    void test('reaches the sender even when the game gives them no team', () => {
+      assert.deepEqual(sayTeam({ red: 0, blue: 0, me: 0 }), ['me']);
+    });
+
+    void test('reaches everybody in a game without teams', () => {
+      assert.deepEqual(sayTeam(null), ['red', 'blue', 'me']);
+    });
+  });
+
   void describe('InitIdentityCommands', () => {
     void test('registers name and color for a server that has no client sharing its command table', () => {
       const { serverHost } = createFrameHost();

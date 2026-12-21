@@ -953,7 +953,9 @@ export class ServerEdict {
   }
 
   /**
-   * Returns an auto-aim direction for this entity.
+   * Returns an auto-aim direction for this entity: the given one when it hits something that takes `DAMAGE_AIM`,
+   * otherwise toward the best such target near where it hits (within `sv_aim`). A teammate is never a target
+   * (`ServerGameInterface.areTeammates`).
    * @returns The resolved aim direction.
    */
   aim(direction: Vector): Vector {
@@ -965,9 +967,10 @@ export class ServerEdict {
     const trace = this[SERVER].collision.move(start, Vector.origin, Vector.origin, end, 0, this);
 
     const hitEntity = trace.ent?.entity || null;
+    const gameAPI = this[SERVER].server.gameAPI;
 
     // direct hit on a valid target, return the original direction
-    if (hitEntity !== null && hitEntity.takedamage === Defs.damage.DAMAGE_AIM && (!this[SERVER].teamplay!.value || entity.team <= 0 || entity.team !== hitEntity.team)) {
+    if (hitEntity !== null && hitEntity.takedamage === Defs.damage.DAMAGE_AIM && gameAPI?.areTeammates?.(this, trace.ent!) !== true) {
       return dir;
     }
 
@@ -991,7 +994,7 @@ export class ServerEdict {
         continue;
       }
 
-      if (this[SERVER].teamplay!.value !== 0 && entity.team > 0 && entity.team === checkEntity.team) {
+      if (gameAPI?.areTeammates?.(this, check) === true) {
         continue;
       }
 

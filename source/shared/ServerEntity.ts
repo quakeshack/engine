@@ -131,7 +131,7 @@ export interface ServerEntity extends SerializableEntity {
   health: number;
   /** Whether the entity can be damaged (`Defs.damage`). Read by `aim` to pick targets. Written by the game. */
   takedamage: Defs.damage;
-  /** Team number, read by `aim` and `say_team` when `teamplay` is on. Written by the game (and the `color` command). */
+  /** Team number. Written by the `color` command (pants color + 1, Quake's rule) and the game, read by the game only. */
   team: number;
   /** Non-zero when the player is dying or dead: the player physics stops turning it. Written by the game. */
   deadflag?: number;

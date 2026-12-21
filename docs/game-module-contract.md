@@ -87,6 +87,7 @@ export class ClientGameAPI implements ClientGameInterface { /* ... */ }
 3. The `kill` command calls `ClientKill(edict)`.
 4. When a spawned client leaves and the engine can still talk to it (it disconnected, was kicked, or the server shut down), `ClientDisconnect(edict)` runs. It is not called for a client dropped because its connection failed.
 5. The `give` cheat (with `sv_cheats`) asks the optional `canGive(classname)` before it spawns an entity of the class in front of the player. Without the hook it gives nothing; id1 allows `item_*` and `weapon_*`.
+6. `aim` and `say_team` ask the optional `areTeammates(first, second)`: `aim` never picks a teammate as its target, `say_team` reaches the sender and their teammates. Without the hook nobody is a teammate, so `aim` takes every target and `say_team` reaches everybody. The engine knows no team rule itself: the `color` command writes `team` (pants color + 1), the game decides what it means (id1: the same `team` other than 0 while its `teamplay` is on).
 
 ### Changing level and shutting down
 

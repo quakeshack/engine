@@ -621,6 +621,13 @@ export interface ServerGameInterface {
   canGive?(classname: string): boolean;
 
   /**
+   * Optional. Whether two entities play on the same team: `aim` does not pick a teammate as its target, and `say_team`
+   * reaches only the sender's teammates. Without it nobody is a teammate, so `aim` takes every target and `say_team`
+   * reaches everybody.
+   */
+  areTeammates?(first: ServerEdict, second: ServerEdict): boolean;
+
+  /**
    * Maps an entity classname to the field names the engine replicates to clients for that class.
    */
   getClientEntityFields(): Record<string, string[]>;

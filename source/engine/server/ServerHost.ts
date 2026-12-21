@@ -552,6 +552,11 @@ export default class ServerHost {
     message.writeString(newName);
   }
 
+  /**
+   * Sends a chat message from the client that ran the command to every connected client.
+   * @param teamonly `say_team`: only the sender and the clients the game calls the sender's teammates
+   * (`ServerGameInterface.areTeammates`) get it; a game without teams sends it to everybody.
+   */
   say(command: ConsoleCommand, teamonly: boolean, message?: string): void {
     if (command.forward() || !message || command.client === null) {
       return;
@@ -567,7 +572,7 @@ export default class ServerHost {
         continue;
       }
 
-      if (this.sv.teamplay !== null && this.sv.teamplay.value !== 0 && teamonly && client.entity.team !== sender.entity.team) {
+      if (teamonly && client !== sender && this.sv.server.gameAPI?.areTeammates?.(sender.edict, client.edict) === false) {
         continue;
       }
 

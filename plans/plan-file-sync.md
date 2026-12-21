@@ -41,6 +41,9 @@ Decided with the developer (2026-12-12):
     and not just a warning. id1's `debug_marker` is static only while the map loads (asked while fixing it).
 16. (2026-12-21) G1 design items 9 then 11 are next. Item 9 needs no plan: everything it names is deleted, together
     with every `svc` and `clc` name nothing sends or reads (the engine's own reserved ones included).
+17. (2026-12-21) G1 design item 11: the engine asks the game through an optional `areTeammates` hook (no hook: nobody
+    is a teammate), the game registers `teamplay`, `aim` stays an engine builtin, `team` stays in the contract and
+    the `color` command keeps writing it.
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -187,7 +190,12 @@ stays open for the rest of G1):
 - 2026-12-21: the developer picked G1 design items 9 and 11, in that order (decision 16). Item 9 done and committed
   (see G1 design item 9). Last run: `npm test` 4063 of 4063, `npm run test:game` 537 of 537, `npm run typecheck`
   0 errors, ESLint clean, both production builds succeed. No browser run.
-- Next: G1 design item 11 (`teamplay`); then 7 and 8 are left.
+- Then, in the same session: G1 design item 11, [teamplay-to-game.md](teamplay-to-game.md) written, decided
+  (decision 17) and done in one phase, committed in id1, Hellwave and the outer repo. Last run: `npm test` 4073 of
+  4073, `npm run test:game` 540 of 540, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed.
+  No browser run; worth checking in the next one with two players: `say_team` with `teamplay 1` and matching pants
+  colors.
+- Next: the developer picks the next G1 design item (7 and 8 are left).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -643,7 +651,9 @@ comes first; the order of the rest is open.
     `gameFlavors` deleted, the sell screen an id1 client event; two phases, Q1 to Q3 decided.* *Done 2026-12-21, both
     phases.*
 11. **`teamplay`** (added 2026-12-19, same source): a game cvar the engine registers for `aim` and
-    `say_team` ([Server.ts:298](../source/engine/server/Server.ts#L298)).
+    `say_team` ([Server.ts:298](../source/engine/server/Server.ts#L298)). *Plan written and done 2026-12-21,
+    [teamplay-to-game.md](teamplay-to-game.md), one phase: `aim` and `say_team` ask the game's optional
+    `areTeammates`, id1 registers `teamplay`, `team` stays in the contract written by `color` (decision 17).*
 12. **Temp entities as client events** (added 2026-12-19, same source): the direction after
     game-entity-contract.md Phase 3 (Q5 (c)); `DispatchBeamEvent` is already deprecated for it.
     *Moved into game-entity-contract.md as its Phase 4 (decided 2026-12-19 during Phase 3, Q12 there).*

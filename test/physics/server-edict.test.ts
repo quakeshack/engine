@@ -9,6 +9,8 @@ import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { ServerEdict } from '../../source/engine/server/Edict.ts';
 import { HostError } from '../../source/engine/common/Errors.ts';
 import { Mod, ModelScope } from '../../source/engine/common/Mod.ts';
+import { damage } from '../../source/shared/Defs.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 
 import { defaultMockEngine, withMockEngine, mockedSV } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
@@ -268,6 +270,89 @@ void describe('ServerEdict', () => {
 
       assert.deepEqual([...edict.entity!.mins], [-4, -4, -2]);
       assert.deepEqual([...edict.entity!.maxs], [4, 4, 2]);
+    });
+  });
+
+  void describe('aim', () => {
+    /**
+     * The shooter at the origin aims along +x. Straight ahead, 200 units away, stands `ahead`; `below` stands under
+     * it, within `sv_aim` of the aim line. Both take `DAMAGE_AIM`; the shot's trace hits `ahead` when it is there, the
+     * search around the hit finds both.
+     * @param options Who stands there, and who the game calls the shooter's teammates (`null` for a game without
+     * teams).
+     * @returns The direction `aim` picks.
+     */
+    function aimAlongX({ ahead, teammates }: { ahead: boolean, teammates: ('ahead' | 'below')[] | null }): Vector {
+      let direction: Vector | null = null;
+      const targets = new Map<ServerEdict, 'ahead' | 'below'>();
+
+      withMockEngine(defaultMockEngine({
+        aim: { value: 0.93 },
+        engineAPI: { FindInRadius: () => [...targets.keys()] },
+        collision: {
+          move(_start: Vector, _mins: Vector, _maxs: Vector, end: Vector) {
+            // the shot itself goes 2048 units; every other trace is one toward a target's center
+            const hit = end[0] === 2048 ? (ahead ? [...targets.keys()][0] : null) : [...targets.keys()].find((target) => end.equals(center(target))) ?? null;
+            return new CollisionTrace<ServerEdict>(new Vector(200, 0, 20), { ent: hit });
+          },
+        },
+        server: {
+          gameAPI: teammates === null ? {} : { areTeammates: (_shooter: ServerEdict, other: ServerEdict) => teammates.includes(targets.get(other)!) },
+        },
+      }), () => {
+        const shooter = new ServerEdict(1, mockedSV());
+        shooter.entity = createTestEntity();
+
+        for (const [num, name, origin] of [[2, 'ahead', new Vector(200, 0, 0)], [3, 'below', new Vector(200, 0, -40)]] as const) {
+          if (name === 'ahead' && !ahead) {
+            continue;
+          }
+
+          const target = new ServerEdict(num, mockedSV());
+          target.entity = Object.assign(createTestEntity()!, { origin, mins: new Vector(-16, -16, -24), maxs: new Vector(16, 16, 32), takedamage: damage.DAMAGE_AIM });
+          targets.set(target, name);
+        }
+
+        direction = shooter.aim(new Vector(1, 0, 0));
+      });
+
+      return direction!;
+    }
+
+    /**
+     * @returns The middle of the target's box.
+     */
+    function center(target: ServerEdict): Vector {
+      return target.entity!.origin.copy().add(target.entity!.mins.copy().add(target.entity!.maxs).multiply(0.5));
+    }
+
+    /** The direction toward `below`: its origin from the shooter's, 200 forward and 40 down. */
+    const towardBelow = new Vector(200, 0, -40).multiply(1 / Math.hypot(200, 40));
+
+    void test('keeps the direction when it hits a target straight on', () => {
+      assert.deepEqual([...aimAlongX({ ahead: true, teammates: null })], [1, 0, 0]);
+      assert.deepEqual([...aimAlongX({ ahead: true, teammates: ['below'] })], [1, 0, 0]);
+    });
+
+    // The engine read its own `teamplay` and `team` until the game took over the rule (G1 design item 11).
+    void test('turns past a teammate it hits straight on to a target next to it', () => {
+      const direction = aimAlongX({ ahead: true, teammates: ['ahead'] });
+
+      for (let i = 0; i < 3; i++) {
+        assertNear(direction[i], towardBelow[i]);
+      }
+    });
+
+    void test('does not turn toward a teammate next to the line', () => {
+      assert.deepEqual([...aimAlongX({ ahead: false, teammates: ['below'] })], [1, 0, 0]);
+    });
+
+    void test('turns toward a target next to the line', () => {
+      const direction = aimAlongX({ ahead: false, teammates: [] });
+
+      for (let i = 0; i < 3; i++) {
+        assertNear(direction[i], towardBelow[i]);
+      }
     });
   });
 });

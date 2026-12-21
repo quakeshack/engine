@@ -242,7 +242,6 @@ export default class Server {
   maplist: Cvar | null = null;
   nextmap: Cvar | null = null;
   pausable: Cvar | null = null;
-  teamplay: Cvar | null = null;
   ['public']: Cvar | null = null;
 
   /** Scheduled game commands. */
@@ -298,7 +297,6 @@ export default class Server {
     this.public = new Cvar('sv_public', '1', Cvar.FLAG.ARCHIVE | Cvar.FLAG.SERVER, 'Make this server publicly listed in the master server');
 
     this.pausable = new Cvar('pausable', '1', Cvar.FLAG.SERVER);
-    this.teamplay = new Cvar('teamplay', '0', Cvar.FLAG.SERVER); // actually a game cvar, but we need it here, since a bunch of server code is using it
 
     this.ed.Init();
     Navigation.Init(this, this.dedicated);
