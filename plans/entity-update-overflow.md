@@ -3,8 +3,10 @@
 ## Status
 
 G1 design item 8 of [plan-file-sync.md](plan-file-sync.md). Branch `engine-structure` (G1's own), engine only.
-Written 2026-12-21; Q1 decided the same day (DarkPlaces-style priority). Phase 1 done and committed 2026-12-21 (see
-its log). Phase 2 (priority) is next.
+Written 2026-12-21; Q1 decided the same day (DarkPlaces-style priority). Phases 1 and 2 done and committed
+2026-12-21, in one session at the developer's request (see the phase log). The plan is done, and with it G1 design
+item 8. Left open: a browser run with enough entities to fill a datagram (none of the shipped maps does), and the
+acknowledged deltas (non-goal, plan-file-sync.md G2).
 
 ## Context
 
@@ -193,3 +195,29 @@ maps. Worth a look in a later run with Hellwave's waves at their largest.
   JSDoc of `writeEntitiesToClient`, `writeDeltaEntity`, `MAX_DATAGRAM`, `LoopDriver.SendUnreliableMessage`.
 - **Left open:** the order is still edict number (Phase 2). A muzzle flash on an entity whose update waits is lost for
   that client (documented; Phase 2 puts such entities first).
+
+### What actually shipped in Phase 2 (2026-12-21)
+
+- **Shipped** (committed on `engine-structure`):
+  - `source/engine/server/ServerMessages.ts`: `writeEntitiesToClient` sorts its candidates into
+    `ENTITY_PRIORITY_LEVELS` (32) reused buckets (`#priorityBuckets`) and writes from the top down, so the two passes
+    became one loop. `#updatePriority` gives the top level to the client's edict and what hangs on it, to an entity
+    new to the client and to one with `EF_MUZZLEFLASH`; otherwise 16 at the viewer down to 1 (one level per 128
+    units from the middle of `absmin`/`absmax`), plus the datagrams the update waited, capped at 30. A removal of an
+    entity the client shows is top, the free of an edict the client never had is level 0; an edict already free on the
+    client is skipped before any state is built. `#freeState` builds the free state.
+  - `source/engine/server/Client.ts`: `ServerClient.entityUpdateWaits`, by edict number, cleared with the entity states.
+- **Deviations:** none. Within one level the order is the order found (visible ones in edict order, then the frees),
+  not strictly edict order as F said.
+- **Tests:** `test/physics/server-messages.test.ts`, `writeEntitiesToClient` > `priority`: a near entity before a far one;
+  a far one that keeps waiting gets through ahead of a near one; a removal before an update; a muzzle flash before a
+  nearer move; the free of a never-had edict after every update. The first four fail on the Phase 1 code (separate
+  worktree); the last held there already (the free pass came last) and guards the level. `server-attachments.test.ts`'s
+  fakes have the new members. Last run: `npm test` 4085 of 4085, `npm run typecheck` 0 errors, ESLint clean on every
+  changed file, both production builds succeed.
+- **Verification:** unit tests only; no browser run.
+- **Docs:** `docs/game-module-contract.md` (the order), JSDoc of `writeEntitiesToClient`, `#updatePriority`,
+  `ENTITY_PRIORITY_LEVELS`.
+- **Left open:** a browser run with a scene that fills a 64 KiB datagram (Hellwave's waves at their largest, or a test
+  map with many monsters in view) to see the order at work; the levels (16, 128 units) are DarkPlaces-like guesses, not
+  tuned. Acknowledged deltas stay a non-goal.

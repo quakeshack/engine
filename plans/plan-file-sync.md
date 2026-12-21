@@ -44,6 +44,9 @@ Decided with the developer (2026-12-12):
 17. (2026-12-21) G1 design item 11: the engine asks the game through an optional `areTeammates` hook (no hook: nobody
     is a teammate), the game registers `teamplay`, `aim` stays an engine builtin, `team` stays in the contract and
     the `color` command keeps writing it.
+18. (2026-12-21) G1 design item 8: when a datagram is full, entity updates go by DarkPlaces-style priority (own, new,
+    removed and muzzle-flash entities first, then distance plus waiting time); what does not fit waits instead of
+    being freed (entity-update-overflow.md).
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -195,7 +198,12 @@ stays open for the rest of G1):
   4073, `npm run test:game` 540 of 540, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed.
   No browser run; worth checking in the next one with two players: `say_team` with `teamplay 1` and matching pants
   colors.
-- Next: the developer picks the next G1 design item (7 and 8 are left).
+- 2026-12-21: the developer picked G1 design item 8 (entity updates on overflow). Plan written,
+  [entity-update-overflow.md](entity-update-overflow.md), Q1 decided (DarkPlaces-style priority, decision 18), both
+  phases done and committed in the same session at the developer's request. G1 design item 8 is done. Last run:
+  `npm test` 4085 of 4085, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No browser run.
+- Next: G1 design item 7 (entity index), the last of G1: mostly an id1 cleanup (nothing reads the index; the live
+  `EntityIndex` is a no-op and `EntityIndexWIP` unused), see G1 design item 7.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -628,7 +636,10 @@ comes first; the order of the rest is open.
    or remove the stub. *Checked 2026-12-21: the stub and `EntityIndexWIP` are id1's own now
    (id1 `helper/EntityIndex.ts`, moved by game-entity-contract.md), so this is mostly a game-side cleanup;
    whether an index pays is a measurement for the "More than 1k NPCs" target (G2).*
-8. **`writeEntitiesToClient` on overflow:** what is written first when the packet is full.
+8. **`writeEntitiesToClient` on overflow:** what is written first when the packet is full. *Plan written and done
+   2026-12-21, [entity-update-overflow.md](entity-update-overflow.md), two phases: an update that does not fit waits
+   (the entity stays on the client as it was) instead of being freed, nothing throws on a full datagram, the frame's
+   sounds and events keep their room, the datagram fits the 16-bit framing; then DarkPlaces-style priority buckets.*
 9. **Dead ends, implement or delete:** the `#emitProjectiles` stub and the unused `svc.nails`
    ([ClientEntities.ts:1611](../source/engine/client/ClientEntities.ts#L1611)); the empty
    `WorkerCOM` ([WorkerFramework.ts:69](../source/engine/common/WorkerFramework.ts#L69)).
@@ -678,6 +689,10 @@ A proposal to discuss, not decisions.
 - **More than 1k NPCs** (a target, decision 13): measure first (CLAUDE.md), starting with what section C
   lists (`Edict.Alloc` scanning every slot, the unused `Def.limits.entities`, the per-entity
   allocations of `writeEntitiesToClient`).
+- **Acknowledged entity deltas** (found 2026-12-21 by entity-update-overflow.md): the server takes an entity delta as
+  held by the client once written, not once it arrived, so a datagram lost on the WebRTC `unreliable` channel leaves
+  that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's
+  snapshots), a protocol change. Fits with "More than 1k NPCs" (the overflow order is done).
 - **Particles on the sprite path.**
 - **Quake 2 assets:** PCX, `colormap.pcx`, MD2 (the `README.md` Roadmap already lists them).
 

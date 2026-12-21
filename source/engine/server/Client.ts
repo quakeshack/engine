@@ -60,6 +60,8 @@ export class ServerClient {
   protected _entityStates: Map<string, ServerEntityState>;
   /** How many entity updates did not fit into the last datagram and wait for a later one, 0 when all fit. */
   entityUpdatesPending: number;
+  /** By edict number, how many datagrams in a row an entity's update did not fit into; raises its priority. */
+  readonly entityUpdateWaits: number[];
   readonly wishdir: Vector;
   pmFlags: number;
   pmTime: number;
@@ -92,6 +94,7 @@ export class ServerClient {
     this.pendingCmds = [];
     this._entityStates = new Map();
     this.entityUpdatesPending = 0;
+    this.entityUpdateWaits = [];
     this.wishdir = new Vector();
     this.pmFlags = 0;
     this.pmTime = 0;
@@ -142,6 +145,7 @@ export class ServerClient {
     this.sync_time = 0;
     this._entityStates = new Map();
     this.entityUpdatesPending = 0;
+    this.entityUpdateWaits.length = 0;
     this.pmFlags = 0;
     this.pmTime = 0;
     this.pmOldButtons = 0;
@@ -163,6 +167,7 @@ export class ServerClient {
 
     this._entityStates.clear();
     this.entityUpdatesPending = 0;
+    this.entityUpdateWaits.length = 0;
     this.cmd.reset();
     this.lastcmd.reset();
     this.pendingCmds.length = 0;

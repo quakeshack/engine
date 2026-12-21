@@ -110,6 +110,18 @@ export class ServerMessages {
    */
   static readonly MAX_DATAGRAM = 0xffff;
 
+  /**
+   * How many priority levels the entity updates of a datagram are sorted into, highest first, as in DarkPlaces'
+   * protocol 5. Only the order changes, so it matters only when they do not all fit.
+   */
+  static readonly ENTITY_PRIORITY_LEVELS = 32;
+
+  /** The level of an entity at the viewer, before the frames its update waited are added. */
+  static readonly #NEAREST_PRIORITY = 16;
+
+  /** Units of distance from the viewer that cost an entity one priority level, down to level 1. */
+  static readonly #PRIORITY_DISTANCE_STEP = 128;
+
   readonly nullcmd: Protocol.UserCmd;
   private readonly sv: Server;
   /**
@@ -119,6 +131,8 @@ export class ServerMessages {
   readonly #visibleEdictNumbers = new Set<number>();
   /** Where one entity delta is written before it is known to fit into the datagram. */
   readonly #deltaScratch = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'ServerMessages entity delta');
+  /** The edict numbers of one datagram's entity updates by priority level, reused for every client and frame. */
+  readonly #priorityBuckets: number[][] = Array.from({ length: ServerMessages.ENTITY_PRIORITY_LEVELS }, (): number[] => []);
 
   /**
    * @param sv The server whose clients are served.
@@ -707,7 +721,8 @@ export class ServerMessages {
    * Writes the players and a delta of every other entity to a client: the entities in its fat PVS (and the client's
    * own edict, with what hangs on it) as they are, every other edict as free. A delta that does not fit leaves what
    * the server believes the client holds as it was, so the change waits for a later datagram, and the entity stays on
-   * the client as it was until then.
+   * the client as it was until then. The deltas go by priority (`#updatePriority`), so what does not fit is what
+   * matters least, and an update that waits rises a level with every datagram it misses.
    * @param clientEdict The edict of the client the message goes to.
    * @param msg The message to write into.
    * @param reservedBytes Bytes of `msg` the entities leave free for what is written after them.
@@ -715,8 +730,8 @@ export class ServerMessages {
    */
   writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer, reservedBytes: number): boolean {
     const clientEntity = requireEntity(clientEdict);
-    const origin = clientEntity.origin.copy().add(clientEntity.view_ofs);
-    const pvs = this.sv.server.worldmodel!.getFatPvsByPoint(origin);
+    const viewOrigin = clientEntity.origin.copy().add(clientEntity.view_ofs);
+    const pvs = this.sv.server.worldmodel!.getFatPvsByPoint(viewOrigin);
 
     let changes = this.writePlayersToClient(clientEdict, pvs, msg);
 
@@ -724,46 +739,57 @@ export class ServerMessages {
 
     msg.writeByte(Protocol.svc.deltapacketentities);
 
-    // The entities end with a short 0, which always has to fit.
-    const limit = msg.maxsize - reservedBytes - 2;
+    const top = ServerMessages.ENTITY_PRIORITY_LEVELS - 1;
+    const buckets = this.#priorityBuckets;
     const visibleEdictNumbers = this.#visibleEdictNumbers;
-    let pending = 0;
+
+    for (const bucket of buckets) {
+      bucket.length = 0;
+    }
 
     visibleEdictNumbers.clear();
 
     for (const edict of this.iterateEdictsInPVS(pvs, [], [clientEdict.num])) {
       visibleEdictNumbers.add(edict.num);
-
-      switch (this.#writeDeltaWithin(msg, limit, client.getEntityState(edict.num), this.#captureEntityState(edict))) {
-        case DeltaOutcome.written:
-          changes = true;
-          break;
-        case DeltaOutcome.pending:
-          pending++;
-          break;
-        default:
-          break;
-      }
+      buckets[this.#updatePriority(client, clientEdict, edict, viewOrigin)].push(edict.num);
     }
 
-    // Every edict out of view is free on the client for this frame.
+    // Every edict out of view is free on the client: the removal of one it shows goes first, telling it about one it
+    // never had goes last.
     for (let edictNumber = 1; edictNumber < this.sv.server.num_edicts; edictNumber++) {
-      if (visibleEdictNumbers.has(edictNumber)) {
+      const fromState = client.getEntityState(edictNumber);
+
+      if (visibleEdictNumbers.has(edictNumber) || fromState.free) {
         continue;
       }
 
-      const toState = new ServerEntityState(edictNumber);
-      toState.freeEdict();
+      buckets[fromState.classname === null ? 0 : top].push(edictNumber);
+    }
 
-      switch (this.#writeDeltaWithin(msg, limit, client.getEntityState(edictNumber), toState)) {
-        case DeltaOutcome.written:
-          changes = true;
-          break;
-        case DeltaOutcome.pending:
-          pending++;
-          break;
-        default:
-          break;
+    // The entities end with a short 0, which always has to fit.
+    const limit = msg.maxsize - reservedBytes - 2;
+    const waits = client.entityUpdateWaits;
+    let pending = 0;
+
+    for (let level = top; level >= 0; level--) {
+      for (const edictNumber of buckets[level]) {
+        const toState = visibleEdictNumbers.has(edictNumber)
+          ? this.#captureEntityState(this.sv.server.edicts[edictNumber])
+          : ServerMessages.#freeState(edictNumber);
+
+        switch (this.#writeDeltaWithin(msg, limit, client.getEntityState(edictNumber), toState)) {
+          case DeltaOutcome.written:
+            changes = true;
+            waits[edictNumber] = 0;
+            break;
+          case DeltaOutcome.pending:
+            pending++;
+            waits[edictNumber] = (waits[edictNumber] ?? 0) + 1;
+            break;
+          default:
+            waits[edictNumber] = 0;
+            break;
+        }
       }
     }
 
@@ -772,6 +798,64 @@ export class ServerMessages {
     this.#reportPendingEntityUpdates(client, pending);
 
     return changes;
+  }
+
+  /**
+   * The priority level of an entity's update to a client, after DarkPlaces' protocol 5. The top level goes to what the
+   * client must not miss: its own edict and what hangs on it, an entity new to it, and a muzzle flash, which is shown
+   * for this frame only. Every other entity gets a level from its distance to the viewer (the middle of its absolute
+   * box, so a brush entity counts where it is), from {@link ServerMessages.#NEAREST_PRIORITY} at the viewer down to 1,
+   * plus one for every datagram its update waited, short of the top. This is the order of sending, not a visibility
+   * test: the PVS decided what is sent.
+   * @param client The client.
+   * @param clientEdict The client's edict.
+   * @param edict The entity, in the client's view.
+   * @param viewOrigin Where the client sees from.
+   * @returns A level from 1 to `ENTITY_PRIORITY_LEVELS - 1`.
+   */
+  #updatePriority(client: ServerClient, clientEdict: ServerEdict, edict: ServerEdict, viewOrigin: Vector): number {
+    const top = ServerMessages.ENTITY_PRIORITY_LEVELS - 1;
+
+    if (edict.num === clientEdict.num || (edict.attachmentParent !== null && edict.attachmentRoot.num === clientEdict.num)) {
+      return top;
+    }
+
+    const fromState = client.getEntityState(edict.num);
+
+    if (fromState.free || fromState.classname === null) {
+      return top;
+    }
+
+    const entity = requireEntity(edict);
+
+    if ((entity.effects & Defs.effect.EF_MUZZLEFLASH) !== 0) {
+      return top;
+    }
+
+    let distanceSquared = 0;
+
+    for (let i = 0; i < 3; i++) {
+      const delta = (entity.absmin[i] + entity.absmax[i]) * 0.5 - viewOrigin[i];
+      distanceSquared += delta * delta;
+    }
+
+    const steps = Math.floor(Math.sqrt(distanceSquared) / ServerMessages.#PRIORITY_DISTANCE_STEP);
+    const nearness = Math.max(1, ServerMessages.#NEAREST_PRIORITY - steps);
+
+    return Math.min(top - 1, nearness + (client.entityUpdateWaits[edict.num] ?? 0));
+  }
+
+  /**
+   * What a client holds of an edict that is out of its view.
+   * @param edictNumber The edict number.
+   * @returns A new free state.
+   */
+  static #freeState(edictNumber: number): ServerEntityState {
+    const state = new ServerEntityState(edictNumber);
+
+    state.freeEdict();
+
+    return state;
   }
 
   /**

@@ -2,6 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as Protocol from '../../source/engine/network/Protocol.ts';
+import * as Defs from '../../source/shared/Defs.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 import { ServerEntityState } from '../../source/engine/server/ServerEntityState.ts';
@@ -512,6 +513,7 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
   /** What the server believes one client holds, by edict number, as `ServerClient` keeps it. */
   interface FakeClient {
     entityUpdatesPending: number;
+    entityUpdateWaits: number[];
     getEntityState(num: number): ServerEntityState;
   }
 
@@ -525,6 +527,7 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
     /** Every warning the server printed. */
     warnings: string[];
     reveal: (leafs: number[]) => void;
+    setEdictCount: (count: number) => void;
   }
 
   /**
@@ -557,9 +560,23 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
         velocity: new Vector(),
         mins: new Vector(),
         maxs: new Vector(),
+        // The priority reads the middle of the absolute box: every entity starts next to the client.
+        absmin: new Vector(num, 0, 0),
+        absmax: new Vector(num, 0, 0),
         view_ofs: new Vector(),
       },
     } as unknown as ServerEdict;
+  }
+
+  /**
+   * Puts the absolute box of an entity, which the priority reads, at a distance from the client, without moving its
+   * origin (which would change its update).
+   * @param edict The edict.
+   * @param x Where along x, the client being at 1.
+   */
+  function placeAt(edict: ServerEdict, x: number): void {
+    edict.entity!.absmin.setTo(x, 0, 0);
+    edict.entity!.absmax.setTo(x, 0, 0);
   }
 
   /**
@@ -574,6 +591,7 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
     const states = new Map<number, ServerEntityState>();
     const client: FakeClient = {
       entityUpdatesPending: 0,
+      entityUpdateWaits: [],
       getEntityState(num) {
         if (!states.has(num)) {
           states.set(num, new ServerEntityState(num));
@@ -604,6 +622,9 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
       warnings,
       reveal: (leafs: number[]) => {
         revealed = leafs;
+      },
+      setEdictCount: (count: number) => {
+        sv.server.num_edicts = count;
       },
     };
   }
@@ -749,5 +770,96 @@ void test('sends an entity in the PVS as it is and one outside it as free', () =
     }
 
     assert.equal(warnings.length, 2);
+  });
+
+  void describe('priority', () => {
+    /** The client's own update goes first; these leave room for it and one other 10-byte update. */
+    void test('a near entity goes before a far one', () => {
+      const context = createContext();
+      const { messages, clientEdict, client, edicts, reveal } = context;
+
+      placeAt(edicts[2], 3000);
+      placeAt(edicts[3], 100);
+      reveal([5, 9]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+      moveAll(context);
+      messages.writeEntitiesToClient(clientEdict, datagramForTwoMoves(), 0);
+
+      assertNear(client.getEntityState(3).origin[0], 13);
+      assertNear(client.getEntityState(2).origin[0], 2);
+    });
+
+    void test('a far entity whose update keeps waiting gets through ahead of a near one, so none waits forever', () => {
+      const context = createContext();
+      const { messages, clientEdict, client, edicts, reveal } = context;
+      let framesWaited = 0;
+
+      placeAt(edicts[2], 3000);
+      placeAt(edicts[3], 100);
+      reveal([5, 9]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+
+      // Both move every frame, and only one of them fits each time.
+      while (client.getEntityState(2).origin[0] === 2 && framesWaited < ServerMessages.ENTITY_PRIORITY_LEVELS) {
+        moveAll(context);
+        messages.writeEntitiesToClient(clientEdict, datagramForTwoMoves(), 0);
+        framesWaited++;
+      }
+
+      assert.notEqual(client.getEntityState(2).origin[0], 2, `still waiting after ${framesWaited} datagrams`);
+      assert.ok(framesWaited > 1, 'the near one went first at the start');
+    });
+
+    void test('the removal of an entity the client shows goes before an update', () => {
+      const context = createContext();
+      const { messages, clientEdict, client, edicts, reveal } = context;
+
+      placeAt(edicts[3], 100);
+      reveal([5, 9]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+
+      // Edict 2 leaves the view, the client and edict 3 move. After the client's move there is room for edict 3's
+      // move (10 bytes) or the removal (9), not both.
+      reveal([9]);
+      moveAll(context);
+      messages.writeEntitiesToClient(clientEdict, datagramForTwoMoves(), 0);
+
+      assert.equal(client.getEntityState(2).free, true);
+      assertNear(client.getEntityState(3).origin[0], 3);
+    });
+
+    void test('a muzzle flash, shown for one frame only, goes before a nearer entity\'s move', () => {
+      const { messages, clientEdict, client, edicts, reveal } = createContext();
+
+      placeAt(edicts[2], 100);
+      placeAt(edicts[3], 3000);
+      reveal([5, 9]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+
+      // The flash is number, bits, effects and alpha (8 bytes), the move 10: room for one of them.
+      edicts[2].entity!.origin[0] += 10;
+      edicts[3].entity!.effects = Defs.effect.EF_MUZZLEFLASH;
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(1 + 10 + 2, 'frame 2'), 0);
+
+      assert.equal(client.getEntityState(3).effects, Defs.effect.EF_MUZZLEFLASH);
+      assertNear(client.getEntityState(2).origin[0], 2);
+    });
+
+    void test('telling the client an edict it never had is free waits behind every update', () => {
+      const context = createContext();
+      const { messages, clientEdict, client, edicts, reveal } = context;
+
+      reveal([5, 9]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+
+      // A new edict out of view, never sent: its free is 7 bytes (number, bits, the free byte).
+      edicts.push(createEdict(4, [12]));
+      context.setEdictCount(edicts.length);
+      moveAll(context);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(1 + 10 + 10 + 10 + 2, 'frame 2'), 0);
+
+      assertNear(client.getEntityState(3).origin[0], 13);
+      assert.equal(client.getEntityState(4).free, false, 'still waiting');
+    });
   });
 });
