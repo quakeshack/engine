@@ -10,8 +10,9 @@ import { useClientStateOf } from './clientState.ts';
 import { useHostOf } from './host.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
-import type { BaseEntity, ServerEdict } from '../../source/engine/server/Edict.ts';
-import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import type { ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 import { ServerPhysics } from '../../source/engine/server/physics/ServerPhysics.ts';
 import Server from '../../source/engine/server/Server.ts';
 import type { ServerDependencies } from '../../source/engine/server/ServerDependencies.ts';
@@ -31,7 +32,7 @@ import { setBspTree } from './bspTree.ts';
 // ── Mock shapes ─────────────────────────────────────────────────────────────
 
 /** The members of the engine's entity interface that a mock entity has only when a test sets them. */
-type OptionalEntityMembers = Partial<Pick<BaseEntity, 'classname' | 'deadflag' | 'frame' | 'gravity' | 'waterlevel' | 'watertype' | 'view_ofs' | 'v_angle' | 'oldorigin' | 'ideal_yaw' | 'yaw_speed' | 'teleport_time' | 'enemy' | 'goalentity'>>;
+type OptionalEntityMembers = Partial<Pick<ServerEntity, 'classname' | 'deadflag' | 'frame' | 'gravity' | 'waterlevel' | 'watertype' | 'view_ofs' | 'v_angle' | 'oldorigin' | 'ideal_yaw' | 'yaw_speed' | 'teleport_time' | 'enemy' | 'goalentity' | 'linkPadding' | 'enteringWater' | 'leavingWater' | 'touchingLand'>>;
 
 /** A minimal entity for server physics tests; tests add the members their scenario needs. */
 export interface MockEntity extends OptionalEntityMembers {
@@ -341,6 +342,27 @@ export function createBrushWorldModel({ axis = 0, center = [64, 0, 0], halfExten
   return model;
 }
 
+/** A world that stays out of the way: see {@link createDistantWorld}. */
+export interface DistantWorld {
+  /** The world entity, for `server.edicts[0]`. */
+  readonly worldEdict: MockEdict;
+  /** Its model, for `server.worldmodel` and `server.models[0]`. */
+  readonly worldModel: BrushModelWithBrushes;
+}
+
+/**
+ * Build a world for a `ServerCollision.move` test that is about entities: a brush box at x = 1024 in a room of legacy
+ * hulls that is empty within 2048 units, so a move near the origin hits nothing of the world, through the brush path or
+ * the hull point fallback. The world entity is `SOLID_BSP` and `MOVETYPE_PUSH`, as a server spawns it.
+ * @returns The world entity and its model.
+ */
+export function createDistantWorld(): DistantWorld {
+  return {
+    worldEdict: createMockEdict(createMockEntity({ movetype: moveType.MOVETYPE_PUSH, solidType: solid.SOLID_BSP })),
+    worldModel: createBrushWorldModel({ center: [1024, 0, 0], halfExtents: [16, 16, 16] }),
+  };
+}
+
 /**
  * Build a legacy hull-only world model for Pmove smoke tests.
  * @param mins Room mins.
@@ -502,7 +524,7 @@ export function defaultMockEngine(sv: MockServer = {}, cl: MockClient | null = n
  * @returns What the callback returns; a promise when the callback is asynchronous.
  */
 export function withMockEngine<T = void>(mockedEngine: MockEngineConfig, callback: () => T): T {
-  const previousServerState = Cvar.serverState;
+  const previousRealmState = Cvar.realmState;
   const restoreClientState = useClientStateOf(mockedEngine.CL);
   const restoreHost = useHostOf(mockedEngine.Host);
   const previousPageCom = engineMocks.COM;
@@ -511,9 +533,10 @@ export function withMockEngine<T = void>(mockedEngine: MockEngineConfig, callbac
     engineMocks.COM = mockedEngine.COM;
   }
 
-  Cvar.serverState = {
+  Cvar.realmState = {
     isServerActive: () => mockedEngine.CL?.serverController?.state?.active ?? mockedEngine.SV?.server?.active ?? false,
     reportedCheats: () => mockedEngine.CL?.cls?.serverInfo?.sv_cheats,
+    isMapRunning: () => mockedEngine.SV?.server?.active ?? false,
   };
 
   const previousCOM = engineMocks.COM;
@@ -532,7 +555,7 @@ export function withMockEngine<T = void>(mockedEngine: MockEngineConfig, callbac
     engineMocks.COM = previousPageCom;
     restoreHost();
     restoreClientState();
-    Cvar.serverState = previousServerState;
+    Cvar.realmState = previousRealmState;
     engineMocks.COM = previousCOM;
     engineMocks.CL = previousCL;
     engineMocks.Con = previousCon;
@@ -616,7 +639,7 @@ export function withMockServerPhysics(callback: (context: MockServerPhysicsConte
       collision: {
         move(start: Vector, mins: Vector, maxs: Vector, end: Vector) {
           moveCalls.push({ start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
-          return new CollisionTrace(end.copy());
+          return new CollisionTrace<ServerEdict>(end.copy());
         },
         testEntityPosition(edict: MockEdict) {
           testCalls.push(edict);
@@ -672,7 +695,7 @@ export function mockedSV(): Server {
     has: (_target, key) => key in ((engineMocks.SV ?? {}) as MockServer),
   }) as Server; // A proxy has no way to be a `Server` for the type checker; every member is answered by the mock.
   // The engine API a test server has unless the mock brings its own.
-  const engineAPI = new ServerEngineAPI(forwarding, () => ({ registered: true, hipnotic: false, rogue: false }));
+  const engineAPI = new ServerEngineAPI(forwarding, () => ({ registered: true }));
 
   return forwarding;
 }
@@ -690,22 +713,22 @@ export function mockedServer(): Server {
  * A collision model source that resolves the world and the models through whatever server is mocked at the time of the call.
  * @returns The model source.
  */
-export function mockedCollisionModelSource(): CollisionModelSource {
+export function mockedCollisionModelSource(): CollisionModelSource<ServerEdict> {
   const mockedServer = (): MockServerState | undefined => (engineMocks.SV as MockServer | undefined)?.server;
 
   return {
     getWorldEntity: () => (mockedServer()?.edicts as CollisionWorldEntities | undefined)?.[0] ?? null,
-    getWorldModel: () => (mockedServer()?.worldmodel as ReturnType<CollisionModelSource['getWorldModel']> | undefined) ?? null,
+    getWorldModel: () => (mockedServer()?.worldmodel as ReturnType<CollisionModelSource<ServerEdict>['getWorldModel']> | undefined) ?? null,
     getModelByIndex: (modelIndex) => {
       const model = (mockedServer()?.models as unknown[] | undefined)?.[modelIndex];
 
-      return model instanceof Promise ? null : (model as ReturnType<CollisionModelSource['getModelByIndex']> | undefined) ?? null;
+      return model instanceof Promise ? null : (model as ReturnType<CollisionModelSource<ServerEdict>['getModelByIndex']> | undefined) ?? null;
     },
   };
 }
 
 /** The first edict of a mocked server is the world's. */
-type CollisionWorldEntities = Array<ReturnType<CollisionModelSource['getWorldEntity']>>;
+type CollisionWorldEntities = Array<ReturnType<CollisionModelSource<ServerEdict>['getWorldEntity']>>;
 
 /**
  * The services a `Navigation` is built from, forwarding to the mocked server like `mockedSV()` does.
@@ -740,10 +763,47 @@ export function createTestServer(overrides: Partial<ServerDependencies> = {}): S
     view: { CalcRoll: () => 0 },
     files: { LoadFile: () => Promise.resolve(null), WriteGeneratedFile: () => Promise.resolve(true) },
     engineVersion: () => 'test',
-    gameEdition: () => ({ registered: true, hipnotic: false, rogue: false }),
+    gameEdition: () => ({ registered: true }),
     dedicated: true,
     ...overrides,
   });
+}
+
+/** Thrown by the model cache of {@link createServerStoppingAtMapLoad}, where `SpawnServer` starts loading the map. */
+export class SpawnStopped extends Error {}
+
+/**
+ * Builds a test server whose `SpawnServer` runs what a map start does before anything of the map exists (the
+ * latched variables, the host name, `server.spawning`) and then rejects with {@link SpawnStopped}, where it would clear
+ * the model cache and load the game.
+ * @returns The server, active, as one that runs a map.
+ */
+export function createServerStoppingAtMapLoad(): Server {
+  const sv = createTestServer({
+    // SpawnServer reads the host name only.
+    net: { hostname: { string: 'test', set() {} } } as unknown as ServerDependencies['net'],
+    mod: { ClearAll() { throw new SpawnStopped(); } } as unknown as ServerDependencies['mod'],
+  });
+
+  sv.server.active = true;
+
+  return sv;
+}
+
+/**
+ * Makes the variables ask the given server whether it is active and runs a map, as a server realm's composition root
+ * does, so a variable with `LATCH` latches while it is.
+ * @param sv The server of the realm.
+ * @returns The function that puts the previous realm state back.
+ */
+export function useRealmStateOf(sv: Server): () => void {
+  const previous = Cvar.realmState;
+
+  Cvar.realmState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined, isMapRunning: () => sv.server.active };
+
+  return () => {
+    Cvar.realmState = previous;
+  };
 }
 
 /**

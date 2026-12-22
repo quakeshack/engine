@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import { content } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
-import { BrushModel } from '../../source/engine/common/Mod.ts';
+import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { clientCollision } from '../../source/engine/client/ClientPhysics.ts';
 import Server from '../../source/engine/server/Server.ts';
@@ -87,7 +87,7 @@ void describe('a Server and the client in one thread', () => {
       view: { CalcRoll: () => 0 },
       files: { LoadFile: () => Promise.resolve(null), WriteGeneratedFile: () => Promise.resolve(true) },
       engineVersion: () => 'test',
-      gameEdition: () => ({ registered: true, hipnotic: false, rogue: false }),
+      gameEdition: () => ({ registered: true }),
       dedicated: true,
     };
 
@@ -105,7 +105,7 @@ void describe('a Server and the client in one thread', () => {
 
     try {
       assert.equal(clientCollision.pointContents(inTheFloor), content.CONTENT_SOLID, 'the client sees its own world');
-      assert.equal(sv.collision.staticWorldContents(inTheFloor), content.CONTENT_EMPTY, 'the server has no world yet');
+      assert.equal(sv.collision.pointContents(inTheFloor), content.CONTENT_EMPTY, 'the server has no world yet');
       assert.equal(sv.collision.traceStaticWorldLine(new Vector(0, 0, 24), new Vector(0, 0, -100)).fraction, 1.0);
     } finally {
       clientRuntimeState.worldmodel = previous;

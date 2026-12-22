@@ -1,3 +1,5 @@
+import { ShaderError } from '../../../common/Errors.ts';
+
 /**
  * Result of expanding the `#include` lines of one shader stage.
  *
@@ -110,7 +112,7 @@ export class ShaderPreprocessor {
       const line = lines[index];
 
       if (stringNumber !== 0 && /^\s*#\s*version\b/.test(line)) {
-        throw new Error(`${stageName}: ${fileName}:${index + 1}: a chunk must not declare #version`);
+        throw new ShaderError(`${stageName}: ${fileName}:${index + 1}: a chunk must not declare #version`);
       }
 
       if (!ShaderPreprocessor.#includeKeyword.test(line)) {
@@ -121,17 +123,17 @@ export class ShaderPreprocessor {
       const name = ShaderPreprocessor.#includeLine.exec(line)?.[1];
 
       if (name === undefined || !ShaderPreprocessor.#chunkName.test(name)) {
-        throw new Error(`${stageName}: ${fileName}:${index + 1}: malformed include, expected #include "name.glsl" alone on its line (got: ${line.trim()})`);
+        throw new ShaderError(`${stageName}: ${fileName}:${index + 1}: malformed include, expected #include "name.glsl" alone on its line (got: ${line.trim()})`);
       }
 
       if (stack.includes(name)) {
-        throw new Error(`${stageName}: ${fileName}:${index + 1}: include cycle ${[...stack, name].join(' -> ')}`);
+        throw new ShaderError(`${stageName}: ${fileName}:${index + 1}: include cycle ${[...stack, name].join(' -> ')}`);
       }
 
       const chunk = Object.hasOwn(this.#chunks, name) ? this.#chunks[name] : undefined;
 
       if (chunk === undefined) {
-        throw new Error(`${stageName}: ${fileName}:${index + 1}: unknown chunk "${name}"`);
+        throw new ShaderError(`${stageName}: ${fileName}:${index + 1}: unknown chunk "${name}"`);
       }
 
       if (included.has(name)) {

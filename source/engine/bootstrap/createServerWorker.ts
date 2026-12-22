@@ -125,7 +125,7 @@ export async function createServerWorker(platform: ServerWorkerPlatform, init: S
   PlatformWorker.onCrash = (error) => { realm.HandleCrash(error); };
   Cmd.files = com;
   GameModule.com = com;
-  Cvar.serverState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined };
+  Cvar.realmState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined, isMapRunning: () => sv.server.active };
 
   Cmd.Init();
   Cvar.Init();

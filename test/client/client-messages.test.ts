@@ -74,9 +74,6 @@ void describe('ClientMessages', () => {
         ackedPmTime: 0,
         ackedPmOldButtons: 0,
         ackedPmType: 0,
-        items: 0,
-        item_gettime: new Array(32).fill(0),
-        stats: new Array(32).fill(0),
         gameAPI: {
           clientdata: {
             health: 10,
@@ -94,7 +91,7 @@ void describe('ClientMessages', () => {
 
     void withMockClientMessagesRegistry({
       CL: mockCL,
-      COM: { standard_quake: true },
+      COM: {},
       NET: { message: buffer },
     }, () => {
       messages.parseClient();
@@ -137,7 +134,7 @@ void describe('ClientMessages', () => {
           },
         },
       },
-      COM: { standard_quake: true },
+      COM: {},
       NET: { message: buffer },
     }, () => {
       messages.parseClientEvent();
@@ -175,9 +172,6 @@ void describe('ClientMessages', () => {
         ackedPmFlags: 0,
         ackedPmTime: 0,
         ackedPmOldButtons: 0,
-        items: 0,
-        item_gettime: new Array(32).fill(0),
-        stats: new Array(32).fill(0),
         gameAPI: {
           clientdata: {
             inventory: [],
@@ -191,7 +185,7 @@ void describe('ClientMessages', () => {
 
     void withMockClientMessagesRegistry({
       CL: mockCL,
-      COM: { standard_quake: true },
+      COM: {},
       NET: { message: buffer },
     }, () => {
       messages.parseClient();
@@ -232,9 +226,6 @@ void describe('ClientMessages', () => {
       ackedPmFlags: 0,
       ackedPmTime: 0,
       ackedPmOldButtons: 0,
-      items: 0,
-      item_gettime: new Array(32).fill(0),
-      stats: new Array(32).fill(0),
       gameAPI: {
         clientdata: {
           target: null,
@@ -252,7 +243,7 @@ void describe('ClientMessages', () => {
         gameCapabilities: [],
         state: mockState,
       },
-      COM: { standard_quake: true },
+      COM: {},
       NET: net,
     }, () => {
       messages.parseClient();
@@ -265,7 +256,7 @@ void describe('ClientMessages', () => {
         gameCapabilities: [],
         state: mockState,
       },
-      COM: { standard_quake: true },
+      COM: {},
       NET: net,
     }, () => {
       messages.parseClient();

@@ -4,10 +4,8 @@ export enum K {
   ENTER = 13,
   ESCAPE = 27,
   SPACE = 32,
-
-  // TODO: 96
-  // TODO: 110
-  // TODO: 121
+  /** The backquote key, which opens the console: a binding never takes it. */
+  BACKQUOTE = 96,
 
   BACKSPACE = 127,
   UPARROW = 128,

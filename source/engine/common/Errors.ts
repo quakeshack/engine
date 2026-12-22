@@ -64,3 +64,13 @@ export class NotImplementedError extends SysError {
     this.name = 'NotImplementedError';
   }
 }
+
+/**
+ * Use this when a shader does not preprocess, compile or link: the fault is in the shader source.
+ */
+export class ShaderError extends SysError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ShaderError';
+  }
+}

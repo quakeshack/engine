@@ -3,8 +3,10 @@ import { QSocket } from '../network/NetworkDrivers.ts';
 import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Vector from '../../shared/Vector.ts';
+import { intermissionMode } from '../../shared/Defs.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
-import type { BrushModel } from '../common/Mod.ts';
+import type { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import type { SerializedParticle } from './renderer/effects/Particles.ts';
 import type { ClientGameInterface, ClientSerializableType, SFX } from '../../shared/GameInterfaces.ts';
 import type ClientDemos from './ClientDemos.ts';
@@ -31,14 +33,6 @@ type ClientMoveCommand = {
 };
 
 type ClientLoadData = [string | null, SerializedParticle[] | null, SerializedClientEntity[] | null];
-
-/**
- * Create a stats array sized to the numeric legacy stat entries.
- * @returns Fresh zeroed stat slots.
- */
-function createLegacyStatsArray(): number[] {
-  return Object.values(Def.stat).filter((value) => typeof value === 'number').map(() => 0);
-}
 
 /** The engine events a client game receives, derived from `engineEventTable` (`shared/EngineEvents.ts`). */
 const clientGameEvents = clientGameEventNames;
@@ -186,31 +180,36 @@ class ClientRuntimeState {
   /** server-acknowledged pmType (PM_TYPE), seeds prediction with the same movement mode the server used */
   ackedPmType = 0;
 
-  stats = createLegacyStatsArray();
-  items = 0;
-  item_gettime = new Array(32).fill(0.0);
-  faceanimtime = 0.0;
   viewangles = new Vector();
   punchangle = new Vector();
   idealpitch = 0.0;
   pitchvel = 0.0;
   driftmove = 0.0;
   laststop = 0.0;
-  intermission = 0;
-  completed_time = 0;
+  /** Which intermission is shown. */
+  intermission: intermissionMode = intermissionMode.NONE;
   time = 0.0;
   latency = 0.0;
   last_received_message = 0.0;
   /** effectively the player’s edict number */
   viewentity = 0;
-  /** view model reference (TODO: rename to viewmodel) */
-  viewent: ClientEdict | null = null;
+  /** The entity the weapon model in the player’s hands is drawn with (`ClientEngineAPI.GetViewmodelEntity`). */
+  viewmodelEntity: ClientEdict | null = null;
   cdtrack = 0;
   looptrack = 0;
-  model_precache: BaseModel[] = [];
+  /**
+   * The models of the server's precache list, by index; `null` (or a hole) for one that has not loaded, failed to load,
+   * or was precached during play and is still loading.
+   */
+  model_precache: Array<BaseModel | null> = [];
+  /** The name of each entry of the server's model list, by index, also for a model that has not loaded. */
+  readonly modelNames: string[] = [];
+  /** The hints the server sent with each model, by index. */
+  readonly modelFlags: ModelPrecacheFlags[] = [];
+  /** The load of each model precached during play that is still running, by index; it only lands while it is still here. */
+  readonly modelLoads: Array<Promise<BaseModel | null> | null> = [];
   sound_precache: SFX[] = [];
   levelname: string | null = null;
-  gametype = 0;
   onground = false;
   maxclients = 1;
   scores: ScoreSlot[] = [];
@@ -219,6 +218,8 @@ class ClientRuntimeState {
   inwater = false;
   nodrift = false;
   gameAPI: ClientGameInterface | null = null;
+  /** Whether `gameAPI.init()` ran: the game exists from `svc.serverdata` on, but is initialized only once the map loaded, and only an initialized game is shut down. */
+  gameInitialized = false;
   paused = false;
   /** The lifetime of one map: from one `svc.serverdata` to the next. Its bus is `ClientEngineAPI.eventBus`. */
   readonly #mapScope: Scope<ClientGameEventMap>;
@@ -309,28 +310,25 @@ class ClientRuntimeState {
     this.ackedPmTime = 0;
     this.ackedPmOldButtons = 0;
     this.ackedPmType = 0;
-    this.stats = createLegacyStatsArray();
-    this.items = 0;
-    this.item_gettime.fill(0.0);
-    this.faceanimtime = 0.0;
     this.viewangles = new Vector();
     this.punchangle = new Vector();
     this.idealpitch = 0.0;
     this.pitchvel = 0.0;
     this.driftmove = 0.0;
     this.laststop = 0.0;
-    this.intermission = 0;
-    this.completed_time = 0;
+    this.intermission = intermissionMode.NONE;
     this.time = 0.0;
     this.last_received_message = 0.0;
     this.viewentity = 0;
-    this.viewent = new ClientEdict(-1);
+    this.viewmodelEntity = new ClientEdict(-1);
     this.cdtrack = 0;
     this.looptrack = 0;
     this.model_precache.length = 0;
+    this.modelNames.length = 0;
+    this.modelFlags.length = 0;
+    this.modelLoads.length = 0;
     this.sound_precache.length = 0;
     this.levelname = null;
-    this.gametype = 0;
     this.onground = false;
     this.maxclients = 1;
     this.scores.length = 0;

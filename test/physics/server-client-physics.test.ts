@@ -10,7 +10,8 @@ import { ServerClientPhysics } from '../../source/engine/server/physics/ServerCl
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import type { Pmove } from '../../source/engine/common/Pmove.ts';
-import type { BaseEntity, ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import { createBoxBrushModel, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV } from '../support/fixtures.ts';
 
 /**
@@ -40,7 +41,7 @@ void describe('ServerClientPhysics', () => {
     void test('syncs pmove state, splits long commands, and deduplicates touch impacts', () => {
       const clientPhysics = new ServerClientPhysics(mockedSV());
       const impacts: Array<{ ent: ServerEdict; touchEdict: ServerEdict; pushVector: Vector }> = [];
-      const addEntityCalls: Array<{ entity: BaseEntity | ClientEdict; model: BrushModel | null }> = [];
+      const addEntityCalls: Array<{ entity: ServerEntity | ClientEdict; model: BrushModel | null }> = [];
       const moveCalls: MoveCall[] = [];
 
       const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
@@ -136,7 +137,7 @@ void describe('ServerClientPhysics', () => {
           this.physents.length = 1;
           return this;
         },
-        addEntity(entity: BaseEntity | ClientEdict, model: BrushModel | null = null) {
+        addEntity(entity: ServerEntity | ClientEdict, model: BrushModel | null = null) {
           addEntityCalls.push({ entity, model });
           this.physents.push({ edictId: ('num' in entity ? entity.num : entity.edictId) ?? 0 });
           return this;

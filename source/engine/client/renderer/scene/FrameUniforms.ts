@@ -70,12 +70,6 @@ class FrameUniforms {
    * @param overrides What a pass of its own (a probe bake) changes; the cvars and the frame's lights when left out.
    */
   static Upload(overrides: FrameUniformOverrides | null = null): void {
-    if (rendererCvars.gamma.value < 0.5) {
-      rendererCvars.gamma.set(0.5);
-    } else if (rendererCvars.gamma.value > 1.0) {
-      rendererCvars.gamma.set(1.0);
-    }
-
     const fogColorParts = (rendererCvars.fog_color.string || DEFAULT_FOG_COLOR).split(/\s+/).map(Number);
     const fogColor = [(fogColorParts[0] || 128) / 255.0, (fogColorParts[1] || 128) / 255.0, (fogColorParts[2] || 128) / 255.0];
 

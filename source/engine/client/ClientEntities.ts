@@ -1,9 +1,8 @@
 import type { ClientEventValue, SerializedData } from '../../shared/GameInterfaces.ts';
 import type { GameTrace } from '../common/GameApiSupport.ts';
-import type { SFX } from './Sound.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
 import type { JointAdjustments } from '../common/model/JointAdjustments.ts';
-import { ModelScope, type BrushModel } from '../common/Mod.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import type { Pmove } from '../common/Pmove.ts';
 
 import Vector, { Quaternion } from '../../shared/Vector.ts';
@@ -18,12 +17,10 @@ import GameModule from '../common/GameModule.ts';
 import { engineApi } from './PageServices.ts';
 import { revealedVisibility, type Visibility } from '../common/model/BSP.ts';
 import Con from '../common/Console.ts';
-import Mod from '../common/Mod.ts';
 import { clientRuntimeState } from './ClientState.ts';
 import clientCvars from './ClientCvars.ts';
 import rendererCvars from './renderer/resources/RendererCvars.ts';
 import Host from '../common/Host.ts';
-import S from './Sound.ts';
 import Camera from './renderer/scene/Camera.ts';
 import { EntityAttachments } from './EntityAttachments.ts';
 import { EntityTags } from './EntityTags.ts';
@@ -56,16 +53,6 @@ interface ClientEntityLerpState {
   readonly rotationMatrix: number[];
 }
 
-interface TempEntitySounds {
-  wizhit: SFX | null;
-  knighthit: SFX | null;
-  tink1: SFX | null;
-  ric1: SFX | null;
-  ric2: SFX | null;
-  ric3: SFX | null;
-  explosion: SFX | null;
-}
-
 /**
  * Flat, JSON-safe save-game snapshot of one persistent client-only entity (`ClientEdict.
  * persistent`), captured by `ClientEntities.serialize()`.
@@ -93,7 +80,7 @@ export interface SerializedClientEntity {
   readonly handlerData: SerializedData | null;
 }
 
-export class ClientDlight {
+export class ClientDynamicLight {
   /** light radius */
   radius = 0.0;
 
@@ -211,7 +198,7 @@ function hangsOn(entity: ClientEdict, ancestor: ClientEdict): boolean {
  * Optionally there can be a `BaseClientEdictHandler` for each edict, handling the logic that is
  * not part of a client-server session.
  */
-export class ClientEdict { // TODO: extends Protocol.EntityState
+export class ClientEdict {
   #handler: BaseClientEdictHandler | null = null;
 
   classname: string | null;
@@ -309,7 +296,7 @@ export class ClientEdict { // TODO: extends Protocol.EntityState
    * has looked; a handler that wants every shot compares this count with the one it saw last, instead of sampling `effects`.
    */
   muzzleFlashCount = 0;
-  /** The client clock (`CL.time`) when the last of those shots was read, so that a handler can leave out one it comes to see long after (the entity was out of view). */
+  /** The client clock (`ClientEngineAPI.Time.local`) when the last of those shots was read, so that a handler can leave out one it comes to see long after (the entity was out of view). */
   muzzleFlashTime = -Infinity;
   /**
    * Rotations a game put on joints of this entity's skeletal model, on top of its animation (`ClientEngineAPI.SetEntityJointAngles`);
@@ -572,8 +559,13 @@ export class ClientEdict { // TODO: extends Protocol.EntityState
     this.free = true;
   }
 
+  /**
+   * Whether `other` is this entity or stands for the same edict, by number: anything with a `num`, such as a network
+   * state, compares. A client-owned entity (`num` -1) has no edict and equals only itself. Since the number decides, a
+   * reference kept across a free and the reuse of the slot equals whatever holds the slot now.
+   * @returns True for the same entity or edict number.
+   */
   equals(other: { num: number } | null): boolean {
-    // CR: playing with fire here
     return other !== null && (this === other || (this.num !== -1 && this.num === other.num));
   }
 
@@ -842,7 +834,7 @@ export default class ClientEntities {
   temp_entities: ClientEdict[] = [];
 
   /** current dynamic lights */
-  dlights: ClientDlight[] = [];
+  dlights: ClientDynamicLight[] = [];
 
   /** current configured lightstyles (set by the server) */
   lightstyle: string[] = [];
@@ -879,42 +871,50 @@ export default class ClientEntities {
    */
   readonly #hiddenBodyEntities: ClientEdict[] = [];
 
-  tempEntitySounds: TempEntitySounds = {
-    wizhit: null,
-    knighthit: null,
-    tink1: null,
-    ric1: null,
-    ric2: null,
-    ric3: null,
-    explosion: null,
-  };
-
-  /** available tent models, initialized in initTempEntities */
-  tempEntityModels: Record<string, BaseModel | null> = {};
-
   constructor() {
     this.clear();
   }
 
-  async initTempEntities(): Promise<void> {
-    this.tempEntitySounds = {
-      wizhit: S.PrecacheSound('wizard/hit.wav'),
-      knighthit: S.PrecacheSound('hknight/hit.wav'),
-      tink1: S.PrecacheSound('weapons/tink1.wav'),
-      ric1: S.PrecacheSound('weapons/ric1.wav'),
-      ric2: S.PrecacheSound('weapons/ric2.wav'),
-      ric3: S.PrecacheSound('weapons/ric3.wav'),
-      explosion: S.PrecacheSound('weapons/r_exp3.wav'),
-    };
+  /**
+   * Starts a beam, or moves the one of the same entity: a new beam of an entity replaces its last one. It is drawn for
+   * 0.2 s as segments of `model` 30 units apart, each with a light.
+   * @param entityNum The entity the beam comes from. The beam starts at its muzzle when its model has one, see `#beamStart`.
+   * @param model The model of one segment.
+   * @param start Where the beam starts when the entity has no muzzle.
+   * @param end Where the beam ends.
+   */
+  startBeam(entityNum: number, model: BaseModel, start: Vector, end: Vector): void {
+    const beam = this.#findBeamSlot(entityNum);
 
-    for (const { model, name } of await Promise.all([
-      'progs/bolt.mdl',
-      'progs/bolt2.mdl',
-      'progs/bolt3.mdl',
-      'progs/beam.mdl', // CR: does not exist in Quake
-    ].map((model) => Mod.ForNameAsync(model, false, ModelScope.client).then((loadedModel) => ({ model: loadedModel, name: model }))))) {
-      this.tempEntityModels[name] = model;
+    if (beam === null) {
+      Con.PrintWarning('beam list overflow!\n');
+      return;
     }
+
+    beam.entity = entityNum;
+    beam.model = model;
+    beam.endtime = clientRuntimeState.time + 0.2;
+    beam.start.set(start);
+    beam.end.set(end);
+  }
+
+  /**
+   * @returns The beam of the entity, else a slot that is unused or whose beam is over, `null` when every slot is busy.
+   */
+  #findBeamSlot(entityNum: number): ClientBeam | null {
+    for (const beam of this.beams) {
+      if (beam.entity === entityNum) {
+        return beam;
+      }
+    }
+
+    for (const beam of this.beams) {
+      if (beam.model === null || beam.endtime < clientRuntimeState.time) {
+        return beam;
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -943,7 +943,7 @@ export default class ClientEntities {
     this.beams.length = Def.limits.beams;
 
     for (let i = 0; i < Def.limits.dlights; i++) {
-      this.dlights[i] = new ClientDlight();
+      this.dlights[i] = new ClientDynamicLight();
     }
 
     for (let i = 0; i < Def.limits.lightstyles; i++) {
@@ -958,7 +958,7 @@ export default class ClientEntities {
   setSolidEntities(pmove: Pmove): void {
     pmove.clearEntities();
 
-    for (const clent of this.getEntities()) {
+    for (const clent of this.iterateEntities()) {
       if (clent.num === 0 || clent.model === null) {
         continue;
       }
@@ -977,7 +977,7 @@ export default class ClientEntities {
 
   printEntities(): void {
     Con.Print('Entities:\n');
-    for (const ent of this.getEntities()) {
+    for (const ent of this.iterateEntities()) {
       if (ent.model === null) {
         continue;
       }
@@ -986,8 +986,8 @@ export default class ClientEntities {
     }
   }
 
-  allocateDynamicLight(entityId: number): ClientDlight {
-    let dl: ClientDlight | null = null;
+  allocateDynamicLight(entityId: number): ClientDynamicLight {
+    let dl: ClientDynamicLight | null = null;
 
     if (entityId === -1) {
       entityId = 0;
@@ -1188,6 +1188,33 @@ export default class ClientEntities {
   }
 
   /**
+   * Gives a model that arrived during play to the entities that use its index: the server's entities and the static
+   * ones that got the index before the model had loaded, and those still wearing the slot's previous model when the
+   * server announced the model again with other hints. Sets the sync base as the entity parsers do.
+   * @param modelIndex The model's entry in the precache list.
+   * @param model The model that has loaded.
+   * @param previous What the slot held before, `null` for nothing.
+   */
+  assignLateModel(modelIndex: number, model: BaseModel, previous: BaseModel | null): void {
+    for (const clent of this.entities) {
+      ClientEntities.#assignLateModelTo(clent, modelIndex, model, previous);
+    }
+
+    for (const clent of this.static_entities) {
+      ClientEntities.#assignLateModelTo(clent, modelIndex, model, previous);
+    }
+  }
+
+  static #assignLateModelTo(clent: ClientEdict, modelIndex: number, model: BaseModel, previous: BaseModel | null): void {
+    if (clent.free || clent.modelindex !== modelIndex || (clent.model !== null && clent.model !== previous)) {
+      return;
+    }
+
+    clent.model = model;
+    clent.syncbase = model.random ? Math.random() : 0.0;
+  }
+
+  /**
    * Returns a client entity by its number.
    * If the entity does not exist, it will be allocated as a null entity.
    * @param num entity number
@@ -1244,7 +1271,6 @@ export default class ClientEntities {
    * attachments of this frame are resolved. Built earlier, a beam trails a moving shooter by one frame.
    */
   #emitBeams(): void {
-    // TODO: rework
     this.num_temp_entities = 0;
     for (let i = 0; i < Def.limits.beams; i++) {
       let yaw: number;
@@ -1280,7 +1306,7 @@ export default class ClientEntities {
       }
 
       while (d > 0.0) {
-        // non-vanilla feature: colors and fullbright beam (TODO: feature flag)
+        // not in Quake: the beam lights up its surroundings in blue and is drawn fullbright
         const dl = this.allocateDynamicLight(0);
         dl.origin = org.copy();
         dl.radius = 50;
@@ -1290,7 +1316,7 @@ export default class ClientEntities {
         const ent = this.allocateTempEntity();
         ent.origin = org.copy();
         ent.model = b.model;
-        ent.effects |= effect.EF_FULLBRIGHT; // <<< this too
+        ent.effects |= effect.EF_FULLBRIGHT;
         ent.angles = new Vector(pitch, yaw, Math.random() * 360.0);
         org[0] += dist[0] * 30.0;
         org[1] += dist[1] * 30.0;
@@ -1351,7 +1377,7 @@ export default class ClientEntities {
   }
 
   #thinkEntities(): void {
-    for (const clent of this.getEntities()) {
+    for (const clent of this.iterateEntities()) {
       clent.think();
     }
   }
@@ -1542,7 +1568,7 @@ export default class ClientEntities {
    * @param pending The attached candidates of this pass; the ones that hang on the view model are removed.
    */
   #takeViewmodelAttachments(pending: ClientEdict[]): void {
-    const viewmodel = clientRuntimeState.viewent;
+    const viewmodel = clientRuntimeState.viewmodelEntity;
 
     if (viewmodel === null) {
       return;
@@ -1608,10 +1634,6 @@ export default class ClientEntities {
     return this.#viewVisibility === null || clent.leafs.length === 0 || this.#viewVisibility.areRevealed(clent.leafs);
   }
 
-  #emitProjectiles(): void {
-    // TODO: implement
-  }
-
   #emitTempEntities(): void {
     for (let i = 0; i < this.num_temp_entities; i++) {
       const ent = this.temp_entities[i];
@@ -1635,7 +1657,6 @@ export default class ClientEntities {
     this.#hiddenBodyEntities.length = 0;
 
     this.#emitEntities();
-    this.#emitProjectiles();
     this.#emitAttachedEntities();
     this.#emitBeams();
     this.#emitTempEntities();
@@ -1643,11 +1664,11 @@ export default class ClientEntities {
   }
 
   /**
-   * Returns all entities in the game.
-   * Both client-only and server entities.
-   * @yields entity
+   * Walks every entity in use, the server's and the client's own, then the static ones. The walk is lazy: it looks at
+   * each slot only when it reaches it, so an entity freed before then is skipped.
+   * @yields Each entity in use.
    */
-  *getEntities(): Generator<ClientEdict, void, void> {
+  *iterateEntities(): Generator<ClientEdict, void, void> {
     for (const entity of this.entities) {
       if (!entity || entity.free) {
         continue;
@@ -1666,10 +1687,10 @@ export default class ClientEntities {
   }
 
   /**
-   * Contains all entities that are staged to be rendered.
-   * @yields entity
+   * Walks the entities staged to be drawn this frame. The walk is lazy and reads the staged list as it goes.
+   * @yields Each staged entity.
    */
-  *getVisibleEntities(): Generator<ClientEdict, void, void> {
+  *iterateVisibleEntities(): Generator<ClientEdict, void, void> {
     for (let i = 0; i < this.num_visedicts; i++) {
       const entity = this.visedicts[i];
       if (entity !== undefined) {

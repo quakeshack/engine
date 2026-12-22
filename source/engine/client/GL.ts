@@ -1,6 +1,6 @@
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
-import { MissingResourceError } from '../common/Errors.ts';
+import { MissingResourceError, ShaderError, SysError } from '../common/Errors.ts';
 import { WadLumpTexture } from '../common/W.ts';
 import { SpriteFilter } from '../common/model/sprite/SpriteTypes.ts';
 import { eventBus } from '../common/EventBus.ts';
@@ -69,7 +69,7 @@ export interface ShaderSourceProvider {
  */
 function requireValue<T>(value: T | null, message: string): T {
   if (value === null) {
-    throw new Error(message);
+    throw new SysError(message);
   }
   return value;
 }
@@ -93,6 +93,8 @@ class GL {
   static identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
   static currentVAO: WebGLVertexArrayObject | null = null;
   static shaderLibrary: ShaderSourceProvider | null = null;
+  /** The interval that prints the GL profiling stats, while `profileGL` is on. */
+  static #profilingTimer: ReturnType<typeof setInterval> | null = null;
 
   static Set2D(): void {
     gl.viewport(0, 0, Math.floor(VID.width * VID.pixelRatio), Math.floor(VID.height * VID.pixelRatio));
@@ -149,7 +151,7 @@ class GL {
     } as GLProgramMutable;
 
     if (GL.shaderLibrary === null) {
-      throw new Error('Shader sources are unavailable in this runtime');
+      throw new SysError('Shader sources are unavailable in this runtime');
     }
 
     const { vertex, fragment } = GL.shaderLibrary.build(identifier);
@@ -158,14 +160,14 @@ class GL {
     gl.shaderSource(vsh, vertex.source);
     gl.compileShader(vsh);
     if (!gl.getShaderParameter(vsh, gl.COMPILE_STATUS)) {
-      throw new Error(`Error compiling shader: ${vertex.mapInfoLog(gl.getShaderInfoLog(vsh) ?? '')}`);
+      throw new ShaderError(`Error compiling shader: ${vertex.mapInfoLog(gl.getShaderInfoLog(vsh) ?? '')}`);
     }
 
     const fsh = requireValue(gl.createShader(gl.FRAGMENT_SHADER), 'Failed to create fragment shader');
     gl.shaderSource(fsh, fragment.source);
     gl.compileShader(fsh);
     if (!gl.getShaderParameter(fsh, gl.COMPILE_STATUS)) {
-      throw new Error(`Error compiling shader: ${fragment.mapInfoLog(gl.getShaderInfoLog(fsh) ?? '')}`);
+      throw new ShaderError(`Error compiling shader: ${fragment.mapInfoLog(gl.getShaderInfoLog(fsh) ?? '')}`);
     }
 
     gl.attachShader(p, vsh);
@@ -180,7 +182,7 @@ class GL {
 
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-      throw new Error('Error linking program: ' + gl.getProgramInfoLog(p));
+      throw new ShaderError(`Error linking program: ${gl.getProgramInfoLog(p) ?? ''}`);
     }
 
     gl.useProgram(p);
@@ -207,7 +209,7 @@ class GL {
       } else if (attrib.type === gl.BYTE || attrib.type === gl.UNSIGNED_BYTE) {
         program.vertexSize += 4;
       } else {
-        throw new Error('Unknown vertex attribute type');
+        throw new SysError('Unknown vertex attribute type');
       }
       program.attribBits |= 1 << attrib.location;
     }
@@ -507,9 +509,9 @@ class GL {
       gl = requireValue(VID.mainwindow.getContext('webgl2', options) as WebGL2RenderingContext | null, 'Unable to initialize WebGL2. Your browser may not support it.');
     } catch (error) {
       if (error instanceof Error) {
-        throw new Error(`Unable to initialize WebGL2. ${error.message}`);
+        throw new SysError(`Unable to initialize WebGL2. ${error.message}`);
       }
-      throw new Error('Unable to initialize WebGL2.');
+      throw new SysError('Unable to initialize WebGL2.');
     }
 
     GL.maxtexturesize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
@@ -528,12 +530,11 @@ class GL {
     currentTextureMode = 'GL_LINEAR_MIPMAP_LINEAR';
 
     GL.picmip = new Cvar('gl_picmip', '0');
-    GL.clear = new Cvar('gl_clear', '0', Cvar.FLAG.ARCHIVE, '1 = clear with magenta color, 0 = clear black');
+    GL.clear = new Cvar('gl_clear', '0', Cvar.FLAG.ARCHIVE, '1 = clear with magenta color, 0 = clear black', { onChange: initClear });
     Cmd.AddCommand('gl_texturemode', TextureModeCommand);
     Cmd.AddCommand('gl_texturelist', TextureListCommand);
 
     initClear();
-    eventBus.subscribe('cvar.changed.gl_clear', () => { initClear(); });
 
     GL.streamArray = new ArrayBuffer(8192);
     GL.streamArrayBytes = new Uint8Array(GL.streamArray);
@@ -561,7 +562,7 @@ class GL {
       // wrap the context in a debug proxy to trap errors and do some profiling
       gl = wrapGL(gl);
 
-      setInterval(() => {
+      GL.#profilingTimer ??= setInterval(() => {
         const pairs = Object.entries(glProfilingStats);
         pairs.sort((a, b) => b[1] - a[1]);
 
@@ -590,6 +591,11 @@ class GL {
    * Cleans up the WebGL context and releases resources. Called by `ClientHost` after the viewport is shut down.
    */
   static Shutdown(): void {
+    if (GL.#profilingTimer !== null) {
+      clearInterval(GL.#profilingTimer);
+      GL.#profilingTimer = null;
+    }
+
     for (const { program } of GL.programs) {
       gl.deleteProgram(program);
     }
@@ -1322,9 +1328,9 @@ class GLError extends Error {
  */
 function initClear(): void {
   if (GL.clear.value) {
-    gl.clearColor(1.0, 0.0, 1.0, 1.0); // CR: magenta clear color to easily identify unrendered areas
+    gl.clearColor(1.0, 0.0, 1.0, 1.0); // magenta, so areas nothing draws stand out
   } else {
-    gl.clearColor(0.0, 0.0, 0.0, 1.0); // CR: opaque black clear color
+    gl.clearColor(0.0, 0.0, 0.0, 1.0);
   }
 }
 

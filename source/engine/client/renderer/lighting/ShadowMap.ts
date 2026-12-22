@@ -697,7 +697,7 @@ export default class ShadowMap {
       return 0;
     }
     let casterCount = 0;
-    for (const entity of clientRuntimeState.clientEntities.getVisibleEntities()) {
+    for (const entity of clientRuntimeState.clientEntities.iterateVisibleEntities()) {
       if (!ShadowMap._isShadowCasterEntity(entity)) {
         continue;
       }
@@ -706,11 +706,7 @@ export default class ShadowMap {
         continue;
       }
 
-      // CR: commented out the submodel skip, I tuned the effects a bit
-      // // brush submodels only cast point light shadows, not top-down shadows
-      // if (!isPointLight && entity.model!.name.startsWith('*')) {
-      //   continue;
-      // }
+      // Brush submodels cast top-down shadows as well as point light ones.
 
       const casterFade = ShadowMap._computeCasterFade(entity, cutoffOrigin, cutoffDistSq);
       if (casterFade <= 0.0) {

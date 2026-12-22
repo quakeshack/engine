@@ -375,7 +375,7 @@ void describe('ImageSpriteLoader', () => {
         files: { ...directory, LoadOptionalTextFile: () => { lookups++; return Promise.resolve('{"scale": 4}'); } },
       }));
 
-      const model = await loader.load((await directory.LoadFile('anim.gif'))!, 'gfx/anim.gif', { collisionGeometry: false, sidecar: false });
+      const model = await loader.load((await directory.LoadFile('anim.gif'))!, 'gfx/anim.gif', { collisionGeometry: false, sidecar: false, playerColors: false });
 
       assert.equal(lookups, 0);
       assert.equal(model.width, 8);

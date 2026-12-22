@@ -40,23 +40,8 @@ export default class WorkerManager {
    * import WorkerManager via Navigation.ts, and WorkerFactories.ts
    * references those same worker scripts.
    */
-  static Init(factories: WorkerFactoryRegistry) {
+  static Init(factories: WorkerFactoryRegistry): void {
     WorkerManager.#factories = factories;
-    // eventBus.subscribe('com.ready', () => {
-    //   console.info('WorkerManager: Spawning dummy worker for initialization test.');
-
-    //   const worker = this.SpawnWorker('server/DummyWorker.ts', ['worker.test', 'worker.busy', 'worker.error']);
-
-    //   const sab = new SharedArrayBuffer(4);
-
-    //   new Uint8Array(sab)[0] = 42;
-
-    //   setTimeout(() => {
-    //     eventBus.publish('worker.test', sab);
-    //   }, 1000);
-
-    //   // void worker.shutdown();
-    // });
   }
 
   /**

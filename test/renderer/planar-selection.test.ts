@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import PlanarSelection, { MAX_PLANAR_REFLECTIONS, PLANAR_FADE_SECONDS, PLANAR_HOLD_ADVANTAGE, type PlanarCandidate, type PlanarFade, type PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarSelection.ts';
+import PlanarSelection, { PLANAR_FADE_SECONDS, PLANAR_HOLD_ADVANTAGE, type PlanarCandidate, type PlanarFade, type PlanarSurface } from '../../source/engine/client/renderer/scene/PlanarSelection.ts';
 import type { ScreenRect } from '../../source/engine/client/renderer/scene/Camera.ts';
 import { Plane } from '../../source/engine/common/model/BaseModel.ts';
 import Vector from '../../source/shared/Vector.ts';
@@ -135,7 +135,7 @@ void describe('PlanarSelection.SelectPlanes', () => {
     const offscreen = createCandidate(0.0, 1.0);
 
     assert.deepEqual(PlanarSelection.SelectPlanes([faint, strong, offscreen], 1, noPlane, noPlane), [strong]);
-    assert.deepEqual(PlanarSelection.SelectPlanes([faint, strong, offscreen], MAX_PLANAR_REFLECTIONS, noPlane, noPlane), [strong, faint]);
+    assert.deepEqual(PlanarSelection.SelectPlanes([faint, strong, offscreen], 4, noPlane, noPlane), [strong, faint]);
     assert.deepEqual(PlanarSelection.SelectPlanes([faint, strong], 0, noPlane, noPlane), []);
   });
 
@@ -249,11 +249,3 @@ void describe('PlanarSelection.Covers', () => {
   });
 });
 
-void describe('PlanarSelection.Budget', () => {
-  void test('takes whole planes from r_planar_reflections, at most the targets it keeps, and none for nonsense', () => {
-    assert.deepEqual(
-      [1.7, -1, 99, Number.NaN, Number.POSITIVE_INFINITY].map((value) => PlanarSelection.Budget(value)),
-      [1, 0, MAX_PLANAR_REFLECTIONS, 0, 0],
-    );
-  });
-});

@@ -79,54 +79,24 @@ function remapBloomMetric(value: number, start: number, end: number): number {
 }
 
 /**
- * @param downsample Requested downsample divisor.
- * @returns Clamped divisor for the bloom buffers.
- */
-export function resolveBloomDownsample(downsample: number): number {
-  const requested = downsample >> 0;
-
-  if (requested <= 1) {
-    return 1;
-  }
-
-  return Math.min(requested, 8);
-}
-
-/**
- * @param mode Requested debug preview mode.
- * @returns Clamped bloom debug mode.
- */
-export function resolveBloomDebugMode(mode: number): number {
-  const requested = mode >> 0;
-
-  if (requested <= 0) {
-    return 0;
-  }
-
-  return Math.min(requested, 4);
-}
-
-/**
  * @param mode Requested debug preview mode.
  * @param textures Preview textures.
  * @returns Preview items to render.
  */
 export function getBloomDebugPreviewItems(mode: number, textures: BloomDebugTextures): BloomDebugPreviewItem[] {
-  const resolvedMode = resolveBloomDebugMode(mode);
-
-  if (resolvedMode === 0) {
+  if (mode === 0) {
     return [];
   }
 
   const previewItems: { label: string; texture: GLRenderTexture | null }[] = [];
 
-  if (resolvedMode === 1 || resolvedMode === 4) {
+  if (mode === 1 || mode === 4) {
     previewItems.push({ label: 'emissive', texture: textures.emissiveTexture });
   }
-  if (resolvedMode === 2 || resolvedMode === 4) {
+  if (mode === 2 || mode === 4) {
     previewItems.push({ label: 'extract', texture: textures.extractTexture });
   }
-  if (resolvedMode === 3 || resolvedMode === 4) {
+  if (mode === 3 || mode === 4) {
     previewItems.push({ label: 'blur', texture: textures.blurTexture });
   }
 
@@ -140,15 +110,13 @@ export function getBloomDebugPreviewItems(mode: number, textures: BloomDebugText
 /**
  * @param width Full-resolution width.
  * @param height Full-resolution height.
- * @param downsample Requested downsample divisor.
+ * @param downsample Divisor of the size, a whole number (`r_bloom_downsample`).
  * @returns Bloom buffer dimensions.
  */
 export function getBloomBufferSize(width: number, height: number, downsample: number): { width: number; height: number } {
-  const divisor = resolveBloomDownsample(downsample);
-
   return {
-    width: Math.max(1, Math.floor(width / divisor)),
-    height: Math.max(1, Math.floor(height / divisor)),
+    width: Math.max(1, Math.floor(width / downsample)),
+    height: Math.max(1, Math.floor(height / downsample)),
   };
 }
 
@@ -356,7 +324,7 @@ export default class BloomEffect extends PostProcessEffect {
 
   /** Draw an on-screen bloom debug preview. */
   override drawDebugPreview(): void {
-    const mode = resolveBloomDebugMode(rendererCvars.bloomDebug ? rendererCvars.bloomDebug.value : 0);
+    const mode = rendererCvars.bloomDebug ? rendererCvars.bloomDebug.value : 0;
 
     if (mode === 0) {
       return;

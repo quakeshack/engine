@@ -167,7 +167,7 @@ void describe('ClientEngineAPI tags', () => {
 
   void test('GetTagIndex finds a tag of a precached model, -1 for a missing one and for a model that has none', () => {
     const api = createClientEngineApi();
-    const [, flash] = clientRuntimeState.model_precache;
+    const flash = clientRuntimeState.model_precache[1]!;
 
     assert.equal(api.GetTagIndex(flash.name, 'tag_flash'), 1);
     assert.equal(api.GetTagIndex(flash.name, 'tag_weapon'), -1);
@@ -266,7 +266,7 @@ void describe('joint angles of an entity', () => {
   void test('GetViewmodelEntity is the entity the weapon is drawn with, so its tags and joints can be asked for', () => {
     const api = createClientEngineApi();
     const weapon = createEntity(createFlashModel());
-    const restore = patchMembers(clientRuntimeState, { viewent: weapon });
+    const restore = patchMembers(clientRuntimeState, { viewmodelEntity: weapon });
 
     try {
       assert.equal(api.GetViewmodelEntity(), weapon);
@@ -301,7 +301,7 @@ void describe('entitytag command', () => {
    * @returns What it printed.
    */
   function runWith(entity: ClientEdict, ...args: string[]): string {
-    clientRuntimeState.clientEntities = { getEntities: function* () { yield entity; } } as unknown as typeof clientRuntimeState.clientEntities;
+    clientRuntimeState.clientEntities = { iterateEntities: function* () { yield entity; } } as unknown as typeof clientRuntimeState.clientEntities;
 
     Con.StartCapturing();
     void runConsoleCommand(EntityTagCommand, { command: 'entitytag' }, ...args);

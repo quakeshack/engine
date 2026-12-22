@@ -30,6 +30,10 @@ export class PmoveConfiguration {
   airAccelFallback = false;
   /** apply edge friction when near dropoffs */
   edgeFriction = true;
+  /** eye height above the origin while standing; the head counts as under water when this point is (`waterlevel` 3) */
+  viewHeight = 22;
+  /** eye height above the origin while ducked */
+  duckedViewHeight = -2;
 }
 
 /**

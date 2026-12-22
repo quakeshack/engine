@@ -1,5 +1,5 @@
 import Vector from '../../shared/Vector.ts';
-import { MissingResourceError } from '../common/Errors.ts';
+import { MissingResourceError, SysError } from '../common/Errors.ts';
 
 import VID from './VID.ts';
 import W, { WadFileInterface, WadLumpTexture } from '../common/W.ts';
@@ -88,7 +88,7 @@ export default class Draw {
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      throw new Error('Failed to get 2d context');
+      throw new SysError('Failed to get 2d context');
     }
 
     ctx.clearRect(0, 0, size, size);

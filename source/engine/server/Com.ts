@@ -3,7 +3,6 @@
 import { promises as fsPromises, existsSync, constants } from 'fs';
 
 import Q from '../../shared/Q.ts';
-import { CRC16CCITT as CRC } from '../common/CRC.ts';
 import COM, { type PackFileEntry, type SearchPath } from '../common/Com.ts';
 
 import { CorruptedResourceError } from '../common/Errors.ts';
@@ -15,6 +14,18 @@ export default class NodeCOM extends COM {
    * @returns The file contents, or null when the file cannot be found.
    */
   override async LoadFile(filename: string): Promise<ArrayBuffer | null> {
+    return await this.#findFile(filename, false);
+  }
+
+  /**
+   * Loads a file that may well not exist, searching the same way as {@link NodeCOM#LoadFile}, but a miss prints nothing.
+   * @returns The file contents, or null when the file cannot be found.
+   */
+  override async LoadOptionalFile(filename: string): Promise<ArrayBuffer | null> {
+    return await this.#findFile(filename, true);
+  }
+
+  async #findFile(filename: string, optional: boolean): Promise<ArrayBuffer | null> {
     filename = filename.toLowerCase();
 
     // Loop over search paths in reverse
@@ -77,7 +88,10 @@ export default class NodeCOM extends COM {
     }
 
     // If we exhaust all search paths and files, the file was not found
-    this.sys.Print(`FindFile: can't find ${filename}\n`);
+    if (!optional) {
+      this.sys.Print(`FindFile: can't find ${filename}\n`);
+    }
+
     return null;
   }
 
@@ -94,7 +108,7 @@ export default class NodeCOM extends COM {
    * @returns The parsed pack entries, or null when the pack file does not exist.
    */
   async LoadPackFile(packfile: string): Promise<PackFileEntry[] | null> {
-    if (!existsSync(`data/${packfile}`)) { // CR: wanna see something ugly? check out the async version of existsSync…
+    if (!existsSync(`data/${packfile}`)) { // synchronous: fs/promises has no exists, only an access() that throws
       return null;
     }
 
@@ -114,10 +128,6 @@ export default class NodeCOM extends COM {
       const dirlen = header.getUint32(8, true);
       const numpackfiles = dirlen >> 6; // Each entry is 64 bytes
 
-      if (numpackfiles !== 339) {
-        this.modified = true;
-      }
-
       const pack: PackFileEntry[] = [];
 
       if (numpackfiles > 0) {
@@ -125,10 +135,6 @@ export default class NodeCOM extends COM {
         await fd.read(infoBuffer, 0, dirlen, dirofs);
 
         const uint8ArrayInfo = new Uint8Array(infoBuffer);
-        if (CRC.Block(uint8ArrayInfo) !== 32981) {
-          this.modified = true;
-        }
-
         const dv = new DataView(uint8ArrayInfo.buffer);
 
         for (let i = 0; i < numpackfiles; i++) {
@@ -150,11 +156,20 @@ export default class NodeCOM extends COM {
     }
   }
 
-  override async WriteFile(filename: string, data: ArrayLike<number>, _len: number): Promise<boolean> { // FIXME: len is actually required, needs to be async
+  /**
+   * Writes the first `len` bytes of `data` into the game directory searched last.
+   * @returns whether the file was written
+   */
+  override async WriteFile(filename: string, data: ArrayLike<number>, len: number): Promise<boolean> {
     const filepath = `data/${this.searchpaths[this.searchpaths.length - 1].filename}/${filename.toLowerCase()}`;
+    const bytes = new Uint8Array(len);
+
+    for (let i = 0; i < len; i++) {
+      bytes[i] = data[i];
+    }
 
     try {
-      await fsPromises.writeFile(filepath, Uint8Array.from(data));
+      await fsPromises.writeFile(filepath, bytes);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.sys.Print(`COM.WriteFile: failed on ${filename}, ${message}\n`);

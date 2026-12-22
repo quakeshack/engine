@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 
 import type { BuildConfig } from '../../source/engine/build-config';
 import COM from '../../source/engine/common/Com.ts';
+import { createMutableCvarStub } from '../support/cvarStub.ts';
 
 /**
  * Builds a COM with silent services and the given build config.
@@ -58,7 +59,7 @@ void describe('COM', () => {
       const com = createCom();
 
       assert.equal(com.Parse, COM.Parse);
-      assert.equal(com.ParseEntityLump, COM.ParseEntityLump);
+      assert.equal(com.IterateEntityLump, COM.IterateEntityLump);
       assert.equal(com.DefaultExtension, COM.DefaultExtension);
     });
   });
@@ -128,16 +129,6 @@ void describe('COM', () => {
   });
 
   void describe('InitArgv', () => {
-    void test('populates argv and detects -rogue flag', () => {
-      const com = createCom();
-
-      com.InitArgv(['quake', '-rogue']);
-
-      assert.equal(com.rogue, true);
-      assert.equal(com.standard_quake, false);
-      assert.equal(com.argv[0], 'quake');
-    });
-
     void test('-safe appends disable flags', () => {
       const com = createCom();
 
@@ -146,6 +137,53 @@ void describe('COM', () => {
       assert.ok(com.argv.includes('-nosound'));
       assert.ok(com.argv.includes('-nocdaudio'));
       assert.ok(com.argv.includes('-nomouse'));
+    });
+  });
+
+  void describe('CheckRegistered', () => {
+    /** A file system that holds the given files, for both ways of reading one. */
+    class FileCom extends COM {
+      readonly files: Record<string, ArrayBuffer> = {};
+
+      override LoadFile(filename: string): Promise<ArrayBuffer | null> {
+        return Promise.resolve(this.files[filename] ?? null);
+      }
+
+      override LoadOptionalFile(filename: string): Promise<ArrayBuffer | null> {
+        return this.LoadFile(filename);
+      }
+    }
+
+    /**
+     * Checks a file system that has a `gfx/pop.lmp` with the given bytes, or none.
+     * @returns What the check answered and what the `registered` variable says then.
+     */
+    async function checkWith(popLmp: number[] | null): Promise<{ readonly answer: boolean, readonly registered: number }> {
+      const com = new FileCom({
+        con: { Print() {}, DPrint() {}, PrintWarning() {}, PrintError() {}, PrintSuccess() {} },
+        sys: { Print() {}, FloatTime: () => 0 },
+        buildConfig: () => undefined,
+        urls: () => undefined,
+      });
+
+      if (popLmp !== null) {
+        com.files['gfx/pop.lmp'] = new Uint8Array(popLmp).buffer;
+      }
+
+      com.registered = createMutableCvarStub(0);
+
+      const answer = await com.CheckRegistered();
+
+      return { answer, registered: com.registered.value };
+    }
+
+    // Regression: a pop.lmp that was not Quake's own (by its CRC) stopped the boot with a CorruptedResourceError.
+    void test('data with a pop.lmp is registered, whatever the file holds', async () => {
+      assert.deepEqual(await checkWith([1, 2, 3]), { answer: true, registered: 1 });
+    });
+
+    void test('data without one is shareware', async () => {
+      assert.deepEqual(await checkWith(null), { answer: false, registered: 0 });
     });
   });
 
@@ -179,7 +217,6 @@ void describe('COM', () => {
       assert.deepEqual(com.searchpaths.map((search) => search.filename), ['lq1', 'hellwave']);
       assert.equal(com.gamedir?.[0].filename, 'hellwave');
       assert.equal(com.game, 'hellwave');
-      assert.equal(com.modified, true);
     });
 
     void test('keeps the state of one COM apart from another', async () => {

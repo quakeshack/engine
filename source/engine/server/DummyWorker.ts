@@ -25,5 +25,6 @@ eventBus.subscribe('worker.busy', (timeInMillis: number | string) => {
 });
 
 eventBus.subscribe('worker.error', () => {
+  // A plain error on purpose: it stands for any fault a worker did not expect.
   throw new Error('This is a test error from the Dummy Worker!');
 });

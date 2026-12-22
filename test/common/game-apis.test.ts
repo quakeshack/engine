@@ -3,14 +3,19 @@ import assert from 'node:assert/strict';
 
 import Vector from '../../source/shared/Vector.ts';
 import { moveTypes, solid } from '../../source/shared/Defs.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import ClientEntities, { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
+import Cvar from '../../source/engine/common/Cvar.ts';
 import GameModule from '../../source/engine/common/GameModule.ts';
 import { createClientEngineApi } from '../support/clientEngineApi.ts';
 import { ED, ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerArea } from '../../source/engine/server/physics/ServerArea.ts';
 import { ServerCollision } from '../../source/engine/server/physics/ServerCollision.ts';
-import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 import { defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource } from '../support/fixtures.ts';
+import { SzBuffer } from '../../source/engine/network/MSG.ts';
+import { withEngineMocks } from '../support/withEngineMocks.ts';
+import * as Protocol from '../../source/engine/network/Protocol.ts';
 
 const engineApi = createClientEngineApi();
 
@@ -46,18 +51,18 @@ void describe('ClientEngineAPI.Traceline', () => {
       collision: {
         clipMoveToEntity() {
           clipMoveCalls += 1;
-          return CollisionTrace.empty(Vector.origin);
+          return CollisionTrace.empty<ServerEdict>(Vector.origin);
         },
       },
     }, {
       collision: {
-        traceWorldLine(_start: Vector, end: Vector) {
-          return CollisionTrace.empty(end);
+        traceStaticWorldLine(_start: Vector, end: Vector) {
+          return CollisionTrace.empty<ServerEdict>(end);
         },
       },
       state: {
         clientEntities: {
-          *getEntities() {
+          *iterateEntities() {
           },
         },
       },
@@ -85,14 +90,14 @@ void describe('ClientEngineAPI.Traceline', () => {
       area,
     }, {
       collision: {
-        traceWorldLine(_start: Vector, end: Vector) {
-          return CollisionTrace.empty(end);
+        traceStaticWorldLine(_start: Vector, end: Vector) {
+          return CollisionTrace.empty<ServerEdict>(end);
         },
         clipMoveToEntity: collision.clipMoveToEntity.bind(collision),
       },
       state: {
         clientEntities: {
-          *getEntities() {
+          *iterateEntities() {
             yield target;
           },
         },
@@ -130,14 +135,14 @@ void describe('ClientEngineAPI.Traceline', () => {
       area,
     }, {
       collision: {
-        traceWorldLine(_start: Vector, end: Vector) {
-          return CollisionTrace.empty(end);
+        traceStaticWorldLine(_start: Vector, end: Vector) {
+          return CollisionTrace.empty<ServerEdict>(end);
         },
         clipMoveToEntity: collision.clipMoveToEntity.bind(collision),
       },
       state: {
         clientEntities: {
-          *getEntities() {
+          *iterateEntities() {
             yield skipped;
             yield filtered;
           },
@@ -166,7 +171,7 @@ void describe('ServerEngineAPI.Traceline', () => {
       calls: [] as Array<{ start: Vector; mins: Vector; maxs: Vector; end: Vector; type: number; passedict: ServerEdict | null }>,
       move(start: Vector, mins: Vector, maxs: Vector, end: Vector, type: number, passedict: ServerEdict | null) {
         this.calls.push({ start, mins, maxs, end, type, passedict });
-        return CollisionTrace.empty(end);
+        return CollisionTrace.empty<ServerEdict>(end);
       },
     };
 
@@ -198,6 +203,8 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
     // Only the class name of the owner is read.
     const ownerEntity = { classname: 'player' } as unknown as ServerEdict['entity'];
     let capturedInitialData = null;
+    // Only what SpawnEntity hands on is checked: the engine attaches whatever the game returns.
+    const preparedEntity = { classname: 'test_entity' } as unknown as ServerEntity;
 
     ownerEdict.entity = ownerEntity;
 
@@ -216,7 +223,7 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
         gameAPI: {
           prepareEntity(_edict, _classname, initialData) {
             capturedInitialData = initialData;
-            return true;
+            return preparedEntity;
           },
           spawnPreparedEntity() {
             return true;
@@ -227,9 +234,46 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
       const result = serverEngineAPI.SpawnEntity('test_entity', { owner: ownerEdict });
 
       assert.equal(result, spawnedEdict);
+      assert.equal(spawnedEdict.entity, preparedEntity);
     });
 
     assert.equal(capturedInitialData!.owner, ownerEntity);
+  });
+});
+
+/**
+ * Broadcasts one client event and says which of the two broadcast buffers it went into.
+ * @param expedited The flag the game passes.
+ * @returns The buffers that hold an event afterwards, by name.
+ */
+function broadcastBuffers(expedited: boolean): string[] {
+  const datagram = new SzBuffer(64, 'test datagram');
+  const expeditedDatagram = new SzBuffer(64, 'test expedited datagram');
+
+  withMockEngine(defaultMockEngine({ server: { datagram, expedited_datagram: expeditedDatagram } }), () => {
+    serverEngineAPI.BroadcastClientEvent(expedited, 14, new Vector(1, 2, 3));
+  });
+
+  const filled: string[] = [];
+
+  for (const [name, buffer] of [['datagram', datagram], ['expedited_datagram', expeditedDatagram]] as const) {
+    if (buffer.cursize > 0) {
+      assert.equal(new Uint8Array(buffer.data)[0], Protocol.svc.clientevent);
+      filled.push(name);
+    }
+  }
+
+  return filled;
+}
+
+void describe('ServerEngineAPI.BroadcastClientEvent', () => {
+  // The flag was inverted from the start (3fb3325b): `true` went behind the entity updates.
+  void test('an expedited event goes into the buffer sent before the entity updates', () => {
+    assert.deepEqual(broadcastBuffers(true), ['expedited_datagram']);
+  });
+
+  void test('any other event goes into the buffer sent after them, where svc.temp_entity went', () => {
+    assert.deepEqual(broadcastBuffers(false), ['datagram']);
   });
 });
 
@@ -297,7 +341,7 @@ void describe('ClientEngineAPI.SpawnClientEntity', () => {
       assert.equal(entity.classname, 'test_debris');
       assert.equal(entity.persistent, true);
       assert.equal(entity.isClientOwned(), true);
-      assert.deepEqual([...clientEntities.getEntities()], [entity]);
+      assert.deepEqual([...clientEntities.iterateEntities()], [entity]);
     });
   });
 
@@ -307,6 +351,53 @@ void describe('ClientEngineAPI.SpawnClientEntity', () => {
 
       assert.equal(entity.persistent, false);
     });
+  });
+});
+
+void describe('ClientEngineAPI.PlaySoundAt', () => {
+  /**
+   * Plays a sound at a place while the sound system says whether the place is audible.
+   * @returns What reached `S.StartSound`: entity, channel, origin, volume, attenuation.
+   */
+  function playAt(audible: boolean): Array<[number, number, number[], number, number]> {
+    const started: Array<[number, number, number[], number, number]> = [];
+    // The sound is only handed on, never read.
+    const sfx = { name: 'weapons/tink1.wav' } as unknown as Parameters<typeof engineApi.PlaySoundAt>[0];
+
+    withEngineMocks({
+      S: {
+        IsPositionAudible: () => audible,
+        StartSound(entityNum: number, channel: number, _sfx: unknown, origin: Vector, volume: number, attenuation: number): void {
+          started.push([entityNum, channel, Array.from(origin), volume, attenuation]);
+        },
+      },
+    }, () => {
+      engineApi.PlaySoundAt(sfx, new Vector(1, 2, 3), 0.5, 2);
+    });
+
+    return started;
+  }
+
+  void test('plays a sound that belongs to no entity where it is heard from', () => {
+    assert.deepEqual(playAt(true), [[-1, 0, [1, 2, 3], 0.5, 2]]);
+  });
+
+  void test('leaves out a sound the listener cannot hear', () => {
+    assert.deepEqual(playAt(false), []);
+  });
+});
+
+void describe('ClientEngineAPI.RegisterCvar', () => {
+  void test('marks the variable as owned by the game and the client, not the server', () => {
+    const name = 'test_client_engine_api_cvar';
+
+    try {
+      const cvar = engineApi.RegisterCvar(name, '1', Cvar.FLAG.ARCHIVE);
+
+      assert.equal(cvar.flags, Cvar.FLAG.ARCHIVE | Cvar.FLAG.GAME | Cvar.FLAG.CLIENT);
+    } finally {
+      Cvar.FindVar(name)?.free();
+    }
   });
 });
 

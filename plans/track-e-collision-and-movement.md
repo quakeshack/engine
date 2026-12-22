@@ -362,6 +362,9 @@ is no fixture. No new event, so `docs/events.md` is untouched.
 narrow phase is typed on server edicts; the friction defaults are `4` and `4` again, as in the original source;
 removing the in-thread browser server path stays a separate decision after 1.3.0.
 
+*The cast went on 2026-12-20, in [collision-to-common.md](collision-to-common.md) Phase 3:* the narrow phase is generic on a
+`CollisionEdict` contract, the client traces its own `ClientCollisionTarget` and gets it back as `trace.ent`, no cast.
+
 ## Testing
 
 - **New:** `test/physics/pmove-determinism.test.ts` (E1), tests for the two `CollisionModelSource` implementations, the

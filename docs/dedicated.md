@@ -47,7 +47,7 @@ Here is the list of available server console variables in QuakeShack:
 | `sv_stopspeed` | `100` | Minimum speed limit at which player movement comes to a complete halt. |
 | `sv_wateraccelerate` | `10` | Acceleration rate inside of water. |
 | `sv_waterfriction` | `4` | Friction applied while in water. |
-| `teamplay` | `0` | Enables team play configuration when set to `1` (game-specific rules). |
+| `teamplay` | `0` | Registered by the game. In id1, players with the same pants color are a team: `1` without friendly fire, `2` with it. |
 | `timelimit` | `0` | Time in minutes before a map naturally ends (`deathmatch` or `coop`) naturally ends. |
 
 ## Serverinfo

@@ -5,6 +5,6 @@ import { ClientEngineAPI } from '../../source/engine/client/ClientEngineAPI.ts';
  * @param edition The edition of the game data the API reports; the registered game by default.
  * @returns A fresh instance, independent of the one the page installs.
  */
-export function createClientEngineApi(edition = { registered: true, hipnotic: false, rogue: false }): ClientEngineAPI {
+export function createClientEngineApi(edition = { registered: true }): ClientEngineAPI {
   return new ClientEngineAPI(() => edition);
 }

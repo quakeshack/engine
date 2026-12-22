@@ -19,7 +19,7 @@ interface FakeClient {
 interface Scene {
   readonly messages: ServerMessages;
   readonly svs: { realtime: number; maxclients: number; readonly clients: FakeClient[] };
-  readonly server: { paused: boolean; num_edicts: number; readonly edicts: Array<{ isFree(): boolean; entity: { effects: number } }> };
+  readonly server: { paused: boolean; num_edicts: number; readonly edicts: Array<{ isFree(): boolean; entity: { effects: number } }>; readonly soundsAnnouncedThisFrame: Set<number> };
   /** The clients a datagram was built for, in order. */
   readonly built: number[];
   /** The clients a reliable message was flushed to, in order. */
@@ -54,6 +54,7 @@ function createScene(clientCount = 1): Scene {
       { isFree: () => true, entity: { effects: 0 } },
       { isFree: () => false, entity: { effects: Defs.effect.EF_MUZZLEFLASH | Defs.effect.EF_BRIGHTFIELD } },
     ],
+    soundsAnnouncedThisFrame: new Set<number>(),
   };
   const sv = {
     svs,

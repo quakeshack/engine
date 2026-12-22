@@ -23,7 +23,7 @@ async function typeLine(line: string): Promise<void> {
 const REALM = new URL('../support/serverCvarRealm.ts', import.meta.url);
 
 const INIT = Object.freeze({
-  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true, hipnotic: false, rogue: false }, argv: [], buildConfig: undefined,
+  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true }, argv: [], buildConfig: undefined,
 });
 
 /** The controller of a realm started by {@link createRealms}, and ways to look into the other realm and play the part of its game. */
@@ -33,8 +33,12 @@ interface TestRealm {
   prints: string[];
   /** The value of a cvar in the server's realm, `null` when it has no such cvar. */
   get(name: string): Promise<string | null>;
+  /** The value a cvar of the server's realm keeps for its next map, `null` when none waits. */
+  pending(name: string): Promise<string | null>;
   /** Makes the game in the server's realm set a cvar. */
   gameSets(name: string, value: string): Promise<string>;
+  /** Makes the server's realm start its next map, as far as the cvars are concerned. */
+  startMap(): Promise<string>;
   /** The console lines the server's realm ran, with who ran them. */
   executed(): Promise<string[]>;
   /** Sends a raw control message as the server would. */
@@ -98,7 +102,9 @@ async function createRealms({ own = {} }: { own?: Record<string, string> } = {})
     controller,
     prints,
     get: (name: string) => probe({ kind: 'get', name }) as Promise<string | null>,
+    pending: (name: string) => probe({ kind: 'pending', name }) as Promise<string | null>,
     gameSets: (name: string, value: string) => probe({ kind: 'set', name, value }) as Promise<string>,
+    startMap: () => probe({ kind: 'start-map' }) as Promise<string>,
     executed: () => probe({ kind: 'executed' }) as Promise<string[]>,
     send: (message: ControlToServer) => { channel.port1.postMessage({ control: message }); },
     async close() {
@@ -133,6 +139,7 @@ void describe('cvars and commands across two realms', () => {
       await realm.close();
     }
 
+    Cvar.realmState = null;
     Cvar.Shutdown();
   });
 
@@ -251,6 +258,103 @@ void describe('cvars and commands across two realms', () => {
 
     assert.equal(ran, 1);
     assert.deepEqual(await realm.executed(), []);
+  });
+
+  void describe('a latched variable (LATCH)', () => {
+    /** Makes this realm one that runs a map, as a client connected to the server does. */
+    function runMapHere(): void {
+      Cvar.realmState = { isServerActive: () => true, reportedCheats: () => undefined, isMapRunning: () => true };
+    }
+
+    void test('a change here while both run a map waits for the next map on both sides', async () => {
+      const realm = await open();
+
+      realm.controller.attachConsole();
+      runMapHere();
+
+      const rounds = Cvar.FindVar('hw_rounds')!;
+
+      rounds.set('4');
+
+      assert.equal(await realm.get('hw_rounds'), '10');
+      assert.equal(await realm.pending('hw_rounds'), '4');
+      await until(() => rounds.pending === '4');
+      assert.equal(rounds.string, '10');
+      assert.match(Cvar.WriteVariables(), /seta "hw_rounds" "4"/);
+    });
+
+    void test('the next map of the server puts the value in effect here too', async () => {
+      const realm = await open();
+
+      realm.controller.attachConsole();
+      runMapHere();
+      Cvar.FindVar('hw_rounds')!.set('4');
+      await realm.get('hw_rounds');
+      await realm.startMap();
+
+      const rounds = Cvar.FindVar('hw_rounds')!;
+
+      await until(() => rounds.string === '4');
+      assert.equal(rounds.pending, null);
+      assert.equal(await realm.pending('hw_rounds'), null);
+    });
+
+    void test('a change here while no map runs here is latched by the server, which decides, and shown so here', async () => {
+      const realm = await open();
+
+      realm.controller.attachConsole();
+
+      const rounds = Cvar.FindVar('hw_rounds')!;
+
+      rounds.set('4');
+      assert.equal(rounds.string, '4', 'no map here, so it applies here at first');
+
+      await until(() => rounds.string === '10');
+      assert.equal(rounds.pending, '4');
+      assert.equal(await realm.pending('hw_rounds'), '4');
+    });
+
+    void test('dropping what waits here drops it on the server', async () => {
+      const realm = await open();
+
+      realm.controller.attachConsole();
+      runMapHere();
+
+      const rounds = Cvar.FindVar('hw_rounds')!;
+
+      rounds.set('4');
+      await until(() => rounds.pending === '4');
+      rounds.set('10');
+
+      assert.equal(await realm.pending('hw_rounds'), null);
+      assert.equal(await realm.get('hw_rounds'), '10');
+    });
+
+    void test('a latched change of the game shows up here with both values', async () => {
+      const realm = await open();
+
+      realm.controller.attachConsole();
+      await realm.gameSets('hw_rounds', '6');
+
+      const rounds = Cvar.FindVar('hw_rounds')!;
+
+      await until(() => rounds.pending === '6');
+      assert.equal(rounds.string, '10');
+      assert.equal(await realm.get('hw_rounds'), '10', 'the value in effect stays on the server too');
+    });
+
+    void test('what waits on the server before the console is attached is there when it is', async () => {
+      const realm = await open();
+
+      // The answer of the probe comes behind the report of the change, on the same port.
+      await realm.gameSets('hw_rounds', '6');
+      realm.controller.attachConsole();
+
+      const rounds = Cvar.FindVar('hw_rounds')!;
+
+      assert.equal(rounds.string, '10');
+      assert.equal(rounds.pending, '6');
+    });
   });
 
   void test('the cvars stay with their values, but cannot be changed, once the server is gone', async () => {

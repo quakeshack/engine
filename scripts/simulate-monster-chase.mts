@@ -31,7 +31,7 @@ import { ServerMovement } from '../source/engine/server/physics/ServerMovement.t
 import { Navigation, type NavigationBox, NavigationHull } from '../source/engine/server/Navigation.ts';
 import type { ServerEdict } from '../source/engine/server/Edict.ts';
 import type Server from '../source/engine/server/Server.ts';
-import type { CollisionModelSource } from '../source/engine/server/physics/ServerCollisionSupport.ts';
+import type { CollisionModelSource } from '../source/engine/common/CollisionModelSource.ts';
 import { createMockEdict, createMockEntity, type MockEntity } from '../test/support/fixtures.ts';
 import { createModelLoadContext, createSilentConsole } from '../test/support/modelContext.ts';
 import { createCvarStub } from '../test/support/cvarStub.ts';
@@ -93,12 +93,12 @@ async function loadWorld(mapname: string): Promise<World> {
     getWorldEntity: () => worldEdict,
     getWorldModel: () => model,
     getModelByIndex: () => model,
-  } as unknown as CollisionModelSource;
+  } as unknown as CollisionModelSource<ServerEdict>;
   // ServerCollision asks its host for the edict list (the world is edict 0) and for the area tree, which is empty here.
   const host = {
     server: { edicts: [worldEdict], time: 0 },
     con: createSilentConsole(),
-    area: { tree: { queryAABB: () => [].values() }, hulls: new EntityHulls(modelSource) },
+    area: { tree: { iterateInAABB: () => [].values() }, hulls: new EntityHulls(modelSource) },
   } as unknown as CollisionHost;
   const collision = new ServerCollision(host, modelSource);
 

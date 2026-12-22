@@ -87,6 +87,17 @@ void describe('R.Init', () => {
     };
   }
 
+  // FrameUniforms no longer clamps gamma before it uploads it: the variable keeps its range itself
+  void test('keeps gamma from 0.5 to 1, whoever sets it', async () => {
+    await runInit();
+
+    Cvar.Set('gamma', 2);
+    assert.equal(rendererCvars.gamma.value, 1);
+
+    Cvar.Set('gamma', 0.1);
+    assert.equal(rendererCvars.gamma.value, 0.5);
+  });
+
   void test('creates the console variables in a fixed order, which `cvarlist` shows', async () => {
     const { cvars } = await runInit();
 

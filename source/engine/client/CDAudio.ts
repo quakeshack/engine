@@ -1,5 +1,4 @@
 import Cmd from '../common/Cmd.ts';
-import Cvar from '../common/Cvar.ts';
 import Q from '../../shared/Q.ts';
 import { eventBus } from '../common/EventBus.ts';
 import Con from '../common/Console.ts';
@@ -129,12 +128,6 @@ export default class CDAudio {
 
     if (S.bgmvolume.value === CDAudio.cdvolume) {
       return;
-    }
-
-    if (S.bgmvolume.value < 0.0) {
-      Cvar.Set('bgmvolume', 0.0);
-    } else if (S.bgmvolume.value > 1.0) {
-      Cvar.Set('bgmvolume', 1.0);
     }
 
     CDAudio.cdvolume = S.bgmvolume.value;

@@ -24,12 +24,11 @@ import { createEnvProbe } from '../support/envProbe.ts';
 import { assertNear } from '../support/assertions.ts';
 
 void describe('EnvProbeBaker.SizeOf and LevelsOf', () => {
-  void test('clamps the face size to 32..256 and rounds it to a power of two', () => {
+  void test('rounds the face size to the nearest power of two', () => {
     assert.equal(EnvProbeBaker.SizeOf(64), 64);
-    assert.equal(EnvProbeBaker.SizeOf(1), 32);
-    assert.equal(EnvProbeBaker.SizeOf(1000), 256);
+    assert.equal(EnvProbeBaker.SizeOf(80), 64);
     assert.equal(EnvProbeBaker.SizeOf(100), 128);
-    assert.equal(EnvProbeBaker.SizeOf(Number.NaN), 64);
+    assert.equal(EnvProbeBaker.SizeOf(256), 256);
   });
 
   void test('keeps mip levels down to 4 texels: five for 64, six for 128', () => {

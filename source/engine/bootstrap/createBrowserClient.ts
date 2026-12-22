@@ -28,6 +28,7 @@ import ScreenFrame from '../client/screen/ScreenFrame.ts';
 import COM from '../common/Com.ts';
 import Con from '../common/Console.ts';
 import Host from '../common/Host.ts';
+import { HostError } from '../common/Errors.ts';
 import Mod from '../common/Mod.ts';
 import NET from '../network/Network.ts';
 import InThreadServerController from '../server/InThreadServerController.ts';
@@ -144,7 +145,7 @@ export async function createBrowserClient(urls: URLs, buildConfig: BuildConfig):
       onNoclipAnglehack: (enabled) => { Host.noclip_anglehack = enabled; },
       publish: (name, ...args) => { eventBus.publishUntyped(name, ...args); },
       onSessionRequest: (request) => { ClientHost.HandleSessionRequest(request); },
-      onError: (message) => { relay?.closeAll(); Host.Error(message); },
+      onError: (message) => { relay?.closeAll(); Host.HandleCrash(new HostError(message)); },
       onCrash: (error) => { relay?.stop(); Host.HandleCrash(error); },
     });
 
@@ -157,6 +158,8 @@ export async function createBrowserClient(urls: URLs, buildConfig: BuildConfig):
       setListening: (listening) => { void Cmd.ExecuteString(listening ? 'listen 1' : 'listen 0'); },
     });
     relay.start();
+    // the relay is the page's, so it ends with the page's engine, before the network layer it pumps shuts down
+    eventBus.subscribe('host.shutting-down', () => { relay?.stop(); });
 
     if (__DEV__) {
       // A development build can replace its server worker with one made from the bundle the watch build wrote last.

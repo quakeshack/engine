@@ -62,7 +62,7 @@ async function createServerAsker(models: readonly string[]): Promise<Asker> {
   mod.known['progs/player.mdl'] = new BaseModel('progs/player.mdl');
   mod.serverKnown['progs/player.mdl'] = mod.known['progs/player.mdl'];
 
-  const api = new ServerEngineAPI({ server, mod } as unknown as Server, () => ({ registered: true, hipnotic: false, rogue: false }));
+  const api = new ServerEngineAPI({ server, mod } as unknown as Server, () => ({ registered: true }));
 
   return { duration: (name, frame) => api.GetSequenceDuration(name, frame), index: (name, sequence) => api.GetSequenceIndex(name, sequence) };
 }
@@ -82,7 +82,7 @@ async function createClientAsker(models: readonly string[]): Promise<Asker> {
 
 for (const [side, createAsker] of [['ServerEngineAPI', createServerAsker], ['ClientEngineAPI', createClientAsker]] as const) {
   void describe(`${side} sequence queries`, () => {
-    let previousPrecache: BaseModel[] = [];
+    let previousPrecache: Array<BaseModel | null> = [];
 
     beforeEach(() => {
       previousPrecache = clientRuntimeState.model_precache;

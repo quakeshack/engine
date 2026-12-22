@@ -52,6 +52,15 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
         2.  `unreliable`: Unordered, unreliable transmission (e.g., player positions).
 *   **Protocol**:
     *   Encapsulates the standard Quake network protocol (3-byte header) over the DataChannel.
+*   **Signaling socket lifetime**: the driver's own signaling WebSocket is open only while something
+    needs it: a hosted session (or one being created), or a joined client's socket that is not
+    disconnected yet (a joined client learns through it that its host left, by `peer-left`). When the
+    last of them ends, by `Listen(false)`, by the client closing its socket or by the game ending under
+    it (the host's `peer-left`, `session-closed`, a closed data channel), the driver sends
+    `leave-session`, closes the socket and cancels its reconnect. While it is needed, a dropped socket is
+    reopened every 5 seconds. `Shutdown` also stops the out-of-band ping probes, the host's out-of-band
+    connections and its keep-alive. Each ping probe has a signaling socket of its own
+    (`plans/session-ping-latency.md`), which `stopSessionPing` closes.
 
 ## Signaling Protocol
 

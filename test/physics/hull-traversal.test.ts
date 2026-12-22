@@ -6,7 +6,7 @@ import Vector from '../../source/shared/Vector.ts';
 import { content } from '../../source/shared/Defs.ts';
 import { BoxHull, ClipTree, Hull, PlaneTable } from '../../source/engine/common/collision/Hull.ts';
 import { Trace } from '../../source/engine/common/Pmove.ts';
-import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 import { buildHull, createPlaneSpec, createRandomHullCases, summarizeTrace, type HullSpec } from '../support/hullSpecs.ts';
 import { createRandom } from '../support/pmoveDeterminism.ts';
 

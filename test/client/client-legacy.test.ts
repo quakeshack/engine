@@ -9,7 +9,7 @@ import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import Particles from '../../source/engine/client/renderer/effects/Particles.ts';
 import { engineMocks } from '../support/engineMocks.ts';
 import type { ClientEngineAPI } from '../../source/engine/client/ClientEngineAPI.ts';
-import type { ClientDlight } from '../../source/engine/client/ClientEntities.ts';
+import type { ClientDynamicLight } from '../../source/engine/client/ClientEntities.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 import { createFlashModel } from '../support/skeletalModels.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
@@ -18,7 +18,7 @@ import { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 
 /**
  * Runs a callback with a real `ClientEntities` instance wired into the
- * registry, plus mocked `Host.frametime` so `ClientDlight.think()` behaves
+ * registry, plus mocked `Host.frametime` so `ClientDynamicLight.think()` behaves
  * deterministically.
  * @param callback
  */
@@ -39,7 +39,7 @@ void describe('DefaultClientEdictHandler.emit dynamic lights', () => {
   // `die` a tiny instant into the future (this used to be 0.001s-0.01s).
   // The moment the effect stops being refreshed (entity freed, effect flag
   // cleared), any frame gap larger than that tiny offset immediately made
-  // `ClientDlight.isFree()` true, which hard-culls the light from rendering
+  // `ClientDynamicLight.isFree()` true, which hard-culls the light from rendering
   // and skips `think()` entirely -- so it vanished in a single frame instead
   // of fading out. `die` must be renewed far enough ahead to survive at
   // least one missed frame so the light can fade out smoothly.
@@ -50,7 +50,7 @@ void describe('DefaultClientEdictHandler.emit dynamic lights', () => {
    * @param dl
    * @returns Radius samples, one per elapsed frame, ending at 0.
    */
-  function sampleRadiusUntilFree(clientEntities: ClientEntities, dl: ClientDlight): number[] {
+  function sampleRadiusUntilFree(clientEntities: ClientEntities, dl: ClientDynamicLight): number[] {
     const samples = [];
     for (let i = 0; i < 60 && !dl.isFree(); i++) {
       clientRuntimeState.time += (engineMocks.Host as { frametime: number }).frametime;

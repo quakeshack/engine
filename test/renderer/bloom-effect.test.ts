@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import { effect } from '../../source/shared/Defs.ts';
-import { advanceBloomAdaptation, getBloomBufferSize, getBloomDebugPreviewItems, getEntityBloomEmissiveScale, resolveBloomAdaptationTarget, resolveBloomDebugMode, resolveBloomDownsample } from '../../source/engine/client/renderer/postprocess/BloomEffect.ts';
+import { advanceBloomAdaptation, getBloomBufferSize, getBloomDebugPreviewItems, getEntityBloomEmissiveScale, resolveBloomAdaptationTarget } from '../../source/engine/client/renderer/postprocess/BloomEffect.ts';
 import type { GLRenderTexture } from '../../source/engine/client/GL.ts';
 
 /**
@@ -16,40 +16,10 @@ function fakeTexture(): GLRenderTexture {
 
 const bloomBlurShaderSource = readFileSync(new URL('../../source/engine/client/shaders/bloom-blur.frag', import.meta.url), 'utf8');
 
-void describe('resolveBloomDownsample', () => {
-  void test('clamps invalid divisors to the supported minimum', () => {
-    assert.equal(resolveBloomDownsample(0), 1);
-    assert.equal(resolveBloomDownsample(1), 1);
-    assert.equal(resolveBloomDownsample(-4), 1);
-  });
-
-  void test('caps divisors at the supported maximum', () => {
-    assert.equal(resolveBloomDownsample(4), 4);
-    assert.equal(resolveBloomDownsample(16), 8);
-  });
-});
-
 void describe('getBloomBufferSize', () => {
   void test('downsamples the bloom buffers while keeping a minimum size of one pixel', () => {
     assert.deepEqual(getBloomBufferSize(1920, 1080, 4), { width: 480, height: 270 });
     assert.deepEqual(getBloomBufferSize(3, 2, 4), { width: 1, height: 1 });
-  });
-
-  void test('uses the sanitized downsample divisor', () => {
-    assert.deepEqual(getBloomBufferSize(640, 360, 99), { width: 80, height: 45 });
-  });
-});
-
-void describe('resolveBloomDebugMode', () => {
-  void test('clamps invalid preview modes to off', () => {
-    assert.equal(resolveBloomDebugMode(-1), 0);
-    assert.equal(resolveBloomDebugMode(0), 0);
-  });
-
-  void test('caps preview modes to the supported range', () => {
-    assert.equal(resolveBloomDebugMode(1), 1);
-    assert.equal(resolveBloomDebugMode(4), 4);
-    assert.equal(resolveBloomDebugMode(99), 4);
   });
 });
 

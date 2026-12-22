@@ -1,6 +1,6 @@
 import Vector from '../../../shared/Vector.ts';
 import { content } from '../../../shared/Defs.ts';
-import { type BrushModel } from '../Mod.ts';
+import type { BrushModel } from '../model/BSP.ts';
 
 /* eslint-disable jsdoc/require-returns */
 

@@ -62,7 +62,12 @@ export interface ModelLoadOptions {
    * there is none, and saves the lookup, which costs a request per realm in a browser.
    */
   readonly sidecar: boolean;
+  /**
+   * Build the shirt and pants translation of an alias model's skins, for each player's colors. Only a realm with a
+   * renderer builds it; other model types ignore it.
+   */
+  readonly playerColors: boolean;
 }
 
 /** The options of a plain load: bounds and metadata only where the realm allows it. */
-export const DEFAULT_MODEL_LOAD_OPTIONS: ModelLoadOptions = Object.freeze({ collisionGeometry: false, sidecar: true });
+export const DEFAULT_MODEL_LOAD_OPTIONS: ModelLoadOptions = Object.freeze({ collisionGeometry: false, sidecar: true, playerColors: false });

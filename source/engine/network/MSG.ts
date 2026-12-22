@@ -2,6 +2,7 @@ import type { ClientEventValue, SerializableType } from '../../shared/GameInterf
 import Q from '../../shared/Q.ts';
 import Vector from '../../shared/Vector.ts';
 import * as Protocol from '../network/Protocol.ts';
+import { SysError } from '../common/Errors.ts';
 
 type SerializableVectorLike = ArrayLike<number>;
 type ServerSerializableValue = SerializableType | object;
@@ -28,7 +29,7 @@ type RegisteredSerializableHandler = {
  * Stand-in until a client registers the reader of a type whose handlers did not bring one.
  */
 function missingClientDeserializer(): never {
-  throw new Error('MSG: no client deserializer registered for this serializable type');
+  throw new SysError('MSG: no client deserializer registered for this serializable type');
 }
 
 const serializableHandlers: RegisteredSerializableHandler[] = [];

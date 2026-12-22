@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 import { installGlobals } from '../support/globals.ts';
 import SessionDiscovery, { type DiscoveredSession, type SessionDiscoveryStatus } from '../../source/engine/client/menu/SessionDiscovery.ts';
 import '../support/consoleBridge.ts';
+import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 
 /**
@@ -554,6 +555,73 @@ void describe('SessionDiscovery ping probes', () => {
         assert.equal(bySessionId.measuring.pingUnreachable, false);
 
         unsubscribe();
+      });
+    });
+  });
+});
+
+// The menu's session list stays subscribed when the page's engine quits: the channel has to end with the engine, or
+// it reconnects to the master server after `Sys.Quit` (plans/plan-file-sync.md, "Left open from that run").
+void describe('SessionDiscovery at host.shutting-down', () => {
+  void test('closes the channel and stops its probes, and nothing reaches the subscriber after that', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    await withMockDiscoveryRegistry('hellwave', async (webRTCDriver) => {
+      await withMockWebSocket(() => {
+        const received: DiscoveredSession[][] = [];
+        const unsubscribe = SessionDiscovery.subscribe((sessions) => received.push(sessions));
+        const ws = FakeWebSocket.instances[0];
+        ws.simulateOpen();
+        ws.simulateMessage({ type: 'server-list', servers: [{ sessionId: 'a', serverInfo: { mod: 'hellwave' } }] });
+        const onPing = webRTCDriver.onPingCallbacks.get('a')!;
+        const notifyCount = received.length;
+
+        eventBus.publish('host.shutting-down');
+
+        assert.equal(ws.readyState, 3); // CLOSED
+        assert.deepEqual(webRTCDriver.stopCalls, ['a']);
+
+        onPing(42); // a probe answer already on its way
+        t.mock.timers.tick(5000);
+
+        assert.equal(received.length, notifyCount);
+        assert.equal(FakeWebSocket.instances.length, 1);
+
+        unsubscribe(); // the game may still let go of its subscription later
+      });
+    });
+  });
+
+  void test('cancels a reconnect that was waiting when the engine shut down', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    await withMockDiscoveryRegistry('hellwave', async () => {
+      await withMockWebSocket(() => {
+        const unsubscribe = SessionDiscovery.subscribe(() => {});
+        FakeWebSocket.instances[0].simulateOpen();
+        FakeWebSocket.instances[0].simulateClose();
+
+        eventBus.publish('host.shutting-down');
+        t.mock.timers.tick(5000);
+
+        assert.equal(FakeWebSocket.instances.length, 1);
+
+        unsubscribe();
+      });
+    });
+  });
+
+  void test('leaves no listener on the engine bus once the last subscriber is gone', async () => {
+    await withMockDiscoveryRegistry('hellwave', async () => {
+      await withMockWebSocket(() => {
+        const listenersBefore = eventBus.listenerCount;
+        const unsubscribeA = SessionDiscovery.subscribe(() => {});
+        const unsubscribeB = SessionDiscovery.subscribe(() => {});
+
+        unsubscribeA();
+        unsubscribeB();
+
+        assert.equal(eventBus.listenerCount, listenersBefore);
       });
     });
   });

@@ -15,6 +15,7 @@ import type { MenuPic as MenuPicValue } from '../engine/client/Menu.ts';
 import type { SFX as SFXValue } from '../engine/client/Sound.ts';
 import type CvarValue from '../engine/common/Cvar.ts';
 import type Vector from './Vector.ts';
+import type { ServerEntity } from './ServerEntity.ts';
 import type { gameCapabilities } from './Defs.ts';
 import type { PmoveConfiguration as PmoveConfigurationValue, PmoveQuake2Configuration as PmoveQuake2ConfigurationValue } from '../shared/Pmove.ts';
 import type { BaseModel } from '../engine/common/model/BaseModel.ts';
@@ -32,6 +33,8 @@ export type ServerEngineAPI = Readonly<ServerEngineApiValue>;
 export type CommonEngineAPI = Readonly<CommonEngineApiValue>;
 export type ClientEdict = Readonly<ClientEdictValue>;
 export type ServerEdict = Readonly<ServerEdictValue>;
+/** What the engine expects of a game's server entity (`ServerEdict.entity`); declared in its own file. */
+export type { NavigationTeleport, ServerEntity } from './ServerEntity.ts';
 
 export type GLTexture = GLTextureValue;
 export type SpritePlayback = SpritePlaybackValue;
@@ -39,6 +42,7 @@ export type { DrawSpriteOptions } from '../engine/client/Draw.ts';
 export type { LoadSpriteOptions } from '../engine/client/renderer/sprite/SpriteAssets.ts';
 export type BitmapFont = BitmapFontValue;
 export type Cvar = Readonly<CvarValue>;
+export type { CvarOptions } from '../engine/common/Cvar.ts';
 
 // Menu widgets are mutable-by-design (game code configures labels/items directly), so these
 // are plain aliases rather than Readonly wrappers.
@@ -139,9 +143,10 @@ export type ClientDamageEvent = {
 export type HostAlertSeverity = 'info' | 'error';
 
 /**
- * Payload for the `host.alert` event, published by `Host.EndGame`/`Host.Error` instead of
- * calling into the menu system directly -- game code decides independently whether/how to
- * present it (see docs/events.md#host).
+ * Payload for the `host.alert` event, published by `ClientHost.EndGame` (`info`: the server
+ * dropped the player; not at the end of a demo) and `Host.HandleCrash` recovering from a `HostError` (`error`) instead of calling
+ * into the menu system directly -- game code decides independently whether/how to present it
+ * (see docs/events.md#host).
  */
 export interface HostAlertEvent {
   readonly title: string;
@@ -341,7 +346,8 @@ export interface ClientGameInterface {
   /**
    * Called when the client disconnects from the server, right before the engine drops its
    * reference to this instance. Not called on a changelevel: the engine replaces the instance with
-   * a new one.
+   * a new one. Called only after `init()`: a client that leaves while the map still loads drops
+   * the instance without either, so this may rely on what `init()` set up.
    *
    * The order on a disconnect is: `shutdown()`, then `client.disconnected` is published, then the
    * map's `eventBus` listeners are released. A game that unsubscribes in `shutdown()` therefore
@@ -406,7 +412,7 @@ export interface ClientGameInterface {
   /**
    * Calculates the first-person view of a frame, in place of the engine's (bob, roll into a strafe, damage kick,
    * idle sway, smoothing of steps). The engine does the pitch drift before, and after it: the model and frame of
-   * the weapon, `updateRefDef`, and the chase camera. `ClientEngineAPI.View.calculateDefault` is the engine's own
+   * the weapon, `updateRefDef`, and the chase camera. `ClientEngineAPI.View.CalculateDefault` is the engine's own
    * calculation, for a game that wants it and adjusts the result. Leave it out to get the engine's.
    * @param input What the view is calculated from.
    * @param result Where the eye and the weapon go. Write every member.
@@ -609,16 +615,31 @@ export interface ServerGameInterface {
   ClientBegin?(clientEdict: ServerEdict): void;
 
   /**
+   * Optional. Whether the `give` cheat may spawn an entity of this class in front of a player. Without it `give` gives
+   * nothing.
+   */
+  canGive?(classname: string): boolean;
+
+  /**
+   * Optional. Whether two entities play on the same team: `aim` does not pick a teammate as its target, and `say_team`
+   * reaches only the sender's teammates. Without it nobody is a teammate, so `aim` takes every target and `say_team`
+   * reaches everybody.
+   */
+  areTeammates?(first: ServerEdict, second: ServerEdict): boolean;
+
+  /**
    * Maps an entity classname to the field names the engine replicates to clients for that class.
    */
   getClientEntityFields(): Record<string, string[]>;
 
   /**
-   * First half of entity creation: attaches a game entity of the given class to the edict and
-   * applies the initial data.
-   * @returns False when the class is unknown or must not exist in the current game mode.
+   * First half of entity creation: creates a game entity of the given class for the edict (or reuses the one it holds
+   * when that is of the same class) and applies the initial data. The engine attaches the returned entity to the edict
+   * (`edict.entity`) once this returns, so nothing here may call the edict's methods that work on its entity
+   * (`setOrigin`, `setModel`, `setSize`, linking).
+   * @returns The entity, or `null` when the class is unknown or must not exist in the current game mode.
    */
-  prepareEntity(edict: ServerEdict, classname: string, initialData?: EdictData): boolean;
+  prepareEntity(edict: ServerEdict, classname: string, initialData?: EdictData): ServerEntity | null;
 
   /**
    * Second half of entity creation: runs the spawn logic of an entity set up by `prepareEntity`.

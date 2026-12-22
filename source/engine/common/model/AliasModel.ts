@@ -172,8 +172,8 @@ export class AliasModel extends BaseModel {
   /** Bounding radius consumed by the renderer. */
   boundingradius = 0;
 
-  /** True when this is a player model that supports color translation. */
-  player = false;
+  /** True when the skins carry the shirt and pants translation the renderer colors players with (`ModelLoadOptions.playerColors`). */
+  playerColors = false;
 
   constructor(name: string) {
     super(name);
@@ -195,7 +195,7 @@ export class AliasModel extends BaseModel {
     this.frames = [];
     this.skins = [];
     this.boundingradius = 0;
-    this.player = false;
+    this.playerColors = false;
   }
 
   /**
@@ -204,6 +204,10 @@ export class AliasModel extends BaseModel {
    */
   override get hasCollisionGeometry(): boolean {
     return this._triangles.length > 0;
+  }
+
+  override get hasPlayerColors(): boolean {
+    return this.playerColors;
   }
 
   /**

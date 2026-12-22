@@ -40,7 +40,7 @@ function createServices(): { services: ServerRuntimeServices, host: StandInHost,
       com: { LoadFile: () => Promise.resolve(null), WriteGeneratedFile: () => Promise.resolve(true) },
       host,
       view: { CalcRoll: () => 0 },
-      gameEdition: () => ({ registered: true, hipnotic: false, rogue: false }),
+      gameEdition: () => ({ registered: true }),
       // The stand-ins have the members a runtime is built from and the tests look at.
     } as unknown as ServerRuntimeServices,
   };

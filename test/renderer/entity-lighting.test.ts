@@ -140,7 +140,7 @@ void describe('EntityLighting', () => {
       restores.push(
         patchMembers(LightSampler, { LightPoint: () => [sampled[0].copy(), sampled[1].copy()] }),
         useHostOf({ frametime: 0.1 }),
-        useClientStateOf({ state: { viewent: null, maxclients: 1, clientEntities: { dlights } } }),
+        useClientStateOf({ state: { viewmodelEntity: null, maxclients: 1, clientEntities: { dlights } } }),
       );
     });
 

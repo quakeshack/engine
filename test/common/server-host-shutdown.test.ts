@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import Cmd from '../../source/engine/common/Cmd.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 import type { SzBuffer } from '../../source/engine/network/MSG.ts';
 import type { ServerDependencies } from '../../source/engine/server/ServerDependencies.ts';
@@ -148,6 +149,26 @@ void describe('ServerHost.ShutdownServer', () => {
       assert.deepEqual(getMessageCalls, []);
       assert.deepEqual(sendMessageCalls, []);
       assert.deepEqual(droppedClients, []);
+    });
+  });
+
+  // Hellwave restarts its map when the last player leaves; at shutdown that change used to reach the console after the
+  // server was gone ("Only the server may changelevel" at `quit`).
+  void test('a game that changes the level while its clients are dropped changes none', () => {
+    const client = createMockShutdownClient({ connectionState: QSocket.STATE_CONNECTED, cursize: 0 });
+
+    withMockShutdown({ clients: [client] }, ({ serverHost, sv }) => {
+      const previousText = Cmd.text;
+      Cmd.text = '';
+      sv.dropClient = () => { sv.engineAPI.ChangeLevel('start'); };
+
+      try {
+        serverHost.ShutdownServer();
+
+        assert.equal(Cmd.text, '');
+      } finally {
+        Cmd.text = previousText;
+      }
     });
   });
 });

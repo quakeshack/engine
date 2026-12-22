@@ -3,6 +3,24 @@ import { eventBus } from './EventBus.ts';
 import Cvar from './Cvar.ts';
 import W from './W.ts';
 import type { ConsoleCapture, ConsoleOutput } from './Services.ts';
+import type { ConsoleSeverity } from '../../shared/EngineEvents.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
+
+/**
+ * Codes a message can start with to change how its line is shown: Quake's two colors and QuakeShack's line that
+ * stays out of the notify lines. The code itself is not printed.
+ */
+const enum LegacyColorCode {
+  /** Quake's chat color (palette index 47). */
+  CHAT = 1,
+  /** Quake's highlight color (palette index 95), as on the level name. */
+  HIGHLIGHT = 2,
+  /** The line is not shown among the notify lines at the top of the screen (QuakeShack only). */
+  NO_NOTIFY = 3,
+}
+
+/** How severities rank: a line takes the most serious of the calls that wrote it. */
+const SEVERITY_RANK: Readonly<Record<ConsoleSeverity, number>> = { info: 0, warning: 1, error: 2 };
 
 /** A single line entry in the console text buffer. */
 export interface ConsoleLine {
@@ -10,6 +28,8 @@ export interface ConsoleLine {
   time: number;
   color: Vector;
   doNotNotify: boolean;
+  /** The most serious of the calls that wrote to this line. */
+  severity: ConsoleSeverity;
 }
 
 /** What the console needs from the realm it runs in. */
@@ -103,36 +123,53 @@ export class Console {
       return;
     }
 
-    const lineColor = color ?? new Vector(1.0, 1.0, 1.0);
+    this.#print(msg, color, 'info');
+  }
+
+  /**
+   * Writes text to the buffer and publishes every line it finishes as `console.print-line`.
+   * @param msg The text, which may start with a legacy color code.
+   * @param color The color of a line this text starts.
+   * @param severity How serious the text is: the line it ends in takes the most serious of the texts written to it.
+   */
+  #print(msg: string, color: Vector | undefined, severity: ConsoleSeverity): void {
+    let lineColor = color ?? new Vector(1.0, 1.0, 1.0);
     let doNotNotify = false;
+    let text = msg;
 
     this.backscroll = 0;
 
-    // CR: handle legacy color codes at the start of the message
-    if (msg.charCodeAt(0) <= 3) {
-      switch (msg.charCodeAt(0)) {
-        case 1:
-          lineColor.set(Console.#paletteColor(47));
-          break;
-        case 2:
-          lineColor.set(Console.#paletteColor(95));
-          break;
-        case 3: // QuakeShack only
-          doNotNotify = true;
-          break;
-      }
-      msg = msg.substring(1);
+    switch (msg.charCodeAt(0) as LegacyColorCode) {
+      case LegacyColorCode.CHAT:
+        lineColor = new Vector(...Console.#paletteColor(47));
+        text = msg.substring(1);
+        break;
+      case LegacyColorCode.HIGHLIGHT:
+        lineColor = new Vector(...Console.#paletteColor(95));
+        text = msg.substring(1);
+        break;
+      case LegacyColorCode.NO_NOTIFY:
+        doNotNotify = true;
+        text = msg.substring(1);
+        break;
+      default:
+        break;
     }
-    for (let i = 0; i < msg.length; i++) {
+
+    for (let i = 0; i < text.length; i++) {
       if (!this.text[this.current]) {
-        this.text[this.current] = { text: '', time: this.#clock() || 0, color: lineColor, doNotNotify };
+        this.text[this.current] = { text: '', time: this.#clock() || 0, color: lineColor, doNotNotify, severity };
       }
-      if (msg.charCodeAt(i) === 10) {
-        const line = this.text[this.current].text;
+      const currentLine = this.text[this.current];
+      if (SEVERITY_RANK[severity] > SEVERITY_RANK[currentLine.severity]) {
+        currentLine.severity = severity;
+      }
+      if ((text.charCodeAt(i) as CharacterCode) === CharacterCode.LINE_FEED) {
+        const line = currentLine.text;
         if (this.captureBuffer !== null) {
           this.captureBuffer.push(line);
         }
-        eventBus.publish('console.print-line', line);
+        eventBus.publish('console.print-line', line, currentLine.severity);
         if (this.text.length >= 1024) {
           this.text = this.text.slice(-512);
           this.current = this.text.length;
@@ -141,7 +178,7 @@ export class Console {
         }
         continue;
       }
-      this.text[this.current].text += String.fromCharCode(msg.charCodeAt(i));
+      currentLine.text += text[i];
     }
   }
 
@@ -164,8 +201,7 @@ export class Console {
       return;
     }
 
-    // TODO: make Con.Print make emit this as a console.warn
-    this.Print(msg, new Vector(1.0, 1.0, 0.3));
+    this.#print(msg, new Vector(1.0, 1.0, 0.3), 'warning');
   }
 
   PrintError(msg: string): void {
@@ -174,8 +210,7 @@ export class Console {
       return;
     }
 
-    // TODO: make Con.Print make emit this as a console.error
-    this.Print(msg, new Vector(1.0, 0.3, 0.3));
+    this.#print(msg, new Vector(1.0, 0.3, 0.3), 'error');
   }
 
   PrintSuccess(msg: string): void {

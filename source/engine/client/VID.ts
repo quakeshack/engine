@@ -1,5 +1,6 @@
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { eventBus } from '../common/EventBus.ts';
+import { SysError } from '../common/Errors.ts';
 
 class FullscreenCommand extends ConsoleCommand {
   override async run(): Promise<void> {
@@ -53,7 +54,7 @@ export default class VID {
   static Init(): void {
     const mainwindow = document.getElementById('mainwindow');
     if (!(mainwindow instanceof HTMLCanvasElement)) {
-      throw new Error('Missing required canvas #mainwindow');
+      throw new SysError('Missing required canvas #mainwindow');
     }
     VID.mainwindow = mainwindow;
 
@@ -61,7 +62,7 @@ export default class VID {
 
     const progress = document.getElementById('progress');
     if (progress === null || progress.parentElement === null) {
-      throw new Error('Missing required progress indicator');
+      throw new SysError('Missing required progress indicator');
     }
     progress.parentElement.removeChild(progress);
 

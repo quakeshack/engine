@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { describe, mock, test } from 'node:test';
 
 import { createTestNetwork } from '../support/fixtures.ts';
+import { createCvarStub } from '../support/cvarStub.ts';
+import { pendingTimers } from '../support/timers.ts';
 import { ABSENT, installGlobals } from '../support/globals.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import NET from '../../source/engine/network/Network.ts';
 import type { URLs } from '../../source/engine/build-config';
-import { BaseDriver, LoopDriver, QSocket, WebRTCDriver } from '../../source/engine/network/NetworkDrivers.ts';
+import { BaseDriver, LoopDriver, QSocket, WebRTCDriver, WebSocketDriver } from '../../source/engine/network/NetworkDrivers.ts';
 
 class RecordingDriver extends BaseDriver {
   calls: Array<[string, QSocket, number?]> = [];
@@ -87,6 +89,188 @@ void describe('NetworkDrivers', () => {
     assert.equal(serverSock.CanSendMessage(), true);
     assert.equal(clientSock.transportState?.kind, 'loopback');
     assert.equal(clientSock.transportState?.peer, serverSock);
+  });
+
+  // Before, the second datagram threw HostError, which ended the game in a frame whose entities filled the datagram.
+  void test('LoopDriver drops an unreliable message the receive buffer has no room for, and carries the next one', () => {
+    const net = createTestNetwork();
+    net.message = new SzBuffer(65536, 'net message with room for a datagram');
+    const driver = new LoopDriver(net);
+    const serverSock = driver.Connect('local')!;
+    const clientSock = driver.CheckNewConnections()!;
+    // Two of these do not fit the 64 KiB receive buffer together.
+    const large = new SzBuffer(40000, 'large datagram');
+    const small = new SzBuffer(16, 'small datagram');
+
+    large.cursize = large.maxsize;
+    new Uint8Array(large.data)[0] = 1;
+    small.writeByte(2);
+
+    assert.equal(serverSock.SendUnreliableMessage(large), 1);
+    assert.equal(serverSock.SendUnreliableMessage(large), 1);
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(net.message.cursize, 40000);
+    assert.equal(clientSock.GetMessage(), 0, 'the second one was dropped');
+
+    assert.equal(serverSock.SendUnreliableMessage(small), 1);
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(new Uint8Array(net.message.data)[0], 2);
+  });
+});
+
+/** Minimal mock browser `WebSocket` for a game connection: records every send with the ready state it happened in. */
+class MockGameWebSocket {
+  url: string;
+  readyState = 0;
+  binaryType = 'blob';
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: Array<{ bytes: Uint8Array, readyState: number }> = [];
+
+  constructor(url: URL | string, registry_: MockGameWebSocket[]) {
+    this.url = String(url);
+    registry_.push(this);
+  }
+
+  send(data: ArrayBuffer): void {
+    this.sent.push({ bytes: new Uint8Array(data), readyState: this.readyState });
+  }
+
+  close(_code?: number): void {
+    this.readyState = 3; // the real WebSocket.CLOSED value
+  }
+}
+
+interface WebSocketDelays {
+  send?: number;
+  sendJitter?: number;
+  receive?: number;
+  receiveJitter?: number;
+  /** What `Math.random` answers, one per call (0.5 is no jitter). */
+  random?: number[];
+}
+
+/**
+ * Connects a client `WebSocketDriver` to a mock server socket that is already open, with the
+ * `net_delay_*` variables set and `setTimeout`/`Date` mocked from time 0.
+ * @param delays The delay variables and the random draws for their jitter.
+ * @param callback The test.
+ */
+function withWebSocketClientScenario(delays: WebSocketDelays, callback: (scenario: { net: NET, sock: QSocket, ws: MockGameWebSocket }) => void): void {
+  const net = createTestNetwork();
+  net.delay_send = createCvarStub(delays.send ?? 0);
+  net.delay_send_jitter = createCvarStub(delays.sendJitter ?? 0);
+  net.delay_receive = createCvarStub(delays.receive ?? 0);
+  net.delay_receive_jitter = createCvarStub(delays.receiveJitter ?? 0);
+
+  const createdWebSockets: MockGameWebSocket[] = [];
+  const restoreGlobals = installGlobals({
+    WebSocket: class extends MockGameWebSocket {
+      constructor(url: URL | string) {
+        super(url, createdWebSockets);
+      }
+    },
+  });
+  const originalRandom = Math.random;
+  const randomValues = [...delays.random ?? []];
+  Math.random = () => randomValues.shift() ?? 0.5;
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+
+  try {
+    const driver = new WebSocketDriver(net);
+    driver.Init();
+    const sock = driver.Connect('ws://game.test:26000/')!;
+    const ws = createdWebSockets.at(-1)!;
+    ws.readyState = 1;
+    ws.onopen!();
+
+    callback({ net, sock, ws });
+  } finally {
+    mock.timers.reset();
+    Math.random = originalRandom;
+    restoreGlobals();
+  }
+}
+
+/**
+ * Builds a frame as `WebSocketDriver` puts it on the wire: type, 16-bit length, payload.
+ * @param type 1 for a reliable message, 2 for an unreliable one.
+ * @param payload The single payload byte.
+ * @returns The frame.
+ */
+function buildWebSocketFrame(type: number, payload: number): ArrayBuffer {
+  return new Uint8Array([type, 1, 0, payload]).buffer;
+}
+
+/**
+ * @param payload The single payload byte.
+ * @returns A one-byte message to send.
+ */
+function buildOneByteMessage(payload: number): SzBuffer {
+  const message = new SzBuffer(16, 'websocket-delay');
+  message.writeByte(payload);
+  return message;
+}
+
+void describe('WebSocketDriver net_delay_*', () => {
+  // A WebSocket is an ordered stream and the frames carry no sequence number: jitter that swapped
+  // two messages turned up as protocol errors that were not the code's.
+  void test('with jitter, two reliable messages are read in the order they arrived', () => {
+    // 100 ms ± 50: the first draws 150 ms, the second 50 ms.
+    withWebSocketClientScenario({ receive: 100, receiveJitter: 100, random: [1, 0] }, ({ net, sock, ws }) => {
+      ws.onmessage!({ data: buildWebSocketFrame(1, 7) });
+      ws.onmessage!({ data: buildWebSocketFrame(1, 8) });
+
+      mock.timers.tick(150);
+
+      assert.equal(net.GetMessage(sock), 1);
+      assert.equal(new Uint8Array(net.message.data)[0], 7);
+      assert.equal(net.GetMessage(sock), 1);
+      assert.equal(new Uint8Array(net.message.data)[0], 8);
+    });
+  });
+
+  void test('with jitter, two reliable messages go out in the order they were sent', () => {
+    withWebSocketClientScenario({ send: 100, sendJitter: 100, random: [1, 0] }, ({ sock, ws }) => {
+      sock.SendMessage(buildOneByteMessage(7));
+      sock.SendMessage(buildOneByteMessage(8));
+
+      mock.timers.tick(150);
+
+      assert.deepEqual(ws.sent.map(({ bytes }) => bytes[3]), [7, 8]);
+    });
+  });
+
+  void test('Close drops the messages still held back instead of sending them to the closed socket', () => {
+    withWebSocketClientScenario({ send: 100 }, ({ sock, ws }) => {
+      sock.SendMessage(buildOneByteMessage(7));
+      sock.Close();
+
+      mock.timers.tick(1000);
+
+      assert.deepEqual(ws.sent, []);
+    });
+  });
+
+  // The close event came after the message on the wire: it took effect at once, the client read an
+  // empty queue, marked the socket disconnected and never read the message.
+  void test('a close from the server waits behind the messages still held back', () => {
+    withWebSocketClientScenario({ receive: 100 }, ({ net, sock, ws }) => {
+      ws.onmessage!({ data: buildWebSocketFrame(1, 7) });
+      ws.readyState = 3;
+      ws.onclose!();
+
+      assert.equal(net.GetMessage(sock), 0);
+
+      mock.timers.tick(100);
+
+      assert.equal(net.GetMessage(sock), 1);
+      assert.equal(new Uint8Array(net.message.data)[0], 7);
+      assert.equal(net.GetMessage(sock), 0);
+      assert.equal(net.GetMessage(sock), -1);
+    });
   });
 });
 
@@ -408,7 +592,7 @@ class MockSignalingWebSocket {
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void | Promise<void>) | null = null;
   onerror: (() => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event: { code: number, reason: string }) => void) | null = null;
 
   constructor(url: string, registry_: MockSignalingWebSocket[]) {
     this.url = url;
@@ -422,6 +606,31 @@ class MockSignalingWebSocket {
   close() {
     this.readyState = 3; // matches the real WebSocket.CLOSED value
   }
+}
+
+/**
+ * Installs the browser globals a `WebRTCDriver` reaches for, each mock registering what it creates.
+ * @param createdWebSockets Receives every signaling socket the driver opens.
+ * @param createdPeerConnections Receives every peer connection the driver creates.
+ * @returns A function that puts the globals back.
+ */
+function installWebRTCGlobals(createdWebSockets: MockSignalingWebSocket[], createdPeerConnections: MockRTCPeerConnection[]): () => void {
+  return installGlobals({
+    WebSocket: class extends MockSignalingWebSocket {
+      constructor(url: string) {
+        super(url, createdWebSockets);
+      }
+    },
+    RTCPeerConnection: class extends MockRTCPeerConnection {
+      constructor(config: unknown) {
+        super(config, createdPeerConnections);
+      }
+    },
+    RTCSessionDescription: MockRTCSessionDescription,
+    RTCIceCandidate: MockRTCIceCandidate,
+    location: { protocol: 'http:', hostname: 'localhost' },
+    window: { addEventListener() {}, removeEventListener() {} },
+  });
 }
 
 /**
@@ -478,26 +687,11 @@ async function deliverSignalingMessage(ws: MockSignalingWebSocket, message: obje
  * the full create-session/session-created handshake, which the OOB path never touches anyway.
  * @param callback
  */
-async function withOobHostScenario(callback: (scenario: { driver: WebRTCDriver, ws: MockSignalingWebSocket, createdPeerConnections: MockRTCPeerConnection[] }) => Promise<void>) {
+async function withOobHostScenario(callback: (scenario: { driver: WebRTCDriver, ws: MockSignalingWebSocket, createdWebSockets: MockSignalingWebSocket[], createdPeerConnections: MockRTCPeerConnection[] }) => Promise<void> | void) {
   const net = createTestNetwork();
   const createdWebSockets: MockSignalingWebSocket[] = [];
   const createdPeerConnections: MockRTCPeerConnection[] = [];
-  const restoreGlobals = installGlobals({
-    WebSocket: class extends MockSignalingWebSocket {
-      constructor(url: string) {
-        super(url, createdWebSockets);
-      }
-    },
-    RTCPeerConnection: class extends MockRTCPeerConnection {
-      constructor(config: unknown) {
-        super(config, createdPeerConnections);
-      }
-    },
-    RTCSessionDescription: MockRTCSessionDescription,
-    RTCIceCandidate: MockRTCIceCandidate,
-    location: { protocol: 'http:', hostname: 'localhost' },
-    window: { addEventListener() {}, removeEventListener() {} },
-  });
+  const restoreGlobals = installWebRTCGlobals(createdWebSockets, createdPeerConnections);
 
 
   let driver: WebRTCDriver | undefined;
@@ -515,17 +709,11 @@ async function withOobHostScenario(callback: (scenario: { driver: WebRTCDriver, 
     driver.isHost = true;
     driver.sessionId = 'lobby';
 
-    await callback({ driver, ws, createdPeerConnections });
+    await callback({ driver, ws, createdWebSockets, createdPeerConnections });
   } finally {
-    // Every OOB connection carries a real (30s) idle-close setTimeout -- clear it directly rather
-    // than leaving it to fire after the registry/globals below have already been restored, which
-    // would throw reading `Con.DPrint` on a torn-down mock.
-    for (const state of driver?.oobConnections.values() ?? []) {
-      if (state.idleTimer !== null) {
-        clearTimeout(state.idleTimer);
-      }
-    }
-
+    // Every OOB connection carries a real (30s) idle-close setTimeout: shut the driver down before
+    // the globals are restored instead of leaving its timers to fire on a torn-down mock.
+    driver?.Shutdown();
     restoreGlobals();
   }
 }
@@ -673,29 +861,16 @@ void describe('WebRTCDriver out-of-band (probe) connections', () => {
  * established: the master server only ever relays the host's offer, so that is all it takes.
  * @param callback
  */
-async function withJoinedClientScenario(callback: (scenario: { driver: WebRTCDriver, ws: MockSignalingWebSocket, sock: QSocket, hostConnection: MockRTCPeerConnection }) => Promise<void>) {
+async function withJoinedClientScenario(callback: (scenario: { driver: WebRTCDriver, ws: MockSignalingWebSocket, sock: QSocket, hostConnection: MockRTCPeerConnection, createdWebSockets: MockSignalingWebSocket[] }) => Promise<void> | void) {
   const net = createTestNetwork();
   const createdWebSockets: MockSignalingWebSocket[] = [];
   const createdPeerConnections: MockRTCPeerConnection[] = [];
-  const restoreGlobals = installGlobals({
-    WebSocket: class extends MockSignalingWebSocket {
-      constructor(url: string) {
-        super(url, createdWebSockets);
-      }
-    },
-    RTCPeerConnection: class extends MockRTCPeerConnection {
-      constructor(config: unknown) {
-        super(config, createdPeerConnections);
-      }
-    },
-    RTCSessionDescription: MockRTCSessionDescription,
-    RTCIceCandidate: MockRTCIceCandidate,
-    location: { protocol: 'http:', hostname: 'localhost' },
-    window: { addEventListener() {}, removeEventListener() {} },
-  });
+  const restoreGlobals = installWebRTCGlobals(createdWebSockets, createdPeerConnections);
+
+  let driver: WebRTCDriver | undefined;
 
   try {
-    const driver = new WebRTCDriver(net);
+    driver = new WebRTCDriver(net);
     driver.Init();
     const sock = driver.Connect('webrtc://lobby')!;
     const ws = createdWebSockets.at(-1)!;
@@ -705,8 +880,9 @@ async function withJoinedClientScenario(callback: (scenario: { driver: WebRTCDri
     await deliverSignalingMessage(ws, { type: 'offer', fromPeerId: 'hostpeer', offer: { type: 'offer', sdp: 'mock-offer-sdp' } });
     await flushMicrotasks();
 
-    await callback({ driver, ws, sock, hostConnection: createdPeerConnections.at(-1)! });
+    await callback({ driver, ws, sock, hostConnection: createdPeerConnections.at(-1)!, createdWebSockets });
   } finally {
+    driver?.Shutdown();
     restoreGlobals();
   }
 }
@@ -737,6 +913,139 @@ void describe('WebRTCDriver joined client and peer-left', () => {
   });
 });
 
+/**
+ * Runs a test with `setTimeout` and `setInterval` mocked, so that it can wait out a reconnect.
+ * The scenario that wraps it must be set up first: its offer handshake waits on a real timer.
+ * @param callback The test.
+ */
+async function withMockedTimers(callback: () => Promise<void> | void): Promise<void> {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+
+  try {
+    await callback();
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+// plans/timer-owners.md: a client that left someone else's game kept the driver's signaling
+// socket open; when the master server dropped it, the driver reopened it every 5 s for as long as
+// the page lived.
+void describe('WebRTCDriver signaling socket lifetime', () => {
+  void test('a peer-left of the host closes the signaling socket of the client that joined', async () => {
+    await withJoinedClientScenario(async ({ ws, sock }) => {
+      sock.state = QSocket.STATE_CONNECTED;
+
+      await deliverSignalingMessage(ws, { type: 'peer-left', peerId: 'hostpeer', peerCount: 1 });
+
+      assert.equal(ws.readyState, 3);
+    });
+  });
+
+  void test('leaving a joined game sends leave-session and closes the signaling socket', async () => {
+    await withJoinedClientScenario(({ driver, ws, sock }) => {
+      sock.state = QSocket.STATE_CONNECTED;
+
+      driver.Close(sock);
+
+      assert.deepEqual(ws.sentMessages.at(-1), { type: 'leave-session' });
+      assert.equal(ws.readyState, 3);
+    });
+  });
+
+  // The host's peer-left reaches a joined client only through the signaling socket.
+  void test('a client still in the game reconnects when its signaling socket drops', async () => {
+    await withJoinedClientScenario(async ({ ws, sock, createdWebSockets }) => {
+      sock.state = QSocket.STATE_CONNECTED;
+
+      await withMockedTimers(() => {
+        ws.readyState = 3;
+        ws.onclose!({ code: 1006, reason: '' });
+        mock.timers.tick(5000);
+
+        assert.equal(createdWebSockets.length, 2);
+      });
+    });
+  });
+
+  void test('a client whose join fails as its signaling socket drops does not reconnect', async () => {
+    await withJoinedClientScenario(async ({ ws, sock, createdWebSockets }) => {
+      assert.equal(sock.state, QSocket.STATE_CONNECTING);
+
+      await withMockedTimers(() => {
+        ws.readyState = 3;
+        ws.onclose!({ code: 1006, reason: '' });
+        mock.timers.tick(60 * 1000);
+
+        assert.equal(sock.state, QSocket.STATE_DISCONNECTED);
+        assert.equal(createdWebSockets.length, 1);
+      });
+    });
+  });
+
+  // The failed host socket was dropped, but the driver still counted a session as being created:
+  // every later `listen 1` answered "Already hosting" until `listen 0`.
+  void test('a host whose create-session fails can listen again', async () => {
+    const net = createTestNetwork();
+    const createdWebSockets: MockSignalingWebSocket[] = [];
+    const restoreGlobals = installWebRTCGlobals(createdWebSockets, []);
+    const driver = new WebRTCDriver(net);
+
+    try {
+      driver.Init();
+      driver.Listen(true);
+      const firstSocket = openLatestSignalingSocket(createdWebSockets);
+      await deliverSignalingMessage(firstSocket, { type: 'error', error: 'Session lobby already exists' });
+
+      driver.Listen(true);
+      const secondSocket = openLatestSignalingSocket(createdWebSockets);
+
+      assert.notEqual(secondSocket, firstSocket);
+      assert.equal(secondSocket.sentMessages.at(-1)?.type, 'create-session');
+    } finally {
+      driver.Shutdown();
+      restoreGlobals();
+    }
+  });
+
+  void test('a host that stops listening closes its signaling socket', async () => {
+    await withOobHostScenario(({ driver, ws }) => {
+      driver.Listen(false);
+
+      assert.equal(ws.readyState, 3);
+    });
+  });
+
+  void test('Shutdown leaves no timer, probe, out-of-band connection or signaling socket behind', async () => {
+    await withOobHostScenario(async ({ driver, ws, createdWebSockets, createdPeerConnections }) => {
+      const timersBefore = pendingTimers();
+
+      // The session's keep-alive interval, an out-of-band peer's idle timer and a running probe.
+      await deliverSignalingMessage(ws, { type: 'session-created', sessionId: 'lobby', peerId: 'hostpeer', isHost: true });
+      await deliverSignalingMessage(ws, { type: 'peer-joined', peerId: 'prober1', isOob: true });
+      await flushMicrotasks();
+      const oobConnection = createdPeerConnections.at(-1)!;
+
+      driver.startSessionPing('elsewhere', () => {});
+      const probeSocket = openLatestSignalingSocket(createdWebSockets);
+      await deliverSignalingMessage(probeSocket, { type: 'offer', fromPeerId: 'otherhost', offer: { type: 'offer', sdp: 'sdp' } });
+      await flushMicrotasks();
+      const probeChannel = new MockRTCDataChannel('oob', {});
+      createdPeerConnections.at(-1)!.ondatachannel!({ channel: probeChannel });
+      probeChannel.onopen!();
+
+      assert.ok(pendingTimers() > timersBefore);
+
+      driver.Shutdown();
+
+      assert.equal(pendingTimers(), timersBefore);
+      assert.equal(oobConnection.closed, true);
+      assert.equal(probeSocket.readyState, 3);
+      assert.equal(ws.readyState, 3);
+    });
+  });
+});
+
 // Coverage for plans/session-ping-latency.md Phase 3: the viewer/browsing side of an out-of-band
 // ping probe. The viewer is always the *answerer* (the host is always the initiator, matching
 // #OnPeerJoined's convention for a real peer), and each probed session gets its own dedicated
@@ -753,22 +1062,7 @@ async function withOobViewerScenario(callback: (scenario: { driver: WebRTCDriver
   const net = createTestNetwork();
   const createdWebSockets: MockSignalingWebSocket[] = [];
   const createdPeerConnections: MockRTCPeerConnection[] = [];
-  const restoreGlobals = installGlobals({
-    WebSocket: class extends MockSignalingWebSocket {
-      constructor(url: string) {
-        super(url, createdWebSockets);
-      }
-    },
-    RTCPeerConnection: class extends MockRTCPeerConnection {
-      constructor(config: unknown) {
-        super(config, createdPeerConnections);
-      }
-    },
-    RTCSessionDescription: MockRTCSessionDescription,
-    RTCIceCandidate: MockRTCIceCandidate,
-    location: { protocol: 'http:', hostname: 'localhost' },
-    window: { addEventListener() {}, removeEventListener() {} },
-  });
+  const restoreGlobals = installWebRTCGlobals(createdWebSockets, createdPeerConnections);
 
   let driver: WebRTCDriver | undefined;
 
@@ -778,12 +1072,8 @@ async function withOobViewerScenario(callback: (scenario: { driver: WebRTCDriver
 
     await callback({ driver, createdWebSockets, createdPeerConnections });
   } finally {
-    // Every still-running probe owns a real setInterval (PING_INTERVAL_MS) -- stop them through
-    // the same public API a real caller would use, rather than reaching into private state.
-    for (const sessionId of Array.from(driver?.viewerOobProbes.keys() ?? [])) {
-      driver!.stopSessionPing(sessionId);
-    }
-
+    // Every still-running probe owns a real setInterval (PING_INTERVAL_MS), which Shutdown stops.
+    driver?.Shutdown();
     restoreGlobals();
   }
 }

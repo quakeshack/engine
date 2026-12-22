@@ -44,10 +44,6 @@ const FACE_COUNT = 6;
 /** Samples per Hammersley set are fixed in the filter shader; the smallest mip level a probe keeps is this wide. */
 const SMALLEST_LEVEL_SIZE = 4;
 
-/** Smallest and largest face size `r_envprobe_size` is clamped to. */
-const MIN_SIZE = 32;
-const MAX_SIZE = 256;
-
 /**
  * The view angles that make the camera look through each face of a cube map: `POSITIVE_X` to `NEGATIVE_Z`, as the
  * selection table of the GL ES 3.0 specification orders them. Derived against the engine's view math (see
@@ -87,9 +83,6 @@ interface SavedView {
   readonly viewleaf: number | null;
   readonly draw: SavedDrawState;
 }
-
-/** Most bakes of different light states kept per probe: the most `r_envprobe_variants` is clamped to. */
-const MAX_VARIANTS = 8;
 
 /** The probe that is being baked and the faces that are done. */
 interface BakeJob {
@@ -230,8 +223,7 @@ export class EnvProbeBaker {
 
     const job = EnvProbeBaker.#job!;
     const bakedFaces = job.nextFace;
-    const facesPerFrame = Math.max(1, Math.min(FACE_COUNT, Math.floor(rendererCvars.envProbeFaces.value)));
-    const faces = job.initial ? FACE_COUNT : facesPerFrame;
+    const faces = job.initial ? FACE_COUNT : rendererCvars.envProbeFaces.value;
 
     for (let count = 0; count < faces && job.nextFace < FACE_COUNT; count++) {
       EnvProbeBaker.#renderFace(job.probe, job.nextFace);
@@ -311,14 +303,12 @@ export class EnvProbeBaker {
   }
 
   /**
-   * The edge of a probe face for a cvar value.
-   * @param value `r_envprobe_size`.
+   * The edge of a probe face for a cvar value: the nearest power of two.
+   * @param value `r_envprobe_size`, which its declaration keeps from 32 to 256.
    * @returns A power of two from 32 to 256.
    */
   static SizeOf(value: number): number {
-    const clamped = Math.min(MAX_SIZE, Math.max(MIN_SIZE, Number.isFinite(value) ? value : 64));
-
-    return 2 ** Math.round(Math.log2(clamped));
+    return 2 ** Math.round(Math.log2(value));
   }
 
   /**
@@ -638,8 +628,7 @@ export class EnvProbeBaker {
    */
   static #startJob(index: number): void {
     const probe = EnvProbes.probes[index];
-    const limit = Math.min(MAX_VARIANTS, Math.max(1, Math.floor(rendererCvars.envProbeVariants.value)));
-    const { reuse, discard } = EnvProbeBaker.#variants.spare(index, probe.bake, limit);
+    const { reuse, discard } = EnvProbeBaker.#variants.spare(index, probe.bake, rendererCvars.envProbeVariants.value);
 
     for (const bake of discard) {
       bake.texture?.free();

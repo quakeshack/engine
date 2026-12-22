@@ -1,5 +1,5 @@
-import { SerializableEntity, type EdictData } from '../../shared/GameInterfaces.ts';
-import type { WorldspawnEntity as WorldspawnEntityValue } from '../../game/id1/entity/Worldspawn.ts';
+import type { EdictData } from '../../shared/GameInterfaces.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import type { OctreeNode } from '../../shared/Octree.ts';
 import type { Visibility } from '../common/model/BSP.ts';
 import type { ServerClient } from './Client.ts';
@@ -11,6 +11,7 @@ import * as Def from '../common/Def.ts';
 import * as Defs from '../../shared/Defs.ts';
 import { eventBus } from '../common/EventBus.ts';
 import Q from '../../shared/Q.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ModelType } from '../common/Mod.ts';
 import { CorruptedResourceError, HostError } from '../common/Errors.ts';
@@ -19,82 +20,6 @@ import COM from '../common/Com.ts';
 import { MAX_ATTACHMENT_DEPTH } from '../common/AttachmentTransform.ts';
 import { ServerAttachments } from './ServerAttachments.ts';
 
-// FIXME: we should improve this interface and make the actual BaseEntity implement it
-export interface BaseEntity extends SerializableEntity {
-  classname: string;
-  alpha: number;
-  angles: Vector;
-  avelocity: Vector;
-  absmax: Vector;
-  absmin: Vector;
-  assignInitialData(initialData: EdictData): void;
-  blocked?(blockedByEntity: BaseEntity): void;
-  chain?: BaseEntity | ServerEdict | null;
-  clear(): void;
-  colormap: number;
-  deadflag?: number;
-  readonly edict?: ServerEdict | null;
-  enemy?: BaseEntity | ServerEdict | null;
-  equals(otherEntity: BaseEntity | ServerEdict | null): boolean;
-  effects: number;
-  flags: number;
-  frame: number;
-  /**
-   * The sequence a sequenced model plays (image sprites, skeletal models), -1 for none, which is also what an entity
-   * that does not declare it has: the model then follows `frame`. See `docs/skeletal-models.md`.
-   */
-  sequence?: number;
-  /**
-   * Server time at which the sequence started. Setting it to `now` restarts it, to `now - elapsed` resumes it.
-   * `null` or `undefined`, the default, says the game sets none: the client then stamps its own when the model or the
-   * sequence changes. A game that declares it with a number sends that number, 0 included.
-   */
-  animtime?: number | null;
-  /** Playback speed multiplier of the sequence, 1 when not declared. */
-  framerate?: number;
-  free(): void;
-  goalentity?: BaseEntity | ServerEdict | null;
-  gravity?: number | null;
-  groundentity: BaseEntity | null;
-  health: number;
-  ideal_yaw?: number;
-  idealpitch?: number;
-  fixangle?: boolean;
-  interact?(interactingEntity: BaseEntity): void;
-  ltime?: number;
-  mins: Vector;
-  maxs: Vector;
-  model: string | null;
-  modelindex: number;
-  movetype: Defs.moveType;
-  netname?: string | null;
-  nextthink?: number;
-  oldorigin?: Vector;
-  origin: Vector;
-  owner?: BaseEntity | ServerEdict | null;
-  punchangle: Vector;
-  size: Vector;
-  skin: number;
-  solid: Defs.solid;
-  spawn(): void;
-  takedamage: Defs.damage;
-  team: number;
-  teleport_time?: number;
-  think?(): void;
-  touch?(touchedByEntity: BaseEntity, pushVector: Vector): void;
-  use?(usedByEntity: BaseEntity): void;
-  velocity: Vector;
-  view_ofs: Vector;
-  v_angle: Vector;
-  waterlevel?: Defs.waterlevel;
-  watertype?: Defs.content;
-  yaw_speed?: number;
-  readonly edictId: number | undefined;
-  restoreSpawnParameters?(data: string | null): void;
-}
-
-export type WorldspawnEntity = WorldspawnEntityValue;
-
 /** fields to hide from console output */
 const NON_PRINTABLE_ENTITY_FIELDS = new Set(['edict', 'engine', 'game']);
 
@@ -102,7 +27,7 @@ const NON_PRINTABLE_ENTITY_FIELDS = new Set(['edict', 'engine', 'game']);
  * Collects the field names worth printing for a live entity.
  * @returns Sorted entity field names suitable for debug output.
  */
-function getPrintableEntityFieldNames(entity: BaseEntity): string[] {
+function getPrintableEntityFieldNames(entity: ServerEntity): string[] {
   const fieldNames = new Set<string>();
 
   for (const fieldName of Object.keys(entity)) {
@@ -403,7 +328,7 @@ export class ED {
 
       data = parsedKey.data!;
 
-      if (parsedKey.token.charCodeAt(0) === 125) {
+      if ((parsedKey.token.charCodeAt(0) as CharacterCode) === CharacterCode.CLOSING_BRACE) {
         break;
       }
 
@@ -417,10 +342,6 @@ export class ED {
       } else {
         keyname = parsedKey.token;
         anglehack = false;
-
-        if (keyname === 'light') {
-          keyname = 'light_lev';
-        }
       }
 
       keyname = keyname.trimEnd();
@@ -433,7 +354,7 @@ export class ED {
         throw new CorruptedResourceError('<entities.txt>', 'this.ParseEdict: EOF without closing brace');
       }
 
-      if (parsedValue.token.charCodeAt(0) === 125) {
+      if ((parsedValue.token.charCodeAt(0) as CharacterCode) === CharacterCode.CLOSING_BRACE) {
         throw new CorruptedResourceError('<entities.txt>', 'this.ParseEdict: Closing brace without data');
       }
 
@@ -488,13 +409,15 @@ export class ED {
         continue;
       }
 
-      const maySpawn = this.#sv.server.gameAPI!.prepareEntity(ent, initialData.classname as string, initialData);
+      const entity = this.#sv.server.gameAPI!.prepareEntity(ent, initialData.classname as string, initialData);
 
-      if (!maySpawn) {
+      if (entity === null) {
         this.Free(ent);
         inhibit++;
         continue;
       }
+
+      ent.entity = entity;
 
       await this.#sv.WaitForPrecachedResources();
 
@@ -571,7 +494,8 @@ export class ServerEdict {
   octreeNode: OctreeNode<ServerEdict> | null;
   leafnums: number[];
   freetime: number;
-  entity: BaseEntity | null;
+  /** The game's entity on this edict, attached by the engine from what the game's `prepareEntity` returns; `null` when there is none. */
+  entity: ServerEntity | null;
 
   /** Symbol-keyed like the server, so it stays out of the way of game code and does not make the type nominal. */
   readonly [ATTACHMENT]: AttachmentState = { parent: null, tagName: null, tagReported: false, children: new Set() };
@@ -875,10 +799,18 @@ export class ServerEdict {
   }
 
   /**
-   * Converts this edict into a static entity for client signon.
+   * Converts this edict into a static entity for client signon and frees the edict. Only while the map loads: the
+   * signon reaches a client once, when it connects, so a static entity made during play would be missing on every
+   * client already connected, and on a loaded savegame as well.
+   * @throws HostError while the map runs.
    */
   makeStatic(): void {
     const entity = this.entity!;
+
+    if (!this[SERVER].server.loading) {
+      throw new HostError(`Edict.makeStatic: ${entity.classname} made static while the map runs, make it static while the map loads or keep it an entity`);
+    }
+
     const message = this[SERVER].server.signon;
     const modelIndex = this[SERVER].ModelIndex(entity.model)!;
     console.assert(modelIndex !== null, `Edict.makeStatic: model ${entity.model} not precached`);
@@ -1021,7 +953,9 @@ export class ServerEdict {
   }
 
   /**
-   * Returns an auto-aim direction for this entity.
+   * Returns an auto-aim direction for this entity: the given one when it hits something that takes `DAMAGE_AIM`,
+   * otherwise toward the best such target near where it hits (within `sv_aim`). A teammate is never a target
+   * (`ServerGameInterface.areTeammates`).
    * @returns The resolved aim direction.
    */
   aim(direction: Vector): Vector {
@@ -1033,9 +967,10 @@ export class ServerEdict {
     const trace = this[SERVER].collision.move(start, Vector.origin, Vector.origin, end, 0, this);
 
     const hitEntity = trace.ent?.entity || null;
+    const gameAPI = this[SERVER].server.gameAPI;
 
     // direct hit on a valid target, return the original direction
-    if (hitEntity !== null && hitEntity.takedamage === Defs.damage.DAMAGE_AIM && (!this[SERVER].teamplay!.value || entity.team <= 0 || entity.team !== hitEntity.team)) {
+    if (hitEntity !== null && hitEntity.takedamage === Defs.damage.DAMAGE_AIM && gameAPI?.areTeammates?.(this, trace.ent!) !== true) {
       return dir;
     }
 
@@ -1059,7 +994,7 @@ export class ServerEdict {
         continue;
       }
 
-      if (this[SERVER].teamplay!.value !== 0 && entity.team > 0 && entity.team === checkEntity.team) {
+      if (gameAPI?.areTeammates?.(this, check) === true) {
         continue;
       }
 

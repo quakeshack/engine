@@ -1,12 +1,13 @@
 import type { ServerEdict as ReadonlyServerEdict } from '../../../shared/GameInterfaces.ts';
-import type { BaseEntity, ServerEdict } from '../Edict.ts';
+import type { ServerEdict } from '../Edict.ts';
+import type { ServerEntity } from '../../../shared/ServerEntity.ts';
 
 import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import { STEPSIZE } from '../../common/Pmove.ts';
 import type Server from '../Server.ts';
 import { GroundSupport, type GroundProbe } from './GroundSupport.ts';
-import type { CollisionTrace } from './ServerCollisionSupport.ts';
+import type { CollisionTrace } from '../../common/collision/CollisionTrace.ts';
 
 interface EdictReferenceLike {
   readonly edict?: ReadonlyServerEdict | null;
@@ -26,7 +27,7 @@ class MonsterGroundProbe implements GroundProbe {
     this.#sv = sv;
   }
 
-  traceLine(start: Vector, end: Vector): CollisionTrace {
+  traceLine(start: Vector, end: Vector): CollisionTrace<ServerEdict> {
     return this.#sv.collision.move(start, Vector.origin, Vector.origin, end, Defs.moveTypes.MOVE_NOMONSTERS, this.monster);
   }
 
@@ -349,7 +350,7 @@ export class ServerMovement {
     return false;
   }
 
-  closeEnough(ent: ServerEdict, goal: { readonly entity: BaseEntity | null }, dist: number): boolean {
+  closeEnough(ent: ServerEdict, goal: { readonly entity: ServerEntity | null }, dist: number): boolean {
     const absmin = ent.entity!.absmin;
     const absmax = ent.entity!.absmax;
     const absminGoal = goal.entity!.absmin;
@@ -365,7 +366,7 @@ export class ServerMovement {
     return true;
   }
 
-  #resolveEdict(value: BaseEntity | EdictReferenceLike | ReadonlyServerEdict | ServerEdict | null): ReadonlyServerEdict | ServerEdict | null {
+  #resolveEdict(value: ServerEntity | EdictReferenceLike | ReadonlyServerEdict | ServerEdict | null): ReadonlyServerEdict | ServerEdict | null {
     if (!value) {
       return null;
     }
@@ -375,7 +376,7 @@ export class ServerMovement {
     return value.edict ?? null;
   }
 
-  #resolveEntity(value: BaseEntity | EdictReferenceLike | ReadonlyServerEdict | ServerEdict | null): BaseEntity | null {
+  #resolveEntity(value: ServerEntity | EdictReferenceLike | ReadonlyServerEdict | ServerEdict | null): ServerEntity | null {
     if (!value) {
       return null;
     }
@@ -388,7 +389,7 @@ export class ServerMovement {
     return value.edict?.entity ?? null;
   }
 
-  #isServerEdictLike(value: BaseEntity | EdictReferenceLike | ReadonlyServerEdict | ServerEdict): value is ReadonlyServerEdict | ServerEdict {
+  #isServerEdictLike(value: ServerEntity | EdictReferenceLike | ReadonlyServerEdict | ServerEdict): value is ReadonlyServerEdict | ServerEdict {
     return 'entity' in value && typeof value.isWorld === 'function';
   }
 }

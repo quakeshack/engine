@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { BrushModel, ModelType } from '../../source/engine/common/Mod.ts';
+import { ModelType } from '../../source/engine/common/Mod.ts';
+import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import { ClientCollisionModelSource } from '../../source/engine/client/ClientCollisionModelSource.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
