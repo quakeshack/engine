@@ -486,12 +486,13 @@ void describe('ServerHost', () => {
     type Player = 'red' | 'blue' | 'me';
 
     /**
-     * The sender `me` says something to their team on a server with three connected players. The game, when there is
-     * one with teams, calls two players teammates when they share a team other than 0.
-     * @param teams Each player's team, or `null` for a game without teams.
+     * The sender `me` says something to their team on a server with three connected players. The game, when it has the
+     * hooks, calls two players teammates when its teams are on and they share a team other than 0, which is id1's rule.
+     * @param teams Each player's team, or `null` for a game without the hooks.
+     * @param teamsInUse Whether the game is played in teams (id1: `teamplay` on).
      * @returns The players that got the message.
      */
-    function sayTeam(teams: Record<Player, number> | null): Player[] {
+    function sayTeam(teams: Record<Player, number> | null, teamsInUse = true): Player[] {
       const sv = createTestServer();
       const { serverHost } = createTestServerHost({ server: sv });
       const players: Player[] = ['red', 'blue', 'me'];
@@ -501,9 +502,10 @@ void describe('ServerHost', () => {
 
       sv.svs.maxclients = clients.length;
       sv.svs.clients = clients;
-      // the game of this test has nothing but the hook
+      // the game of this test has nothing but the hooks
       sv.server.gameAPI = (teams !== null ? {
-        areTeammates: (first: ServerEdict, second: ServerEdict) => teamOf.get(first)! > 0 && teamOf.get(first) === teamOf.get(second),
+        usesTeams: () => teamsInUse,
+        areTeammates: (first: ServerEdict, second: ServerEdict) => teamsInUse && teamOf.get(first)! > 0 && teamOf.get(first) === teamOf.get(second),
       } : {}) as Server['server']['gameAPI'];
       sv.sendChatMessageToClient = (client: ServerClient) => { recipients.push(client.name as Player); };
 
@@ -521,7 +523,13 @@ void describe('ServerHost', () => {
       assert.deepEqual(sayTeam({ red: 0, blue: 0, me: 0 }), ['me']);
     });
 
-    void test('reaches everybody in a game without teams', () => {
+    // With its teams off the game calls nobody a teammate (`aim` needs that answer), which kept team chat to the sender.
+    void test('reaches everybody while the game is not played in teams', () => {
+      assert.deepEqual(sayTeam({ red: 1, blue: 2, me: 1 }, false), ['red', 'blue', 'me']);
+      assert.deepEqual(sayTeam({ red: 0, blue: 0, me: 0 }, false), ['red', 'blue', 'me']);
+    });
+
+    void test('reaches everybody in a game without the hooks', () => {
       assert.deepEqual(sayTeam(null), ['red', 'blue', 'me']);
     });
   });

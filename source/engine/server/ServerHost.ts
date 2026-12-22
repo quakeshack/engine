@@ -568,8 +568,9 @@ export default class ServerHost {
 
   /**
    * Sends a chat message from the client that ran the command to every connected client.
-   * @param teamonly `say_team`: only the sender and the clients the game calls the sender's teammates
-   * (`ServerGameInterface.areTeammates`) get it; a game without teams sends it to everybody.
+   * @param teamonly `say_team`: while the game is played in teams (`ServerGameInterface.usesTeams`), only the sender
+   * and the clients the game calls the sender's teammates (`ServerGameInterface.areTeammates`) get it; a game without
+   * teams, or with its teams off, sends it to everybody.
    */
   say(command: ConsoleCommand, teamonly: boolean, message?: string): void {
     if (command.forward() || !message || command.client === null) {
@@ -578,6 +579,9 @@ export default class ServerHost {
 
     const sender = command.client;
     const formattedMessage = message.length > 140 ? `${message.substring(0, 140)}...` : message;
+    const gameAPI = this.sv.server.gameAPI;
+    // Without teams in use nobody is anybody's teammate, and team chat is plain chat (Quake with `teamplay 0`).
+    const teammatesOnly = teamonly && gameAPI?.usesTeams?.() === true;
 
     for (let index = 0; index < this.sv.svs.maxclients; index++) {
       const client = this.sv.svs.clients[index];
@@ -586,7 +590,7 @@ export default class ServerHost {
         continue;
       }
 
-      if (teamonly && client !== sender && this.sv.server.gameAPI?.areTeammates?.(sender.edict, client.edict) === false) {
+      if (teammatesOnly && client !== sender && gameAPI!.areTeammates?.(sender.edict, client.edict) === false) {
         continue;
       }
 

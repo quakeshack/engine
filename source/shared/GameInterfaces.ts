@@ -627,9 +627,16 @@ export interface ServerGameInterface {
   canSpawn?(classname: string): boolean;
 
   /**
+   * Optional. Whether the game is played in teams right now, asked by `say_team` for every message: only then is team
+   * chat kept to the sender's teammates (`areTeammates`). Without it, or while it answers false, `say_team` reaches
+   * everybody.
+   */
+  usesTeams?(): boolean;
+
+  /**
    * Optional. Whether two entities play on the same team: `aim` does not pick a teammate as its target, and `say_team`
-   * reaches only the sender's teammates. Without it nobody is a teammate, so `aim` takes every target and `say_team`
-   * reaches everybody.
+   * reaches only the sender and their teammates while the game is played in teams (`usesTeams`). Without it nobody is
+   * a teammate, so `aim` takes every target and `say_team` reaches everybody.
    */
   areTeammates?(first: ServerEdict, second: ServerEdict): boolean;
 
