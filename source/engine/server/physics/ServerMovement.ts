@@ -6,6 +6,7 @@ import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import { STEPSIZE } from '../../common/Pmove.ts';
 import type Server from '../Server.ts';
+import { ChaseAttempt } from './ChaseAttempt.ts';
 import { GroundSupport, type GroundProbe } from './GroundSupport.ts';
 import type { CollisionTrace } from '../../common/collision/CollisionTrace.ts';
 
@@ -36,11 +37,36 @@ class MonsterGroundProbe implements GroundProbe {
   }
 }
 
+/** What a monster that other monsters block does over its next thinks. */
+interface CrowdedMonster {
+  /** The direction of the last step around the others... */
+  keptYaw: number;
+  /** ...and for how many more steps the monster keeps it. */
+  keptSteps: number;
+  /** Server time until which the monster only tries its heading, after no direction worked. */
+  pausedUntil: number;
+}
+
 /**
  * Everything related to moving entities around.
  */
 export class ServerMovement {
+  /** A step around other monsters is kept for at least this many more steps... */
+  static readonly KEPT_STEPS_MIN = 2;
+  /** ...and at most this many. */
+  static readonly KEPT_STEPS_MAX = 5;
+  /** A monster boxed in by others waits at least this many seconds before it looks for a way around again... */
+  static readonly PAUSE_MIN = 0.3;
+  /** ...and at most this many. */
+  static readonly PAUSE_MAX = 0.7;
+
   private readonly sv: Server;
+
+  /** The directions tried in the current think, kept to spare the allocations: chases never nest. */
+  readonly #attempt: ChaseAttempt;
+
+  /** Monsters that others blocked. Not saved: after loading a game they look for a way around again. */
+  readonly #crowded = new WeakMap<ServerEntity, CrowdedMonster>();
 
   /** Probes the ground under a monster for {@link ServerMovement#checkBottom}, kept to spare an allocation per step. */
   readonly #groundProbe: MonsterGroundProbe;
@@ -51,6 +77,7 @@ export class ServerMovement {
   constructor(sv: Server) {
     this.sv = sv;
     this.#groundProbe = new MonsterGroundProbe(sv);
+    this.#attempt = new ChaseAttempt(sv);
   }
 
   /**
@@ -181,6 +208,11 @@ export class ServerMovement {
    * for the point and picks a chase direction only when that step is blocked. Keeping a stale heading toward a
    * waypoint makes the entity overshoot it and turn back and forth at corners
    * (`scripts/simulate-monster-chase.mts` measures it).
+   *
+   * Between other monsters QuakeC's chase has a crowd trying every direction in every think. A monster that another
+   * one blocks keeps a direction that worked for a few steps (DOOM's `movecount`), and when none worked it only tries its
+   * heading for a moment. A monster blocked by anything else is not affected (`plans/many-npcs.md` Phase 5).
+   *
    * Does nothing while the entity is neither on the ground, flying nor swimming, or once it is close enough to its
    * goal while it has an enemy.
    * @param ent The entity that moves; its `goalentity` must be set.
@@ -204,19 +236,96 @@ export class ServerMovement {
       return false;
     }
 
+    const attempt = this.#beginAttempt(ent, dist);
+
+    if (this.#keepSidestep(ent, dist, attempt) || this.#chase(ent, goalEdict!.entity!.origin, dist, target, attempt)) {
+      return true;
+    }
+
+    // it stands where it stood, but triggers expect to be touched for as long as it does
+    this.sv.area.linkEdict(ent, true);
+    return false;
+  }
+
+  /**
+   * Starts looking for a direction to step in.
+   * @returns The attempt, the same object every time.
+   */
+  #beginAttempt(ent: ServerEdict, dist: number): ChaseAttempt {
+    this.#attempt.begin(ent, dist);
+    return this.#attempt;
+  }
+
+  /**
+   * Goes on in the direction that led around other monsters before.
+   * @returns True when the monster keeps such a direction and the step worked.
+   */
+  #keepSidestep(ent: ServerEdict, dist: number, attempt: ChaseAttempt): boolean {
+    const crowded = this.#crowded.get(ent.entity!);
+
+    if (crowded === undefined || crowded.keptSteps === 0) {
+      return false;
+    }
+
+    crowded.keptSteps--;
+
+    if (this.stepDirection(ent, crowded.keptYaw, dist, attempt)) {
+      return true;
+    }
+
+    crowded.keptSteps = 0;
+    return false;
+  }
+
+  /**
+   * Steps along the entity's heading, or around what blocks it.
+   * @param ent The entity that moves.
+   * @param goal Where the goal entity is.
+   * @param dist How far to move.
+   * @param target Where to head instead of the goal, or `null`.
+   * @param attempt The directions tried so far.
+   * @returns True when a step worked.
+   */
+  #chase(ent: ServerEdict, goal: Vector, dist: number, target: Vector | null, attempt: ChaseAttempt): boolean {
+    const entity = ent.entity!;
+
     if (target !== null) {
-      if (this.stepDirection(ent, target.copy().subtract(entity.origin).toYaw(), dist)) {
-        return true;
-      }
-
-      return this.newChaseDir(ent, target, dist);
+      return this.stepDirection(ent, target.copy().subtract(entity.origin).toYaw(), dist, attempt)
+        || this.#goAround(ent, target, dist, attempt);
     }
 
-    if (Math.random() >= 0.75 || !this.stepDirection(ent, entity.ideal_yaw || 0, dist)) {
-      return this.newChaseDir(ent, goalEdict!.entity!.origin, dist);
+    if (Math.random() < 0.75 && this.stepDirection(ent, entity.ideal_yaw || 0, dist, attempt)) {
+      return true;
     }
 
-    return true;
+    return this.#goAround(ent, goal, dist, attempt);
+  }
+
+  /**
+   * Picks a new chase direction, unless the monster found itself boxed in by others a moment ago.
+   * @returns True when a direction worked.
+   */
+  #goAround(ent: ServerEdict, endpos: Vector, dist: number, attempt: ChaseAttempt): boolean {
+    const entity = ent.entity!;
+    const crowded = this.#crowded.get(entity);
+
+    if (crowded !== undefined && this.sv.server.time < crowded.pausedUntil) {
+      return false;
+    }
+
+    const moved = this.newChaseDir(ent, endpos, dist, attempt);
+
+    if (attempt.blockedByMonster) {
+      const { KEPT_STEPS_MIN, KEPT_STEPS_MAX, PAUSE_MIN, PAUSE_MAX } = ServerMovement;
+
+      this.#crowded.set(entity, {
+        keptYaw: entity.ideal_yaw ?? 0.0,
+        keptSteps: moved ? KEPT_STEPS_MIN + Math.floor(Math.random() * (KEPT_STEPS_MAX - KEPT_STEPS_MIN + 1)) : 0,
+        pausedUntil: moved ? 0.0 : this.sv.server.time + PAUSE_MIN + Math.random() * (PAUSE_MAX - PAUSE_MIN),
+      });
+    }
+
+    return moved;
   }
 
   changeYaw(edict: ServerEdict): number {
@@ -252,23 +361,41 @@ export class ServerMovement {
     return Vector.anglemod(current + move);
   }
 
-  stepDirection(ent: ServerEdict, yaw: number, dist: number): boolean {
+  /**
+   * Turns toward a direction and steps along it, QuakeC's `SV_StepDirection`: while the entity still has more than 45
+   * degrees to turn, it turns without moving. A failed step leaves the entity where it was, without relinking it.
+   * @param ent The entity that moves.
+   * @param yaw The direction.
+   * @param dist How far to move.
+   * @param attempt The directions tried so far in this think; a new one by default.
+   * @returns True when the step is free.
+   */
+  stepDirection(ent: ServerEdict, yaw: number, dist: number, attempt: ChaseAttempt = this.#beginAttempt(ent, dist)): boolean {
     const entity = ent.entity!;
 
     entity.ideal_yaw = yaw;
     entity.angles = new Vector(entity.angles[0], this.changeYaw(ent), entity.angles[2]);
+
+    // tried again it only turns further, as QuakeC's does
+    if (attempt.hasFailed(yaw)) {
+      return false;
+    }
+
     const radians = yaw * (Math.PI / 180.0);
+    const move = new Vector(Math.cos(radians) * dist, Math.sin(radians) * dist, 0.0);
     const oldorigin = entity.origin.copy();
-    if (this.movestep(ent, new Vector(Math.cos(radians) * dist, Math.sin(radians) * dist, 0.0), false)) {
-      const delta = entity.angles[1] - entity.ideal_yaw;
-      if (delta > 45.0 && delta < 315.0) {
-        entity.origin = entity.origin.set(oldorigin);
-      }
-      this.sv.area.linkEdict(ent, true);
-      return true;
+
+    if (attempt.isOccupied(oldorigin[0] + move[0], oldorigin[1] + move[1]) || !this.movestep(ent, move, false)) {
+      attempt.markFailed(yaw);
+      return false;
+    }
+
+    const delta = entity.angles[1] - entity.ideal_yaw;
+    if (delta > 45.0 && delta < 315.0) {
+      entity.origin = entity.origin.set(oldorigin);
     }
     this.sv.area.linkEdict(ent, true);
-    return false;
+    return true;
   }
 
   /**
@@ -278,9 +405,10 @@ export class ServerMovement {
    * @param actor The entity that moves.
    * @param endpos The point to chase.
    * @param dist How far to move.
+   * @param attempt The directions tried so far in this think; a new one by default.
    * @returns True when one of the directions worked.
    */
-  newChaseDir(actor: ServerEdict, endpos: Vector, dist: number): boolean {
+  newChaseDir(actor: ServerEdict, endpos: Vector, dist: number, attempt: ChaseAttempt = this.#beginAttempt(actor, dist)): boolean {
     const entity = actor.entity!;
     const olddir = Vector.anglemod((((entity.ideal_yaw || 0) / 45.0) >> 0) * 45.0);
     const turnaround = Vector.anglemod(olddir - 180.0);
@@ -309,7 +437,7 @@ export class ServerMovement {
       } else {
         tdir = dy === 90.0 ? 135.0 : 215.0;
       }
-      if (tdir !== turnaround && this.stepDirection(actor, tdir, dist)) {
+      if (tdir !== turnaround && this.stepDirection(actor, tdir, dist, attempt)) {
         return true;
       }
     }
@@ -318,29 +446,29 @@ export class ServerMovement {
       dx = dy;
       dy = tdir;
     }
-    if (dx !== -1 && dx !== turnaround && this.stepDirection(actor, dx, dist)) {
+    if (dx !== -1 && dx !== turnaround && this.stepDirection(actor, dx, dist, attempt)) {
       return true;
     }
-    if (dy !== -1 && dy !== turnaround && this.stepDirection(actor, dy, dist)) {
+    if (dy !== -1 && dy !== turnaround && this.stepDirection(actor, dy, dist, attempt)) {
       return true;
     }
-    if (olddir !== -1 && this.stepDirection(actor, olddir, dist)) {
+    if (olddir !== -1 && this.stepDirection(actor, olddir, dist, attempt)) {
       return true;
     }
     if (Math.random() >= 0.5) {
       for (tdir = 0.0; tdir <= 315.0; tdir += 45.0) {
-        if (tdir !== turnaround && this.stepDirection(actor, tdir, dist)) {
+        if (tdir !== turnaround && this.stepDirection(actor, tdir, dist, attempt)) {
           return true;
         }
       }
     } else {
       for (tdir = 315.0; tdir >= 0.0; tdir -= 45.0) {
-        if (tdir !== turnaround && this.stepDirection(actor, tdir, dist)) {
+        if (tdir !== turnaround && this.stepDirection(actor, tdir, dist, attempt)) {
           return true;
         }
       }
     }
-    if (turnaround !== -1 && this.stepDirection(actor, turnaround, dist)) {
+    if (turnaround !== -1 && this.stepDirection(actor, turnaround, dist, attempt)) {
       return true;
     }
     entity.ideal_yaw = olddir;

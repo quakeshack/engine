@@ -16,9 +16,12 @@ only). Q4 and Q5 decided (decisions 10 and 11).
 **Phase 4** (2026-12-22, the broad phase: a loose octree that keeps its items' boxes itself), committed on `many-npcs`
 (engine only).
 
-Next: **Phase 5**, blocked chasers (G9). At 1000 monsters and 4 players a server frame takes 36 ms on average (71.5 before
-Phase 4, budget 25), 34% of the server's time is under `newChaseDir`. Ask the developer before changing how monsters move
-(decision 11). Take the "before" from Phase 4's entry, with its arguments.
+**Phase 5** (2026-12-22, blocked chasers: less work per try, a kept sidestep and a pause between monsters, the lost `startsolid`),
+committed on `many-npcs` (engine only). The server's budget is met: 22.0 ms on average at 1000
+monsters and 4 players (33.2 before, budget 25).
+
+Next: **Phase 6**, the client's model draws (G6), shadow maps first. Its budget is 16 ms of client CPU per drawn frame with 200
+monsters drawn (34 in Phase 3). It needs GPU browser runs: ask the developer before each.
 
 ## Context
 
@@ -209,9 +212,9 @@ What Phase 3's numbers say to each: see its entry, "What the numbers name".
    tests 87 items, most of them in big nodes that keep what straddles their children. **Done**, see its entry.
 5. **Blocked chasers** (G9): 45% of the time is under `newChaseDir`, partly the same milliseconds as Phase 4's, so measure
    what is left first. Fewer tries change how monsters move: ask the developer before building (decision 11). Measured
-   after Phase 4: 34% under `newChaseDir`, and the budget needs another 11 of 36 ms (30%).
+   after Phase 4: 34% under `newChaseDir`, and the budget needs another 11 of 36 ms (30%). **Done**, see its entry.
 6. **The client's model draws** (G6), shadow maps first.
-7. **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
+7. (No longer needed for the server's budget after Phase 5: 4.8 of 22 ms.) **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
    server's time (6 ms of 36), 9% of it `_setupPhysents`: more than Phase 3's table made of it.
 
 Each phase is re-measured with the same benchmark before and after, against the budgets (decision 10).
@@ -265,10 +268,15 @@ fix phase that touches the client; one run at a time, asked for first.
     monsters drawn (34 ms in Phase 3, 7 ms without any). The GPU is left out: it needs 37 ms at 1080p without a monster.
 11. (2026-12-22, Q5) **Order of the fix phases**: the server first, Phases 4 to 7 under "Phasing". Phase 5 goes back to the
     developer before it changes how monsters move.
+12. (2026-12-22, Phase 5) **A monster blocked by another keeps a sidestep that worked for 2 to 5 more steps, and pauses its search
+    for 0.3 to 0.7 s when no direction worked.** Chosen over queueing (as cheap, but the crowd walks less than half as fast), the
+    pause alone and no change in behavior (both over the budget).
+13. (2026-12-22, Phase 5) **Only between monsters**: blocked by a wall, a ledge or anything else, a monster chases as before.
+14. (2026-12-22, Phase 5) **`ServerCollision` keeps `startsolid`** when a nearer hit follows, as Quake 2 does.
 
 ## Open questions
 
-None. Phase 5 brings its own (decision 11).
+None.
 
 ## Phase log
 
@@ -573,4 +581,90 @@ the client's prediction traces mesh models through the same tree, covered by the
   fewer directions tried, or a pause before it tries again) is to be put with options at the start of that phase.
 - Entities touching several triggers or caught in a blast (`FindInRadius`) are met in another order than before; no order was
   ever promised.
+- From Phase 3: the client with 1000 monsters, entities numbered 4096 and up in a browser, `hw_doom.nav` out of date.
+
+### What actually shipped in Phase 5 (2026-12-22)
+
+**Measured before building.** A throwaway preload (not kept in the repo) wrapped `ServerMovement` in the benchmark, with
+Phase 4's scene and arguments: 1000 monsters, 4 clients, one timed run at a time.
+
+**What a blocked monster costs**, stock, one run with counters (41.0 ms per frame, 40.1 without them):
+
+- 393 `moveToGoal` calls per frame, 288 of them (73%) end in `newChaseDir`: 13.9 ms, a third of the frame.
+- 6.5 directions tried per `newChaseDir`, 25% of them already tried in the same call. 24% of the calls find no way at all,
+  after 11.4 tries (5.4 ms).
+- 91% of the failed tries hit another monster, 7% the world, 1% a ledge.
+
+**Candidates**, means of three runs in mirrored order (`forward` and `none`: one run), milliseconds per frame:
+
+| Candidate | frame | runs | `newChaseDir` per frame | units/s walked | stood still | degrees/s turned |
+|---|--:|---|--:|--:|--:|--:|
+| stock | 34.4 | 31.5, 34.1, 37.4 | 287 | 54 | 124 | 249 |
+| `lean` | 27.3 | 26.0, 26.3, 29.7 | 293 | 55 | 104 | 250 |
+| `lean` + pause | 25.9 | 24.3, 28.5, 25.0 | 216 | 45 | 148 | 169 |
+| `lean` + commit | 27.5 | 24.3, 24.0, 34.1 | 143 | 67 | 50 | 135 |
+| `lean` + commit + pause | 23.1 | 23.3, 22.9, 23.1 | 100 | 62 | 53 | 92 |
+| `lean` + queue | 23.0 | 22.4, 23.7, 22.8 | 90 | 23 | 154 | 75 |
+| `lean` + forward only | 26.6 | 26.6 | 371 | 13 | 582 | 160 |
+| `lean`, `newChaseDir` does nothing | 22.0 | 22.0 | 0 | 0 | 855 | 0 |
+
+"Stood still" counts monsters that walked under 16 units in the 10 s. No candidate brought the horde measurably closer to
+the players than stock; the noise there is larger than the differences.
+
+- `lean`: same outcome, less work. One tree query per think collects the monsters around; a direction whose end lies inside one
+  of them in both of `movestep`'s traces fails without a trace; a direction already tried only turns the monster; one relink per
+  think instead of one per failed try (a trigger it stands in is touched once per think, not once per try). It also covers the
+  direct step of `moveToGoal`. Run against stock on the same state and dice: `newChaseDir` 113,833 of 113,833 calls equal
+  (soldiers, knights, ogres), `moveToGoal` all equal for soldiers and wizards, 40,321 of 40,322 for dogs (17 more in a second
+  dog run). The logged dog cases are the bug below.
+- pause: after every direction failed, only the direct step is tried for 0.3 to 0.7 s.
+- commit: a sidestep that worked is kept for 2 to 5 more thinks while it stays free (DOOM's `movecount`).
+- queue: beside another monster, it looks for a way around only every fourth think.
+
+**A bug found on the way**: `ServerCollision.#updateClipTrace` replaced a trace that started solid with a nearer hit that did not,
+and forgot `startsolid`. Quake 2's `SV_ClipMoveToEntities` keeps it. In a dense pack of dogs a monster stepped into another one
+(47 of 135,015 rejected directions in one run, none in the two others).
+
+**Shipped** (committed on `many-npcs`, engine only):
+
+- `source/engine/server/physics/ChaseAttempt.ts` (new): what a monster learns while it looks for a direction in one think: the
+  boxes around it (`isOccupied`), the directions that failed (`hasFailed`), and whether another monster was in the way
+  (`blockedByMonster`).
+- `ServerMovement`: `moveToGoal` runs on one attempt per think and holds the new behavior (`#keepSidestep`, `#goAround`; the numbers
+  are `KEPT_STEPS_MIN`/`MAX` and `PAUSE_MIN`/`MAX`). `stepDirection` and `newChaseDir` take the attempt as an optional last
+  parameter. A failed `stepDirection` no longer relinks; `moveToGoal` does it once.
+- `ServerCollision`: `startsolid` stays (decision 14); `passesThrough(mover, touch)` is split off `#shouldSkipTouch`.
+- `scripts/simulate-monster-chase.mts` runs again: its `ChaseNavigator` policy crashed before this phase (no `gameAI` in its game).
+
+**The numbers**, HEAD against the working tree, alternating, three runs each, the scene and arguments above, mean milliseconds:
+
+| | frame | runs | physics | players | sends | p95 |
+|---|--:|---|--:|--:|--:|---|
+| before | 33.2 | 32.7, 33.4, 33.5 | 26.1 | 5.0 | 2.0 | 52.5 to 55.8 |
+| after | **22.0** | 22.7, 21.5, 21.7 | 15.3 | 4.8 | 1.8 | 31.0 to 36.6 |
+
+The machine drifts between sessions: the same "before" read 36.1 in Phase 4 and 40.1 in this session's first run. Compare only runs
+taken in turns. At 40 ms before, the same saving (a third) would leave about 26.5, over the budget.
+
+**Deviations**: `closeEnough` is asked before a kept sidestep (the measured prototype asked after). Flying and swimming monsters
+keep today's behavior between monsters too: their steps climb and dive, so the box check leaves them out.
+
+**Tests**: `test/physics/server-movement.test.ts`: a sidestep is kept, then dropped after its steps or when blocked; boxed in, it
+searches once, faces its goal, and walks on when the way is free; what is not a monster causes neither; one relink and no trace
+when boxed in; in 400 fixed random crowds `ChaseAttempt` refuses only what the real traces refuse; owners, points and triggers do
+not block. `test/physics/server-collision.test.ts`: `startsolid` survives a nearer hit. `mockedSV` has an empty area by default.
+Last runs: `npm test` 4123/4123, `npm run typecheck` zero errors, ESLint clean.
+
+**Verification**: the shipped `newChaseDir` against HEAD's on the same state and dice in hordes of soldiers and dogs: 22,176 of 22,176
+calls equal. `simulate-monster-chase.mts` (`e1m1` and `e1m3`, 60 paths): output identical to HEAD's, so a lone monster chases as
+before. **No browser run**: nobody has looked at a horde moving this way yet.
+
+**Docs**: none affected; the behavior is described in the JSDoc of `ServerMovement.moveToGoal`.
+
+**Left open**:
+
+- How the horde looks in the game: the developer's eye on it.
+- Only soldiers on `hw_e1m2` were timed.
+- `ClientEngineAPI`'s client trace merges hits the way `ServerCollision` did and can lose `startsolid` as well. It traces points,
+  so no monster steps through it; not touched.
 - From Phase 3: the client with 1000 monsters, entities numbered 4096 and up in a browser, `hw_doom.nav` out of date.

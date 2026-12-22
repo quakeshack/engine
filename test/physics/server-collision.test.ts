@@ -899,6 +899,32 @@ void describe('ServerCollision', () => {
         assert.deepEqual([...trace.endpos], [20, 0, 0]);
       });
     });
+
+    void test('a move that starts in one entity still started solid when it hits a nearer one after', () => {
+      // a dog of a pack steps up into the dog above (it leaves that one on the way down) and lands on the one below: with
+      // `startsolid` forgotten `movestep` took the step, and the dog stood inside the other
+      const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
+      const createBox = (): ServerEdict => createMockEdict(createMockEntity({ mins: new Vector(-32, -32, -24), maxs: new Vector(32, 32, 40), solidType: solid.SOLID_BBOX }));
+      const above = createBox();
+      const below = createBox();
+
+      withMockEngine(defaultMockEngine({
+        area: { tree: { getItemsInAABB: () => [above, below] } },
+        server: { edicts: [worldEdict, above, below], worldmodel: null },
+      }), () => {
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          clipMoveToEntityWithState: (state, _start, _mins, _maxs, end) => new CollisionTrace<ServerEdict>(end.copy(), {
+            fraction: state.ent === below ? 0.5 : 1.0,
+            startsolid: state.ent === above,
+          }),
+        });
+        const trace = collision.move(new Vector(0, 0, 18), Vector.origin, Vector.origin, new Vector(0, 0, -18), moveTypes.MOVE_NORMAL, null);
+
+        assert.equal(trace.startsolid, true);
+        assert.equal(trace.ent, below);
+        assert.equal(trace.fraction, 0.5);
+      });
+    });
   });
 
   void describe('clipMoveToEntity', () => {

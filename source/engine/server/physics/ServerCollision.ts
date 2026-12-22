@@ -111,13 +111,16 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
   }
 
   /**
-   * Determine whether a touched entity should be skipped before narrow-phase tracing.
-   * @returns True when the touched entity should be ignored.
+   * Whether an entity moves through another one, whatever the type of the move: itself, what is not solid, a point entity,
+   * its owner and what it owns.
+   * @param mover The entity that moves, `null` for a trace without one.
+   * @param touch The entity in its way.
+   * @returns True when `touch` does not stop it.
    */
-  #shouldSkipTouch(clip: MoveClip, touch: ServerEdict): boolean {
+  static passesThrough(mover: ServerEdict | null, touch: ServerEdict): boolean {
     const touchEntity = touch.entity!;
 
-    if (touch === clip.passedict) {
+    if (touch === mover) {
       return true;
     }
 
@@ -125,25 +128,33 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
       return true;
     }
 
-    if (clip.type === Defs.moveTypes.MOVE_NOMONSTERS && touchEntity.solid !== Defs.solid.SOLID_BSP) {
+    if (mover === null) {
+      return false;
+    }
+
+    const moverEntity = mover.entity!;
+
+    if (moverEntity.size[0] && !touchEntity.size[0]) {
       return true;
     }
 
-    if (clip.passedict && clip.passedict.entity!.size[0] && !touchEntity.size[0]) {
+    if (touchEntity.owner && touchEntity.owner.equals(mover)) {
       return true;
     }
 
-    if (clip.passedict) {
-      if (touchEntity.owner && touchEntity.owner.equals(clip.passedict)) {
-        return true;
-      }
+    return Boolean(moverEntity.owner && moverEntity.owner.equals(touch));
+  }
 
-      if (clip.passedict.entity!.owner && clip.passedict.entity!.owner.equals(touch)) {
-        return true;
-      }
+  /**
+   * Determine whether a touched entity should be skipped before narrow-phase tracing.
+   * @returns True when the touched entity should be ignored.
+   */
+  #shouldSkipTouch(clip: MoveClip, touch: ServerEdict): boolean {
+    if (clip.type === Defs.moveTypes.MOVE_NOMONSTERS && touch.entity!.solid !== Defs.solid.SOLID_BSP) {
+      return true;
     }
 
-    return false;
+    return ServerCollision.passesThrough(clip.passedict, touch);
   }
 
   /**
@@ -207,11 +218,14 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
   }
 
   /**
-   * Replace the current best clip trace when a touched entity produced a nearer hit.
+   * Replace the current best clip trace when a touched entity produced a nearer hit. A move that started solid in one
+   * entity did so whatever it hits after, as in Quake 2's `SV_ClipMoveToEntities`: without that a monster steps into
+   * another one when a third is below it.
    */
   #updateClipTrace(clip: MoveClip, touch: ServerEdict, trace: CollisionTrace<ServerEdict>): void {
     if (trace.allsolid || trace.startsolid || trace.fraction < clip.trace.fraction) {
       trace.ent = touch;
+      trace.startsolid ||= clip.trace.startsolid;
       clip.trace = trace;
     }
   }

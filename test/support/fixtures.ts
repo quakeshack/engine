@@ -684,6 +684,9 @@ export function withMockServerPhysics(callback: (context: MockServerPhysicsConte
 /** The services a server has as members, mapped to the name a test keeps them under in `engineMocks`. */
 const MOCKED_SERVER_SERVICES: Record<string, string> = { con: 'Con', sys: 'Sys', net: 'NET', mod: 'Mod', view: 'V' };
 
+/** The area of a mocked server that brings none: nothing is linked, so nothing stands in anything's way. */
+const EMPTY_AREA = { tree: null, linkEdict(): void {} };
+
 /**
  * A server stand-in that forwards every access to whatever `engineMocks.SV` is at that moment, so a
  * server class can be built once and still see the mock a test installs afterwards.
@@ -696,6 +699,10 @@ export function mockedSV(): Server {
 
       if (!(key in sv) && typeof key === 'string' && key in MOCKED_SERVER_SERVICES) {
         return engineMocks[MOCKED_SERVER_SERVICES[key]];
+      }
+
+      if (!(key in sv) && key === 'area') {
+        return EMPTY_AREA;
       }
 
       if (!(key in sv) && key === 'engineAPI') {
