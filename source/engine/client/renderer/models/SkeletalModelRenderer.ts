@@ -24,8 +24,9 @@ eventBus.subscribe('gl.ready', () => {
 });
 
 eventBus.subscribe('gl.shutdown', () => {
-  gl = null!;
+  // the canvas keeps its context, and the next `GL.Init` gets the same one with everything that was not deleted
   SkeletalModelRenderer.resetGpuState();
+  gl = null!;
 });
 
 /** Bytes per vertex: position `x, y, z`, texture coordinate `s, t`, normal `x, y, z`, four joint weights, four joints. */
@@ -57,14 +58,6 @@ interface ShadowBatch {
   readonly poses: number[];
 }
 
-/** What the garbage collector hands back when a model's mesh data is gone. */
-interface GpuHandles {
-  readonly vertexBuffer: WebGLBuffer;
-  readonly indexBuffer: WebGLBuffer;
-  readonly vao: WebGLVertexArrayObject;
-  readonly shadowVao: WebGLVertexArrayObject;
-}
-
 /**
  * Renderer of skeletal models (IQM). The joints of an entity are posed on the CPU, once per frame (`SkeletalPoses`), and
  * the vertex shader skins the bind pose with them (`skeletal-pose.glsl`), so the mesh is uploaded once and never again.
@@ -80,16 +73,15 @@ export class SkeletalModelRenderer extends ModelRenderer {
   /** GL objects by mesh data, created the first time a model is drawn. */
   static #gpuMeshes = new WeakMap<SkeletalMeshData, SkeletalGpuMesh>();
 
-  /** Frees the GL objects of a model whose mesh data has been collected. */
-  static readonly #gpuCleanup = new FinalizationRegistry<GpuHandles>((handles) => {
-    if (gl === null) {
-      return;
-    }
+  /**
+   * Every mesh whose GL objects exist, which the weak map cannot list. A mesh holds only GL objects, not the mesh data
+   * it was made from, so this keeps no model alive.
+   */
+  static readonly #liveGpuMeshes = new Set<SkeletalGpuMesh>();
 
-    gl.deleteBuffer(handles.vertexBuffer);
-    gl.deleteBuffer(handles.indexBuffer);
-    gl.deleteVertexArray(handles.vao);
-    gl.deleteVertexArray(handles.shadowVao);
+  /** Frees the GL objects of a model whose mesh data has been collected. */
+  static readonly #gpuCleanup = new FinalizationRegistry<SkeletalGpuMesh>((gpuMesh) => {
+    SkeletalModelRenderer.#freeGpuMesh(gpuMesh);
   });
 
   /** The casters of the light whose shadow maps are being drawn, a batch per mesh. */
@@ -123,12 +115,23 @@ export class SkeletalModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Forgets every GL object. Run when the GL context goes away, which takes the objects with it.
+   * Deletes every GL object of the skeletal models: the buffers and vertex arrays of each mesh, the instance buffer of
+   * the shadow draws and the pose texture. The next draw makes them again. Run on `gl.shutdown`, while this module
+   * still has the context.
    */
   static resetGpuState(): void {
+    for (const gpuMesh of [...SkeletalModelRenderer.#liveGpuMeshes]) {
+      SkeletalModelRenderer.#freeGpuMesh(gpuMesh);
+    }
+
     SkeletalModelRenderer.#gpuMeshes = new WeakMap();
     SkeletalModelRenderer.#shadowBatches = [];
-    SkeletalModelRenderer.#instanceBuffer = null;
+
+    if (SkeletalModelRenderer.#instanceBuffer !== null) {
+      gl.deleteBuffer(SkeletalModelRenderer.#instanceBuffer);
+      SkeletalModelRenderer.#instanceBuffer = null;
+    }
+
     SkeletalPoses.reset();
   }
 
@@ -319,11 +322,25 @@ export class SkeletalModelRenderer extends ModelRenderer {
       return;
     }
 
+    SkeletalModelRenderer.#freeGpuMesh(gpuMesh);
+    SkeletalModelRenderer.#gpuMeshes.delete(meshData);
+  }
+
+  /**
+   * Deletes the GL objects of a mesh, once: a mesh freed by `cleanupModel` or by the shutdown is not freed again when
+   * its mesh data is collected, which may be long after the context is gone.
+   * @param gpuMesh The mesh, which must not be drawn with again.
+   */
+  static #freeGpuMesh(gpuMesh: SkeletalGpuMesh): void {
+    if (!SkeletalModelRenderer.#liveGpuMeshes.delete(gpuMesh)) {
+      return;
+    }
+
+    SkeletalModelRenderer.#gpuCleanup.unregister(gpuMesh);
     gl.deleteBuffer(gpuMesh.vertexBuffer);
     gl.deleteBuffer(gpuMesh.indexBuffer);
     gl.deleteVertexArray(gpuMesh.vao);
     gl.deleteVertexArray(gpuMesh.shadowVao);
-    SkeletalModelRenderer.#gpuMeshes.delete(meshData);
   }
 
   /**
@@ -420,7 +437,8 @@ export class SkeletalModelRenderer extends ModelRenderer {
     };
 
     SkeletalModelRenderer.#gpuMeshes.set(meshData, gpuMesh);
-    SkeletalModelRenderer.#gpuCleanup.register(meshData, { vertexBuffer: gpuMesh.vertexBuffer, indexBuffer: gpuMesh.indexBuffer, vao, shadowVao });
+    SkeletalModelRenderer.#liveGpuMeshes.add(gpuMesh);
+    SkeletalModelRenderer.#gpuCleanup.register(meshData, gpuMesh, gpuMesh);
 
     return gpuMesh;
   }

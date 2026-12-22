@@ -246,6 +246,37 @@ void describe('SkeletalModelRenderer', () => {
   }
 
   /**
+   * @param method A `create*` or `delete*` method of the context.
+   * @returns The labels of the objects the calls made or were given, sorted.
+   */
+  function objectLabels(method: string): string[] {
+    return recording.calls(method).map((call) => call.slice(call.indexOf('(') + 1, -1)).sort();
+  }
+
+  /**
+   * @returns The buffers, the vertex arrays and the textures deleted so far.
+   */
+  function deletedObjects(): string[][] {
+    return [objectLabels('deleteBuffer'), objectLabels('deleteVertexArray'), objectLabels('deleteTexture')];
+  }
+
+  /**
+   * The recording context numbers what it makes (`buffer 1`, `buffer 2`, ...) and does not log it, so the next object
+   * it hands out tells how many there were.
+   * @returns The buffers, the vertex arrays and the textures made so far, in the order of `deletedObjects`.
+   */
+  function createdObjects(): string[][] {
+    const next = [recording.gl.createBuffer(), recording.gl.createVertexArray(), recording.gl.createTexture()] as unknown as { label: string }[];
+
+    return next.map(({ label }) => {
+      const kind = label.slice(0, label.lastIndexOf(' '));
+      const count = Number(label.slice(kind.length + 1)) - 1;
+
+      return Array.from({ length: count }, (_unused, index) => `${kind} ${index + 1}`);
+    });
+  }
+
+  /**
    * @returns How many times poses were sent to the texture.
    */
   function poseUploads(): number {
@@ -660,6 +691,55 @@ void describe('SkeletalModelRenderer', () => {
       renderer.render(model, createEntity(), 0);
 
       assert.equal(indexBufferUploads(), 1);
+    });
+
+    void test('deletes every GL object it made when the context is shut down, and makes them again for the next draw', async () => {
+      // `GL.Init` gets the same context from the canvas again, so what a shutdown only forgets stays allocated in it:
+      // the pose texture, the instance buffer of the shadow draws and the buffers and vertex arrays of each mesh.
+      const model = await loadModel();
+      const other = await loadModel(createTwoMaterialSpec());
+      const casters = [createEntity({}, { model }), createEntity({}, { model: other })];
+
+      renderer.render(model, createEntity(), 0);
+      renderer.prepareShadowCasters(casters);
+      renderer.renderShadowCasters(casters, shadowPass());
+
+      // per mesh a vertex and an index buffer, and the instance buffer; per mesh a vertex array for the view and one
+      // for the shadow draws; the pose texture
+      const created = createdObjects();
+      assert.deepEqual(created.map((labels) => labels.length), [5, 4, 1]);
+
+      eventBus.publish('gl.shutdown');
+
+      assert.deepEqual(deletedObjects(), created, 'each object is deleted, and none twice');
+
+      recording = createRecordingContext();
+      GL.gl = recording.gl;
+      publishGlReady(recording.gl);
+      SkeletalPoses.beginFrame();
+      renderer.render(model, createEntity(), 0);
+      renderer.prepareShadowCasters(casters);
+      renderer.renderShadowCasters(casters, shadowPass());
+
+      assert.deepEqual(createdObjects().map((labels) => labels.length), [5, 4, 1], 'everything is made again');
+      assert.equal(recording.invocations('drawElementsInstanced').length, 2);
+      assert.deepEqual(deletedObjects(), [[], [], []]);
+    });
+
+    void test('does not delete the GL objects of a model a second time when the context is shut down after the model was dropped', async () => {
+      const model = await loadModel();
+
+      renderer.render(model, createEntity(), 0);
+      renderer.cleanupModel(model);
+
+      const afterCleanup = deletedObjects();
+
+      // a vertex and an index buffer, two vertex arrays
+      assert.deepEqual(afterCleanup.slice(0, 2).map((labels) => labels.length), [2, 2]);
+
+      eventBus.publish('gl.shutdown');
+
+      assert.deepEqual(deletedObjects().slice(0, 2), afterCleanup.slice(0, 2));
     });
 
     void test('blends only in the translucent pass, with the entity\'s alpha', async () => {

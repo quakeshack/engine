@@ -13,8 +13,9 @@ eventBus.subscribe('gl.ready', () => {
 });
 
 eventBus.subscribe('gl.shutdown', () => {
-  gl = null!;
+  // the canvas keeps its context, and the next `GL.Init` gets the same one with everything that was not deleted
   SkeletalPoses.reset();
+  gl = null!;
 });
 
 /** Texels of a matrix: one per row of a 3×4 matrix. */
@@ -97,11 +98,19 @@ export class SkeletalPoses {
   }
 
   /**
-   * Forgets the texture and every pose. Run when the GL context goes away, which takes the texture with it.
+   * Deletes the texture and forgets every pose; the next upload makes a new texture. Run on `gl.shutdown`, while this
+   * module still has the context.
    */
   static reset(): void {
     SkeletalPoses.beginFrame();
-    SkeletalPoses.#texture = null;
+
+    if (SkeletalPoses.#texture !== null) {
+      // not `free()`: `GL` has let go of the context by the time it publishes `gl.shutdown`, and has emptied its record
+      // of what is bound to the texture units already
+      gl.deleteTexture(SkeletalPoses.#texture.texture);
+      SkeletalPoses.#texture = null;
+    }
+
     SkeletalPoses.#textureRows = 0;
   }
 
