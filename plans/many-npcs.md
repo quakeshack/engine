@@ -28,8 +28,11 @@ monsters and 4 players (33.2 before, budget 25).
 budget is met with three usercmds per client and frame too. The client is at 17.2 ms with 227 to 234 models drawn; whether it meets its 16 ms with
 200 drawn is not measured.
 
-Next: the developer decides ("Left open" of Phase 7) whether the skeletal view pass is instanced, as Phase 8, or the client is first measured
-with 200 models drawn.
+**Phase 8** (2026-12-22, the client measured with 200 monsters drawn): **its budget is met**, 15.7 ms on average (budget 16), so the skeletal
+view pass is not instanced. No code changed. While a planar mirror is drawn too, a frame takes about 18 ms, which the
+developer accepts for now (decision 17). Committed on `many-npcs` (engine only).
+
+Next: no phase is left; the PR, when the developer asks for it.
 
 ## Context
 
@@ -225,7 +228,8 @@ What Phase 3's numbers say to each: see its entry, "What the numbers name".
 7. **Done**, see its entry. (Thought no longer needed for the server's budget after Phase 5, 4.8 of 22 ms; it was, with more than one usercmd per
    frame.) **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
    server's time (6 ms of 36), 9% of it `_setupPhysents`: more than Phase 3's table made of it.
-8. (Proposed, not decided) **Instancing the skeletal view pass**, for the client's budget. See "Left open" of Phase 7.
+8. **The client's budget with 200 monsters drawn**: measure first, instance the skeletal view pass only if it is over. **Done**, it is met
+   without instancing, see its entry.
 
 Each phase is re-measured with the same benchmark before and after, against the budgets (decision 10).
 
@@ -286,6 +290,10 @@ fix phase that touches the client; one run at a time, asked for first.
 15. (2026-12-22, Phase 6) **Skeletal models are skinned on the GPU, and their shadow casters are instanced.** The joints are posed on the
     CPU once per entity and drawn frame and go to the GPU in one float texture; a shadow map gets all casters of a mesh in one draw.
     Chosen over uploading the CPU-skinned vertices once per frame and over fewer casters. This is Phase 9 of skeletal-models.md.
+
+16. (2026-12-22, Phase 8) **The skeletal view pass is not instanced**: the developer's rule was to build it only if the client is over 16 ms
+    with 200 drawn, and it is not.
+17. (2026-12-22, Phase 8) **Good enough for now**: a planar mirror in view, about 2 ms over the budget, gets no phase of its own.
 
 ## Open questions
 
@@ -835,3 +843,52 @@ Not checked: lifts and moving brushes, a chasing crowd that pushes, jitter at 60
   share, so it is a phase of its own.
 - Choosing an entity's probes less often (at most 0.5 ms) can be seen: the developer's decision.
 - How it feels to walk through a chasing horde: the developer's eye on it.
+
+### What actually shipped in Phase 8 (2026-12-22)
+
+**Shipped**: no code. The measurement below, and this plan (committed on `many-npcs`).
+
+**How it was measured.** Phase 7's scene (Radeon 890M, 1920x1080, `gl_msaa 4`, `hw_e1m2`, soldiers, server in the worker, production build with
+readable names), two GPU runs, 84 and 86 °C at most. A throwaway script recorded every half-second window of `r_speeds 2` by itself, instead of
+typing `r_profile` five times. In run 2 it counted the monsters drawn in the view and placed more until there were 200.
+
+**Model draw calls are not monsters.** The counter Phases 6 and 7 read as "models drawn" also counts dropped weapons, torches and what mirrored
+views draw. In run 2, 230 draw calls were 201 monsters, so those phases measured fewer monsters than their tables suggest.
+
+**The numbers**, milliseconds of CPU per drawn frame. The error is the standard error over blocks of 2.5 s:
+
+| | windows | monsters in the view | total | windows over 16 |
+|---|--:|--:|--:|--:|
+| **run 2** | 61 | 199 (193 to 202) | **15.66 ± 0.16** (13.6 to 19.6) | 18 |
+| run 1, no mirrored view | 35 | not counted, 202 draw calls | 15.30 | 11 |
+| run 1, mirrored view in every frame | 10 | not counted | 18.10 | 9 |
+| run 1, all windows | 61 | not counted | 16.25 ± 0.37 (12.6 to 20.8) | 33 |
+
+- **The budget is met as an average**, by 0.3 ms. It is not a ceiling: 18 of the 61 windows of run 2 are over 16.
+- **Point light shadows explain most of the swing.** Fitted over run 2: 14.9 ms with 200 monsters and no point shadow, plus 1.5 for each point
+  light with a shadow (its shadow map and the dynamic lightmap that comes with it). A frame had 0.57 of them on average.
+- Phase 7's 17.2 ms at as many draw calls came from five windows with more point lights: 0.8 ms more dynamic lightmap and 0.5 more point light
+  shadows, 0.3 more in the skeletal models, 0.2 in the overlays.
+- Run 2 by section: skeletal models 3.9, top-down shadow 2.9, collecting the transparent pass 0.8, prediction 0.7, entity list 0.7, dynamic
+  lightmap 0.7, world 0.6, point light shadows 0.5.
+
+**The mirrored view.** In run 1 a planar reflection (`r_planar_reflections`, 1 by default) switched on and off, probably as the crowd hid and
+uncovered its plane. It draws some 80 models again. The planar sections cost 4.0 ms of CPU instead of 0.2, and the skeletal models 1.2 less,
+because the poses are then made in the mirrored view, which comes first. The frame's total was 2.8 ms higher; those windows also had more point
+lights (1.06 against 0.56 with a shadow). No mirrored view appeared in run 2 or in Phase 7's tables.
+
+**Deviations**: none; the measurement decided against the instancing.
+
+**Tests**: none added or run, no source file changed.
+
+**Verification**: the two GPU runs are the measurement; run 1's screenshot shows the crowd drawn correctly.
+
+**Docs**: none affected. `docs/frame-profiling.md` already says that the draws of mirrored views count and their entities do not.
+
+**Left open**:
+
+- With a mirrored view the client is over its budget, by about 2 ms. Instancing would help there twice (the view and the mirror), but its gain is only
+  estimated: at most 1.2 ms for the view (Phase 7), not measured for the mirror. Accepted for now (decision 17).
+- The margin is 0.3 ms on one machine, one map and one monster. Monsters with several materials or more joints cost more.
+- From Phase 7: choosing an entity's probes less often (at most 0.5 ms, can be seen), and the developer's eye on a chasing horde.
+- From Phase 3: the client with 1000 monsters, entities numbered 4096 and up in a browser, `hw_doom.nav` out of date.
