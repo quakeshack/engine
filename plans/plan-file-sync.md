@@ -245,7 +245,9 @@ stays open for the rest of G1):
   `package-lock.json` and `Def.productVersion` (`33a93e8c`). The game PRs (quakeshack/game#3,
   quakeshack/hellwave-game#2) and quakeshack/engine#20 target `dev/2.0`, with quakeshack/engine#21 stacked on #20
   (GitHub refuses a new base for a stacked PR: the developer dissolved the stack, changed the base and stacked them
-  again). All three `many-npcs` branches are pushed by now; the game PRs still name `engine-structure` as their head.
+  again). All three `many-npcs` branches are pushed by now, and in both games `engine-structure` was fast-forwarded to
+  `many-npcs` (id1 `4f1ab89`, Hellwave `2a35d3b`), so the game PRs carry the review's fixes. Merge order: id1 first and
+  not squashed (the engine's pointer names `4f1ab89`), Hellwave together with the engine, the engine as #21 then #20.
   The engine merge into `dev/2.0` is no fast-forward anymore. A fix that lands on `main` is merged into `dev/2.0`
   right away, and a branch that touches the protocol or the game contract starts from `dev/2.0`. Still to write down:
   the list of todos that gate 2.0.0.
