@@ -2,14 +2,99 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import Vector from '../../source/shared/Vector.ts';
-import { content, flags, solid } from '../../source/shared/Defs.ts';
+import { content, flags, moveType, solid } from '../../source/shared/Defs.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
 import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import { ServerMovement } from '../../source/engine/server/physics/ServerMovement.ts';
 
-import { createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, type RecordedMove } from '../support/fixtures.ts';
+import { ServerCollision } from '../../source/engine/server/physics/ServerCollision.ts';
+import { ChaseAttempt } from '../../source/engine/server/physics/ChaseAttempt.ts';
+import { EntityHulls } from '../../source/engine/common/collision/EntityHulls.ts';
+
+import { createDistantWorld, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource, type MockEdict, type RecordedMove } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
 import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
+
+/**
+ * Creates a monster the size of a soldier.
+ * @param x Where it stands.
+ * @param y Where it stands.
+ * @param z Where it stands.
+ * @returns The monster. Partly on the ground, so it walks where the test has no floor.
+ */
+function createMonster(x: number, y: number, z = 0): MockEdict {
+  const monster = createMockEdict(createMockEntity({
+    origin: new Vector(x, y, z),
+    mins: new Vector(-16, -16, -24),
+    maxs: new Vector(16, 16, 40),
+    movetype: moveType.MOVETYPE_STEP,
+    solidType: solid.SOLID_SLIDEBOX,
+    flagsValue: flags.FL_MONSTER | flags.FL_ONGROUND | flags.FL_PARTIALGROUND,
+  }));
+
+  monster.entity.yaw_speed = 360;
+  monster.entity.ideal_yaw = 0;
+
+  return monster;
+}
+
+/** What `withCrowd` hands its callback. */
+interface Crowd {
+  readonly movement: ServerMovement;
+  readonly server: { time: number };
+  /** How often each edict was linked. */
+  readonly links: ServerEdict[];
+  /** How many steps were traced. */
+  readonly steps: () => number;
+}
+
+/**
+ * Runs a callback with a movement whose traces are the server's real ones, against the given entities in an empty world.
+ */
+function withCrowd(edicts: MockEdict[], callback: (crowd: Crowd) => void): void {
+  const { worldEdict, worldModel } = createDistantWorld();
+  const server = { edicts: [worldEdict, ...edicts], worldmodel: worldModel, models: [worldModel], time: 1.0 };
+  const links: ServerEdict[] = [];
+  let steps = 0;
+
+  withMockEngine(defaultMockEngine({
+    area: {
+      // everything, always: a finer answer is the octree's job and tested there
+      tree: { getItemsInAABB: (_mins, _maxs, items = []) => { items.push(...edicts); return items; } },
+      hulls: new EntityHulls(mockedCollisionModelSource()),
+      linkEdict(edict) {
+        links.push(edict);
+        edict.entity!.absmin = edict.entity!.origin.copy().add(edict.entity!.mins);
+        edict.entity!.absmax = edict.entity!.origin.copy().add(edict.entity!.maxs);
+      },
+    },
+    collision: new ServerCollision(mockedSV(), mockedCollisionModelSource()),
+    server,
+  }), () => {
+    const movement = new ServerMovement(mockedSV());
+    const movestep = movement.movestep.bind(movement);
+    movement.movestep = (...args) => {
+      steps++;
+      return movestep(...args);
+    };
+
+    callback({ movement, server, links, steps: () => steps });
+  });
+}
+
+/**
+ * Runs a callback with `Math.random` answering one number.
+ */
+function withRoll(roll: number, callback: () => void): void {
+  const originalRandom = Math.random;
+  Math.random = () => roll;
+
+  try {
+    callback();
+  } finally {
+    Math.random = originalRandom;
+  }
+}
 
 void describe('ServerMovement', () => {
   void describe('checkBottom', () => {
@@ -166,6 +251,7 @@ void describe('ServerMovement', () => {
 
       withMockEngine(defaultMockEngine({
         area: {
+          tree: null,
           linkEdict(linkedEdict, touchTriggers) {
             linkCalls.push({ linkedEdict, touchTriggers });
           },
@@ -254,6 +340,7 @@ void describe('ServerMovement', () => {
       try {
         withMockEngine(defaultMockEngine({
           area: {
+            tree: null,
             linkEdict(linkedEdict, touchTriggers) {
               linkCalls.push({ linkedEdict, touchTriggers });
             },
@@ -394,6 +481,7 @@ void describe('ServerMovement', () => {
       try {
         withMockEngine(defaultMockEngine({
           area: {
+            tree: null,
             linkEdict(linkedEdict, touchTriggers) {
               linkCalls.push({ linkedEdict, touchTriggers });
             },
@@ -427,9 +515,204 @@ void describe('ServerMovement', () => {
       assert.equal(actor.entity.ideal_yaw, 45);
       assert.equal(actor.entity.angles[1], 45);
       assert.equal(actor.entity.groundentity, groundEntity);
-      assert.equal(linkCalls.length, 2);
-      assert.equal(linkCalls[0].linkedEdict, actor);
-      assert.equal(linkCalls[1].linkedEdict, actor);
+      assert.deepEqual(linkCalls, [{ linkedEdict: actor, touchTriggers: true }]);
+    });
+  });
+
+  void describe('moveToGoal between other monsters', () => {
+    /** Makes a monster chase a point straight ahead of it (yaw 0). */
+    const GOAL = new Vector(1000, 0, 0);
+    const giveGoal = (monster: MockEdict): void => {
+      monster.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: GOAL.copy() })) } as unknown as ServerEntity;
+      monster.entity.enemy = null;
+    };
+    /**
+     * Lets the monster take its next step.
+     * @returns Whether it moved.
+     */
+    const think = (movement: ServerMovement, monster: MockEdict): boolean => {
+      // without a floor a step takes it off the ground, the physics of a map would put it back
+      monster.entity.flags |= flags.FL_ONGROUND;
+      return movement.moveToGoal(monster, 12, GOAL);
+    };
+    /**
+     * Places four neighbors that leave a monster at the origin no direction.
+     * @returns The neighbors: ahead, behind, left and right.
+     */
+    const surround = (): MockEdict[] => [createMonster(34, 0), createMonster(-34, 0), createMonster(0, 34), createMonster(0, -34)];
+
+    void test('keeps a step around another monster for a few steps, then heads for its goal again', () => {
+      const monster = createMonster(0, 0);
+      giveGoal(monster);
+
+      // the roll decides: two more steps, and the axis toward the goal before the other one
+      withCrowd([monster, createMonster(34, 0)], ({ movement }) => {
+        withRoll(0, () => {
+          const headings: number[] = [];
+
+          for (let step = 0; step < 4; step++) {
+            assert.equal(think(movement, monster), true);
+            headings.push(monster.entity.ideal_yaw!);
+          }
+
+          // each think of QuakeC's chase would begin with the goal's direction again, 0 or close to it
+          assert.equal(headings[1], headings[0]);
+          assert.equal(headings[2], headings[0]);
+          assert.notEqual(headings[0], 0);
+          assert.notEqual(headings[3], headings[0]);
+        });
+      });
+    });
+
+    void test('drops a kept direction as soon as it is blocked', () => {
+      const monster = createMonster(0, 0);
+      const others = [createMonster(34, 0)];
+      giveGoal(monster);
+
+      withCrowd([monster, ...others], ({ movement }) => {
+        withRoll(0, () => {
+          think(movement, monster);
+
+          const kept = monster.entity.ideal_yaw! * (Math.PI / 180);
+          others[0].entity.origin = monster.entity.origin.copy().add(new Vector(Math.cos(kept) * 34, Math.sin(kept) * 34, 0));
+
+          assert.equal(think(movement, monster), true);
+          // to the goal again, which is a fraction of a degree off after the step aside
+          assertNear(monster.entity.ideal_yaw!, 0, 1);
+        });
+      });
+    });
+
+    void test('boxed in, it only tries its heading for a moment, and walks on at once when that is free', () => {
+      const monster = createMonster(0, 0);
+      const others = surround();
+      giveGoal(monster);
+
+      withCrowd([monster, ...others], ({ movement, server }) => {
+        withRoll(0, () => {
+          let searches = 0;
+          const newChaseDir = movement.newChaseDir.bind(movement);
+          movement.newChaseDir = (...args) => {
+            searches++;
+            return newChaseDir(...args);
+          };
+
+          assert.equal(think(movement, monster), false);
+          server.time += ServerMovement.PAUSE_MIN / 2;
+          assert.equal(think(movement, monster), false);
+          assert.equal(searches, 1);
+          assert.equal(monster.entity.ideal_yaw, 0, 'it keeps facing its goal');
+
+          server.time += ServerMovement.PAUSE_MIN;
+          assert.equal(think(movement, monster), false);
+          assert.equal(searches, 2, 'after the pause it looks for a way around again');
+
+          others[0].entity.origin = new Vector(500, 0, 0);
+          assert.equal(think(movement, monster), true);
+          assert.deepEqual([...monster.entity.origin], [12, 0, 0]);
+        });
+      });
+    });
+
+    void test('what is not a monster blocks as in QuakeC: no pause, no kept direction', () => {
+      const monster = createMonster(0, 0);
+      const crates = surround();
+      giveGoal(monster);
+
+      for (const crate of crates) {
+        crate.entity.flags = 0;
+      }
+
+      withCrowd([monster, ...crates], ({ movement }) => {
+        withRoll(0, () => {
+          let searches = 0;
+          const newChaseDir = movement.newChaseDir.bind(movement);
+          movement.newChaseDir = (...args) => {
+            searches++;
+            return newChaseDir(...args);
+          };
+
+          think(movement, monster);
+          think(movement, monster);
+          assert.equal(searches, 2);
+
+          crates[2].entity.origin = new Vector(500, 0, 0);
+          assert.equal(think(movement, monster), true);
+          crates[0].entity.origin = new Vector(500, 0, 0);
+          assert.equal(think(movement, monster), true);
+          assert.notEqual(monster.entity.ideal_yaw, 90, 'the way to the goal is free again, so it takes that one');
+        });
+      });
+    });
+
+    void test('boxed in, it is linked once per think, so the triggers it stands in are touched', () => {
+      const monster = createMonster(0, 0);
+      giveGoal(monster);
+
+      withCrowd([monster, ...surround()], ({ movement, links, steps }) => {
+        think(movement, monster);
+
+        assert.deepEqual(links, [monster]);
+        assert.equal(steps(), 0, 'a direction that ends in another monster needs no trace');
+      });
+    });
+  });
+
+  void describe('ChaseAttempt', () => {
+    void test('refuses only steps the traces refuse too', () => {
+      // a small generator with a fixed seed: the same 400 crowds every run
+      let seed = 1;
+      const next = (range: number): number => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed / 2147483647) * range;
+      };
+      let refused = 0;
+      let missed = 0;
+
+      for (let round = 0; round < 400; round++) {
+        const monster = createMonster(0, 0);
+        // around it, some a step or more higher or lower, where only one of the two traces starts in them
+        const others = Array.from({ length: 4 }, () => createMonster(next(120) - 60, next(120) - 60, next(160) - 80));
+
+        withCrowd([monster, ...others], ({ movement }) => {
+          const attempt = new ChaseAttempt(mockedSV());
+          attempt.begin(monster, 12);
+
+          for (let yaw = 0; yaw < 360; yaw += 45) {
+            const move = new Vector(Math.cos(yaw * (Math.PI / 180)) * 12, Math.sin(yaw * (Math.PI / 180)) * 12, 0);
+            const occupied = attempt.isOccupied(move[0], move[1]);
+            const free = movement.movestep(monster, move, false);
+            monster.entity.origin = new Vector(0, 0, 0);
+            monster.entity.flags |= flags.FL_ONGROUND | flags.FL_PARTIALGROUND;
+
+            assert.ok(!(occupied && free), `round ${round}, yaw ${yaw}: refused, but the traces let it through`);
+            refused += occupied ? 1 : 0;
+            missed += !occupied && !free ? 1 : 0;
+          }
+        });
+      }
+
+      assert.ok(refused > missed, `it spares the traces of most blocked steps (${refused} refused, ${missed} left to the traces)`);
+    });
+
+    void test('lets a monster through what the traces let it through: its owner, what it owns, points, triggers', () => {
+      const monster = createMonster(0, 0);
+      const owner = createMonster(20, 0);
+      const missile = createMonster(20, 0);
+      const point = createMonster(20, 0);
+      const trigger = createMonster(20, 0);
+      const is = (edict: MockEdict): NonNullable<MockEdict['entity']['owner']> => ({ equals: (other: unknown) => other === edict }) as unknown as NonNullable<MockEdict['entity']['owner']>;
+
+      monster.entity.owner = is(owner);
+      missile.entity.owner = is(monster);
+      point.entity.size = new Vector();
+      trigger.entity.solid = solid.SOLID_TRIGGER;
+
+      withCrowd([monster, owner, missile, point, trigger], () => {
+        const attempt = new ChaseAttempt(mockedSV());
+        attempt.begin(monster, 12);
+        assert.equal(attempt.isOccupied(12, 0), false);
+      });
     });
   });
 

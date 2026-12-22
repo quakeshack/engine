@@ -3,6 +3,7 @@ import * as Def from '../common/Def.ts';
 import * as Protocol from '../network/Protocol.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import type { PmovePlayer } from '../common/Pmove.ts';
+import type { ClientEdict } from './ClientEntities.ts';
 import { eventBus } from '../common/EventBus.ts';
 import { intermissionMode, solid } from '../../shared/Defs.ts';
 import ClientDemos from './ClientDemos.ts';
@@ -412,12 +413,10 @@ export default class CL {
     }
 
     // figure out how many unacknowledged commands we need to replay
-    const current = CL.state.moveSequence;
     const ack = CL.state.acknowledgedMoveSequence;
-    const pending = (current - ack) & 0xFF;
+    const pending = CL.#countPendingCommands();
 
-    if (pending === 0 || pending > Protocol.CMD_BUFFER_SIZE) {
-      // no pending commands or too many (something went wrong) — skip prediction
+    if (pending === 0) {
       return;
     }
 
@@ -467,12 +466,36 @@ export default class CL {
   }
 
   /**
-   * Populates clientPmove with solid entities from the client entity list
-   * for collision detection during prediction.
+   * Counts the commands the server has not acknowledged yet, the ones prediction replays.
+   * @returns The count, 0 also when there are more than the client remembers (something went wrong) and it cannot predict.
    */
-  static #setupPredictionPhysents(): void {
+  static #countPendingCommands(): number {
+    const pending = (CL.state.moveSequence - CL.state.acknowledgedMoveSequence) & 0xFF;
+
+    return pending > Protocol.CMD_BUFFER_SIZE ? 0 : pending;
+  }
+
+  /**
+   * Populates clientPmove with the solid entities from the client entity list that the player can reach with the
+   * commands prediction is about to replay.
+   */
+  static #setupPredictionPhysents(playerEntity: ClientEdict): void {
     const pm = clientPmove;
     pm.clearEntities();
+
+    const pending = CL.#countPendingCommands();
+
+    if (pending === 0) {
+      return;
+    }
+
+    let msec = 0;
+
+    for (let i = 1; i <= pending; i++) {
+      msec += CL.state.cmdBuffer[(CL.state.acknowledgedMoveSequence + i) & Protocol.CMD_BUFFER_MASK].cmd.msec;
+    }
+
+    pm.limitReach(playerEntity.msg_origins[0], playerEntity.msg_velocity[0], msec, pending);
 
     const entities = CL.state.clientEntities.entities;
     const playerEntNum = CL.state.viewentity;
@@ -546,11 +569,8 @@ export default class CL {
   }
 
   /**
-   * Calculate the new position of players, without other player clipping.
-   * We do this to set up real player prediction.
-   * Players are predicted twice, first without clipping other players,
-   * then with clipping against them.
-   * This sets up the first phase.
+   * Fills the world that `PredictMove` moves the player in: the map and the solid entities in reach. Has to be called
+   * before every `PredictMove`, nothing else reads it.
    */
   static SetUpPlayerPrediction(): void { // public, by Host.js
     if (clientCvars.nopred.value !== 0 || CL.cls.demoplayback) {
@@ -571,6 +591,6 @@ export default class CL {
       return;
     }
 
-    CL.#setupPredictionPhysents();
+    CL.#setupPredictionPhysents(CL.state.playerentity);
   }
 }

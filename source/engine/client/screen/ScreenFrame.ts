@@ -1,3 +1,4 @@
+import { intermissionMode } from '../../../shared/Defs.ts';
 import Cvar from '../../common/Cvar.ts';
 import { clientConnectionState } from '../../common/Def.ts';
 import { eventBus } from '../../common/EventBus.ts';
@@ -109,7 +110,7 @@ export default class ScreenFrame {
       Cvar.Set('scr_ofsy', '0');
       Cvar.Set('scr_ofsz', '0');
     }
-    if (clientRuntimeState.intermission > 0) {
+    if (clientRuntimeState.intermission !== intermissionMode.NONE) {
       FirstPersonView.CalcIntermissionRefdef();
     } else if (!clientRuntimeState.paused) {
       FirstPersonView.CalcRefdef();
@@ -233,7 +234,7 @@ export default class ScreenFrame {
   static #drawOverlays(): void {
     if (clientStaticState.state === clientConnectionState.connecting) {
       CL.Draw();
-    } else if ((clientRuntimeState.intermission !== 0) && (Key.destination === KeyDestination.game)) {
+    } else if (clientRuntimeState.intermission !== intermissionMode.NONE && Key.destination === KeyDestination.game) {
       CL.DrawHUD();
     } else {
       ScreenIndicators.Draw();

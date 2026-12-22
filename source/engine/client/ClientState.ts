@@ -65,6 +65,8 @@ class ClientStaticState {
   connecting: ClientConnectionProgress | null = null;
   serverInfo: Record<string, string> = {};
   lastcmdsent = 0;
+  /** Bytes of the server messages the last `CL.ReadFromServer` read, shown by `r_speeds 2`. */
+  bytesReceived = 0;
   isLocalGame = false;
   /** Control plane to the server this client hosts locally, installed by the launcher before the engine starts. */
   serverController: ServerController = null!;

@@ -265,7 +265,7 @@ export class ServerEngineAPI extends CommonEngineAPI {
 
     console.assert(tree !== null, 'this.#sv.area.tree must be initialized before radius queries');
 
-    for (const ent of tree.iterateInAABB(mins, maxs)) {
+    for (const ent of tree.getItemsInAABB(mins, maxs)) {
       if (ent.num === 0 || ent.isFree()) {
         continue;
       }

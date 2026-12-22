@@ -25,6 +25,8 @@ import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import PlayerColors from '../common/PlayerColors.ts';
 import { HostError } from '../common/Errors.ts';
 import type { SessionRequest, ViewthingState } from '../common/ServerController.ts';
+import SpawnSpots from './SpawnSpots.ts';
+import { ServerFrameSection } from './ServerSpeeds.ts';
 
 type PrintFunction = (text: string) => void;
 
@@ -174,20 +176,32 @@ export default class ServerHost {
       return;
     }
 
+    const speeds = this.sv.speeds;
+    speeds.beginFrame();
+
     this.sv.server.frametime = frametime;
     this.sv.svs.realtime = realtime;
     gameAPI.frametime = frametime;
     this.sv.server.datagram.clear();
     this.sv.server.expedited_datagram.clear();
     this.sv.CheckForNewClients();
+    speeds.endSection(ServerFrameSection.other);
+
     this.sv.RunClients();
+    speeds.endSection(ServerFrameSection.messages);
 
     if (!this.sv.server.paused && (this.sv.svs.maxclients >= 2 || this.simulationAllowed)) {
       this.sv.physics.physics();
     }
 
+    speeds.endSection(ServerFrameSection.physics);
+
     this.sv.RunScheduledGameCommands();
+    speeds.endSection(ServerFrameSection.other);
+
     this.sv.messages.sendClientMessages();
+    speeds.endSection(ServerFrameSection.sends);
+    speeds.endFrame(realtime);
   }
 
   /**
@@ -554,8 +568,9 @@ export default class ServerHost {
 
   /**
    * Sends a chat message from the client that ran the command to every connected client.
-   * @param teamonly `say_team`: only the sender and the clients the game calls the sender's teammates
-   * (`ServerGameInterface.areTeammates`) get it; a game without teams sends it to everybody.
+   * @param teamonly `say_team`: while the game is played in teams (`ServerGameInterface.usesTeams`), only the sender
+   * and the clients the game calls the sender's teammates (`ServerGameInterface.areTeammates`) get it; a game without
+   * teams, or with its teams off, sends it to everybody.
    */
   say(command: ConsoleCommand, teamonly: boolean, message?: string): void {
     if (command.forward() || !message || command.client === null) {
@@ -564,6 +579,9 @@ export default class ServerHost {
 
     const sender = command.client;
     const formattedMessage = message.length > 140 ? `${message.substring(0, 140)}...` : message;
+    const gameAPI = this.sv.server.gameAPI;
+    // Without teams in use nobody is anybody's teammate, and team chat is plain chat (Quake with `teamplay 0`).
+    const teammatesOnly = teamonly && gameAPI?.usesTeams?.() === true;
 
     for (let index = 0; index < this.sv.svs.maxclients; index++) {
       const client = this.sv.svs.clients[index];
@@ -572,7 +590,7 @@ export default class ServerHost {
         continue;
       }
 
-      if (teamonly && client !== sender && this.sv.server.gameAPI?.areTeammates?.(sender.edict, client.edict) === false) {
+      if (teammatesOnly && client !== sender && gameAPI!.areTeammates?.(sender.edict, client.edict) === false) {
         continue;
       }
 
@@ -995,6 +1013,109 @@ export default class ServerHost {
     });
   }
 
+  /**
+   * The `ent_create <classname> [count]` cheat: places `count` entities of the class on free spots in front of and around
+   * the player, facing the player, when the game allows it (`ServerGameInterface.canSpawn`). A spot is free when the box
+   * of the largest standard monster fits there and the player can see it; the spots are tried nearest first.
+   * @param countText How many to place, 1 when left out.
+   */
+  entCreate(command: ConsoleCommand, classname?: string, countText?: string): void {
+    if (command.forward() || this.cheatsDisabled(command)) {
+      return;
+    }
+
+    const client = command.client;
+
+    if (client === null) {
+      return;
+    }
+
+    const count = countText === undefined ? 1 : Q.atoi(countText);
+
+    if (!classname || count < 1) {
+      this.sv.clientPrint(client, 'ent_create <classname> [count]\n');
+      return;
+    }
+
+    if (this.sv.server.gameAPI?.canSpawn?.(classname) !== true) {
+      this.sv.clientPrint(client, `Cannot create ${classname}\n`);
+      return;
+    }
+
+    const player = client.edict;
+
+    // Wait for the next server frame.
+    this.sv.ScheduleGameCommand(() => {
+      const playerEntity = player.entity;
+      console.assert(playerEntity !== null, 'ent_create command requires a live player entity');
+
+      if (playerEntity === null) {
+        return;
+      }
+
+      const created = this.#createOnFreeSpots(classname, count, player);
+
+      if (created === null) {
+        this.sv.clientPrint(client, `Cannot create ${classname}\n`);
+        return;
+      }
+
+      const missing = count - created;
+      this.sv.clientPrint(client, `Created ${created} ${classname}${missing > 0 ? `, no room for ${missing}` : ''}\n`);
+    });
+  }
+
+  /**
+   * Spawns entities of a class on the free spots around a player until `count` stand or the spots run out.
+   * @returns How many were created, `null` when the game could not create the class at all.
+   */
+  #createOnFreeSpots(classname: string, count: number, player: ServerEdict): number | null {
+    const playerEntity = player.entity!;
+    const origin = playerEntity.origin.copy();
+    const [mins, maxs] = Defs.hull[1];
+    let created = 0;
+
+    for (const spot of SpawnSpots.iterateSpots(origin, playerEntity.v_angle[1])) {
+      if (created === count) {
+        break;
+      }
+
+      if (!this.#isFreeSpot(spot, origin, player, mins, maxs)) {
+        continue;
+      }
+
+      const yaw = origin.copy().subtract(spot).toAngles()[1];
+      const edict = this.sv.engineAPI.SpawnEntity(classname, { origin: spot, angles: new Vector(0.0, yaw, 0.0) });
+
+      if (edict === null) {
+        return created > 0 ? created : null;
+      }
+
+      created++;
+    }
+
+    return created;
+  }
+
+  /**
+   * Whether an entity as large as the box fits at the spot, out of solid and liquid other than water, with no wall
+   * between it and the player.
+   * @returns True when the spot is free.
+   */
+  #isFreeSpot(spot: Vector, origin: Vector, player: ServerEdict, mins: Vector, maxs: Vector): boolean {
+    if (![content.CONTENT_EMPTY, content.CONTENT_WATER].includes(this.sv.engineAPI.DetermineStaticWorldContents(spot))) {
+      return false;
+    }
+
+    const fit = this.sv.engineAPI.Traceline(spot, spot, false, null, mins, maxs);
+
+    if (fit.solid.start || fit.solid.all) {
+      return false;
+    }
+
+    return this.sv.engineAPI.Traceline(origin, spot, true, player).fraction === 1.0;
+  }
+
   map(command: ConsoleCommand, mapname?: string): void {
     if (mapname === undefined) {
       this.sv.con.Print('Usage: map <map>\n');
@@ -1194,5 +1315,6 @@ export default class ServerHost {
     this.#addCommand('kick', (command) => { this.kick(command); });
     this.#addCommand('ping', (command) => { this.ping(command); });
     this.#addCommand('give', (command, classname) => { this.give(command, classname); });
+    this.#addCommand('ent_create', (command, classname, countText) => { this.entCreate(command, classname, countText); });
   }
 }

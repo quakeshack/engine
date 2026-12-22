@@ -8,10 +8,23 @@ Where a frame of the browser client spends its time, measured in the running gam
 For a comparison of two builds at fixed views, outside the game, use `scripts/renderer-capture/gpu-bench.mjs`
 (`browser-verification.md`, section 9).
 
+The server measures its own frame with `sv_speeds` ([below](#server-sv_speeds)), and `scripts/measure-horde.mts` runs a
+server with a horde of monsters in Node and prints those numbers per section ([below](#the-horde-benchmark)).
+
 ## `r_speeds`
 
-`r_speeds 1` shows the frame rate only. `r_speeds 2` shows the frame rate, the draw counters of the frame (draw calls, triangles, texture binds, entities,
-transparent items, scene copies, point shadows) and a table of the sections of the frame:
+`r_speeds 1` shows the frame rate only. `r_speeds 2` shows the frame rate, the counters of the frame and a table of the
+sections of the frame. The counters:
+
+- the brush draw calls, triangles, vertices, buffers and texture binds, and the polygons of the models;
+- the **model draw calls** (alias, mesh and skeletal models; a skeletal model draws once per material) and those into
+  the shadow maps, where all casters of a skeletal mesh are one draw;
+- **`d of v visible entities drawn`**: `v` is the entities with a model the view hands to its opaque pass, `d` those of
+  them a draw call was made for, the culled ones left out (the mirrored views do not count, their draws do);
+- the transparent items, the scene color and depth copies, the point lights with a shadow;
+- the **bytes received** from the server in the frame (all messages the client read before drawing it).
+
+The table:
 
 ```
 section                    cpu ms  worst gpu ms calls
@@ -91,6 +104,67 @@ that is 0 already is left out, a name that is no cvar stops it before it starts.
 - Below the table, every variant lists the three sections whose own GPU time changed most against the first row.
 - `r_speeds 2` is set while it runs. Every cvar is put back at the end, by `r_bench stop`, and when the game ends during
   the run.
+
+## Server: `sv_speeds`
+
+`sv_speeds 1` times the server frame by section and prints, once a second of the server's clock:
+
+```
+sv_speeds: 20 frames, 37.92 ms per frame (messages 0.03, players 10.80, physics 26.74, sends 0.34, other 0.01)
+  edicts 447 in use of 447, 112 bytes per client datagram, 0 entity updates waiting
+  paths 156.0 asked and 156.0 answered per second, 8 open
+```
+
+- **messages** is reading the clients' messages (`Server.RunClients`), which queues their usercmds.
+- **players** is the players' thinks and movement (`ServerClientPhysics.physicsClient`): every queued usercmd through
+  pmove, summed over the players.
+- **physics** is the rest of `ServerPhysics.physics`: the game's frame and every other entity's physics and thinks,
+  monsters' movement and AI included.
+- **sends** is building and sending the clients' datagrams and reliable messages, summed over the clients.
+- **other** is the rest: new connections, and the cheats and commands that wait for the frame (`ent_create` places its
+  entities there).
+- The second line counts the edicts in use and allocated (`num_edicts`), the average size of a client datagram, and the
+  entity updates the last datagrams had no room for (`ServerMessages`, they wait for the next).
+- The third line, on a map with a navigation mesh, counts the paths the game asked for and those the navigation worker
+  answered, per second, and the requests still open.
+
+It works wherever the server runs: on the dedicated server, in the browser's server worker (the console shows the
+worker's output) and in a single process. `ServerSpeeds` (`server/ServerSpeeds.ts`) does it; with the variable at 0
+every call returns after a check of a flag. `host_speeds` keeps its meaning, a `console.profile` of the frame.
+
+## The horde benchmark
+
+```
+node --import tsx --import ./scripts/drop-console.mts scripts/measure-horde.mts [map=hw_e1m2] [monsters=500] [clients=1] ...
+```
+
+Runs the server of the dedicated server in Node on a map, with `clients` stub players and `monsters` monsters chasing
+them, and prints the mean, the median and the 95th percentile of every `sv_speeds` section over `frames` frames, with the edicts,
+the bytes per client datagram, the entity updates left waiting, the paths per second and the heap (`json=1` prints
+one JSON line instead). It loads the real game (Hellwave by default, on `librequake`) and the navigation worker, but no
+client: the stubs sign on, turn on `god`, place the horde with the `ent_create` cheat from vantage points spread over
+the map, and then stand still or run in circles (`motion=circle`). Every argument and how the horde is placed is
+described at the top of the script.
+
+- **`--import ./scripts/drop-console.mts`** drops every `console.*` call as the source loads, as a production build does.
+  Without it the assertions and debug output are timed too, and they hit some sections far harder than others (at 250
+  monsters `players` measured 9.5 ms instead of 1.5).
+- **Run it alone, one run at a time**, on the same cores (`taskset -c`, on a CPU with fast and slow cores the fast
+  ones). Two runs side by side measured 18% less per frame than one alone, because a busier CPU clocks higher.
+- Compare the **mean** with few monsters: they think every second frame, so cheap and expensive frames alternate and the
+  median jumps between the two. The means of the two halves of a run tell whether the horde has settled.
+- `pace=realtime` (default) runs at 20 frames per second, as a server does, so the navigation worker answers at its
+  real rate; `pace=fast` runs the frames back to back, for a quick look.
+- `monsters placed` can be lower than asked: `ent_create` only uses free spots the player can see, and a map holds
+  only so many. More vantage points (`spread=`) place more; `hw_e1m2` takes 1000 `monster_army` with `spread=200`.
+- `moves=3` has every stub send three usercmds per server frame, as a client at 60 frames per second does. The default is one, which
+  makes `players` look cheaper than it is in a game: the server moves a player once per command.
+- For attribution, run it under `node --cpu-prof` with both imports and open the profile in Chrome's DevTools; with
+  `--expose-gc` the heap is measured after a collection.
+- It reads the game directory's configuration as the dedicated server does, and never writes it.
+
+On the client, `ent_create <classname> [count]` (with `sv_cheats 1`) places a horde in front of the player, and
+`r_speeds 2` shows what it costs to draw.
 
 ## Adding a section
 

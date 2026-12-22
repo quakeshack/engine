@@ -75,6 +75,28 @@ export class ModelRenderer {
   }
 
   /**
+   * Told the entities a pass is about to draw with {@link ModelRenderer.render}, one at a time, so that a renderer can
+   * do for all of them at once what is slow one by one. An entity that was not announced is drawn all the same.
+   */
+  prepareEntities(_entities: readonly ClientEdict[]): void {}
+
+  /**
+   * Told the casters of a light once, before {@link ModelRenderer.renderShadowCasters} draws them into each of the
+   * light's shadow maps (six for a point light).
+   */
+  prepareShadowCasters(_casters: readonly ClientEdict[]): void {}
+
+  /**
+   * Render the casters of a light into the active shadow map, those of the last `prepareShadowCasters`. One by one
+   * with `renderShadow`; a renderer that draws them together overrides this and has no `renderShadow`.
+   */
+  renderShadowCasters(casters: readonly ClientEdict[], ctx: ShadowRenderContext): void {
+    for (const caster of casters) {
+      this.renderShadow(caster.model!, caster, ctx);
+    }
+  }
+
+  /**
    * Render a single entity's shadow into the active shadow map.
    * Default no-op — model types that do not occlude cast no shadow.
    */

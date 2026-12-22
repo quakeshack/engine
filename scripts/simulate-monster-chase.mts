@@ -98,12 +98,13 @@ async function loadWorld(mapname: string): Promise<World> {
   const host = {
     server: { edicts: [worldEdict], time: 0 },
     con: createSilentConsole(),
-    area: { tree: { iterateInAABB: () => [].values() }, hulls: new EntityHulls(modelSource) },
+    area: { tree: { getItemsInAABB: () => [] }, hulls: new EntityHulls(modelSource) },
   } as unknown as CollisionHost;
   const collision = new ServerCollision(host, modelSource);
 
-  // ServerMovement reaches collision and the area (to relink, a no-op here) through its server.
-  const server = { collision, area: { linkEdict() {} } } as unknown as Server;
+  // ServerMovement reaches collision, the area (to relink, a no-op here, and to find other entities, there are none) and
+  // the time (for monsters that others block) through its server.
+  const server = { collision, area: { tree: null, linkEdict() {} }, server: host.server } as unknown as Server;
   const movement = new ServerMovement(server);
 
   Navigation.nav_enabled = createCvarStub(1);
@@ -374,8 +375,9 @@ async function walk(world: World, policy: Policy, sharedPath: Vector[], hull: [V
   entity.ideal_yaw = yawTo(path[0], path[path.length - 1]);
   entity.angles = new Vector(0, entity.ideal_yaw, 0);
   const edict = createMockEdict(entity) as unknown as ServerEdict;
-  const clock = { time: 10.0 };
-  // ChaseNavigator reads the game's time, its engine's NavigateAsync, and whether the monster is still alive
+  // no door ever starts or stops blocking here
+  const clock = { time: 10.0, gameAI: { _navigationChangeTime: 0.0 } };
+  // ChaseNavigator reads the game's time and when a door last changed the way, its engine's NavigateAsync, and whether the monster is still alive
   Object.assign(entity, {
     game: clock,
     engine: { NavigateAsync: (start: Vector, goal: Vector, box: NavigationBox | null = null) => Promise.resolve(world.navigation.findPath(start, goal, Navigation.hullFor(box))) },

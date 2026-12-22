@@ -10,6 +10,7 @@ import Vector from '../../../../shared/Vector.ts';
 import { BrushModel } from '../../../common/model/BSP.ts';
 import { WorldRenderState } from '../../../common/model/WorldRenderState.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
+import type { ModelRenderer, ShadowRenderContext } from '../models/ModelRenderer.ts';
 import { modelRendererRegistry } from '../models/ModelRendererRegistry.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
@@ -83,6 +84,9 @@ const CUBE_FACES: [number, number, number, number, number, number][] = [
   [ 0,  0,  1,   0, -1,  0], // +Z
   [ 0,  0, -1,   0, -1,  0], // -Z
 ];
+
+/** The entities that cast into the shadow maps of one light, by the renderer that draws them. */
+export type ShadowCasters = ReadonlyMap<ModelRenderer, readonly ClientEdict[]>;
 
 /** A dynamic light scored by influence at the camera, before slot assignment. */
 interface LightScoreCandidate {
@@ -495,9 +499,20 @@ export default class ShadowMap {
     ShadowMap.beginTopDown();
 
     const range = ShadowMap.range!.value;
-    const casterCount = ShadowMap.renderEntitiesShadow(ShadowMap.topdownMatrix, false, viewOrigin, range * range);
+    const casters = ShadowMap.collectShadowCasters(viewOrigin, range * range);
+    let casterCount = 0;
 
+    ShadowMap.renderShadowCasters(casters, ShadowMap.topdownMatrix, false, viewOrigin);
     ShadowMap.endTopDown();
+
+    for (const entities of casters.values()) {
+      casterCount += entities.length;
+
+      for (const entity of entities) {
+        ShadowMap.#recordTopDownFootprint(entity);
+      }
+    }
+
     return casterCount;
   }
 
@@ -680,23 +695,21 @@ export default class ShadowMap {
   // ─── Entity shadow rendering ──────────────────────────────────────
 
   /**
-   * Render visible entities (brush submodels, alias models, mesh models)
-   * into the active shadow map.
+   * The visible entities that cast into the shadow maps of a light, by the renderer that draws them. Brush submodels
+   * cast into the top-down map as well as into those of point lights.
+   * @param cutoffOrigin Center of what the light's maps cover: the camera for the top-down map, a point light's origin.
+   * @param cutoffDistSq Squared distance from there an entity casts within.
    * @param lightOwner The entity number the light belongs to, 0 for none. That entity, and what is attached to it, is
    * left out: the light sits on it, at its weapon, and the model would cover part of the light in some poses.
-   * @returns How many entities were drawn as casters.
+   * @returns The casters.
    */
-  static renderEntitiesShadow(
-    lightSpaceMatrix: Float64Array,
-    isPointLight: boolean,
-    cutoffOrigin: Vector,
-    cutoffDistSq: number,
-    lightOwner = 0,
-  ): number {
+  static collectShadowCasters(cutoffOrigin: Vector, cutoffDistSq: number, lightOwner = 0): ShadowCasters {
+    const casters = new Map<ModelRenderer, ClientEdict[]>();
+
     if (rendererCvars.drawentities.value === 0) {
-      return 0;
+      return casters;
     }
-    let casterCount = 0;
+
     for (const entity of clientRuntimeState.clientEntities.iterateVisibleEntities()) {
       if (!ShadowMap._isShadowCasterEntity(entity)) {
         continue;
@@ -706,34 +719,52 @@ export default class ShadowMap {
         continue;
       }
 
-      // Brush submodels cast top-down shadows as well as point light ones.
-
-      const casterFade = ShadowMap._computeCasterFade(entity, cutoffOrigin, cutoffDistSq);
-      if (casterFade <= 0.0) {
+      if (ShadowMap._computeCasterFade(entity, cutoffOrigin, cutoffDistSq) <= 0.0) {
         continue;
       }
 
-      const model = entity.model!;
-      console.assert(model !== null, `Entity ${entity.num} has no model`);
+      const renderer = modelRendererRegistry.getRendererForModel(entity.model!);
 
-      const renderer = modelRendererRegistry.getRendererForModel(model);
       if (renderer === null) {
         continue;
       }
 
-      renderer.renderShadow(model, entity, {
-        lightSpaceMatrix,
-        casterFade,
-        isPointLight,
-        pointLightOrigin: cutoffOrigin,
-        lightDirection: ShadowMap.lightDir,
-      });
-      casterCount++;
-      if (!isPointLight) {
-        ShadowMap.#recordTopDownFootprint(entity);
+      const list = casters.get(renderer);
+
+      if (list === undefined) {
+        casters.set(renderer, [entity]);
+      } else {
+        list.push(entity);
       }
     }
-    return casterCount;
+
+    for (const [renderer, entities] of casters) {
+      renderer.prepareShadowCasters(entities);
+    }
+
+    return casters;
+  }
+
+  /**
+   * Draws the casters of a light into the active shadow map.
+   * @param casters What {@link ShadowMap.collectShadowCasters} returned last.
+   * @param lightSpaceMatrix View-projection matrix of the map.
+   * @param isPointLight Whether the map is a face of a point light's cube.
+   * @param lightOrigin The origin the casters were collected around.
+   */
+  static renderShadowCasters(casters: ShadowCasters, lightSpaceMatrix: Float64Array, isPointLight: boolean, lightOrigin: Vector): void {
+    const context: ShadowRenderContext = {
+      lightSpaceMatrix,
+      // a caster is drawn whole or left out, see _computeCasterFade()
+      casterFade: 1.0,
+      isPointLight,
+      pointLightOrigin: lightOrigin,
+      lightDirection: ShadowMap.lightDir,
+    };
+
+    for (const [renderer, entities] of casters) {
+      renderer.renderShadowCasters(entities, context);
+    }
   }
 
   /**
@@ -1115,6 +1146,7 @@ export default class ShadowMap {
     const pointCasterCutoffDistSq = pointLightRadius * pointLightRadius;
 
     const ranges = ShadowMap.collectPointLightRanges(worldmodel, submodelLeafFlags, pointLightOrigin, pointLightRadius);
+    const casters = ShadowMap.collectShadowCasters(pointLightOrigin, pointCasterCutoffDistSq, ShadowMap.pointLightOwners[slot]);
 
     GL.BindVAO(worldmodel.opaqueVAO as WebGLVertexArrayObject);
     const program = GL.UseProgram('shadow-point')!;
@@ -1134,13 +1166,7 @@ export default class ShadowMap {
       }
 
       GL.UnbindVAO();
-      ShadowMap.renderEntitiesShadow(
-        ShadowMap.pointFaceMatrix,
-        true,
-        pointLightOrigin,
-        pointCasterCutoffDistSq,
-        ShadowMap.pointLightOwners[slot],
-      );
+      ShadowMap.renderShadowCasters(casters, ShadowMap.pointFaceMatrix, true, pointLightOrigin);
 
       GL.BindVAO(worldmodel.opaqueVAO!);
       GL.UseProgram('shadow-point');

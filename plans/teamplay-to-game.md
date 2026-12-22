@@ -112,3 +112,19 @@ None.
   `areTeammates`, `ServerEntity.team`, `ServerEdict.aim`, `ServerHost.say`; id1's `README.md` checks off "move game
   related cvars into the GameModule" (`teamplay` was the last).
 - **Left open**: nothing.
+
+### Follow-up: `say_team` with teams off (2026-12-22)
+
+- **What was wrong**: with `teamplay 0` id1's `areTeammates` answers false for every pair (`aim` needs that answer),
+  and `ServerHost.say` skipped every client the game called a non-teammate, so `say_team` reached only the sender.
+  Decision 1 and Quake say it reaches everybody; before Phase 1 the engine filtered only while `teamplay` was on. The
+  Phase 1 test covered a game with the hook only with its teams on.
+- **What changed**: a second optional hook, `ServerGameInterface.usesTeams?(): boolean`. `ServerHost.say` keeps team
+  chat to the sender and their teammates only while it answers true; without it, or while it answers false,
+  `say_team` reaches everybody and `areTeammates` is not asked. id1 answers `teamplay !== 0`; Hellwave inherits it
+  and overrides neither hook nor `teamplay`. `areTeammates` and `aim` are unchanged.
+- **Tests**: `test/common/server-host.test.ts` "say_team" (teams off: everybody, with and without a team; the mock game
+  now follows id1's rule), id1's `test/core/game-api.test.ts` "ServerGameAPI.usesTeams".
+- **Docs**: `docs/game-module-contract.md` (per player, item 6), JSDoc of `usesTeams`, `areTeammates`,
+  `ServerHost.say`.
+- **Not verified**: in a browser (`say_team` needs two players).

@@ -29,6 +29,12 @@ export { BrushTrace, DIST_EPSILON };
 export const STOP_EPSILON = 0.1;
 export const STEPSIZE = 18.0;
 
+/** Units a move may pass an entity's box by and still be traced against it, well above `DIST_EPSILON`. */
+const TOUCH_MARGIN = 1.0;
+
+/** Units around the player that `Pmove.limitReach` always covers, QuakeWorld's number. Holds the jumps and pushes no speed tells of. */
+const REACH_MARGIN = 256.0;
+
 /** Minimum ground normal Z component - slopes steeper than ~45° are not walkable */
 export const MIN_STEP_NORMAL = 0.7;
 
@@ -278,6 +284,10 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
   brushHeadNode: number;
   /** Submodel brush range used for brute-force submodel tracing. */
   brushModel: BrushModel | null;
+  /** Lowest corner of where a player's origin can touch this entity, see `setTouchBounds`. Unbounded for the world. */
+  readonly touchMins = new Vector(-Infinity, -Infinity, -Infinity);
+  /** Highest corner of where a player's origin can touch this entity. */
+  readonly touchMaxs = new Vector(Infinity, Infinity, Infinity);
   readonly #pmoveRef: WeakRef<Pmove>;
 
   /**
@@ -305,6 +315,33 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
     const pmove = this.#pmoveRef.deref()!;
     console.assert(pmove !== undefined, 'physent parent Pmove was released');
     return pmove;
+  }
+
+  /**
+   * Sets where a player's origin can touch this entity: its box in the world, grown by the player's box and a unit to spare.
+   * @param mins - lowest corner of the entity in the world
+   * @param maxs - highest corner of the entity in the world
+   */
+  setTouchBounds(mins: Vector, maxs: Vector): void {
+    for (let axis = 0; axis < 3; axis++) {
+      this.touchMins[axis] = mins[axis] - Pmove.PLAYER_MAXS[axis] - TOUCH_MARGIN;
+      this.touchMaxs[axis] = maxs[axis] - Pmove.PLAYER_MINS[axis] + TOUCH_MARGIN;
+    }
+  }
+
+  /**
+   * Whether a player moving from start to end can touch this entity. When not, a trace against it hits nothing.
+   * @param start - world-space start position
+   * @param end - world-space end position, the start for a player that stands
+   * @returns false when the whole move stays clear of the entity's box
+   */
+  canBeTouched(start: Vector, end: Vector): boolean {
+    const mins = this.touchMins;
+    const maxs = this.touchMaxs;
+
+    return (start[0] >= mins[0] || end[0] >= mins[0]) && (start[0] <= maxs[0] || end[0] <= maxs[0])
+      && (start[1] >= mins[1] || end[1] >= mins[1]) && (start[1] <= maxs[1] || end[1] <= maxs[1])
+      && (start[2] >= mins[2] || end[2] >= mins[2]) && (start[2] <= maxs[2] || end[2] <= maxs[2]);
   }
 
   /**
@@ -1833,6 +1870,45 @@ export class PmovePlayer { // pmove_t (player state only)
     return Math.max(levelFraction, this._pmove.clipPlayerMove(upTrace.endpos, probeTarget).fraction);
   }
 
+  /**
+   * Looks for the valid position near a snapped one from which the player gets farthest, into `#snapBestCandidate`.
+   * @param base - snapped position
+   * @param axisOffsets - offsets to try on each axis
+   * @param probeDir - probe offset for `_snapProbeScore`, null when the first valid position will do
+   * @returns false when the player fits nowhere
+   */
+  #findSnapPosition(base: Vector, axisOffsets: readonly number[][], probeDir: Vector | null): boolean {
+    const candidate = this.#snapCandidate;
+    let bestScore = -Infinity;
+
+    for (const offsetZ of axisOffsets[2]) {
+      for (const offsetX of axisOffsets[0]) {
+        for (const offsetY of axisOffsets[1]) {
+          candidate[0] = base[0] + offsetX;
+          candidate[1] = base[1] + offsetY;
+          candidate[2] = base[2] + offsetZ;
+
+          if (!this._pmove.isValidPlayerPosition(candidate)) {
+            continue;
+          }
+
+          const score = probeDir !== null ? this._snapProbeScore(candidate, probeDir) : 1.0;
+
+          if (score > bestScore) {
+            bestScore = score;
+            this.#snapBestCandidate.set(candidate);
+          }
+
+          if (score >= 1.0) {
+            return true; // a trace gets no farther than its end, no other candidate can be better
+          }
+        }
+      }
+    }
+
+    return bestScore > -Infinity;
+  }
+
 /**
  * Quantize position to 1/8 unit precision for network transmission
  * and nudge into a valid position.
@@ -1858,9 +1934,6 @@ export class PmovePlayer { // pmove_t (player state only)
         sign[i] = -1;
       }
     }
-
-    let bestScore = -Infinity;
-    let found = false;
 
     const probeDir = this.#snapProbeDir.clear();
     if (this.pmType !== PM_TYPE.SPECTATOR && this._angleVectors instanceof DirectionalVectors) {
@@ -1892,34 +1965,7 @@ export class PmovePlayer { // pmove_t (player state only)
       sign[2] === 0 ? [0, -0.125, 0.125] : [0, sign[2] * 0.125],
     ];
 
-    for (let z = 0; z < axisOffsets[2].length; z++) {
-      for (let x = 0; x < axisOffsets[0].length; x++) {
-        for (let y = 0; y < axisOffsets[1].length; y++) {
-          const candidate = this.#snapCandidate;
-          candidate[0] = base[0] + axisOffsets[0][x];
-          candidate[1] = base[1] + axisOffsets[1][y];
-          candidate[2] = base[2] + axisOffsets[2][z];
-
-          if (!this._pmove.isValidPlayerPosition(candidate)) {
-            continue;
-          }
-
-          const score = shouldProbeForward ? this._snapProbeScore(candidate, probeDir) : 0;
-
-          if (!found || score > bestScore) {
-            found = true;
-            bestScore = score;
-            this.#snapBestCandidate.set(candidate);
-
-            if (!shouldProbeForward || score >= 1.0) {
-              break;
-            }
-          }
-        }
-      }
-    }
-
-    if (found) {
+    if (this.#findSnapPosition(base, axisOffsets, shouldProbeForward ? probeDir : null)) {
       this.origin.set(this.#snapBestCandidate);
       return;
     }
@@ -1985,8 +2031,6 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
   static readonly PLAYER_MINS = new Vector(-16.0, -16.0, -24.0);
   static readonly PLAYER_MAXS = new Vector(16.0, 16.0, 32.0);
 
-  static readonly MAX_PHYSENTS = 32;
-
   static debug: Cvar | null = null;
 
   /** Runtime configuration shared by client and server movement. */
@@ -1997,6 +2041,15 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
   boxHull = new BoxHull();
   /** Movement tuning variables shared by simulated players. */
   movevars = new MoveVars();
+
+  /** The box an entity has to touch for `addEntity` to take it, see `limitReach`. */
+  readonly #reachMins = new Vector(-Infinity, -Infinity, -Infinity);
+  readonly #reachMaxs = new Vector(Infinity, Infinity, Infinity);
+  /** Whether `addEntity` left one out. No move is inside of that one, so none is all solid (`clipPlayerMove`). */
+  #leftOutEntities = false;
+  /** Scrap: the box of the entity `addEntity` looks at. */
+  readonly #entityMins = new Vector();
+  readonly #entityMaxs = new Vector();
 
   static Init() {
     Pmove.debug = new Cvar('pm_debug', '0', Cvar.FLAG.NONE, 'pmove debug output');
@@ -2141,7 +2194,7 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
     for (let i = 0; i < this.physents.length; i++) {
       const pe = this.physents[i];
 
-      if (!pe.testPlayerPosition(position)) {
+      if (pe.canBeTouched(position, position) && !pe.testPlayerPosition(position)) {
         if (PmovePlayer.DEBUG) {
           const test = pe.toCollisionSpace(position, this.#validPosTestScratch);
           console.warn(
@@ -2173,12 +2226,17 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
 
     const totalTrace = new Trace();
     let sawStartsolid = false;
-    let aggregateAllsolid = true;
+    let aggregateAllsolid = !this.#leftOutEntities;
 
     totalTrace.endpos.set(end);
 
     for (let i = 0; i < this.physents.length; i++) {
       const pe = this.physents[i];
+
+      if (!pe.canBeTouched(start, end)) {
+        aggregateAllsolid = false; // what the trace would say, the move is outside of this entity
+        continue;
+      }
 
       console.assert(!Number.isNaN(pe.origin[0]), 'NaN origin x');
       console.assert(!Number.isNaN(pe.origin[1]), 'NaN origin y');
@@ -2245,30 +2303,90 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
   }
 
   /**
-   * Clears all entities.
+   * Clears all entities, and the limit of `limitReach`.
    * @returns this pmove instance
    */
   clearEntities(): this {
     this.physents.length = 1;
+    this.#reachMins.setTo(-Infinity, -Infinity, -Infinity);
+    this.#reachMaxs.setTo(Infinity, Infinity, Infinity);
+    this.#leftOutEntities = false;
     return this;
   }
 
   /**
-   * Adds an entity (client or server) to physents.
+   * Has `addEntity` leave out what a player cannot come near with the coming commands, until `clearEntities`. The box is
+   * QuakeWorld's (256 units around the player, `AddLinksToPmove`), grown by what the speed, the longest acceleration
+   * and the steps add over the commands, so that leaving an entity out never changes a move.
+   * @param origin - where the player is
+   * @param velocity - the player's velocity
+   * @param msec - duration of all the commands
+   * @param commands - how many commands there are
+   * @returns this pmove instance
+   */
+  limitReach(origin: Vector, velocity: Vector, msec: number, commands = 1): this {
+    const { maxspeed, spectatormaxspeed, gravity, entgravity } = this.movevars;
+    const seconds = msec / 1000.0;
+    const speed = velocity.len() + Math.max(maxspeed, spectatormaxspeed) + Math.abs(gravity * entgravity) * seconds;
+    // a long command is split until no piece is longer than 50 ms, so every piece of a split one is longer than 25
+    const moves = commands + msec / 25.0;
+    const reach = REACH_MARGIN + speed * seconds + STEPSIZE * moves;
+
+    this.#reachMins.setTo(origin[0] - reach, origin[1] - reach, origin[2] - reach);
+    this.#reachMaxs.setTo(origin[0] + reach, origin[1] + reach, origin[2] + reach);
+
+    return this;
+  }
+
+  /**
+   * Computes the box an entity fills in the world, into `#entityMins` and `#entityMaxs`. A turned brush model gets the box that
+   * holds it at any angle: brushes are traced turned, the hulls of a map without brushes are not.
+   */
+  #computeEntityBounds(origin: Vector, angles: Vector | null, mins: Vector, maxs: Vector): void {
+    if (angles === null || angles.isOrigin()) {
+      this.#entityMins.set(origin).add(mins);
+      this.#entityMaxs.set(origin).add(maxs);
+      return;
+    }
+
+    const radius = Math.hypot(
+      Math.max(Math.abs(mins[0]), Math.abs(maxs[0])),
+      Math.max(Math.abs(mins[1]), Math.abs(maxs[1])),
+      Math.max(Math.abs(mins[2]), Math.abs(maxs[2])),
+    );
+
+    this.#entityMins.setTo(origin[0] - radius, origin[1] - radius, origin[2] - radius);
+    this.#entityMaxs.setTo(origin[0] + radius, origin[1] + radius, origin[2] + radius);
+  }
+
+  /**
+   * Adds an entity (client or server) to physents, unless it is out of the reach set by `limitReach`.
    * @param entity - entity state to mirror into the physent list
    * @param model - brush model to use for SOLID_BSP-style entities
    * @returns this pmove instance
    */
   addEntity(entity: ServerEntity | ClientEdict, model: BrushModel | null = null): this {
-    const pe = new PhysEnt(this);
+    const origin = entity.origin;
+    const angles = 'angles' in entity && entity.angles instanceof Vector ? entity.angles : null;
 
     console.assert(model === null || model instanceof BrushModel, 'no model or brush model required');
-    console.assert(entity.origin instanceof Vector, 'valid entity origin', entity.origin);
+    console.assert(origin instanceof Vector, 'valid entity origin', origin);
 
-    pe.origin.set(entity.origin);
+    // a box never turns with its entity
+    this.#computeEntityBounds(origin, model !== null ? angles : null, (model ?? entity).mins, (model ?? entity).maxs);
 
-    if ('angles' in entity && entity.angles instanceof Vector) {
-      pe.angles.set(entity.angles);
+    if (!this.#entityMins.lte(this.#reachMaxs) || !this.#entityMaxs.gte(this.#reachMins)) {
+      this.#leftOutEntities = true;
+      return this;
+    }
+
+    const pe = new PhysEnt(this);
+
+    pe.origin.set(origin);
+    pe.setTouchBounds(this.#entityMins, this.#entityMaxs);
+
+    if (angles !== null) {
+      pe.angles.set(angles);
     }
 
     if (model !== null) {

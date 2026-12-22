@@ -317,6 +317,8 @@ export default class ClientConnection {
   }
 
   readFromServer(): void {
+    this.cls.bytesReceived = 0;
+
     while (true) {
       if (this.processingServerDataState === 1) {
         return;
@@ -333,6 +335,8 @@ export default class ClientConnection {
         if (ret === 0) {
           break;
         }
+
+        this.cls.bytesReceived += net.message.cursize;
       }
 
       this.state.last_received_message = Host.realtime;

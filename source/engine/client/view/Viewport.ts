@@ -1,3 +1,4 @@
+import { intermissionMode } from '../../../shared/Defs.ts';
 import Cmd from '../../common/Cmd.ts';
 import Cvar from '../../common/Cvar.ts';
 import { eventBus } from '../../common/EventBus.ts';
@@ -69,7 +70,7 @@ export default class Viewport {
     Viewport.invalidated = false;
 
     let size = 0.0, full = false;
-    if (clientRuntimeState.intermission !== 0) {
+    if (clientRuntimeState.intermission !== intermissionMode.NONE) {
       full = true;
       size = 1.0;
       Viewport.hudReservedHeight = 0;

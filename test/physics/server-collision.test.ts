@@ -17,7 +17,7 @@ import type { IQMModel } from '../../source/engine/common/model/IQMModel.ts';
 import { ServerArea } from '../../source/engine/server/physics/ServerArea.ts';
 
 import { createClipTree, createLegacyHull } from '../support/hulls.ts';
-import { createAxisPlane, createBoxBrushModel, createBrushWorldModel, createDistantWorld, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource, createPmoveTrace, type MockEntity } from '../support/fixtures.ts';
+import { createAxisPlane, createBoxBrushModel, createBrushWorldModel, createDistantWorld, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource, createPmoveTrace, type MockEdict, type MockEntity } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
 import { ScriptedServerCollision } from '../support/ScriptedServerCollision.ts';
 import { createDirectoryFiles, createModelLoadContext } from '../support/modelContext.ts';
@@ -175,7 +175,7 @@ function assertMonsterTouchUsesMeshHullFallback({
 
   withMockEngine(defaultMockEngine({
     area: {
-      tree: { iterateInAABB: () => [blockerEdict].values() },
+      tree: { getItemsInAABB: () => [blockerEdict] },
       hulls: new EntityHulls(mockedCollisionModelSource()),
     },
     server: {
@@ -263,7 +263,7 @@ function withSkeletalEntity(
 
   withMockEngine({
     ...defaultMockEngine({
-      area: { tree: { iterateInAABB() { return [].values(); } }, hulls: new EntityHulls(mockedCollisionModelSource()) },
+      area: { tree: { getItemsInAABB() { return []; } }, hulls: new EntityHulls(mockedCollisionModelSource()) },
       server: { edicts: [worldEdict, edict], worldmodel: null, models: [null, model], time: 0.0 },
     }),
     Con: { Print() {}, DPrint() {}, PrintWarning(message: string) { warnings.push(message); } },
@@ -340,8 +340,8 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -388,8 +388,8 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -430,8 +430,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -502,8 +502,8 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -565,8 +565,8 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -613,8 +613,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [bspEdict].values();
+            getItemsInAABB() {
+              return [bspEdict];
             },
           },
         },
@@ -676,7 +676,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB(boxmins, boxmaxs) {
+            getItemsInAABB(boxmins, boxmaxs) {
               queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
 
               const overlapsMonster = !(
@@ -688,7 +688,7 @@ void describe('ServerCollision', () => {
                 || boxmaxs[2] < monsterEntity.absmin[2]
               );
 
-              return (overlapsMonster ? [monsterEdict] : []).values();
+              return overlapsMonster ? [monsterEdict] : [];
             },
           },
         },
@@ -786,9 +786,9 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB(boxmins, boxmaxs) {
+            getItemsInAABB(boxmins, boxmaxs) {
               queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
-              return [passedict, triggerEdict, offBoundsEdict, blockingEdict].values();
+              return [passedict, triggerEdict, offBoundsEdict, blockingEdict];
             },
           },
         },
@@ -858,8 +858,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [farEdict, nearEdict].values();
+            getItemsInAABB() {
+              return [farEdict, nearEdict];
             },
           },
         },
@@ -899,6 +899,32 @@ void describe('ServerCollision', () => {
         assert.deepEqual([...trace.endpos], [20, 0, 0]);
       });
     });
+
+    void test('a move that starts in one entity still started solid when it hits a nearer one after', () => {
+      // a dog of a pack steps up into the dog above (it leaves that one on the way down) and lands on the one below: with
+      // `startsolid` forgotten `movestep` took the step, and the dog stood inside the other
+      const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
+      const createBox = (): ServerEdict => createMockEdict(createMockEntity({ mins: new Vector(-32, -32, -24), maxs: new Vector(32, 32, 40), solidType: solid.SOLID_BBOX }));
+      const above = createBox();
+      const below = createBox();
+
+      withMockEngine(defaultMockEngine({
+        area: { tree: { getItemsInAABB: () => [above, below] } },
+        server: { edicts: [worldEdict, above, below], worldmodel: null },
+      }), () => {
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          clipMoveToEntityWithState: (state, _start, _mins, _maxs, end) => new CollisionTrace<ServerEdict>(end.copy(), {
+            fraction: state.ent === below ? 0.5 : 1.0,
+            startsolid: state.ent === above,
+          }),
+        });
+        const trace = collision.move(new Vector(0, 0, 18), Vector.origin, Vector.origin, new Vector(0, 0, -18), moveTypes.MOVE_NORMAL, null);
+
+        assert.equal(trace.startsolid, true);
+        assert.equal(trace.ent, below);
+        assert.equal(trace.fraction, 0.5);
+      });
+    });
   });
 
   void describe('clipMoveToEntity', () => {
@@ -918,8 +944,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -960,8 +986,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1015,8 +1041,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1127,8 +1153,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1238,8 +1264,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1318,8 +1344,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1343,8 +1369,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1367,8 +1393,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1395,8 +1421,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1421,8 +1447,8 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1480,8 +1506,8 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1554,8 +1580,8 @@ void describe('ServerArea', () => {
 
     // Only the box query is called while touching links.
     area.tree = {
-      iterateInAABB() {
-        return [subjectEdict, triggerEdict].values();
+      getItemsInAABB() {
+        return [subjectEdict, triggerEdict];
       },
     } as unknown as Octree<ServerEdict>;
 
@@ -1571,6 +1597,57 @@ void describe('ServerArea', () => {
     assert.equal(touchedEntities.length, 1);
     assert.equal(touchedEntities[0].spawnflags, 1234);
     assert.equal(touchedEntities[0].other, subjectEntity);
+  });
+
+  void test('a touch that moves the entity or removes a trigger spares the triggers after it', () => {
+    const area = new ServerArea(mockedSV(), mockedCollisionModelSource());
+    area.initOctree(new Vector(-1024, -1024, -1024), new Vector(1024, 1024, 1024));
+
+    const createTouchEdict = (num: number, solidType: solid): MockEdict => createMockEdict(createMockEntity({
+      origin: new Vector(100, 100, 100),
+      mins: new Vector(-16, -16, -16),
+      maxs: new Vector(16, 16, 16),
+      solidType,
+    }), num);
+
+    const worldEdict = createMockEdict(createMockEntity(), 0);
+    const playerEdict = createTouchEdict(1, solid.SOLID_SLIDEBOX);
+    const triggerEdicts = [2, 3, 4].map((num) => createTouchEdict(num, solid.SOLID_TRIGGER));
+    const touched: number[] = [];
+
+    withMockEngine(defaultMockEngine({
+      area,
+      server: { time: 1, gameAPI: { time: 0 }, edicts: [worldEdict, playerEdict, ...triggerEdicts] },
+    }), () => {
+      for (const edict of [playerEdict, ...triggerEdicts]) {
+        area.linkEdict(edict);
+      }
+
+      // whichever is touched first ends it for the others: once by taking them out, once by teleporting the player
+      for (const trigger of triggerEdicts) {
+        trigger.entity.touch = () => {
+          touched.push(trigger.num);
+          for (const other of triggerEdicts) {
+            other.entity.solid = solid.SOLID_NOT;
+          }
+        };
+      }
+
+      area.touchLinks(playerEdict);
+      assert.equal(touched.length, 1);
+
+      for (const trigger of triggerEdicts) {
+        trigger.entity.solid = solid.SOLID_TRIGGER;
+        trigger.entity.touch = () => {
+          touched.push(trigger.num);
+          playerEdict.entity.origin.setTo(-500, 0, 0);
+          area.linkEdict(playerEdict);
+        };
+      }
+
+      area.touchLinks(playerEdict);
+      assert.equal(touched.length, 2);
+    });
   });
 
   void describe('linkEdict padding', () => {
