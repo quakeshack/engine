@@ -246,11 +246,16 @@ stays open for the rest of G1):
   quakeshack/hellwave-game#2) and quakeshack/engine#20 target `dev/2.0`, with quakeshack/engine#21 stacked on #20
   (GitHub refuses a new base for a stacked PR: the developer dissolved the stack, changed the base and stacked them
   again). All three `many-npcs` branches are pushed by now, and in both games `engine-structure` was fast-forwarded to
-  `many-npcs` (id1 `4f1ab89`, Hellwave `2a35d3b`), so the game PRs carry the review's fixes. Merge order: id1 first and
-  not squashed (the engine's pointer names `4f1ab89`), Hellwave together with the engine, the engine as #21 then #20.
-  The engine merge into `dev/2.0` is no fast-forward anymore. A fix that lands on `main` is merged into `dev/2.0`
-  right away, and a branch that touches the protocol or the game contract starts from `dev/2.0`. Still to write down:
-  the list of todos that gate 2.0.0.
+  `many-npcs` (id1 `4f1ab89`, Hellwave `2a35d3b`), so the game PRs carry the review's fixes.
+- **The engine's two PRs are in `dev/2.0` (2026-12-23)**, each squashed into one commit: quakeshack/engine#20 as
+  `61e1a1e4`, quakeshack/engine#21 as `d807a46d`. The phase commits the plans name by hash are on the branches
+  `engine-structure` and `many-npcs` only, which therefore stay (as `reflections` and
+  `engine-architecture-modernization` did). **Still open: the two game PRs.** quakeshack/game#3 is merged without a
+  squash, since the engine's pointer in `dev/2.0` names id1's `4f1ab89`, which until then is on id1's
+  `engine-structure` and `many-npcs` only; quakeshack/hellwave-game#2 either way. Rules for `dev/2.0` from here: one
+  squashed commit per PR; a branch that touches the protocol or the game contract starts from it; when a fix lands on
+  `main`, `dev/2.0` is rebased onto `main` (not merged with it), so that 2.0.0 reaches `main` as a fast-forward, never
+  as a squash. Still to write down: the list of todos that gate 2.0.0.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
