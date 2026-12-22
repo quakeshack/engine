@@ -32,7 +32,9 @@ budget is met with three usercmds per client and frame too. The client is at 17.
 view pass is not instanced. No code changed. While a planar mirror is drawn too, a frame takes about 18 ms, which the
 developer accepts for now (decision 17). Committed on `many-npcs` (engine only).
 
-Next: no phase is left; the PR, when the developer asks for it.
+Next: no phase is left. After Phase 8 a review before the merge changed the octree's node bounds (last entry of the phase log)
+and four things outside this plan (plan-file-sync.md, Status, 2026-12-22, which also says where the three branches stand
+and in which order they merge).
 
 ## Context
 

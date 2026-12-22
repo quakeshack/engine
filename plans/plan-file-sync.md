@@ -219,6 +219,25 @@ stays open for the rest of G1):
 - 2026-12-21: G2 began with "More than 1k NPCs" (decision 20): [many-npcs.md](many-npcs.md) written, its Q1 to Q3
   decided (a Hellwave horde, an engine `spawn` cheat, the sound limit above edict 4095 fixed as its Phase 1). No code
   changed.
+- 2026-12-22: **"More than 1k NPCs" is done**, G2's first item: [many-npcs.md](many-npcs.md) has no phase left (eight
+  phases; the server at 22.0 ms with 1000 monsters and 4 players, budget 25; the client at 15.7 ms with 200 monsters
+  drawn, budget 16). What it leaves open is in its phase log (entities numbered 4096 and up in a browser, the client with
+  1000 monsters, a mirror in view about 2 ms over the budget, a chasing horde seen in motion).
+- 2026-12-22: a review of `engine-structure` and `many-npcs` before the merge (four read-only reviews by area, then the
+  fixes) found one regression of G1 and four smaller things, all fixed on `many-npcs`: `say_team` reached only its
+  sender with `teamplay` 0 (the contract gained an optional `usesTeams`, [teamplay-to-game.md](teamplay-to-game.md)),
+  Hellwave's ranges for `hw_rounds` and `hw_quiet_time` refused what a config could set before, the octree's node
+  bounds (many-npcs.md), the loopback driver's buffer ([entity-update-overflow.md](entity-update-overflow.md)), the
+  skeletal GL objects at `gl.shutdown`, and three ESLint errors from `intermission` becoming an enum. Last run:
+  `npm test` 4148 of 4148, `npm run typecheck` 0 errors, ESLint clean on `source`. No browser run.
+- **Where the branches stand (2026-12-22), replacing the merge notes of the "G1 is done" entry above**: `many-npcs`
+  holds all of `engine-structure` and 14 commits more in the engine, two more in id1 (`9ace45f`, `4f1ab89`) and one more
+  in Hellwave (`2a35d3b`). None of the three `many-npcs` branches is pushed, and the open PRs (quakeshack/engine#20,
+  quakeshack/game#3, quakeshack/hellwave-game#2) still name `engine-structure`: they carry G1 without the review's
+  fixes, the `say_team` one among them. The engine's id1 pointer on `many-npcs` names `4f1ab89`, which is on no remote
+  yet. So `many-npcs` is what gets merged, in this order: id1 pushed and merged first and not squashed (the pointer
+  names its head), then Hellwave together with the engine. `main` has not moved since `c831cc70`, so the engine merge
+  is a fast-forward. Next in G2: not decided.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -714,6 +733,8 @@ A proposal to discuss, not decisions.
   allocations of `writeEntitiesToClient`), and the lookups by field (`FindByFieldAndValue` and
   `IterateByFieldAndValue` scan every edict; an index for `classname`/`target`/`targetname` belongs in the engine if it
   pays, decision 19).
+  *Done 2026-12-22 in eight phases on the branch `many-npcs`; an index for the lookups by field was not among what the
+  measurements named, so none was built.*
 - **Acknowledged entity deltas** (found 2026-12-21 by entity-update-overflow.md): the server takes an entity delta as
   held by the client once written, not once it arrived, so a datagram lost on the WebRTC `unreliable` channel leaves
   that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's
