@@ -238,6 +238,17 @@ stays open for the rest of G1):
   yet. So `many-npcs` is what gets merged, in this order: id1 pushed and merged first and not squashed (the pointer
   names its head), then Hellwave together with the engine. `main` has not moved since `c831cc70`, so the engine merge
   is a fast-forward. Next in G2: not decided.
+- **The rework merges into `dev/2.0`, not `main` (2026-12-22, decided with the developer), replacing the merge target
+  of the entry above**: protocol 48 and the changed game module contract make this version 2.0.0, called only once
+  the rework's open todos are done. Until then `main` stays at 1.4.0 and releasable, and the branch `dev/2.0` exists
+  in all three repositories, branched from each `main`; the engine's carries `2.0.0-dev` in `package.json`,
+  `package-lock.json` and `Def.productVersion` (`33a93e8c`). The game PRs (quakeshack/game#3,
+  quakeshack/hellwave-game#2) target `dev/2.0`. quakeshack/engine#20 still targets `main`: GitHub refuses a new base
+  while it is stacked with quakeshack/engine#21, so the stack's base is changed by hand or the stack is dissolved
+  first. All three `many-npcs` branches are pushed by now; the game PRs still name `engine-structure` as their head.
+  The engine merge into `dev/2.0` is no fast-forward anymore. A fix that lands on `main` is merged into `dev/2.0`
+  right away, and a branch that touches the protocol or the game contract starts from `dev/2.0`. Still to write down:
+  the list of todos that gate 2.0.0.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
