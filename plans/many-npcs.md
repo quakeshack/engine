@@ -7,9 +7,11 @@ G1's PRs are in review (quakeshack/engine#20, quakeshack/game#3, quakeshack/hell
 they merge. Q1 to Q3 decided (see "Decisions").
 
 Done: **Phase 1** (2026-12-21, sounds for every edict number, protocol 48), committed on `many-npcs`. Checked in a browser with small entity numbers only (see its entry).
+**Phase 2** (2026-12-21, measuring tools: the `ent_create` cheat, `sv_speeds`, `scripts/measure-horde.mts`, the client
+counters), committed on `many-npcs` (engine and id1); checked in a browser (see its entry).
 
-Next: **Phase 2** (measuring tools: `spawn`, `sv_speeds`, the headless benchmark, client counters), engine with
-`canSpawn` in id1 and Hellwave.
+Next: **Phase 3** (baseline): run the benchmark at the N and K of design F, record the numbers and a profile here, one
+browser run (asked for first). Read Phase 2's "Left open" first: `hw_e1m2` holds only some 770 of 1000 soldiers.
 
 ## Context
 
@@ -102,6 +104,7 @@ Client, per frame:
 ## Goals
 
 - Edicts above 4095 play their sounds on the right entity (Phase 1).
+- A cheat that places many monsters at once (`ent_create`, Phase 2).
 - A repeatable headless measurement of the server with N monsters chasing K clients on a Hellwave map, broken down by
   section, and the counters and spawn command to measure the client in a browser.
 - Baseline numbers at several N, recorded here, and the fix phases ordered by them.
@@ -125,13 +128,14 @@ short as now, read **unsigned** on the client (8191 instead of today's 4095). `s
 (neither FTE nor DarkPlaces has a large form of it: decision 6). Protocol 48. Both ends in `ServerMessages.ts` and
 `ClientServerCommandHandlers.ts`; the stop-sound parse too.
 
-### B. The `spawn` cheat (Phase 2, Q2)
+### B. The `ent_create` cheat (Phase 2, Q2)
 
-`spawn <classname> [count]`, an engine cheat next to `give` in `ServerHost.ts`: places `count` entities on free spots in
+Planned as `spawn`, which is already the client's signon command: named `ent_create` (decision 7).
+`ent_create <classname> [count]`, an engine cheat next to `give` in `ServerHost.ts`: places `count` entities on free spots in
 front of and around the player (each spot checked with a hull trace and the world's contents at the point, as `give`
 does), asking the game through a new optional `ServerGameInterface.canSpawn(classname)` (no hook: nothing may be
 spawned). id1 and Hellwave answer for `monster_*`. A spot that does not fit is skipped and counted in the reply.
-Documented in `docs/console.md` per its conventions.
+Documented with `give` in `docs/game-module-contract.md` (`docs/console.md` lists no commands).
 
 ### C. Server frame timers (Phase 2)
 
@@ -145,7 +149,7 @@ Docs in `docs/frame-profiling.md`, a new "Server" section.
 
 `scripts/measure-horde.mts`: boots the server realm in Node on a Hellwave map (`hw_e1m2` by default), connects K
 stub clients over the loopback driver that send a still or circling usercmd each frame and read their datagrams,
-spawns N monsters through the game (as `spawn` does), lets them wake and chase, runs F frames and prints per section the
+spawns N monsters through the game (with `ent_create`), lets them wake and chase, runs F frames and prints per section the
 median and p95 milliseconds (from C), the edict count, bytes per client datagram, waiting entity updates, navigation
 requests per second, and the heap. `--cpu-prof` gives a profile for attribution. Arguments `map=`, `monsters=`,
 `clients=`, `frames=`. How much of the dedicated server's boot it reuses is worked out in the phase; it must load the
@@ -161,7 +165,7 @@ and only entities actually drawn; the client counts bytes received per frame, sh
 
 The benchmark at N = 100, 250, 500, 1000, 2000 with K = 1 and 4, three runs each, on the developer's machine; the
 numbers and a CPU profile's top functions at N = 1000 recorded here. One browser run (asked for first: GPU runs heat the
-notebook) with the server in the worker, `spawn monster_* 1000` in batches, `r_speeds 2`, a few views. From these the
+notebook) with the server in the worker, `ent_create monster_* <count>` in batches, `r_speeds 2`, a few views. From these the
 developer decides the budgets (Q4) and the fix phases' order.
 
 ### G. Fix candidates (Phase 4 on, chosen by Phase 3's numbers)
@@ -184,9 +188,9 @@ Named so the numbers can be read against them; none is built unless a measuremen
 1. **Sounds above edict 4095** (A). Engine only, protocol 48. Tests: a sound and a stop-sound for edicts 4095, 4096,
    8191, 8192 and 65000 reach the client with the right entity and channel (fails today), an unchanged small one keeps
    its old size.
-2. **Measuring tools** (B to E). Engine, with `canSpawn` in id1 and Hellwave. Tests: `spawn` refuses without cheats and
+2. **Measuring tools** (B to E). Engine, with `canSpawn` in id1 and Hellwave. Tests: `ent_create` refuses without cheats and
    without the game's yes, places `count` entities and skips spots that do not fit; `sv_speeds` sections add up and
-   cost nothing when off; the benchmark runs in CI-free form only (not an npm test). Browser: `spawn` and the new
+   cost nothing when off; the benchmark runs in CI-free form only (not an npm test). Browser: `ent_create` and the new
    `r_speeds` counters, one run.
 3. **Baseline** (F). No code beyond fixes to the tools. Numbers recorded here; the developer picks the budgets and the
    order of the fix phases, written into this plan as Phases 4 and on.
@@ -196,9 +200,9 @@ Named so the numbers can be read against them; none is built unless a measuremen
 
 - Phase 1: the protocol version and `svc.sound`/`svc.stopsound` wherever the protocol is documented (`docs/` checked in
   the phase); JSDoc on the changed writers and readers.
-- Phase 2: `docs/console.md` (`spawn`), `docs/frame-profiling.md` (a "Server" section for `sv_speeds`, the new
+- Phase 2: `docs/game-module-contract.md` (`ent_create`, as shipped: `docs/console.md` lists no commands), `docs/frame-profiling.md` (a "Server" section for `sv_speeds`, the new
   `r_speeds` counters, the benchmark script), `docs/game-module-contract.md` and `GameInterfaces.ts` JSDoc
-  (`canSpawn`), `README.md` feature list not affected.
+  (`canSpawn`), the tooling line of `README.md` (`sv_speeds`, the benchmark; first planned as not affected).
 - Phase 3: numbers in this plan only.
 - Later phases: per fix.
 
@@ -212,9 +216,22 @@ fix phase that touches the client; one run at a time, asked for first.
 
 1. (2026-12-21, Q1) The target scene is a **Hellwave horde**: 1k monsters chasing 1 to 4 coop players on a Hellwave
    map, many in view, with the server in the browser's worker and on a dedicated server.
-2. (2026-12-21, Q2) In-game spawning is an **engine `spawn` cheat** with a count, the game answering through
+2. (2026-12-21, Q2) In-game spawning is an **engine `spawn` cheat** (shipped as `ent_create`, decision 7) with a count, the game answering through
    `canSpawn`; id1's `give` rules stay.
 3. (2026-12-21, Q3) The sound limit is fixed **in this plan, as Phase 1**, protocol 48, in the FTE/DarkPlaces shape.
+
+7. (2026-12-21, Phase 2) **The cheat is `ent_create <classname> [count]`**, DarkPlaces' and Source's name, because
+   `spawn` is the signon command. The count as the second argument differs from their key/value form. The game's hook
+   keeps the planned name, `canSpawn`.
+8. (2026-12-21, Phase 2) **The benchmark places the horde from vantage points.** `ent_create` places only where the
+   player sees a free spot, and around one spawn on `hw_e1m2` some 70 soldiers fit. The script moves each stub player
+   (straight `setOrigin`, a dev tool's liberty) to nodes of the navigation graph picked farthest first, places a batch
+   there (what is still missing, shared among the points left) and waits for it to see the player, then moves the player
+   back. The horde wakes the way it would in the game and chases the players through the map. The result says how many
+   were placed against how many were asked for.
+9. (2026-12-21, Phase 2) **`sv_speeds` has a `players` section.** Pmove runs in `ServerPhysics.physics`
+   (`physicsClient`), not in `Server.RunClients`, so design C's "player movement" is timed there, apart from the rest of
+   the physics; `RunClients` is `messages`.
 
 6. (2026-12-21, Phase 1) **`svc.stopsound` opens with the field mask of `svc.sound`** and takes the same large form:
    FTE and DarkPlaces send it as a bare short and have nothing for large entities, so there was no standard to adopt. It
@@ -273,3 +290,78 @@ as 43 to 47 were. JSDoc on `SoundMessage` and `ServerMessages.startSound`.
 **Left open**: nothing for Phase 1. Saved games keep edict references as `writeShort(num)` (32767 at most, Context,
 "Limits"), unchanged. Demos recorded with protocol 47 no longer play (the version check refuses them), as with every
 protocol bump.
+
+### What actually shipped in Phase 2 (2026-12-21)
+
+**Shipped** (committed on `many-npcs`, engine and the id1 submodule; Hellwave untouched, it
+inherits id1's hook):
+
+- **`ent_create <classname> [count]`** (B, decision 7): `ServerHost.entCreate`, registered with the server commands and
+  added to `ALLOWED_CLIENT_COMMANDS` in `Server.ts` (without it a forwarded one was refused). Spots come from
+  `server/SpawnSpots.ts` (new): a grid of 72-unit cells laid along the player's yaw, centered 128 units in front, ring
+  by ring out to 24 rings. A spot is used when its contents are empty or water, a hull-2 box fits there (a box trace
+  that starts and ends there) and a world-only trace from the player reaches it; each entity faces the player. The
+  reply is `Created N <class>[, no room for M]`, or `Cannot create <class>` when the game refuses it or cannot create
+  any. `ServerGameInterface.canSpawn?(classname)` (`GameInterfaces.ts`), id1's `ServerGameAPI.canSpawn` answers
+  `monster_*`.
+- **`sv_speeds`** (C, decision 9): `server/ServerSpeeds.ts` (new), owned by `Server` (`sv.speeds`, its cvar registered
+  in `Server.Init`). `ServerHost.ServerFrame` marks the sections, `ServerPhysics.physics` marks `players` around
+  `physicsClient`, `ServerMessages.sendClientDatagram` counts the datagram bytes. `lastFrame` holds the last frame's
+  cost for the benchmark. `Navigation` counts `pathRequestCount` (`findPath` and `findPathAsync`) and `pathAnswerCount`,
+  and has `openPathRequestCount`.
+- **Client counters** (E): `RenderStats.c_model_draws` and `c_model_shadow_draws` (incremented beside every `gl.draw*` of
+  the alias, mesh and skeletal renderers), `c_visible_entities`. `R.DrawEntities` counts an entity as drawn only when
+  its `render` made a draw call (the renderers cull inside `render`, so `c_entities` counted culled ones, as Context
+  said). `clientStaticState.bytesReceived`, summed by `ClientConnection.readFromServer` per read. Two new `r_speeds 2`
+  lines, the first now says "brush draw calls".
+- **`scripts/measure-horde.mts`** (D, decision 8): boots `createServerRuntime` and `DedicatedHost` in Node with a
+  simulated clock and a `StubDriver` (the `NET` `createDrivers` hook) of K stub connections; the stubs sign on, `god`,
+  place the horde, send usercmds (`motion=still|circle`). Prints median and p95 per section, edicts, bytes per client
+  datagram, waiting entity updates, paths per second and the heap, or one JSON line (`json=1`). Hellwave runs on
+  `librequake` (`base=`, default `VITE_BASE_DIR` or `librequake`). The script reads the mesh itself for the vantage
+  points: the server's `Navigation` only hands it to the worker.
+
+**Deviations**: the name (decision 7); the vantage points (decision 8); the `players` section and `messages` for
+`RunClients` (decision 9); `pace=realtime` (default) and `pace=fast` in the benchmark, because in fast mode the
+navigation worker answers far fewer paths per simulated second than it would. Shadow-map draws of models are counted on
+their own line, not with the view's.
+
+**Tests**: `test/common/server-host.test.ts`, `ent_create`: places the count, the first at the center, each facing the
+player, on distinct spots; keeps a hull-2 box out of a wall; skips spots out of sight; reports `no room for`; one without
+a count; refuses what the game does not allow, without cheats, and a class the game cannot create.
+`test/server/server-speeds.test.ts` (new): a frame's time goes to the right sections against a scripted clock (a bug
+that times physics as players fails), the players' movement is a section of its own in the real physics loop, the print
+once a second with averages, edicts and bytes per datagram, nothing measured or printed while off.
+`test/client/render-stats.test.ts`: `R.DrawEntities` counts a culled entity as visible but not drawn, and leaves a
+mirrored view's entities out. `test/client/client-connection.test.ts`: `bytesReceived` sums the messages of one read
+and starts over every read. id1 `test/core/game-api.test.ts`: `canSpawn`. Last runs: `npm test` 4110/4110 passing,
+`npm run typecheck` zero errors, ESLint clean on every touched file and the script.
+
+**Verification**: one headless Chromium pass (2026-12-21, `browser-ui-verification` subagent, software GL) against the
+running watch build with the server in the page's worker, `hw_e1m2`: `ent_create item_shells 5` answered `Cannot
+create item_shells`, `ent_create monster_army 50` answered `Created 50 monster_army` and the soldiers stood around the
+player facing it and attacked; `r_speeds 2` showed `60 model draw calls, 60 into shadow maps`, `58 of 73 visible
+entities drawn`, `4832 bytes received from the server`; `sv_speeds 1` printed every second (`22 frames, 6.39 ms per
+frame (messages 0.04, players 0.27, physics 5.53, sends 0.54, other 0.01)`, paths asked and answered). No errors of
+this change. The `r_speeds` overlay and the console's notify lines draw over each other at the top of the screen
+(cosmetic, not new). Not reached: entities numbered 4096 and up (Phase 1's open check: the benchmark reached about
+1000 edicts on `hw_e1m2`), GPU timings.
+
+The benchmark ran end to end: `node --import tsx scripts/measure-horde.mts` with 20, 200 (4 clients, circling), 300,
+500 and 1000 soldiers. First looks, not the baseline (fast pace, one run each, developer's machine): 1000 asked, 773
+placed, frame 110 ms median (physics then still held pmove); 300 asked, about 280 placed, real-time pace: 37.9 ms per
+frame, `players` 10.8 and `physics` 26.7, for one player standing still. Pmove against every solid edict (Context)
+shows already.
+
+**Docs**: `docs/frame-profiling.md` (the counters of `r_speeds 2`, new sections "Server: `sv_speeds`" and "The horde
+benchmark"), `docs/README.md` (its entry), `README.md` (the tooling line), `docs/game-module-contract.md` (`canSpawn`
+and `ent_create` beside `canGive`), id1's `README.md` (`canSpawn`), JSDoc on everything new.
+
+**Left open**:
+
+- `hw_e1m2` holds about 770 of 1000 soldiers with `ent_create`'s rule (in sight, hull 2 free). Phase 3 decides: a larger
+  `spread=`, a bigger map, smaller monsters, or N = 1000 counted as placed. Hellwave's own spawner stays idle during the
+  benchmark (quiet phase, and the placed monsters count toward its round limit).
+- The benchmark loads the boot's `config.cfg`/`autoexec.cfg` (as the dedicated server does) and prints the console's
+  warnings, the game's "found no path" lines among them, to stderr.
+- Phase 1's browser check of entities numbered 4096 and up is still open.

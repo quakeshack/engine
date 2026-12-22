@@ -621,6 +621,12 @@ export interface ServerGameInterface {
   canGive?(classname: string): boolean;
 
   /**
+   * Optional. Whether the `ent_create` cheat may place entities of this class around a player, many at once (to measure
+   * a crowd, for example). Without it `ent_create` creates nothing.
+   */
+  canSpawn?(classname: string): boolean;
+
+  /**
    * Optional. Whether two entities play on the same team: `aim` does not pick a teammate as its target, and `say_team`
    * reaches only the sender's teammates. Without it nobody is a teammate, so `aim` takes every target and `say_team`
    * reaches everybody.

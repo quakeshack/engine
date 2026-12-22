@@ -1119,6 +1119,8 @@ export class ServerMessages {
       msg.write(new Uint8Array(this.sv.server.datagram.data), this.sv.server.datagram.cursize);
     }
 
+    this.sv.speeds.countDatagram(msg.cursize);
+
     if (this.sv.net.SendUnreliableMessage(client.netconnection, msg) === -1) {
       this.sv.dropClient(client, true, 'Connectivity issues');
       return false;

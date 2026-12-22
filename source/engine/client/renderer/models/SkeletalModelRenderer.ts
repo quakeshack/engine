@@ -207,6 +207,8 @@ export class SkeletalModelRenderer extends ModelRenderer {
       gl.drawElements(gl.TRIANGLES, range.triangleCount * 3, gpuMesh.indexType, range.firstTriangle * 3 * gpuMesh.indexBytes);
     }
 
+    RenderStats.c_model_draws += skeletal.meshes.length;
+
     if (pass === 2) {
       gl.disable(gl.BLEND);
     }
@@ -244,6 +246,7 @@ export class SkeletalModelRenderer extends ModelRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, gpuMesh.vertexBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
     gl.drawElements(gl.TRIANGLES, meshData.triangles.length, gpuMesh.indexType, 0);
+    RenderStats.c_model_shadow_draws++;
 
     GL.UnbindVAO();
   }

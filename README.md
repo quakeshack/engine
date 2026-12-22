@@ -19,7 +19,7 @@ Added features include, but are not limited to:
 * **Skeletal models**: rigged [Inter-Quake Models](./docs/skeletal-models.md) (`.iqm`), skinned on the CPU, animated by frame number like MDL, lit and shadowed like any model, with player colors on truecolor skins, tags, and attachments (an entity that follows a tag of another, such as a weapon in a hand).
 * **Sprites**: animated [sprites](./docs/sprites.md) from GIF, PNG/APNG, WebP and Aseprite files next to Quake's and Half-Life's `.spr`, with blend modes, scale and origin, named sequences, Doom-style rotations and optional per-sprite settings. The same files also draw as animated HUD elements, sprite sheet regions and screen effects.
 * **Game code**: a typed [contract](./docs/game-module-contract.md) between engine and game, [navigation graphs](./docs/navigation.md) that account for monster sizes, a widget-based [menu system](./docs/menu-system.md), [client-only entities](./docs/client-entities.md) such as gibs and debris, and an [event bus](./docs/events.md).
-* **Tooling**: [frame profiling](./docs/frame-profiling.md) with `r_speeds` and `r_bench` for the CPU and GPU time of every part of a frame.
+* **Tooling**: [frame profiling](./docs/frame-profiling.md) with `r_speeds` and `r_bench` for the CPU and GPU time of every part of a frame, `sv_speeds` for the server's, and a headless benchmark of a server with a horde of monsters.
 
 ## Roadmap
 

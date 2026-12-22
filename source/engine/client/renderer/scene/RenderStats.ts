@@ -1,6 +1,7 @@
 import Draw from '../../Draw.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import FrameProfiler, { SpeedsMode } from '../../FrameProfiler.ts';
+import { clientStaticState } from '../../ClientState.ts';
 
 /**
  * Counters of what the renderer drew this frame and the `r_speeds` text built from them. The model renderers
@@ -17,7 +18,16 @@ class RenderStats {
   static c_brush_texture_binds = 0;
   static c_alias_polys = 0;
 
-  /** Entities drawn in the opaque pass of the view, the world and the mirrored views left out. */
+  /** Draw calls of the alias, mesh and skeletal models (one per material range of a skeletal model). */
+  static c_model_draws = 0;
+
+  /** Draw calls of the alias, mesh and skeletal models into the shadow maps. */
+  static c_model_shadow_draws = 0;
+
+  /** Entities with a model the view handed to its opaque pass, the world and the mirrored views left out. */
+  static c_visible_entities = 0;
+
+  /** Of those, the entities the opaque pass drew: a culled one issues no draw call and is not counted. */
   static c_entities = 0;
 
   /** Items of the transparent pass: translucent and turbulent surfaces, sprites, decals, particles. */
@@ -45,6 +55,9 @@ class RenderStats {
     RenderStats.c_brush_vbos = 0;
     RenderStats.c_brush_texture_binds = 0; // Track texture binding overhead
     RenderStats.c_alias_polys = 0;
+    RenderStats.c_model_draws = 0;
+    RenderStats.c_model_shadow_draws = 0;
+    RenderStats.c_visible_entities = 0;
     RenderStats.c_entities = 0;
     RenderStats.c_transparent_items = 0;
     RenderStats.c_scene_color_copies = 0;
@@ -59,12 +72,14 @@ class RenderStats {
     const c_brush_polys = RenderStats.c_brush_verts / 3;
     const avgTrisPerDraw = RenderStats.c_brush_draws > 0 ? (RenderStats.c_brush_tris / RenderStats.c_brush_draws).toFixed(1) : '0';
 
-    RenderStats.lines[0] = `${RenderStats.c_brush_draws.toFixed().padStart(5)} draw calls, avg ${avgTrisPerDraw} tris/draw`;
+    RenderStats.lines[0] = `${RenderStats.c_brush_draws.toFixed().padStart(5)} brush draw calls, avg ${avgTrisPerDraw} tris/draw`;
     RenderStats.lines[1] = `${RenderStats.c_brush_tris.toFixed().padStart(5)} tris, ${RenderStats.c_brush_verts.toFixed().padStart(5)} verts`;
     RenderStats.lines[2] = `${RenderStats.c_brush_vbos.toFixed().padStart(5)} VBOs used, ${RenderStats.c_brush_texture_binds.toFixed().padStart(5)} texture binds`;
     RenderStats.lines[3] = `${RenderStats.c_alias_polys.toFixed().padStart(5)} alias polys, ${c_brush_polys.toFixed().padStart(5)} brush polys`;
-    RenderStats.lines[4] = `${RenderStats.c_entities.toFixed().padStart(5)} entities, ${RenderStats.c_transparent_items.toFixed().padStart(5)} transparent items`;
-    RenderStats.lines[5] = `${RenderStats.c_scene_color_copies.toFixed().padStart(5)} color copies, ${RenderStats.c_scene_depth_copies.toFixed().padStart(5)} depth copies, ${RenderStats.c_point_shadows.toFixed()} point shadows`;
+    RenderStats.lines[4] = `${RenderStats.c_model_draws.toFixed().padStart(5)} model draw calls, ${RenderStats.c_model_shadow_draws.toFixed().padStart(5)} into shadow maps`;
+    RenderStats.lines[5] = `${RenderStats.c_entities.toFixed().padStart(5)} of ${RenderStats.c_visible_entities.toFixed()} visible entities drawn, ${RenderStats.c_transparent_items.toFixed().padStart(5)} transparent items`;
+    RenderStats.lines[6] = `${RenderStats.c_scene_color_copies.toFixed().padStart(5)} color copies, ${RenderStats.c_scene_depth_copies.toFixed().padStart(5)} depth copies, ${RenderStats.c_point_shadows.toFixed()} point shadows`;
+    RenderStats.lines[7] = `${clientStaticState.bytesReceived.toFixed().padStart(5)} bytes received from the server`;
   }
 
   /**

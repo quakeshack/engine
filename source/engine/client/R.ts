@@ -120,10 +120,18 @@ class R {
           continue;
         }
 
-        renderer.render(model, entity, 0);
-
         // the view's entities: a mirrored view draws them again
-        if (!PlanarReflections.rendering) {
+        if (PlanarReflections.rendering) {
+          renderer.render(model, entity, 0);
+          continue;
+        }
+
+        // a culled entity issues no draw call
+        const drawsBefore = RenderStats.c_model_draws + RenderStats.c_brush_draws;
+        renderer.render(model, entity, 0);
+        RenderStats.c_visible_entities++;
+
+        if (RenderStats.c_model_draws + RenderStats.c_brush_draws > drawsBefore) {
           RenderStats.c_entities++;
         }
       }

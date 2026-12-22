@@ -319,4 +319,46 @@ void describe('ClientConnection', () => {
 
     resetClientConnectionState();
   });
+
+  void test('counts the bytes of every message one read takes, afresh each read', () => {
+    resetClientConnectionState();
+
+    /** A connection whose server sends messages of the scripted sizes, and whose parser reads nothing. */
+    class ScriptedConnection extends ClientConnection {
+      readonly sizes: number[] = [];
+
+      override getMessage(): number {
+        const size = this.sizes.shift();
+
+        if (size === undefined) {
+          return 0;
+        }
+
+        clientStaticState.message.cursize = size;
+        return 1;
+      }
+
+      override parseServerMessage(): void {}
+    }
+
+    try {
+      void withMockClientRegistry(createMockClientRegistry(), () => {
+        const connection = new ScriptedConnection({ clientDemos: createMockClientDemos() });
+        clientStaticState.state = Def.clientConnectionState.connected;
+
+        connection.sizes.push(100, 250);
+        connection.readFromServer();
+        assert.equal(clientStaticState.bytesReceived, 350);
+
+        connection.sizes.push(40);
+        connection.readFromServer();
+        assert.equal(clientStaticState.bytesReceived, 40);
+
+        connection.readFromServer();
+        assert.equal(clientStaticState.bytesReceived, 0);
+      });
+    } finally {
+      resetClientConnectionState();
+    }
+  });
 });

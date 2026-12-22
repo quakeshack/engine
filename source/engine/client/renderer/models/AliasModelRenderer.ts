@@ -199,6 +199,7 @@ export class AliasModelRenderer extends ModelRenderer {
 
     // Draw the model
     gl.drawArrays(gl.TRIANGLES, 0, clmodel._num_tris * 3);
+    RenderStats.c_model_draws++;
 
     if (pass === 2) {
       gl.disable(gl.BLEND);
@@ -227,6 +228,7 @@ export class AliasModelRenderer extends ModelRenderer {
     gl.vertexAttribPointer(program.aPositionB!.location as number, 3, gl.FLOAT, false, 24, frameB.cmdofs!);
 
     gl.drawArrays(gl.TRIANGLES, 0, clmodel._num_tris * 3);
+    RenderStats.c_model_shadow_draws++;
 
     gl.disableVertexAttribArray(program.aPositionA!.location as number);
     gl.disableVertexAttribArray(program.aPositionB!.location as number);

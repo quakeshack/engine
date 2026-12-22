@@ -11,6 +11,7 @@ import {
   BlockedFlags,
 } from './Defs.ts';
 import type Server from '../Server.ts';
+import { ServerFrameSection } from '../ServerSpeeds.ts';
 
 interface FlyMoveResult {
   readonly blocked: number;
@@ -742,7 +743,9 @@ export class ServerPhysics {
         this.sv.area.linkEdict(ent, true);
       }
       if (ent.isClient()) {
+        this.sv.speeds.endSection(ServerFrameSection.physics);
         this.sv.clientPhysics.physicsClient(ent);
+        this.sv.speeds.endSection(ServerFrameSection.players);
         continue;
       }
       switch (ent.entity!.movetype) {

@@ -14,6 +14,11 @@ import { createTestServer, createTestServerHost, defaultMockEngine, withMockEngi
 import { createCvarStub } from '../support/cvarStub.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import type ServerHost from '../../source/engine/server/ServerHost.ts';
+import type { ServerEngineAPI } from '../../source/engine/server/ServerEngineAPI.ts';
+import type { GameTrace } from '../../source/engine/common/GameApiSupport.ts';
+import Vector from '../../source/shared/Vector.ts';
+import { content } from '../../source/shared/Defs.ts';
+import { assertNear } from '../support/assertions.ts';
 
 // The commands and the clients of these tests are stand-ins with the members the host reads.
 const asCommand = (context: object): ConsoleCommand => context as unknown as ConsoleCommand;
@@ -368,6 +373,112 @@ void describe('ServerHost', () => {
 
     void test('gives nothing in a game without the hook', () => {
       assert.deepEqual(give('item_shells', null), { prints: ['Cannot give item_shells\n'], scheduled: 0 });
+    });
+  });
+
+  void describe('ent_create', () => {
+    /** An entity the cheat placed: where, and where it looks. */
+    interface Placed { readonly origin: Vector; readonly yaw: number }
+
+    /** The world of a test: whether an entity with the box fits at a spot, whether the player sees the spot. */
+    interface ScriptedWorld {
+      readonly fits: (spot: Vector, maxs: Vector | null) => boolean;
+      readonly visible: (spot: Vector) => boolean;
+    }
+
+    const OPEN_WORLD: ScriptedWorld = { fits: () => true, visible: () => true };
+
+    /**
+     * Runs `ent_create` for a player who stands at the origin and looks along +x, on a server whose game answers
+     * `canSpawn` for `monster_*` and whose world the test scripts; the placing runs at once instead of in the next frame.
+     * @returns What the player was told and what was placed.
+     */
+    function entCreate(argv: string[], { cheats = 1, world = OPEN_WORLD, spawns = true }: { cheats?: number, world?: ScriptedWorld, spawns?: boolean } = {}): { prints: string[], placed: Placed[] } {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const prints: string[] = [];
+      const placed: Placed[] = [];
+      const player = { entity: { origin: new Vector(0.0, 0.0, 0.0), v_angle: new Vector(0.0, 0.0, 0.0) } };
+
+      sv.cheats = createCvarStub(cheats);
+      // the game of this test has nothing but the hook
+      sv.server.gameAPI = { canSpawn: (classname: string) => classname.startsWith('monster_') } as Server['server']['gameAPI'];
+      sv.clientPrint = (_client: ServerClient, message: string) => { prints.push(message); };
+      sv.ScheduleGameCommand = (callback) => { callback(); };
+      sv.engineAPI.DetermineStaticWorldContents = () => content.CONTENT_EMPTY;
+      sv.engineAPI.Traceline = (start, end, _noMonsters, _passEdict, _mins = null, maxs = null) => {
+        const fits = start.equals(end) ? world.fits(end, maxs) : world.visible(end);
+        return { solid: { all: false, start: !fits }, fraction: fits ? 1.0 : 0.5 } as GameTrace;
+      };
+      sv.engineAPI.SpawnEntity = ((_classname: string, initialData: { origin: Vector, angles: Vector }) => {
+        if (!spawns) {
+          return null;
+        }
+
+        placed.push({ origin: initialData.origin, yaw: initialData.angles[1] });
+        return {};
+      }) as unknown as ServerEngineAPI['SpawnEntity']; // records the data, the cheat only checks for null
+
+      serverHost.entCreate(asCommand({ client: { edict: player }, forward: () => false }), ...argv);
+
+      return { prints, placed };
+    }
+
+    void test('places as many as asked for, the first in front of the player, each facing the player', () => {
+      const { prints, placed } = entCreate(['monster_army', '10']);
+
+      assert.deepEqual(prints, ['Created 10 monster_army\n']);
+      assert.equal(placed.length, 10);
+      assert.deepEqual([...placed[0].origin], [128.0, 0.0, 0.0]);
+
+      for (const { origin, yaw } of placed) {
+        assertNear(yaw, new Vector(0.0, 0.0, 0.0).subtract(origin).toAngles()[1], 1e-4);
+      }
+
+      assert.equal(new Set(placed.map(({ origin }) => origin.toString())).size, 10, 'two on one spot');
+    });
+
+    void test('keeps the box of a large monster out of a wall', () => {
+      // A wall at x = 300, which the player sees up to; a box reaching into it does not fit.
+      const world: ScriptedWorld = {
+        fits: (spot, maxs) => spot[0] + (maxs?.[0] ?? 0.0) < 300.0,
+        visible: (spot) => spot[0] < 300.0,
+      };
+
+      const { placed } = entCreate(['monster_army', '40'], { world });
+
+      assert.equal(placed.length, 40);
+      assert.ok(placed.every(({ origin }) => origin[0] + 32.0 < 300.0), 'placed into the wall');
+    });
+
+    void test('skips the spots the player cannot see', () => {
+      const { placed } = entCreate(['monster_army', '20'], { world: { fits: () => true, visible: (spot) => spot[1] >= 0.0 } });
+
+      assert.equal(placed.length, 20);
+      assert.ok(placed.every(({ origin }) => origin[1] >= 0.0), 'placed behind a wall');
+    });
+
+    void test('says how many found no room', () => {
+      // Free only near the center (128, 0): the center and its 4 neighbors 72 units off, not the diagonals 102 units off.
+      const world: ScriptedWorld = { fits: (spot) => Math.hypot(spot[0] - 128.0, spot[1]) < 80.0, visible: () => true };
+
+      assert.deepEqual(entCreate(['monster_army', '8'], { world }).prints, ['Created 5 monster_army, no room for 3\n']);
+    });
+
+    void test('places one without a count', () => {
+      assert.equal(entCreate(['monster_army']).placed.length, 1);
+    });
+
+    void test('refuses what the game does not allow', () => {
+      assert.deepEqual(entCreate(['item_shells', '5']), { prints: ['Cannot create item_shells\n'], placed: [] });
+    });
+
+    void test('refuses without cheats', () => {
+      assert.deepEqual(entCreate(['monster_army', '5'], { cheats: 0 }), { prints: ['Cheats are not enabled on this server.\n'], placed: [] });
+    });
+
+    void test('says so when the game cannot create the class', () => {
+      assert.deepEqual(entCreate(['monster_nonexistent', '5'], { spawns: false }).prints, ['Cannot create monster_nonexistent\n']);
     });
   });
 
