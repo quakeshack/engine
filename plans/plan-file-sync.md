@@ -250,9 +250,10 @@ stays open for the rest of G1):
 - **The engine's two PRs are in `dev/2.0` (2026-12-23)**, each squashed into one commit: quakeshack/engine#20 as
   `61e1a1e4`, quakeshack/engine#21 as `d807a46d`. The phase commits the plans name by hash are on the branches
   `engine-structure` and `many-npcs` only, which therefore stay (as `reflections` and
-  `engine-architecture-modernization` did). **Still open: the two game PRs.** quakeshack/game#3 is merged without a
-  squash, since the engine's pointer in `dev/2.0` names id1's `4f1ab89`, which until then is on id1's
-  `engine-structure` and `many-npcs` only; quakeshack/hellwave-game#2 either way. Rules for `dev/2.0` from here: one
+  `engine-architecture-modernization` did). The two game PRs followed the same day: quakeshack/game#3 with a merge
+  commit (`9e8a9dd`, not squashed: the engine's pointer in `dev/2.0` names id1's `4f1ab89`, which is in id1's
+  `dev/2.0` that way), quakeshack/hellwave-game#2 squashed (`a88d897`). Nothing of G1 or "More than 1k NPCs" is left
+  unmerged in any of the three repositories. Rules for `dev/2.0` from here: one
   squashed commit per PR; a branch that touches the protocol or the game contract starts from it; when a fix lands on
   `main`, `dev/2.0` is rebased onto `main` (not merged with it), so that 2.0.0 reaches `main` as a fast-forward, never
   as a squash. Still to write down: the list of todos that gate 2.0.0.
