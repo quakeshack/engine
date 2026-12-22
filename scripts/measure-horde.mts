@@ -63,6 +63,9 @@ import Vector from '../source/shared/Vector.ts';
 /** Seconds a server frame advances the world by: `sys_ticrate`'s default. */
 const FRAMETIME = 0.05;
 
+/** Milliseconds the map gets to load and start. */
+const MAP_START_TIMEOUT = 60000;
+
 /** What the command line asked for. */
 interface Options {
   readonly map: string;
@@ -402,8 +405,11 @@ async function frame(pace: Options['pace']): Promise<void> {
 
 Cmd.text += `sv_cheats 1\nmaxplayers ${options.clients}\nsv_speeds 1\nmap ${options.map}\n`;
 
-for (let attempt = 0; !sv.server.active; attempt++) {
-  if (attempt > 2000) {
+// Wall-clock time, not frames: reading the map from a cold disk cache takes seconds, a frame without a server nothing.
+const mapDeadline = performance.now() + MAP_START_TIMEOUT;
+
+while (!sv.server.active) {
+  if (performance.now() > mapDeadline) {
     throw new Error(`map ${options.map} did not start`);
   }
 

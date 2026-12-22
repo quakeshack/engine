@@ -1,7 +1,13 @@
 import Vector from './Vector.ts';
 
+/** Numbers per box in `OctreeNode`'s flat list of boxes: the minimum corner, then the maximum corner. */
+const BOX_STRIDE = 6;
+
 /**
- * Octree node holding a spatially indexed item.
+ * What an octree can hold: a box (`absmin` and `absmax`), or a point (`origin`) when it has no box.
+ *
+ * The tree files an item by the box it has when it is inserted, and finds it by that box: remove it before changing its
+ * box, and insert it again after.
  */
 export interface OctreeItem<T extends OctreeItem<T>> {
   origin: Vector | null;
@@ -11,18 +17,40 @@ export interface OctreeItem<T extends OctreeItem<T>> {
 }
 
 /**
- * Octree node holding a spatially indexed item.
+ * A cube of the octree, holding the items whose center lies in it and that are too big for its children.
+ *
+ * The octree is loose: an item goes to the child its center is in, even when it sticks out of that child, as long as it
+ * is no bigger than the child. Were it kept here because it straddles the children, a crowd standing across the middle
+ * of the map would end up in the biggest nodes, and every query would test all of it.
+ *
+ * Its items can thus reach half their size out of the cube, so queries go by the box the items really fill, never by the
+ * cube. That box grows with every item inserted and starts over once the node is empty.
  * @template T
  */
 export class OctreeNode<T extends OctreeItem<T>> {
-  center: Vector;
-  halfSize: number;
-  capacity: number;
-  minSize: number;
-  parent: OctreeNode<T> | null;
-  totalCount: number;
-  items: T[];
-  children: OctreeNode<T>[] | null;
+  readonly center: Vector;
+  readonly halfSize: number;
+  readonly capacity: number;
+  readonly minSize: number;
+  readonly parent: OctreeNode<T> | null;
+  /** Items in this node and all nodes below it. */
+  totalCount = 0;
+  items: T[] = [];
+  children: OctreeNode<T>[] | null = null;
+
+  /**
+   * The boxes of `items`, `BOX_STRIDE` numbers each, in the same order. A query tests far more items than it finds, and
+   * reading each one's box through the item (for an edict: its entity, then two vectors) cost more than the tests.
+   */
+  #boxes: number[] = [];
+
+  /** The box around every item inserted into this node or below it since it was last empty. */
+  #minX = Infinity;
+  #minY = Infinity;
+  #minZ = Infinity;
+  #maxX = -Infinity;
+  #maxY = -Infinity;
+  #maxZ = -Infinity;
 
   /**
    * @param center center point, e.g (mins + maxs) / 2
@@ -37,46 +65,104 @@ export class OctreeNode<T extends OctreeItem<T>> {
     this.capacity = capacity;
     this.minSize = minSize;
     this.parent = parent;
-    this.totalCount = 0;
-    this.items = [];
-    this.children = null;
-  }
-
-  /**
-   * @param point position
-   * @returns true if point is inside this node's box
-   */
-  #isInBox(point: Vector): boolean {
-    const dx = Math.abs(point[0] - this.center[0]);
-    const dy = Math.abs(point[1] - this.center[1]);
-    const dz = Math.abs(point[2] - this.center[2]);
-
-    return dx <= this.halfSize && dy <= this.halfSize && dz <= this.halfSize;
   }
 
   /**
    * @param mins minimum bounds
    * @param maxs maximum bounds
-   * @returns true if box is fully inside this node's box
+   * @returns true if box is fully inside this node's cube
    */
-  #isBoxInBox(mins: Vector, maxs: Vector): boolean {
-    const nodeMinX = this.center[0] - this.halfSize;
-    const nodeMaxX = this.center[0] + this.halfSize;
-    const nodeMinY = this.center[1] - this.halfSize;
-    const nodeMaxY = this.center[1] + this.halfSize;
-    const nodeMinZ = this.center[2] - this.halfSize;
-    const nodeMaxZ = this.center[2] + this.halfSize;
+  #containsBox(mins: Vector, maxs: Vector): boolean {
+    const { center, halfSize } = this;
 
-    return mins[0] >= nodeMinX && maxs[0] <= nodeMaxX &&
-      mins[1] >= nodeMinY && maxs[1] <= nodeMaxY &&
-      mins[2] >= nodeMinZ && maxs[2] <= nodeMaxZ;
+    return mins[0] >= center[0] - halfSize && maxs[0] <= center[0] + halfSize &&
+      mins[1] >= center[1] - halfSize && maxs[1] <= center[1] + halfSize &&
+      mins[2] >= center[2] - halfSize && maxs[2] <= center[2] + halfSize;
   }
 
   /**
-   * Subdivides this node into eight children.
-   * @returns created children
+   * Counts an item in and grows the box the items fill by it.
    */
-  #subdivide(): OctreeNode<T>[] {
+  #countIn(item: T, mins: Vector, maxs: Vector): void {
+    this.totalCount++;
+    this.#growBounds(mins, maxs);
+
+    if (item.origin !== null) {
+      this.#growBounds(item.origin, item.origin); // `iterateInSphere` goes by the origin, which may lie outside the box
+    }
+  }
+
+  /**
+   * Keeps an item in this node, its box beside it.
+   */
+  #keep(item: T, mins: Vector, maxs: Vector): void {
+    this.items.push(item);
+    this.#boxes.push(mins[0], mins[1], mins[2], maxs[0], maxs[1], maxs[2]);
+  }
+
+  #growBounds(mins: Vector, maxs: Vector): void {
+    if (mins[0] < this.#minX) {
+      this.#minX = mins[0];
+    }
+    if (mins[1] < this.#minY) {
+      this.#minY = mins[1];
+    }
+    if (mins[2] < this.#minZ) {
+      this.#minZ = mins[2];
+    }
+    if (maxs[0] > this.#maxX) {
+      this.#maxX = maxs[0];
+    }
+    if (maxs[1] > this.#maxY) {
+      this.#maxY = maxs[1];
+    }
+    if (maxs[2] > this.#maxZ) {
+      this.#maxZ = maxs[2];
+    }
+  }
+
+  /**
+   * @returns true if the box touches the box the items of this node and the nodes below it fill, never for an empty node
+   */
+  #touchesBox(mins: Vector, maxs: Vector): boolean {
+    return maxs[0] >= this.#minX && mins[0] <= this.#maxX &&
+      maxs[1] >= this.#minY && mins[1] <= this.#maxY &&
+      maxs[2] >= this.#minZ && mins[2] <= this.#maxZ;
+  }
+
+  #resetBounds(): void {
+    this.#minX = Infinity;
+    this.#minY = Infinity;
+    this.#minZ = Infinity;
+    this.#maxX = -Infinity;
+    this.#maxY = -Infinity;
+    this.#maxZ = -Infinity;
+  }
+
+  /**
+   * Finds the child a box belongs in: the one its center lies in.
+   * @returns The child, `null` when the box is bigger than a child or there are no children.
+   */
+  #findChildFor(mins: Vector, maxs: Vector): OctreeNode<T> | null {
+    const { children, center, halfSize } = this;
+
+    // a child is `halfSize` wide
+    if (children === null || maxs[0] - mins[0] > halfSize || maxs[1] - mins[1] > halfSize || maxs[2] - mins[2] > halfSize) {
+      return null;
+    }
+
+    // in the order `#subdivide` creates them
+    return children[
+      ((mins[0] + maxs[0]) * 0.5 >= center[0] ? 4 : 0) +
+      ((mins[1] + maxs[1]) * 0.5 >= center[1] ? 2 : 0) +
+      ((mins[2] + maxs[2]) * 0.5 >= center[2] ? 1 : 0)
+    ];
+  }
+
+  /**
+   * Subdivides this node into eight children and hands them the items that fit.
+   */
+  #subdivide(): void {
     const hs = this.halfSize / 2;
     const offs = [-hs, hs];
     const children: OctreeNode<T>[] = [];
@@ -96,90 +182,60 @@ export class OctreeNode<T extends OctreeItem<T>> {
     }
 
     this.children = children;
-    return children;
-  }
 
-  /**
-   * Inserts an item into the first child that fully contains it.
-   * @param item item to insert
-   * @param children child nodes
-   * @returns child node that accepted the item, if any
-   */
-  #insertIntoChildren(item: T, children: OctreeNode<T>[]): OctreeNode<T> | null {
-    for (const child of children) {
-      const node = child.insert(item);
-      if (node !== null) {
-        return node;
+    const items = this.items;
+    const boxes = this.#boxes;
+    this.items = [];
+    this.#boxes = [];
+
+    for (const [index, item] of items.entries()) {
+      const box = index * BOX_STRIDE;
+      const mins = new Vector(boxes[box], boxes[box + 1], boxes[box + 2]);
+      const maxs = new Vector(boxes[box + 3], boxes[box + 4], boxes[box + 5]);
+      const child = this.#findChildFor(mins, maxs);
+
+      if (child === null) {
+        this.#keep(item, mins, maxs);
+        continue;
       }
-    }
 
-    return null;
+      child.#countIn(item, mins, maxs);
+      child.#keep(item, mins, maxs);
+      item.octreeNode = child;
+    }
   }
 
   /**
-   * Inserts item.
+   * Inserts item. The caller keeps the returned node in the item's `octreeNode`.
    * @param obj item
-   * @returns node where item was inserted, or null
+   * @returns node where item was inserted, or null when it is not fully inside this node's cube
    */
   insert(obj: T): OctreeNode<T> | null {
-    if (obj.absmin !== null && obj.absmax !== null) {
-      if (!this.#isBoxInBox(obj.absmin, obj.absmax)) {
-        return null;
-      }
-    } else {
-      if (obj.origin === null || !this.#isInBox(obj.origin)) {
-        return null;
-      }
+    const hasBox = obj.absmin !== null && obj.absmax !== null;
+    const mins = hasBox ? obj.absmin : obj.origin;
+    const maxs = hasBox ? obj.absmax : obj.origin;
+
+    if (mins === null || maxs === null || !this.#containsBox(mins, maxs)) {
+      return null;
     }
 
-    let children = this.children;
+    let node: OctreeNode<T> = this; // eslint-disable-line consistent-this
 
-    if (children === null) {
-      if (this.items.length < this.capacity || this.halfSize <= this.minSize) {
-        this.items.push(obj);
-        this.#updateCount(1);
-        return this;
+    while (true) {
+      node.#countIn(obj, mins, maxs);
+
+      if (node.children === null && node.items.length >= node.capacity && node.halfSize > node.minSize) {
+        node.#subdivide();
       }
 
-      this.#updateCount(-this.items.length);
-      children = this.#subdivide();
+      const child = node.#findChildFor(mins, maxs);
 
-      const old = this.items;
-      this.items = [];
-
-      for (const item of old) {
-        const node = this.#insertIntoChildren(item, children);
-        if (node !== null) {
-          item.octreeNode = node;
-        }
-
-        if (node === null) {
-          this.items.push(item);
-          item.octreeNode = this;
-          this.#updateCount(1);
-        }
+      if (child === null) {
+        node.#keep(obj, mins, maxs);
+        return node;
       }
-    }
 
-    const node = this.#insertIntoChildren(obj, children);
-    if (node !== null) {
-      return node;
-    }
-
-    this.items.push(obj);
-    this.#updateCount(1);
-    return this;
-  }
-
-  /**
-   * Updates totalCount up the tree.
-   * @param delta changed number of items
-   */
-  #updateCount(delta: number): void {
-    let node: OctreeNode<T> | null = this; // eslint-disable-line consistent-this
-    while (node !== null) {
-      node.totalCount += delta;
-      node = node.parent;
+      node = child;
     }
   }
 
@@ -190,102 +246,93 @@ export class OctreeNode<T extends OctreeItem<T>> {
    */
   remove(obj: T): boolean {
     const idx = this.items.indexOf(obj);
-    if (idx !== -1) {
-      this.items.splice(idx, 1);
-      this.#updateCount(-1);
-      this.#checkMerge();
-      return true;
-    }
-    return false;
-  }
 
-  /**
-   * Checks if children can be merged.
-   */
-  #checkMerge(): void {
+    if (idx === -1) {
+      return false;
+    }
+
+    this.items.splice(idx, 1);
+    this.#boxes.splice(idx * BOX_STRIDE, BOX_STRIDE);
+
     let node: OctreeNode<T> | null = this; // eslint-disable-line consistent-this
+    let sparse: OctreeNode<T> | null = null;
+
     while (node !== null) {
-      if (node.children !== null && node.totalCount <= node.capacity) {
-        node.#merge();
+      node.totalCount--;
+
+      if (node.totalCount === 0) {
+        node.#resetBounds();
       }
+
+      if (node.children !== null && node.totalCount <= node.capacity) {
+        sparse = node;
+      }
+
       node = node.parent;
     }
+
+    if (sparse !== null) {
+      sparse.#merge(); // the topmost one, it takes the nodes below it along
+    }
+
+    return true;
   }
 
   /**
    * Merges all children into this node.
    */
   #merge(): void {
-    const items = this.#getAllItems();
-    this.items = items;
+    for (const child of this.children!) {
+      child.#moveItemsTo(this);
+    }
+
     this.children = null;
+  }
+
+  /**
+   * Hands the items of this node and its children to another node, which has them counted already.
+   */
+  #moveItemsTo(node: OctreeNode<T>): void {
     for (const item of this.items) {
-      item.octreeNode = this;
+      node.items.push(item);
+      item.octreeNode = node;
+    }
+
+    for (const coordinate of this.#boxes) {
+      node.#boxes.push(coordinate);
+    }
+
+    if (this.children !== null) {
+      for (const child of this.children) {
+        child.#moveItemsTo(node);
+      }
     }
   }
 
   /**
-   * Returns all items in this node and its children.
-   * @returns items
+   * Collects the items of this node and its children that touch the box, see `Octree.getItemsInAABB`.
+   * @returns `items`.
    */
-  #getAllItems(): T[] {
-    let items = [...this.items];
-    const children = this.children;
+  getItemsInAABB(mins: Vector, maxs: Vector, items: T[]): T[] {
+    const boxes = this.#boxes;
 
-    if (children !== null) {
-      for (const child of children) {
-        items = items.concat(child.#getAllItems());
+    for (let index = 0, box = 0; index < this.items.length; index++, box += BOX_STRIDE) {
+      if (boxes[box] <= maxs[0] && boxes[box + 3] >= mins[0] &&
+        boxes[box + 1] <= maxs[1] && boxes[box + 4] >= mins[1] &&
+        boxes[box + 2] <= maxs[2] && boxes[box + 5] >= mins[2]) {
+        items.push(this.items[index]);
       }
     }
 
-    return items;
-  }
-
-  /**
-   * Walks, lazily, the items of this node and its children inside the box.
-   * @param mins Minimum corner of the box.
-   * @param maxs Maximum corner of the box.
-   * @yields Each item inside the box.
-   */
-  *iterateInAABB(mins: Vector, maxs: Vector): IterableIterator<T> {
-    const nodeMinX = this.center[0] - this.halfSize;
-    const nodeMaxX = this.center[0] + this.halfSize;
-    const nodeMinY = this.center[1] - this.halfSize;
-    const nodeMaxY = this.center[1] + this.halfSize;
-    const nodeMinZ = this.center[2] - this.halfSize;
-    const nodeMaxZ = this.center[2] + this.halfSize;
-
-    if (maxs[0] < nodeMinX || mins[0] > nodeMaxX ||
-      maxs[1] < nodeMinY || mins[1] > nodeMaxY ||
-      maxs[2] < nodeMinZ || mins[2] > nodeMaxZ) {
-      return;
-    }
-
-    if (this.items.length > 0) {
-      for (const p of this.items) {
-        if (p.absmin !== null && p.absmax !== null) {
-          if (p.absmin[0] <= maxs[0] && p.absmax[0] >= mins[0] &&
-            p.absmin[1] <= maxs[1] && p.absmax[1] >= mins[1] &&
-            p.absmin[2] <= maxs[2] && p.absmax[2] >= mins[2]) {
-            yield p;
-          }
-        } else if (p.origin !== null) {
-          if (p.origin[0] >= mins[0] && p.origin[0] <= maxs[0] &&
-            p.origin[1] >= mins[1] && p.origin[1] <= maxs[1] &&
-            p.origin[2] >= mins[2] && p.origin[2] <= maxs[2]) {
-            yield p;
-          }
+    if (this.children !== null) {
+      for (const child of this.children) {
+        if (child.#touchesBox(mins, maxs)) {
+          child.getItemsInAABB(mins, maxs, items);
         }
       }
     }
 
-    const children = this.children;
-
-    if (children !== null) {
-      for (const child of children) {
-        yield* child.iterateInAABB(mins, maxs);
-      }
-    }
+    return items;
   }
 
   /**
@@ -295,9 +342,13 @@ export class OctreeNode<T extends OctreeItem<T>> {
    * @yields Each item inside the sphere, after its distance from `point`.
    */
   *iterateInSphere(point: Vector, radius: number): IterableIterator<[number, T]> {
-    const dx = Math.max(0, Math.abs(point[0] - this.center[0]) - this.halfSize);
-    const dy = Math.max(0, Math.abs(point[1] - this.center[1]) - this.halfSize);
-    const dz = Math.max(0, Math.abs(point[2] - this.center[2]) - this.halfSize);
+    if (this.totalCount === 0) {
+      return;
+    }
+
+    const dx = Math.max(0, this.#minX - point[0], point[0] - this.#maxX);
+    const dy = Math.max(0, this.#minY - point[1], point[1] - this.#maxY);
+    const dz = Math.max(0, this.#minZ - point[2], point[2] - this.#maxZ);
     const dist2 = dx * dx + dy * dy + dz * dz;
 
     if (dist2 > radius * radius) {
@@ -328,7 +379,7 @@ export class OctreeNode<T extends OctreeItem<T>> {
 }
 
 /**
- * Simple Octree for spatial-indexing of anything.
+ * Loose octree for spatial-indexing of anything with a box or a position.
  * @template T
  */
 export class Octree<T extends OctreeItem<T>> {
@@ -371,13 +422,14 @@ export class Octree<T extends OctreeItem<T>> {
   }
 
   /**
-   * Walks, lazily, the items inside the box. Moving or removing an item during the walk can skip or repeat others.
+   * Collects the items that touch the box. The array is the caller's: items may be moved and removed while walking it.
    * @param mins Minimum corner of the box.
    * @param maxs Maximum corner of the box.
-   * @yields Each item inside the box.
+   * @param items Array the items are appended to, for hot paths that reuse one.
+   * @returns `items`, in no particular order.
    */
-  *iterateInAABB(mins: Vector, maxs: Vector): IterableIterator<T> {
-    yield* this.root.iterateInAABB(mins, maxs);
+  getItemsInAABB(mins: Vector, maxs: Vector, items: T[] = []): T[] {
+    return this.root.getItemsInAABB(mins, maxs, items);
   }
 
   /**

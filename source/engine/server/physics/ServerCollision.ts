@@ -42,6 +42,9 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
 
   readonly #sv: CollisionHost;
 
+  /** The entities in the clip box of the current move. Reused: a trace runs no game code, so moves never nest. */
+  readonly #touched: ServerEdict[] = [];
+
   /**
    * @param sv The server whose entities, area and time the traces use.
    * @param modelSource World and models of that server.
@@ -277,7 +280,9 @@ export class ServerCollision extends EntityCollision<ServerEdict> {
   #clipToLinks(clip: MoveClip): void {
     console.assert(this.#sv.area.tree !== null, 'collision area tree must be initialized before clipping to links');
 
-    for (const touch of this.#sv.area.tree!.iterateInAABB(clip.boxmins, clip.boxmaxs)) {
+    this.#touched.length = 0;
+
+    for (const touch of this.#sv.area.tree!.getItemsInAABB(clip.boxmins, clip.boxmaxs, this.#touched)) {
       if (this.#shouldSkipTouch(clip, touch)) {
         continue;
       }

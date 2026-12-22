@@ -13,9 +13,12 @@ counters), committed on `many-npcs` (engine and id1); checked in a browser (see 
 **Phase 3** (2026-12-22, the baseline: server matrix, CPU profile, one browser run), committed on `many-npcs` (engine
 only). Q4 and Q5 decided (decisions 10 and 11).
 
-Next: **Phase 4**, the broad phase (G5). At 1000 monsters and 4 players a server frame takes 107 ms (budget 25), 94% of
-it monster physics; 48% of the server's time is spent walking the octree. Take the "before" with the arguments of
-Phase 3's entry.
+**Phase 4** (2026-12-22, the broad phase: a loose octree that keeps its items' boxes itself), committed on `many-npcs`
+(engine only).
+
+Next: **Phase 5**, blocked chasers (G9). At 1000 monsters and 4 players a server frame takes 36 ms on average (71.5 before
+Phase 4, budget 25), 34% of the server's time is under `newChaseDir`. Ask the developer before changing how monsters move
+(decision 11). Take the "before" from Phase 4's entry, with its arguments.
 
 ## Context
 
@@ -203,11 +206,13 @@ What Phase 3's numbers say to each: see its entry, "What the numbers name".
 3. **Baseline** (F). No code beyond fixes to the tools. Numbers recorded here; the developer picks the budgets and the
    order of the fix phases, written into this plan as Phases 4 and on.
 4. **The broad phase** (G5), engine only: the octree lookup, 48% of the server's time. A query for a monster-sized box
-   tests 87 items, most of them in big nodes that keep what straddles their children.
+   tests 87 items, most of them in big nodes that keep what straddles their children. **Done**, see its entry.
 5. **Blocked chasers** (G9): 45% of the time is under `newChaseDir`, partly the same milliseconds as Phase 4's, so measure
-   what is left first. Fewer tries change how monsters move: ask the developer before building (decision 11).
+   what is left first. Fewer tries change how monsters move: ask the developer before building (decision 11). Measured
+   after Phase 4: 34% under `newChaseDir`, and the budget needs another 11 of 36 ms (30%).
 6. **The client's model draws** (G6), shadow maps first.
-7. **Player movement** against the physents in reach (G1), server and client prediction.
+7. **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
+   server's time (6 ms of 36), 9% of it `_setupPhysents`: more than Phase 3's table made of it.
 
 Each phase is re-measured with the same benchmark before and after, against the budgets (decision 10).
 
@@ -493,3 +498,79 @@ script was run on `hw_doom` with its outdated mesh.
 - The client with 1000 monsters, and entities numbered 4096 and up in a browser (Phase 1's open check): neither fits
   around one spot. A way to move the player of a server in the worker (a `setpos` cheat) would allow both.
 - `hw_doom.nav` is out of date (version 3): the console command `nav` rebuilds it on the running map.
+
+### What actually shipped in Phase 4 (2026-12-22)
+
+**Shipped** (committed on `many-npcs`, engine only):
+
+- `source/shared/Octree.ts`, the tree every user shares (the server's area, the triangles of mesh, alias and skeletal
+  collision, the navigation graph):
+  - **Loose**: an item goes to the child its *center* is in, when it is no bigger than the child, even if it sticks out.
+    Before, whatever straddled two children stayed in the parent, for a crowd often one of the biggest nodes.
+  - **Queries go by the box the items fill**, not by the node's cube. Each node keeps that box; it grows with every insert
+    and starts over when the node is empty. `iterateInSphere` (navigation) prunes by it too.
+  - **Each node holds its items' boxes in a flat list**, so a query reads an item only when it hits.
+  - **`getItemsInAABB(mins, maxs, items = [])` replaces the generator `iterateInAABB`** and appends to the array it is
+    given. An item is found by the box it had when it was inserted: remove it before changing its box (`linkEdict`
+    always did).
+- `ServerCollision.move` reuses one array for its queries; `ServerArea.touchLinks` walks an array of its own and checks each
+  trigger's overlap again when its turn comes, because a touch can teleport the entity or remove another trigger. The
+  generator read both live, so this keeps what the game sees.
+- `scripts/measure-horde.mts`: the map gets 60 s to start instead of 2000 frames. With a cold disk cache the frames ran out
+  before the map was read.
+
+**The numbers.** Phase 3's scene and arguments (`hw_e1m2`, `monster_army`, `frames=200 warmup=100 pace=realtime`, clients still,
+`taskset -c 0,1`, `drop-console.mts`, one run at a time), mean milliseconds per frame:
+
+| Clients | Monsters | `spread` / `hold` | frame before | frame after | physics after | players after |
+|--:|--:|--:|--:|--:|--:|--:|
+| 4 | 1000 | 200 / 10 | 71.5 (72.8, 70.3) | **36.1** (37.4, 35.3, 35.7) | 27.3 | 6.7 |
+| 1 | 1000 | 200 / 4 | not taken | 24.5 | 20.8 | 2.6 |
+| 4 | 250 | 50 / 10 | 15.2 (Phase 3) | 9.7 | 6.6 | 2.4 |
+| 1 | 250 | 50 / 4 | 15.2 (Phase 3) | 9.8 | 7.8 | 1.6 |
+
+- **The budget (25 ms on average at 1000 monsters and 4 clients) is not met yet.** Phase 3's 107 ms is a median, which jumps
+  between the expensive and the cheap frames; the mean of the same scene was 71.5. Medians: 109 and 72 before, 48 to 51 after.
+- In steps, at 1000 monsters and 4 clients: 41.5 ms with the loose tree and the filled boxes, 36.4 with the boxes in the node.
+  Smaller nodes (capacity 4, minimum 16 instead of 16 and 64) measured 39.8 against 41.6 in one run each, within the
+  runs' spread: left alone.
+- The tree by itself, 427,000 recorded queries of this scene (and the relinks between them) replayed against each version:
+  2005 ms before, 276 ms after, the same items found by every version.
+- A last change after those runs (a splitting node files its items by the boxes it holds, not by reading them again) was
+  measured once more at 1000 monsters and 4 clients: 34.7 ms.
+
+**CPU profile after**, same scene, the last 12 s, share of the main thread's busy time:
+
+| Inclusive | before | after | Self, after | |
+|---|--:|--:|---|--:|
+| the octree's box query | 48.3% | 8.5% | `getItemsInAABB` | 8.5% |
+| monsters' run frames (`AI.run`) | 75.1% | 58.6% | `_recursiveHullCheck` | 8.1% |
+| `moveToGoal` | 56.6% | 43.9% | `Vector` constructor | 8.0% |
+| `ServerCollision.move` | 46.3% | 43.0% | garbage collector | 5.5% |
+| `newChaseDir` | 44.6% | 33.9% | `_setupPhysents` | 4.6% |
+| the world trace of each move (`#createMoveClip`) | | 20.8% | `_traceToLeaf` | 3.8% |
+| `linkEdict` (its `touchLinks` 3.2% after) | 23.9% | 11.5% | | |
+| `_runSharedPmove` (its `_setupPhysents` 9.3% after) | 8.0% | 15.8% | | |
+
+**Deviations**: none from the phase; the design had left the shape of the fix open.
+
+**Tests**: `test/common/octree.test.ts`: 3000 fixed random steps of points and boxes coming and going, where the box query and
+the sphere query must find what a full scan finds after each (catches a stale or too tight node box, an item lost in a
+split or merge); a crowd across the middle leaves the root empty and is found from both sides of a border; an item outside
+the tree is refused; the query appends to the given array; the straddling test became one for a box too big for a child.
+`test/physics/server-collision.test.ts`: a touch that removes the other triggers, or teleports the entity, spares the
+triggers after it. `createMockEdict` has the `origin`, `absmin` and `absmax` a `ServerEdict` has; the fake trees return arrays.
+Last runs: 4115/4115 passing (engine 3573, games 542), `npm run typecheck` zero errors, ESLint clean.
+
+**Verification**: the real server and game in Node (the benchmark runs above). **No browser run**: nothing UI-facing changed, but
+the client's prediction traces mesh models through the same tree, covered by the unit tests only.
+
+**Docs**: none affected; the octree's contract is in its JSDoc.
+
+**Left open**:
+
+- 11 ms to the budget at 1000 monsters and 4 clients. Phase 5's question to the developer (how a blocked monster may behave:
+  fewer directions tried, or a pause before it tries again) is to be put with options at the start of that phase.
+- Entities touching several triggers or caught in a blast (`FindInRadius`) are met in another order than before; no order was
+  ever promised.
+- From Phase 3: the client with 1000 monsters, entities numbered 4096 and up in a browser, `hw_doom.nav` out of date.

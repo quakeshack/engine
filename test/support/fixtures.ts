@@ -480,9 +480,22 @@ export function createMockEntity({
  */
 export function createMockEdict<Entity extends object = MockEntity>(entity: Entity, num = (entity as { num?: number }).num ?? 0): MockEdict<Entity> {
   // The mock has the few members the code under test reads; a real ServerEdict needs a whole server to be built.
+  const boxes = entity as Partial<Pick<MockEntity, 'origin' | 'absmin' | 'absmax'>>;
+
   return {
     entity,
     num,
+    octreeNode: null,
+    // what the area's octree files an edict by
+    get origin() {
+      return boxes.origin ?? null;
+    },
+    get absmin() {
+      return boxes.absmin ?? null;
+    },
+    get absmax() {
+      return boxes.absmax ?? null;
+    },
     isFree() {
       return false;
     },

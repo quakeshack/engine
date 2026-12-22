@@ -557,7 +557,7 @@ class TriangleSpatialIndex {
   }
 
   *iterateInAABB(mins: Vector, maxs: Vector): IterableIterator<number> {
-    for (const item of this.#tree.iterateInAABB(mins, maxs)) {
+    for (const item of this.#tree.getItemsInAABB(mins, maxs)) {
       yield item.triangleIndex;
     }
   }
