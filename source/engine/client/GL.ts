@@ -656,6 +656,9 @@ export const ATTRIB_LOCATIONS = {
   aNormalA: 8,
   aNormalB: 9,
   aBlend: 10, // sprites: next image and fade
+  aJoints: 11, // skeletal models
+  aJointWeights: 12,
+  aPose: 13, // skeletal shadow casters, per instance
 } as const;
 
 export const BRUSH_VERTEX_STRIDE = 80;

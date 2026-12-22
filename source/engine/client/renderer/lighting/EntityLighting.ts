@@ -158,25 +158,28 @@ export class EntityLighting {
       return [ e.smoothedAmbientLight, e.smoothedShadeLight, e.smoothedLightOrigin, e.smoothedDynamicShadeLight, e.smoothedDynamicLightOrigin ];
     }
 
-    const deltaTime = Host.frametime;
+    // the same for every value of the frame, so the exponential is taken once
+    const share = smoothValue(0.0, 1.0, EntityLighting.#lightSmoothingSharpness, Host.frametime);
 
-    EntityLighting.SmoothVectorTowards(e.smoothedAmbientLight, ambientlight, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedShadeLight!, shadelight, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedLightOrigin!, lightOrigin, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedDynamicShadeLight!, dynamicShadeLight, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedDynamicLightOrigin!, dynamicLightOrigin, deltaTime);
+    EntityLighting.#moveTowards(e.smoothedAmbientLight, ambientlight, share);
+    EntityLighting.#moveTowards(e.smoothedShadeLight!, shadelight, share);
+    EntityLighting.#moveTowards(e.smoothedLightOrigin!, lightOrigin, share);
+    EntityLighting.#moveTowards(e.smoothedDynamicShadeLight!, dynamicShadeLight, share);
+    EntityLighting.#moveTowards(e.smoothedDynamicLightOrigin!, dynamicLightOrigin, share);
 
     return [ e.smoothedAmbientLight, e.smoothedShadeLight!, e.smoothedLightOrigin!, e.smoothedDynamicShadeLight!, e.smoothedDynamicLightOrigin! ];
   }
 
   /**
-   * Eases `current` towards `target` component-wise in place, using
-   * `#lightSmoothingSharpness` as the exponential decay rate.
+   * Moves `current` towards `target` component-wise in place.
+   * @param current The vector to move.
+   * @param target Where to.
+   * @param share How much of the way, 0 to 1.
    */
-  static SmoothVectorTowards(current: Vector, target: Vector, deltaTime: number): void {
-    current[0] = smoothValue(current[0], target[0], EntityLighting.#lightSmoothingSharpness, deltaTime);
-    current[1] = smoothValue(current[1], target[1], EntityLighting.#lightSmoothingSharpness, deltaTime);
-    current[2] = smoothValue(current[2], target[2], EntityLighting.#lightSmoothingSharpness, deltaTime);
+  static #moveTowards(current: Vector, target: Vector, share: number): void {
+    current[0] += (target[0] - current[0]) * share;
+    current[1] += (target[1] - current[1]) * share;
+    current[2] += (target[2] - current[2]) * share;
   }
 }
 

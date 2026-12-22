@@ -19,7 +19,7 @@ const LOCAL_POSE_FLOATS = 10;
 
 /**
  * Poses a `SkeletalModel`: interpolates the stored frames and composes the joint hierarchy into matrices.
- * Free of GL, so the server uses it for tags and the client for skinning.
+ * Free of GL, so the server uses it for tags and the client for what its vertex shader skins with.
  *
  * Matrices are 3×4, row major (`Quaternion.toMatrix3x4Into`): three rows of `[column 0, column 1, column 2,
  * translation]`, with the bottom row `0, 0, 0, 1` implied. A joint's matrix is its parent's matrix times its own
@@ -87,6 +87,8 @@ export class SkeletalAnimation {
    * @param outSkinningMatrices Receives the same count, or `null` when only joints are needed (tags).
    * @param adjustments Rotations a game put on joints of this entity on top of the animation, `null` for none. A joint is turned about
    * its own origin after it has been composed with its parents, so what hangs below it follows.
+   * @param joints The joints to pose, each after its parent (`SkeletalMeshData.joints`), `null` for all. The matrices of the others
+   * are left as they are.
    */
   static computePose(
     model: SkeletalModel,
@@ -96,6 +98,7 @@ export class SkeletalAnimation {
     outJointMatrices: Float32Array,
     outSkinningMatrices: Float32Array | null,
     adjustments: JointAdjustments | null = null,
+    joints: Uint16Array | null = null,
   ): void {
     const { jointCount, jointParents, framePoses, inverseBindMatrices } = model;
     console.assert(outJointMatrices.length >= jointCount * SkeletalAnimation.MATRIX_FLOATS, 'joint matrix buffer too small');
@@ -110,7 +113,10 @@ export class SkeletalAnimation {
     const pose = SkeletalAnimation.#localPose;
     const localMatrix = SkeletalAnimation.#localMatrix;
 
-    for (let joint = 0; joint < jointCount; joint++) {
+    const posedCount = joints === null ? jointCount : joints.length;
+
+    for (let index = 0; index < posedCount; index++) {
+      const joint = joints === null ? index : joints[index];
       const poseOffset = joint * poseFloats;
       SkeletalAnimation.#interpolateLocalPose(pose, framePoses, offsetA + poseOffset, offsetB + poseOffset, weight);
       Quaternion.toMatrix3x4Into(localMatrix, 0, pose, 3, pose, 0, pose, 7);
@@ -132,6 +138,32 @@ export class SkeletalAnimation {
         SkeletalAnimation.multiplyMatrix3x4Into(outSkinningMatrices, matrixOffset, outJointMatrices, matrixOffset, inverseBindMatrices, matrixOffset);
       }
     }
+  }
+
+  /**
+   * Finds the joints a mesh needs posed. A rig may have many more (controls, attachment points): only the ones a vertex
+   * has a weight for matter to it, and the parents those are composed with.
+   * @param blendIndexes Four joint indexes per vertex.
+   * @param blendWeights Four weights per vertex.
+   * @param jointParents The parent of each joint, `-1` for a root, always a lower index than its children.
+   * @returns Their indexes in ascending order, so a parent comes before its children.
+   */
+  static jointsOfMesh(blendIndexes: Uint16Array, blendWeights: Float32Array, jointParents: Int32Array): Uint16Array {
+    const needed = new Uint8Array(jointParents.length);
+
+    for (let index = 0; index < blendWeights.length; index++) {
+      if (blendWeights[index] > 0.0) {
+        needed[blendIndexes[index]] = 1;
+      }
+    }
+
+    for (let joint = jointParents.length - 1; joint >= 0; joint--) {
+      if (needed[joint] === 1 && jointParents[joint] >= 0) {
+        needed[jointParents[joint]] = 1;
+      }
+    }
+
+    return Uint16Array.from(jointParents.keys()).filter((joint) => needed[joint] === 1);
   }
 
   /**
@@ -355,7 +387,7 @@ export class SkeletalAnimation {
 
   /**
    * Skins the positions of every vertex of a mesh on the CPU, without normals: what tracing against the posed mesh
-   * needs (`SOLID_MESH` on the server). The same blend as `skinMeshInto`.
+   * needs (`SOLID_MESH` on the server). The same blend as the renderer's in the vertex shader (`skeletal-pose.glsl`).
    * @param meshData The bind pose mesh.
    * @param skinningMatrices The skinning matrices of one pose (`computePose`).
    * @param out Receives `x, y, z` per vertex from `outOffset` on.
@@ -392,85 +424,6 @@ export class SkeletalAnimation {
       out[position] = skinnedX;
       out[position + 1] = skinnedY;
       out[position + 2] = skinnedZ;
-    }
-  }
-
-  /**
-   * Skins every vertex of a mesh on the CPU: each position and normal is moved by the skinning matrices of its (up to
-   * four) joints and blended by their weights. Normals are moved by the rotation part of the matrices and brought back
-   * to unit length, so a joint with scale does not leave them too long or too short (a normal that cancels out becomes +Z).
-   *
-   * The result goes into one interleaved array, so a renderer can upload it as it is: vertex `index` has its position
-   * at `index * stride + positionOffset` and its normal at `index * stride + normalOffset`. Nothing else in the array is
-   * touched (texture coordinates stay where the renderer put them).
-   * @param meshData The bind pose mesh.
-   * @param skinningMatrices The skinning matrices of one pose (`computePose`).
-   * @param out Receives the skinned vertices.
-   * @param stride Numbers per vertex in `out`.
-   * @param positionOffset Index of the position within a vertex.
-   * @param normalOffset Index of the normal within a vertex.
-   */
-  static skinMeshInto(
-    meshData: SkeletalMeshData,
-    skinningMatrices: Float32Array,
-    out: Float32Array,
-    stride: number,
-    positionOffset: number,
-    normalOffset: number,
-  ): void {
-    const { positions, normals, blendIndexes, blendWeights } = meshData;
-    const vertexCount = positions.length / 3;
-    console.assert(out.length >= vertexCount * stride, 'skinned vertex buffer too small');
-
-    for (let vertex = 0; vertex < vertexCount; vertex++) {
-      const x = positions[vertex * 3];
-      const y = positions[vertex * 3 + 1];
-      const z = positions[vertex * 3 + 2];
-      const nx = normals[vertex * 3];
-      const ny = normals[vertex * 3 + 1];
-      const nz = normals[vertex * 3 + 2];
-
-      let skinnedX = 0.0;
-      let skinnedY = 0.0;
-      let skinnedZ = 0.0;
-      let skinnedNormalX = 0.0;
-      let skinnedNormalY = 0.0;
-      let skinnedNormalZ = 0.0;
-
-      for (let influence = 0; influence < 4; influence++) {
-        const weight = blendWeights[vertex * 4 + influence];
-
-        if (weight === 0.0) {
-          continue;
-        }
-
-        const matrix = blendIndexes[vertex * 4 + influence] * SkeletalAnimation.MATRIX_FLOATS;
-        skinnedX += weight * (skinningMatrices[matrix] * x + skinningMatrices[matrix + 1] * y + skinningMatrices[matrix + 2] * z + skinningMatrices[matrix + 3]);
-        skinnedY += weight * (skinningMatrices[matrix + 4] * x + skinningMatrices[matrix + 5] * y + skinningMatrices[matrix + 6] * z + skinningMatrices[matrix + 7]);
-        skinnedZ += weight * (skinningMatrices[matrix + 8] * x + skinningMatrices[matrix + 9] * y + skinningMatrices[matrix + 10] * z + skinningMatrices[matrix + 11]);
-        skinnedNormalX += weight * (skinningMatrices[matrix] * nx + skinningMatrices[matrix + 1] * ny + skinningMatrices[matrix + 2] * nz);
-        skinnedNormalY += weight * (skinningMatrices[matrix + 4] * nx + skinningMatrices[matrix + 5] * ny + skinningMatrices[matrix + 6] * nz);
-        skinnedNormalZ += weight * (skinningMatrices[matrix + 8] * nx + skinningMatrices[matrix + 9] * ny + skinningMatrices[matrix + 10] * nz);
-      }
-
-      const length = Math.sqrt(skinnedNormalX * skinnedNormalX + skinnedNormalY * skinnedNormalY + skinnedNormalZ * skinnedNormalZ);
-      const position = vertex * stride + positionOffset;
-      const normal = vertex * stride + normalOffset;
-
-      out[position] = skinnedX;
-      out[position + 1] = skinnedY;
-      out[position + 2] = skinnedZ;
-
-      if (length > 1e-12) {
-        out[normal] = skinnedNormalX / length;
-        out[normal + 1] = skinnedNormalY / length;
-        out[normal + 2] = skinnedNormalZ / length;
-      } else {
-        // The weighted normals cancel out (or a joint has no scale): a shader cannot normalize nothing.
-        out[normal] = 0.0;
-        out[normal + 1] = 0.0;
-        out[normal + 2] = 1.0;
-      }
     }
   }
 

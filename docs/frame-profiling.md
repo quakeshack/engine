@@ -18,7 +18,7 @@ sections of the frame. The counters:
 
 - the brush draw calls, triangles, vertices, buffers and texture binds, and the polygons of the models;
 - the **model draw calls** (alias, mesh and skeletal models; a skeletal model draws once per material) and those into
-  the shadow maps;
+  the shadow maps, where all casters of a skeletal mesh are one draw;
 - **`d of v visible entities drawn`**: `v` is the entities with a model the view hands to its opaque pass, `d` those of
   them a draw call was made for, the culled ones left out (the mirrored views do not count, their draws do);
 - the transparent items, the scene color and depth copies, the point lights with a shadow;

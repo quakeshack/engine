@@ -192,7 +192,9 @@ export class IQMLoader extends ModelLoader {
 
     // Without a renderer the mesh is only needed for mesh collision (`SOLID_MESH`).
     if (this.context.loadRenderData || options.collisionGeometry) {
-      loadmodel.meshData = { ...vertices, triangles } satisfies SkeletalMeshData;
+      const joints = SkeletalAnimation.jointsOfMesh(vertices.blendIndexes, vertices.blendWeights, loadmodel.jointParents);
+
+      loadmodel.meshData = { ...vertices, triangles, joints } satisfies SkeletalMeshData;
     }
 
     if (this.context.loadRenderData) {

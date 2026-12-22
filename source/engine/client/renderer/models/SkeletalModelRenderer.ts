@@ -1,7 +1,6 @@
 import Vector from '../../../../shared/Vector.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import type { BaseModel } from '../../../common/model/BaseModel.ts';
-import { SkeletalAnimation } from '../../../common/model/SkeletalAnimation.ts';
 import type { SkeletalMaterial, SkeletalMeshData, SkeletalModel } from '../../../common/model/SkeletalModel.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
@@ -16,8 +15,7 @@ import Camera from '../scene/Camera.ts';
 import RenderStats from '../scene/RenderStats.ts';
 import { ModelRenderer, type ShadowRenderContext } from './ModelRenderer.ts';
 import { PlayerColors } from './PlayerColors.ts';
-import { SkeletalPoseSelection } from './SkeletalPoseSelection.ts';
-import type { JointAdjustments } from '../../../common/model/JointAdjustments.ts';
+import { SkeletalPoses } from './SkeletalPoses.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -30,33 +28,33 @@ eventBus.subscribe('gl.shutdown', () => {
   SkeletalModelRenderer.resetGpuState();
 });
 
-/** Numbers per skinned vertex: position `x, y, z`, texture coordinate `s, t`, normal `x, y, z`. */
-const VERTEX_FLOATS = 8;
+/** Bytes per vertex: position `x, y, z`, texture coordinate `s, t`, normal `x, y, z`, four joint weights, four joints. */
+const VERTEX_BYTES = 56;
 const POSITION_OFFSET = 0;
-const TEXCOORD_OFFSET = 3;
-const NORMAL_OFFSET = 5;
+const TEXCOORD_OFFSET = 12;
+const NORMAL_OFFSET = 20;
+const WEIGHTS_OFFSET = 32;
+const JOINTS_OFFSET = 48;
 
 /** The GL objects of one mesh, which every entity that uses the model shares. */
 interface SkeletalGpuMesh {
-  /** Receives the skinned vertices of the entity being drawn, again for every draw. */
+  /** The bind pose. */
   readonly vertexBuffer: WebGLBuffer;
   readonly indexBuffer: WebGLBuffer;
   readonly vao: WebGLVertexArrayObject;
+  /** For the shadow draws: with the pose of each instance, and without what a depth pass does not read. */
+  readonly shadowVao: WebGLVertexArrayObject;
   /** `gl.UNSIGNED_SHORT` or `gl.UNSIGNED_INT`. */
   readonly indexType: number;
   readonly indexBytes: number;
 }
 
-/** The skinned vertices of an entity, and the pose they were made for. */
-interface SkinnedPose {
-  readonly meshData: SkeletalMeshData;
-  readonly vertices: Float32Array;
-  frameA: number;
-  frameB: number;
-  blend: number;
-  /** The joint rotations the skinning was made with, and their version: a change in either makes the skinning again. */
-  adjustments: JointAdjustments | null;
-  adjustmentsVersion: number;
+/** The casters of a light that share a mesh, drawn as instances. */
+interface ShadowBatch {
+  readonly gpuMesh: SkeletalGpuMesh;
+  readonly indexCount: number;
+  /** Per caster the first matrix of its pose. */
+  readonly poses: number[];
 }
 
 /** What the garbage collector hands back when a model's mesh data is gone. */
@@ -64,15 +62,16 @@ interface GpuHandles {
   readonly vertexBuffer: WebGLBuffer;
   readonly indexBuffer: WebGLBuffer;
   readonly vao: WebGLVertexArrayObject;
+  readonly shadowVao: WebGLVertexArrayObject;
 }
 
 /**
- * Renderer of skeletal models (IQM): poses and skins the mesh on the CPU for every entity, draws the result with the
- * `skeletal` program and casts its shadow through the same shadow programs as the mesh models.
+ * Renderer of skeletal models (IQM). The joints of an entity are posed on the CPU, once per frame (`SkeletalPoses`), and
+ * the vertex shader skins the bind pose with them (`skeletal-pose.glsl`), so the mesh is uploaded once and never again.
  *
- * Per entity and pose the skinned vertices are made once (`#skinnedPose`) and reused by the shadow passes, which
- * upload them again for their own draw. An entity that is culled is never skinned. Which frames to blend comes from
- * the entity's `lerp.frame` as for alias models, so frame-driven game code needs no change.
+ * The view draws entity by entity with the `skeletal` program. A shadow map gets all casters of a model in one instanced
+ * draw with `shadow-skeletal`. Which frames to blend comes from the entity's sequence or its `lerp.frame`
+ * (`SkeletalPoseSelection`), so frame-driven game code needs no change.
  *
  * The GL objects belong to the mesh data of the model, which every scoped view of it shares, and go when the model
  * is dropped.
@@ -90,16 +89,14 @@ export class SkeletalModelRenderer extends ModelRenderer {
     gl.deleteBuffer(handles.vertexBuffer);
     gl.deleteBuffer(handles.indexBuffer);
     gl.deleteVertexArray(handles.vao);
+    gl.deleteVertexArray(handles.shadowVao);
   });
 
-  /** Skinned vertices by entity. */
-  static readonly #skinnedPoses = new WeakMap<ClientEdict, SkinnedPose>();
+  /** The casters of the light whose shadow maps are being drawn, a batch per mesh. */
+  static #shadowBatches: readonly ShadowBatch[] = [];
 
-  /** Joint matrices of the pose being made, grown to the largest model. */
-  static #jointMatrices = new Float32Array(0);
-
-  /** Skinning matrices of the pose being made. */
-  static #skinningMatrices = new Float32Array(0);
+  /** The poses of those casters, batch after batch, the per-instance attribute of the shadow draws. */
+  static #instanceBuffer: WebGLBuffer | null = null;
 
   static readonly #cullMins = new Vector();
   static readonly #cullMaxs = new Vector();
@@ -130,6 +127,9 @@ export class SkeletalModelRenderer extends ModelRenderer {
    */
   static resetGpuState(): void {
     SkeletalModelRenderer.#gpuMeshes = new WeakMap();
+    SkeletalModelRenderer.#shadowBatches = [];
+    SkeletalModelRenderer.#instanceBuffer = null;
+    SkeletalPoses.reset();
   }
 
   override setupRenderState(_pass = 0): void {
@@ -159,7 +159,7 @@ export class SkeletalModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Draws one entity: culls it, skins it for its pose, lights it and draws one range of triangles per material.
+   * Draws one entity: culls it, poses it, lights it and draws one range of triangles per material.
    * @param model The skeletal model.
    * @param entity The entity being rendered.
    * @param pass 0 for opaque entities, 2 for translucent ones.
@@ -173,13 +173,16 @@ export class SkeletalModelRenderer extends ModelRenderer {
     }
 
     const gpuMesh = SkeletalModelRenderer.#gpuMeshFor(meshData);
-    const vertices = SkeletalModelRenderer.#skinnedPose(skeletal, meshData, entity);
+    const pose = SkeletalPoses.of(skeletal, entity);
 
     const program = GL.UseProgram('skeletal')!;
     GL.BindVAO(gpuMesh.vao);
 
-    gl.uniform3fv(program.uOrigin!, entity.lerp.origin);
-    gl.uniformMatrix3fv(program.uAngles!, false, entity.lerp.rotationMatrix);
+    SkeletalPoses.upload(program.tPoses!);
+    gl.uniform1i(program.uPose!, pose.start);
+
+    gl.uniform3fv(program.uOrigin!, pose.origin);
+    gl.uniformMatrix3fv(program.uAngles!, false, pose.rotation);
 
     const [ambientlight, shadelight, lightPosition, dynamicShadeLight, dynamicLightPosition] = EntityLighting.CalculateLightValues(entity);
     gl.uniform3fv(program.uAmbientLight!, ambientlight);
@@ -193,9 +196,6 @@ export class SkeletalModelRenderer extends ModelRenderer {
     SkeletalModelRenderer.#uploadPlayerColors(program.uShirtColor!, program.uPantsColor!, entity);
 
     SkeletalModelRenderer.#bindShadowTextures(program);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, gpuMesh.vertexBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
 
     if (pass === 2) {
       gl.enable(gl.BLEND);
@@ -220,33 +220,81 @@ export class SkeletalModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Draws the entity's shadow into the active shadow map with the shadow programs of the mesh models.
-   * @param model The skeletal model.
-   * @param entity The shadow caster.
-   * @param ctx The shadow pass the caster is drawn into.
+   * Poses the entities the view will not cull and uploads their poses together, instead of one by one as they are drawn.
+   * @param entities The entities about to be drawn.
    */
-  override renderShadow(model: BaseModel, entity: ClientEdict, ctx: ShadowRenderContext): void {
-    const skeletal = model as SkeletalModel;
-    const meshData = skeletal.meshData;
+  override prepareEntities(entities: readonly ClientEdict[]): void {
+    for (const entity of entities) {
+      const skeletal = entity.model as SkeletalModel;
 
-    if (meshData === null) {
+      if (skeletal.meshData !== null && !SkeletalModelRenderer.#isCulled(skeletal, entity)) {
+        SkeletalPoses.of(skeletal, entity);
+      }
+    }
+
+    SkeletalPoses.upload(GL.UseProgram('skeletal', true)!.tPoses!);
+  }
+
+  /**
+   * Poses the casters, sorts them by mesh and uploads which pose each instance has.
+   * @param casters The shadow casters of a light.
+   */
+  override prepareShadowCasters(casters: readonly ClientEdict[]): void {
+    const batches = new Map<SkeletalMeshData, ShadowBatch>();
+
+    for (const caster of casters) {
+      const skeletal = caster.model as SkeletalModel;
+      const meshData = skeletal.meshData;
+
+      if (meshData === null) {
+        continue;
+      }
+
+      let batch = batches.get(meshData);
+
+      if (batch === undefined) {
+        batch = { gpuMesh: SkeletalModelRenderer.#gpuMeshFor(meshData), indexCount: meshData.triangles.length, poses: [] };
+        batches.set(meshData, batch);
+      }
+
+      batch.poses.push(SkeletalPoses.of(skeletal, caster).start);
+    }
+
+    SkeletalModelRenderer.#shadowBatches = [...batches.values()];
+
+    const instances = SkeletalModelRenderer.#shadowBatches.flatMap((batch) => batch.poses);
+
+    SkeletalModelRenderer.#instanceBuffer ??= gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, SkeletalModelRenderer.#instanceBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instances), gl.DYNAMIC_DRAW);
+  }
+
+  /**
+   * Draws the casters of the last `prepareShadowCasters`, one instanced draw per mesh.
+   * @param _casters The casters.
+   * @param ctx The shadow pass they are drawn into.
+   */
+  override renderShadowCasters(_casters: readonly ClientEdict[], ctx: ShadowRenderContext): void {
+    const batches = SkeletalModelRenderer.#shadowBatches;
+
+    if (batches.length === 0) {
       return;
     }
 
-    const gpuMesh = SkeletalModelRenderer.#gpuMeshFor(meshData);
-    const vertices = SkeletalModelRenderer.#skinnedPose(skeletal, meshData, entity);
+    const program = GL.UseProgram('shadow-skeletal', true)!;
+    let firstInstance = 0;
 
-    const program = GL.UseProgram(ctx.isPointLight ? 'shadow-point' : 'shadow-brush')!;
-    GL.BindVAO(gpuMesh.vao);
-
-    gl.uniform3fv(program.uOrigin!, entity.lerp.origin);
-    gl.uniformMatrix3fv(program.uAngles!, false, entity.lerp.rotationMatrix);
+    SkeletalPoses.upload(program.tPoses!);
     gl.uniformMatrix4fv(program.uLightSpaceMatrix!, false, ctx.lightSpaceMatrix);
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, gpuMesh.vertexBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
-    gl.drawElements(gl.TRIANGLES, meshData.triangles.length, gpuMesh.indexType, 0);
-    RenderStats.c_model_shadow_draws++;
+    for (const { gpuMesh, indexCount, poses } of batches) {
+      GL.BindVAO(gpuMesh.shadowVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, SkeletalModelRenderer.#instanceBuffer);
+      gl.vertexAttribPointer(ATTRIB_LOCATIONS.aPose, 1, gl.FLOAT, false, 0, firstInstance * Float32Array.BYTES_PER_ELEMENT);
+      gl.drawElementsInstanced(gl.TRIANGLES, indexCount, gpuMesh.indexType, 0, poses.length);
+      RenderStats.c_model_shadow_draws++;
+      firstInstance += poses.length;
+    }
 
     GL.UnbindVAO();
   }
@@ -274,6 +322,7 @@ export class SkeletalModelRenderer extends ModelRenderer {
     gl.deleteBuffer(gpuMesh.vertexBuffer);
     gl.deleteBuffer(gpuMesh.indexBuffer);
     gl.deleteVertexArray(gpuMesh.vao);
+    gl.deleteVertexArray(gpuMesh.shadowVao);
     SkeletalModelRenderer.#gpuMeshes.delete(meshData);
   }
 
@@ -296,62 +345,27 @@ export class SkeletalModelRenderer extends ModelRenderer {
   }
 
   /**
-   * The skinned vertices of an entity for the frame it is in, made again only when the pose changed since the last
-   * call, so the main pass and the shadow passes of a frame share one skinning.
-   * @param model The skeletal model.
-   * @param meshData Its mesh data.
-   * @param entity The entity.
-   * @returns Interleaved vertices (`VERTEX_FLOATS` numbers each), owned by the cache: valid until the next call for this entity.
-   */
-  static #skinnedPose(model: SkeletalModel, meshData: SkeletalMeshData, entity: ClientEdict): Float32Array {
-    const [frameA, frameB, blend] = SkeletalPoseSelection.select(model, entity);
-    let pose = SkeletalModelRenderer.#skinnedPoses.get(entity);
-
-    if (pose === undefined || pose.meshData !== meshData) {
-      pose = { meshData, vertices: SkeletalModelRenderer.#createVertices(meshData), frameA: -1, frameB: -1, blend: 0, adjustments: null, adjustmentsVersion: 0 };
-      SkeletalModelRenderer.#skinnedPoses.set(entity, pose);
-    }
-
-    const adjustments = entity.jointAdjustments;
-
-    if (pose.frameA === frameA && pose.frameB === frameB && pose.blend === blend
-      && pose.adjustments === adjustments && pose.adjustmentsVersion === (adjustments?.version ?? 0)) {
-      return pose.vertices;
-    }
-
-    const matrixFloats = model.jointCount * SkeletalAnimation.MATRIX_FLOATS;
-
-    if (SkeletalModelRenderer.#jointMatrices.length < matrixFloats) {
-      SkeletalModelRenderer.#jointMatrices = new Float32Array(matrixFloats);
-      SkeletalModelRenderer.#skinningMatrices = new Float32Array(matrixFloats);
-    }
-
-    SkeletalAnimation.computePose(model, frameA, frameB, blend, SkeletalModelRenderer.#jointMatrices, SkeletalModelRenderer.#skinningMatrices, adjustments);
-    SkeletalAnimation.skinMeshInto(meshData, SkeletalModelRenderer.#skinningMatrices, pose.vertices, VERTEX_FLOATS, POSITION_OFFSET, NORMAL_OFFSET);
-
-    pose.frameA = frameA;
-    pose.frameB = frameB;
-    pose.blend = blend;
-    pose.adjustments = adjustments;
-    pose.adjustmentsVersion = adjustments?.version ?? 0;
-
-    return pose.vertices;
-  }
-
-  /**
    * @param meshData The bind pose mesh.
-   * @returns An interleaved vertex array with the texture coordinates in place, which skinning never changes.
+   * @returns Its interleaved vertices, `VERTEX_BYTES` each.
    */
-  static #createVertices(meshData: SkeletalMeshData): Float32Array {
-    const vertexCount = meshData.positions.length / 3;
-    const vertices = new Float32Array(vertexCount * VERTEX_FLOATS);
+  static #createVertices(meshData: SkeletalMeshData): ArrayBuffer {
+    const { positions, texcoords, normals, blendWeights, blendIndexes } = meshData;
+    const vertexCount = positions.length / 3;
+    const buffer = new ArrayBuffer(vertexCount * VERTEX_BYTES);
+    const floats = new Float32Array(buffer);
+    const shorts = new Uint16Array(buffer);
 
     for (let vertex = 0; vertex < vertexCount; vertex++) {
-      vertices[vertex * VERTEX_FLOATS + TEXCOORD_OFFSET] = meshData.texcoords[vertex * 2];
-      vertices[vertex * VERTEX_FLOATS + TEXCOORD_OFFSET + 1] = meshData.texcoords[vertex * 2 + 1];
+      const start = vertex * VERTEX_BYTES;
+
+      floats.set(positions.subarray(vertex * 3, vertex * 3 + 3), (start + POSITION_OFFSET) / 4);
+      floats.set(texcoords.subarray(vertex * 2, vertex * 2 + 2), (start + TEXCOORD_OFFSET) / 4);
+      floats.set(normals.subarray(vertex * 3, vertex * 3 + 3), (start + NORMAL_OFFSET) / 4);
+      floats.set(blendWeights.subarray(vertex * 4, vertex * 4 + 4), (start + WEIGHTS_OFFSET) / 4);
+      shorts.set(blendIndexes.subarray(vertex * 4, vertex * 4 + 4), (start + JOINTS_OFFSET) / 2);
     }
 
-    return vertices;
+    return buffer;
   }
 
   /**
@@ -371,28 +385,42 @@ export class SkeletalModelRenderer extends ModelRenderer {
     const useShortIndices = vertexCount <= 0x10000;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, vertexCount * VERTEX_FLOATS * Float32Array.BYTES_PER_ELEMENT, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, SkeletalModelRenderer.#createVertices(meshData), gl.STATIC_DRAW);
 
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, SkeletalModelRenderer.#windingFlipped(meshData.triangles, useShortIndices), gl.STATIC_DRAW);
 
-    const stride = VERTEX_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+    const stride = VERTEX_BYTES;
+    const skinning = [
+      { location: ATTRIB_LOCATIONS.aPosition, components: 3, type: gl.FLOAT, normalized: false, stride, offset: POSITION_OFFSET },
+      { location: ATTRIB_LOCATIONS.aJointWeights, components: 4, type: gl.FLOAT, normalized: false, stride, offset: WEIGHTS_OFFSET },
+      { location: ATTRIB_LOCATIONS.aJoints, components: 4, type: gl.UNSIGNED_SHORT, normalized: false, stride, offset: JOINTS_OFFSET },
+    ];
     const vao = GL.CreateVAO(vertexBuffer, [
-      { location: ATTRIB_LOCATIONS.aPosition, components: 3, type: gl.FLOAT, normalized: false, stride, offset: POSITION_OFFSET * 4 },
-      { location: ATTRIB_LOCATIONS.aTexCoord, components: 2, type: gl.FLOAT, normalized: false, stride, offset: TEXCOORD_OFFSET * 4 },
-      { location: ATTRIB_LOCATIONS.aNormal, components: 3, type: gl.FLOAT, normalized: false, stride, offset: NORMAL_OFFSET * 4 },
+      ...skinning,
+      { location: ATTRIB_LOCATIONS.aTexCoord, components: 2, type: gl.FLOAT, normalized: false, stride, offset: TEXCOORD_OFFSET },
+      { location: ATTRIB_LOCATIONS.aNormal, components: 3, type: gl.FLOAT, normalized: false, stride, offset: NORMAL_OFFSET },
     ], indexBuffer);
+    const shadowVao = GL.CreateVAO(vertexBuffer, skinning, indexBuffer);
+
+    // every shadow draw points it at its part of the instance buffer. Not in the other VAO: WebGL refuses a draw with
+    // an enabled attribute that has no buffer, whether the program reads it or not
+    gl.bindVertexArray(shadowVao);
+    gl.enableVertexAttribArray(ATTRIB_LOCATIONS.aPose);
+    gl.vertexAttribDivisor(ATTRIB_LOCATIONS.aPose, 1);
+    gl.bindVertexArray(null);
 
     const gpuMesh: SkeletalGpuMesh = {
       vertexBuffer: vertexBuffer!,
       indexBuffer: indexBuffer!,
       vao,
+      shadowVao,
       indexType: useShortIndices ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
       indexBytes: useShortIndices ? 2 : 4,
     };
 
     SkeletalModelRenderer.#gpuMeshes.set(meshData, gpuMesh);
-    SkeletalModelRenderer.#gpuCleanup.register(meshData, { vertexBuffer: gpuMesh.vertexBuffer, indexBuffer: gpuMesh.indexBuffer, vao });
+    SkeletalModelRenderer.#gpuCleanup.register(meshData, { vertexBuffer: gpuMesh.vertexBuffer, indexBuffer: gpuMesh.indexBuffer, vao, shadowVao });
 
     return gpuMesh;
   }

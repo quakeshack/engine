@@ -42,18 +42,20 @@ class ShaderPrograms {
         ],
         ['tTexture', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', null, null, null, null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData'])),
 
-      // rendering skeletal models (IQM): vertices skinned on the CPU, lit like mesh models, with a glow layer and player color masks
+      // rendering skeletal models (IQM): skinned in the vertex shader (skeletal-pose.glsl), lit like mesh models, with a glow layer and player color masks
       Promise.resolve(GL.CreateProgram('skeletal',
-        ['uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uEnvProbeAmbient', 'uEntityProbeWeights', 'uStaticHighlight'],
+        ['uPose', 'uOrigin', 'uAngles', 'uViewOrigin', 'uViewAngles', 'uPerspective', 'uLightVec', 'uDynamicLightVec', 'uGamma', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uFogColor', 'uFogParams', 'uLightSpaceMatrix', 'uShadowEnabled', 'uShadowDarkness', 'uShadowMaxDepthNDC', 'uShadowBlockerBiasNDC', 'uShadowLightDir', 'uPointLightPos0', 'uPointLightRadius0', 'uPointLightPos1', 'uPointLightRadius1', 'uPointLightPos2', 'uPointLightRadius2', 'uPointShadowEnabled', 'uPointShadowBias', 'uPointShadowNormalBias', 'uBloomEmissiveScale', 'uProbeList[0]', 'uProbeFallback', 'uEnvProbeStrength', 'uEnvProbeDebug', 'uEnvProbeOcclusion', 'uEnvProbeBlendDistance', 'uEnvProbeParallax', 'uEnvProbeEntities', 'uEnvProbeAmbient', 'uEntityProbeWeights', 'uStaticHighlight'],
         [
           ['aPosition', gl.FLOAT, 3],
           ['aTexCoord', gl.FLOAT, 2],
           ['aNormal', gl.FLOAT, 3],
+          ['aJoints', gl.FLOAT, 4],
+          ['aJointWeights', gl.FLOAT, 4],
         ],
         // The shadow samplers sit on the units `brush` gives its own (10 to 14), not right behind the material layers.
         // A shadow texture has a compare mode a plain sampler2D rejects, and `brush` binds its tSpecular (7) and tNormal (8)
         // only for a world with a deluxemap, so a shadow texture left on one of them fails the world's draw in the next frame.
-        ['tTexture', 'tGlow', 'tShirt', 'tPants', null, null, null, null, null, null, 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData'])),
+        ['tTexture', 'tGlow', 'tShirt', 'tPants', null, null, null, null, null, null, 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData', 'tPoses'])),
 
       // rendering brush models (water is down below)
       Promise.resolve(GL.CreateProgram('brush',
@@ -259,6 +261,12 @@ class ShaderPrograms {
         ['uOrigin', 'uAngles', 'uLightSpaceMatrix'],
         [['aPosition', gl.FLOAT, 3]],
         [])),
+
+      // shadow depth pass for skeletal models (both passes), all casters of a model in one instanced draw
+      Promise.resolve(GL.CreateProgram('shadow-skeletal',
+        ['uLightSpaceMatrix'],
+        [['aPosition', gl.FLOAT, 3], ['aJoints', gl.FLOAT, 4], ['aJointWeights', gl.FLOAT, 4], ['aPose', gl.FLOAT, 1]],
+        ['tPoses'])),
 
       // shadow depth pass for alias models (frame interpolation)
       Promise.resolve(GL.CreateProgram('shadow-alias',

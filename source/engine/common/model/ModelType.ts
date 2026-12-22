@@ -7,6 +7,6 @@ export enum ModelType {
   sprite = 1,
   alias = 2,
   mesh = 3,
-  /** Posed by a joint hierarchy and skinned on the CPU: Inter-Quake models. */
+  /** Posed by a joint hierarchy a mesh is skinned to: Inter-Quake models. */
   skeletal = 4,
 }

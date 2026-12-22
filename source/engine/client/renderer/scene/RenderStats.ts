@@ -21,7 +21,7 @@ class RenderStats {
   /** Draw calls of the alias, mesh and skeletal models (one per material range of a skeletal model). */
   static c_model_draws = 0;
 
-  /** Draw calls of the alias, mesh and skeletal models into the shadow maps. */
+  /** Draw calls of the alias, mesh and skeletal models into the shadow maps; one for all casters of a skeletal mesh. */
   static c_model_shadow_draws = 0;
 
   /** Entities with a model the view handed to its opaque pass, the world and the mirrored views left out. */

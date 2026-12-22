@@ -170,6 +170,57 @@ void describe('LightSampler', () => {
     });
   });
 
+  void describe('a line that crosses more than one node', () => {
+    /**
+     * Two floors: one at z=0 that reaches 16 units along X and Y, and a brighter one at z=-64 that reaches 64.
+     * @returns The world.
+     */
+    function makeTwoFloors(): BrushModel {
+      const brushmodel = new BrushModel('test');
+
+      brushmodel.faces = [16, 64].map((extent, index) => Object.assign(new Face(), {
+        sky: false,
+        texinfo: 0,
+        lightofs: index,
+        styles: [0],
+        texturemins: [0, 0],
+        extents: [extent, extent],
+        lmshift: 7,
+        normal: new Vector(0, 0, 1),
+      }));
+      brushmodel.texinfo = [floorTexinfo];
+      // a texel each
+      brushmodel.lightdata_rgb = new Uint8Array([64, 64, 64, 128, 128, 128]);
+      brushmodel.deluxemap = null;
+      brushmodel.planes = [new Plane(new Vector(0, 0, 1), 0), new Plane(new Vector(0, 0, 1), -64)];
+      setBspTree(
+        brushmodel,
+        [{ planeNum: 0, children: [~0, 1], firstFace: 0, numFaces: 1 }, { planeNum: 1, children: [~0, ~1], firstFace: 1, numFaces: 1 }],
+        [{ contents: content.CONTENT_EMPTY }, { contents: content.CONTENT_SOLID }],
+      );
+
+      return brushmodel;
+    }
+
+    void test('takes the upper floor where there is one', () => {
+      showWorld(makeTwoFloors());
+
+      const [color, origin] = LightSampler.LightPoint(new Vector(8, 8, 40));
+
+      assert.deepEqual([...color], [66, 66, 66]);
+      assertNear(origin[2], 512.0 * Math.cos(Math.PI / 6.0), 0.01);
+    });
+
+    void test('goes on to the lower floor beside it', () => {
+      showWorld(makeTwoFloors());
+
+      const [color, origin] = LightSampler.LightPoint(new Vector(40, 40, 40));
+
+      assert.deepEqual([...color], [132, 132, 132]);
+      assertNear(origin[2], -64.0 + 512.0 * Math.cos(Math.PI / 6.0), 0.01);
+    });
+  });
+
   void describe('LightPointFromGrid', () => {
     /**
      * Builds a lightgrid of one leaf of 2x2x2 points with unit spacing, all lit by style 0 in the same color.

@@ -20,8 +20,12 @@ only). Q4 and Q5 decided (decisions 10 and 11).
 committed on `many-npcs` (engine only). The server's budget is met: 22.0 ms on average at 1000
 monsters and 4 players (33.2 before, budget 25).
 
-Next: **Phase 6**, the client's model draws (G6), shadow maps first. Its budget is 16 ms of client CPU per drawn frame with 200
-monsters drawn (34 in Phase 3). It needs GPU browser runs: ask the developer before each.
+**Phase 6** (2026-12-22, the client's model draws: GPU skinning, instanced shadow draws, cheaper entity light), committed on
+`many-npcs` (engine only). The client went from 57.7 to 19.5 ms of CPU per drawn frame, but **its budget of 16 ms is not met** (19.5 ms with
+220 to 229 models drawn; not measured at exactly 200). Of the 19.5 ms, 3.6 are the player's prediction, which is Phase 7's.
+
+Next: **Phase 7**, player movement against the physents in reach, the client's prediction first, then the rest of the client's budget
+(see "Left open" of Phase 6). It needs a GPU browser run to check the budget: ask the developer before each.
 
 ## Context
 
@@ -213,8 +217,9 @@ What Phase 3's numbers say to each: see its entry, "What the numbers name".
 5. **Blocked chasers** (G9): 45% of the time is under `newChaseDir`, partly the same milliseconds as Phase 4's, so measure
    what is left first. Fewer tries change how monsters move: ask the developer before building (decision 11). Measured
    after Phase 4: 34% under `newChaseDir`, and the budget needs another 11 of 36 ms (30%). **Done**, see its entry.
-6. **The client's model draws** (G6), shadow maps first.
-7. (No longer needed for the server's budget after Phase 5: 4.8 of 22 ms.) **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
+6. **The client's model draws** (G6), shadow maps first. **Done**, but the budget is missed by about 3.5 ms, see its entry.
+7. (No longer needed for the server's budget after Phase 5: 4.8 of 22 ms. The client's needs it: prediction is 3.6 of 19.5 ms after
+   Phase 6.) **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
    server's time (6 ms of 36), 9% of it `_setupPhysents`: more than Phase 3's table made of it.
 
 Each phase is re-measured with the same benchmark before and after, against the budgets (decision 10).
@@ -273,6 +278,9 @@ fix phase that touches the client; one run at a time, asked for first.
     pause alone and no change in behavior (both over the budget).
 13. (2026-12-22, Phase 5) **Only between monsters**: blocked by a wall, a ledge or anything else, a monster chases as before.
 14. (2026-12-22, Phase 5) **`ServerCollision` keeps `startsolid`** when a nearer hit follows, as Quake 2 does.
+15. (2026-12-22, Phase 6) **Skeletal models are skinned on the GPU, and their shadow casters are instanced.** The joints are posed on the
+    CPU once per entity and drawn frame and go to the GPU in one float texture; a shadow map gets all casters of a mesh in one draw.
+    Chosen over uploading the CPU-skinned vertices once per frame and over fewer casters. This is Phase 9 of skeletal-models.md.
 
 ## Open questions
 
@@ -668,3 +676,74 @@ before. **No browser run**: nobody has looked at a horde moving this way yet.
 - `ClientEngineAPI`'s client trace merges hits the way `ServerCollision` did and can lose `startsolid` as well. It traces points,
   so no monster steps through it; not touched.
 - From Phase 3: the client with 1000 monsters, entities numbered 4096 and up in a browser, `hw_doom.nav` out of date.
+
+### What actually shipped in Phase 6 (2026-12-22)
+
+**Measured before building** (Node, 228 soldiers, 613 vertices and 30 joints each): posing 0.6 ms, skinning on the CPU 3.7 ms. The
+rest of the cost was sending and drawing: in Phase 3's scene the skinned vertices were uploaded 782 times per frame, about 14 MiB,
+once per shadow map face and once for the view.
+
+**Shipped** (committed on `many-npcs`, engine only):
+
+- `source/engine/client/renderer/models/SkeletalPoses.ts` (new): the poses of a frame in one RGBA32F texture, made once per entity and
+  drawn frame. `R.RenderView` starts the frame with `SkeletalPoses.beginFrame()`.
+- `shaders/include/skeletal-pose.glsl`, `shadow-skeletal.vert`/`.frag` (new), `skeletal.vert`: the vertex shader skins.
+- `SkeletalModelRenderer`: the mesh is uploaded once, in its bind pose; `prepareEntities` uploads the view's poses together;
+  `renderShadowCasters` draws all casters of a mesh as instances. `ModelRenderer` has these hooks with defaults that do what was done
+  before.
+- `ShadowMap`: `collectShadowCasters` runs once per light instead of once per cube face, `renderShadowCasters` per face.
+- `SkeletalMeshData.joints` (`SkeletalAnimation.jointsOfMesh`): only the joints that place a vertex, and their parents, are posed for
+  drawing. Tags sample their own joint chain, so they are not affected. The shambler has 613 joints and needs 269: 12.1 to 5.6 ms for 228 of them; a
+  crowd mixed evenly of the twelve monsters 2.4 to 1.8 ms.
+- `LightSampler`: the trace works on numbers instead of a vector per node, and does not read a lightmap color that the light grid
+  replaces. `Lightgrid.findCellInto` walks the octree once for the eight corners of a cell. 12.5 to 4.4 µs per point on `hw_e1m2`.
+- `EntityLighting` takes the exponential of the smoothing once per entity instead of 15 times.
+- `SkeletalAnimation.skinMeshInto` is gone, nothing used it anymore.
+
+**The numbers**, real GPU (Radeon 890M, 1920x1080, `gl_msaa 4`, `hw_e1m2`, soldiers), one run each, milliseconds of CPU per drawn frame,
+means of five half-second windows:
+
+| | before | GPU skinning | shipped |
+|---|--:|--:|--:|
+| models drawn | 281 to 290 | 235 to 239 | 220 to 229 |
+| top-down shadow | 9.9 | 2.6 | 2.3 |
+| point light shadows | 22.8 | 0.5 | 0.9 |
+| skeletal models | 13.4 | 5.8 | 4.4 |
+| prediction | 3.2 | 3.8 | 3.6 |
+| **total** | **57.7** (30.7 to 94.4) | **20.6** (18.7 to 21.8) | **19.5** (17.5 to 22.3) |
+
+The runs differ in the models drawn and in how many point lights were on, so the columns are no exact comparison: "before" had more of
+both. On software GL, with the same scene and about 265 models, the first step took the total from 16.7 to 11.2 ms, and the second, in
+a pair of runs of its own, from 12.9 to 11.7. The GPU needs 19 to 35 ms in the last run (40 to 100 before); it is not part of the budget.
+
+What is left of the 19.5 ms, by CPU profile (sampled, so it does not add up with the sections): drawing the entities 5.7 (their light 1.8,
+their reflection probes 1.6, half of that tracing lines of sight again after 8 units of movement), posing 2.8, prediction 3.6.
+
+**Deviations** from design G6: more than shadow maps, since skinning, posing and entity light were the larger part once the shadow
+draws were cheap.
+
+**Tests**: `test/renderer/skeletal-model-renderer.test.ts` skins the recorded uploads as the shader does (poses once per frame, shared by
+shadows and view, a horde beyond the first texture, instanced casters by mesh); `shadow-map.test.ts` (casters found once per light);
+`skeletal-animation.test.ts` (`jointsOfMesh`); `lightgrid.test.ts` (a cell's corners are where `findPoint` finds them);
+`light-sampler.test.ts` (two floors one above the other). Last runs: 4127/4127 (engine 3585, games 542), `npm run typecheck` zero errors,
+ESLint clean on the changed files.
+
+**Verification**:
+
+- Old and new light sampler on `hw_e1m2` (light grid and deluxemap, 380,000 points) and `test2` (neither, 180,000 points): no difference.
+  Skinning matrices with and without the joint list, thirteen models: 128,232 numbers, no difference.
+- Software GL, 26 frozen monsters of nine models, before against after: only the sky and the clock of the picture differ visibly.
+- Real GPU: a picture of the horde with two point light shadow maps active looks right. Nobody has compared the shadows of a moving
+  horde by eye.
+- Not looked at in a browser: players (shirt and pants colors, spine bend), view weapons and translucent skeletal models.
+
+**Docs**: `docs/skeletal-models.md` ("Drawing", mesh data), `docs/shader-chunks.md`, `docs/frame-profiling.md`, `docs/README.md`, `README.md`.
+
+**Left open**:
+
+- **The budget**: 3.5 ms too much. Prediction (3.6 ms, Phase 7) alone will not close it, since it cannot go to zero. Next candidates:
+  one instanced draw per mesh and material in the view (uniforms, binds and light are per entity now), and choosing the
+  reflection probes of an entity less often, which can be seen and needs the developer's decision.
+- A check of the budget with 200 models drawn.
+- Three ESLint errors that were there before (`no-unsafe-enum-comparison` in `ScreenFrame.ts` and `Viewport.ts`), not touched.
+- Phase 5's horde has been seen in a still picture only, not in motion by a person.

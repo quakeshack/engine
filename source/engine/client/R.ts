@@ -10,6 +10,7 @@ import { AliasModelRenderer } from './renderer/models/AliasModelRenderer.ts';
 import { SpriteModelRenderer } from './renderer/models/SpriteModelRenderer.ts';
 import { MeshModelRenderer } from './renderer/models/MeshModelRenderer.ts';
 import { SkeletalModelRenderer } from './renderer/models/SkeletalModelRenderer.ts';
+import { SkeletalPoses } from './renderer/models/SkeletalPoses.ts';
 import { BrushModel } from '../common/model/BSP.ts';
 import { MeshModel } from '../common/model/MeshModel.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
@@ -112,6 +113,7 @@ class R {
     for (const [renderer, entities] of entitiesByRenderer) {
       FrameProfiler.begin(renderer.profileName);
       renderer.setupRenderState(0);
+      renderer.prepareEntities(entities);
       for (const entity of entities) {
         const model = entity.model!;
         console.assert(model !== null, 'entity model required for opaque pass');
@@ -623,6 +625,8 @@ class R {
    * Renders one frame of the 3D view, with the `r_speeds` bookkeeping around it.
    */
   static RenderView() {
+    SkeletalPoses.beginFrame();
+
     // before anything of the frame is set up: the bake sets the camera and the target of its own and puts them back
     FrameProfiler.begin('env probes');
     EnvProbeBaker.Step();

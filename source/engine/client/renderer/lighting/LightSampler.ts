@@ -19,6 +19,9 @@ export class LightSampler {
   /** Weights of the corner points of the sample in progress. */
   static readonly #gridPointWeights = new Float64Array(8);
 
+  /** Where the last trace ended: the surface, the point on it, and that point in the surface's lightmap, in texture units. */
+  static readonly #hit: { surface: Face | null; readonly point: Vector; s: number; t: number } = { surface: null, point: new Vector(), s: 0, t: 0 };
+
   /**
    * Converts a texture axis of a surface (s or t) to a vector.
    * @returns The axis as a vector, the offset in `[3]` is not part of it.
@@ -35,131 +38,193 @@ export class LightSampler {
    * @returns The light and where it was found, or null when the line hits no lit surface.
    */
   static RecursiveLightPoint(reference: number, start: Vector, end: Vector): LightPointResult | null {
-    if (reference < 0) {
+    if (!LightSampler.#findSurface(reference, start[0], start[1], start[2], end[0], end[1], end[2])) {
       return null;
     }
 
+    return [LightSampler.#surfaceLight(), LightSampler.#surfaceLightOrigin()];
+  }
+
+  /**
+   * Finds the first surface with a lightmap position under a line and leaves it in {@link LightSampler.#hit}. Runs for
+   * every entity and frame, so it works on numbers: a vector per crossed node would be most of its cost.
+   * @param reference The node to start at (its index), or a leaf (`~index`), which has no surfaces.
+   * @param startX Start of the line.
+   * @param startY Start of the line.
+   * @param startZ Start of the line.
+   * @param endX End of the line.
+   * @param endY End of the line.
+   * @param endZ End of the line.
+   * @returns False when the line hits no such surface.
+   */
+  static #findSurface(reference: number, startX: number, startY: number, startZ: number, endX: number, endY: number, endZ: number): boolean {
     const worldmodel = clientRuntimeState.worldmodel!;
     console.assert(worldmodel !== null, 'worldmodel required');
     const nodes = worldmodel.nodeTable;
-    const plane = worldmodel.planes[nodes.planeNums[reference]];
-    const normal = plane.normal;
-    const front = start[0] * normal[0] + start[1] * normal[1] + start[2] * normal[2] - plane.dist;
-    const back = end[0] * normal[0] + end[1] * normal[1] + end[2] * normal[2] - plane.dist;
-    const side = front < 0;
-    const frontChild = nodes.children[reference * 2 + (side ? 1 : 0)];
-    const backChild = nodes.children[reference * 2 + (side ? 0 : 1)];
+    let node = reference;
+    let fromX = startX;
+    let fromY = startY;
+    let fromZ = startZ;
 
-    if ((back < 0) === side) {
-      return LightSampler.RecursiveLightPoint(frontChild, start, end);
+    while (node >= 0) {
+      const plane = worldmodel.planes[nodes.planeNums[node]];
+      const normal = plane.normal;
+      const front = fromX * normal[0] + fromY * normal[1] + fromZ * normal[2] - plane.dist;
+      const back = endX * normal[0] + endY * normal[1] + endZ * normal[2] - plane.dist;
+      const side = front < 0;
+      const frontChild = nodes.children[node * 2 + (side ? 1 : 0)];
+
+      if ((back < 0) === side) {
+        node = frontChild;
+        continue;
+      }
+
+      const frac = front / (front - back);
+      const midX = Math.fround(fromX + (endX - fromX) * frac);
+      const midY = Math.fround(fromY + (endY - fromY) * frac);
+      const midZ = Math.fround(fromZ + (endZ - fromZ) * frac);
+
+      if (
+        LightSampler.#findSurface(frontChild, fromX, fromY, fromZ, midX, midY, midZ)
+        || LightSampler.#findSurfaceOfNode(node, midX, midY, midZ)
+      ) {
+        return true;
+      }
+
+      node = nodes.children[node * 2 + (side ? 0 : 1)];
+      fromX = midX;
+      fromY = midY;
+      fromZ = midZ;
     }
 
-    const frac = front / (front - back);
-    const mid = new Vector(
-      start[0] + (end[0] - start[0]) * frac,
-      start[1] + (end[1] - start[1]) * frac,
-      start[2] + (end[2] - start[2]) * frac,
-    );
+    return false;
+  }
 
-    const r = LightSampler.RecursiveLightPoint(frontChild, start, mid);
+  /**
+   * Finds the surface of a node that holds a point of the node's plane and leaves it in {@link LightSampler.#hit}.
+   * @param node Index of the node.
+   * @param x The point.
+   * @param y The point.
+   * @param z The point.
+   * @returns False when the point is on none of them.
+   */
+  static #findSurfaceOfNode(node: number, x: number, y: number, z: number): boolean {
+    const worldmodel = clientRuntimeState.worldmodel!;
+    const nodes = worldmodel.nodeTable;
+    const firstFace = nodes.firstFaces[node];
+    const endFace = firstFace + nodes.numFaces[node];
 
-    if (r !== null) {
-      return r;
-    }
-
-    if ((back < 0) === side) {
-      return null;
-    }
-
-    for (let faceIndex = 0; faceIndex < nodes.numFaces[reference]; faceIndex++) {
-      const surf = worldmodel.faces[nodes.firstFaces[reference] + faceIndex];
+    for (let faceIndex = firstFace; faceIndex < endFace; faceIndex++) {
+      const surf = worldmodel.faces[faceIndex];
 
       if (surf.sky) {
         continue;
       }
 
-      const tex = worldmodel.texinfo[surf.texinfo];
-      const s = mid.dot(LightSampler.TextureAxisToVector(tex.vecs[0])) + tex.vecs[0][3];
-      const t = mid.dot(LightSampler.TextureAxisToVector(tex.vecs[1])) + tex.vecs[1][3];
-      if ((s < surf.texturemins[0]) || (t < surf.texturemins[1])) {
+      const [sAxis, tAxis] = worldmodel.texinfo[surf.texinfo].vecs;
+      const ds = x * sAxis[0] + y * sAxis[1] + z * sAxis[2] + sAxis[3] - surf.texturemins[0];
+      const dt = x * tAxis[0] + y * tAxis[1] + z * tAxis[2] + tAxis[3] - surf.texturemins[1];
+
+      if (ds < 0 || dt < 0 || ds > surf.extents[0] || dt > surf.extents[1]) {
         continue;
       }
 
-      let ds = s - surf.texturemins[0];
-      let dt = t - surf.texturemins[1];
-      if ((ds > surf.extents[0]) || (dt > surf.extents[1])) {
-        continue;
-      }
+      const hit = LightSampler.#hit;
 
-      if (surf.styles.length === 0 || surf.lightofs < 0) {
-        return [new Vector(), mid];
-      }
+      hit.surface = surf;
+      hit.point.setTo(x, y, z);
+      hit.s = ds;
+      hit.t = dt;
 
-      const lmshift = surf.lmshift!;
-      console.assert(lmshift !== null, 'face lightmap shift required');
-
-      ds >>= lmshift;
-      dt >>= lmshift;
-
-      const smax = (surf.extents[0] >> lmshift) + 1;
-      const tmax = (surf.extents[1] >> lmshift) + 1;
-
-      const r3 = new Vector();
-      const haveRGB = worldmodel.lightdata_rgb !== null;
-      const lightdata = (haveRGB ? worldmodel.lightdata_rgb : worldmodel.lightdata)!;
-      console.assert(lightdata !== null, 'world lightdata required');
-      const channels = haveRGB ? 3 : 1;
-      const uInterpolation = Interpolation.Lightstyle();
-
-      for (let k = 0; k < channels; k++) {
-        let lightmap = surf.lightofs + dt * smax + ds;
-
-        for (let maps = 0; maps < surf.styles.length; maps++) {
-          const scale = (
-            LightStyles.lightstylevalue_a[surf.styles[maps]] * (1 - uInterpolation) +
-            LightStyles.lightstylevalue_b[surf.styles[maps]] * uInterpolation
-          ) * 22.0;
-
-          r3[k] += lightdata[lightmap * channels + k] * scale;
-
-          lightmap += tmax * smax;
-        }
-      }
-
-      if (!haveRGB) {
-        // replicate for green and blue
-        r3[1] = r3[0];
-        r3[2] = r3[0];
-      }
-
-      r3[0] = r3[0] >> 8;
-      r3[1] = r3[1] >> 8;
-      r3[2] = r3[2] >> 8;
-
-      const deluxeDirection = LightSampler.SampleDeluxemapDirection(surf, tex, smax, tmax, ds, dt, uInterpolation);
-
-      // Without a deluxemap, assume the light comes mostly from directly
-      // above rather than trusting the hit surface's own normal: a downward
-      // trace grazing a slanted ramp or wall ledge can return a tilted
-      // normal that doesn't represent the area's general lighting, and
-      // top-down is what classic Quake always assumed here anyway. Use
-      // #topDownFallbackDirection (a slight tilt) rather than a pure
-      // (0, 0, 1): entities only ever yaw about world Z, and a perfectly
-      // vertical light direction is invariant to rotation about that same
-      // axis, so an entity spinning in place keeps an entirely unchanged
-      // relationship between its own normals and a light directly
-      // overhead — the diffuse/specular response would never change while
-      // it turns, reading as the highlight being stuck to the mesh. The
-      // slight tilt breaks that symmetry.
-      return [
-        r3,
-        deluxeDirection !== null
-          ? mid.add(deluxeDirection.multiply(LightSampler.#lightOriginProxyDistance))
-          : mid.add(LightSampler.#topDownFallbackDirection.copy().multiply(LightSampler.#lightOriginProxyDistance)),
-      ];
+      return true;
     }
 
-    return LightSampler.RecursiveLightPoint(backChild, mid, end);
+    return false;
+  }
+
+  /**
+   * Reads the lightmap where the last trace ended.
+   * @returns The light, black for a surface without a lightmap.
+   */
+  static #surfaceLight(): Vector {
+    const worldmodel = clientRuntimeState.worldmodel!;
+    const { surface, s, t } = LightSampler.#hit;
+    const surf = surface!;
+    const light = new Vector();
+
+    if (surf.styles.length === 0 || surf.lightofs < 0) {
+      return light;
+    }
+
+    const lmshift = surf.lmshift!;
+    console.assert(lmshift !== null, 'face lightmap shift required');
+
+    const smax = (surf.extents[0] >> lmshift) + 1;
+    const tmax = (surf.extents[1] >> lmshift) + 1;
+    const haveRGB = worldmodel.lightdata_rgb !== null;
+    const lightdata = (haveRGB ? worldmodel.lightdata_rgb : worldmodel.lightdata)!;
+    console.assert(lightdata !== null, 'world lightdata required');
+    const channels = haveRGB ? 3 : 1;
+    const uInterpolation = Interpolation.Lightstyle();
+
+    for (let k = 0; k < channels; k++) {
+      let lightmap = surf.lightofs + (t >> lmshift) * smax + (s >> lmshift);
+
+      for (let maps = 0; maps < surf.styles.length; maps++) {
+        const scale = (
+          LightStyles.lightstylevalue_a[surf.styles[maps]] * (1 - uInterpolation) +
+          LightStyles.lightstylevalue_b[surf.styles[maps]] * uInterpolation
+        ) * 22.0;
+
+        light[k] += lightdata[lightmap * channels + k] * scale;
+
+        lightmap += tmax * smax;
+      }
+    }
+
+    if (!haveRGB) {
+      // replicate for green and blue
+      light[1] = light[0];
+      light[2] = light[0];
+    }
+
+    light[0] = light[0] >> 8;
+    light[1] = light[1] >> 8;
+    light[2] = light[2] >> 8;
+
+    return light;
+  }
+
+  /**
+   * Where the light of the surface the last trace ended on seems to come from.
+   *
+   * Without a deluxemap, assume the light comes mostly from directly above rather than trusting the hit surface's own
+   * normal: a downward trace grazing a slanted ramp or wall ledge can return a tilted normal that doesn't represent the
+   * area's general lighting, and top-down is what classic Quake always assumed here anyway. Uses
+   * #topDownFallbackDirection (a slight tilt) rather than a pure (0, 0, 1): entities only ever yaw about world Z, and a
+   * perfectly vertical light direction is invariant to rotation about that same axis, so an entity spinning in place
+   * keeps an entirely unchanged relationship between its own normals and a light directly overhead — the
+   * diffuse/specular response would never change while it turns, reading as the highlight being stuck to the mesh. The
+   * slight tilt breaks that symmetry.
+   * @returns The point; the end of the trace itself for a surface without a lightmap.
+   */
+  static #surfaceLightOrigin(): Vector {
+    const { surface, s, t, point } = LightSampler.#hit;
+    const surf = surface!;
+    const origin = point.copy();
+
+    if (surf.styles.length === 0 || surf.lightofs < 0) {
+      return origin;
+    }
+
+    const lmshift = surf.lmshift!;
+    const tex = clientRuntimeState.worldmodel!.texinfo[surf.texinfo];
+    const smax = (surf.extents[0] >> lmshift) + 1;
+    const tmax = (surf.extents[1] >> lmshift) + 1;
+    const direction = LightSampler.SampleDeluxemapDirection(surf, tex, smax, tmax, s >> lmshift, t >> lmshift, Interpolation.Lightstyle())
+      ?? LightSampler.#topDownFallbackDirection.copy();
+
+    return origin.add(direction.multiply(LightSampler.#lightOriginProxyDistance));
   }
 
   /**
@@ -268,9 +333,8 @@ export class LightSampler {
         // Get a proper light origin from surface trace for directional shading.
         // The lightgrid provides correct color but has no surface information,
         // so we trace downward to find the surface below the entity.
-        const surfaceTrace = LightSampler.RecursiveLightPoint(0, p, new Vector(p[0], p[1], p[2] - 2048.0));
-        if (surfaceTrace !== null) {
-          gridResult[1] = surfaceTrace[1];
+        if (LightSampler.#findSurface(0, p[0], p[1], p[2], p[0], p[1], Math.fround(p[2] - 2048.0))) {
+          gridResult[1] = LightSampler.#surfaceLightOrigin();
         }
         return gridResult;
       }
@@ -299,32 +363,33 @@ export class LightSampler {
     }
 
     // Convert world position to grid space
-    const gridPosFloat = [
-      (pos[0] - grid.mins[0]) / grid.step[0],
-      (pos[1] - grid.mins[1]) / grid.step[1],
-      (pos[2] - grid.mins[2]) / grid.step[2],
-    ];
+    const gridX = (pos[0] - grid.mins[0]) / grid.step[0];
+    const gridY = (pos[1] - grid.mins[1]) / grid.step[1];
+    const gridZ = (pos[2] - grid.mins[2]) / grid.step[2];
 
     // Get the 8 surrounding grid points
-    const baseX = Math.floor(gridPosFloat[0]);
-    const baseY = Math.floor(gridPosFloat[1]);
-    const baseZ = Math.floor(gridPosFloat[2]);
+    const baseX = Math.floor(gridX);
+    const baseY = Math.floor(gridY);
+    const baseZ = Math.floor(gridZ);
 
     // Calculate fractional part for interpolation
-    const fracX = gridPosFloat[0] - baseX;
-    const fracY = gridPosFloat[1] - baseY;
-    const fracZ = gridPosFloat[2] - baseZ;
+    const fracX = gridX - baseX;
+    const fracY = gridY - baseY;
+    const fracZ = gridZ - baseZ;
 
     // Sample the 8 corner points: the offsets of the points in the grid data, and the weights of their corners
     const offsets = LightSampler.#gridPointOffsets;
     const weights = LightSampler.#gridPointWeights;
+    let corner = 0;
     let sampleCount = 0;
     let totalWeight = 0;
+
+    grid.findCellInto(offsets, baseX, baseY, baseZ);
 
     for (let dz = 0; dz <= 1; dz++) {
       for (let dy = 0; dy <= 1; dy++) {
         for (let dx = 0; dx <= 1; dx++) {
-          const offset = grid.findPoint(baseX + dx, baseY + dy, baseZ + dz);
+          const offset = offsets[corner++];
 
           // Calculate trilinear weight
           const wx = dx === 0 ? (1 - fracX) : fracX;
