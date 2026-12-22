@@ -243,9 +243,9 @@ stays open for the rest of G1):
   the rework's open todos are done. Until then `main` stays at 1.4.0 and releasable, and the branch `dev/2.0` exists
   in all three repositories, branched from each `main`; the engine's carries `2.0.0-dev` in `package.json`,
   `package-lock.json` and `Def.productVersion` (`33a93e8c`). The game PRs (quakeshack/game#3,
-  quakeshack/hellwave-game#2) target `dev/2.0`. quakeshack/engine#20 still targets `main`: GitHub refuses a new base
-  while it is stacked with quakeshack/engine#21, so the stack's base is changed by hand or the stack is dissolved
-  first. All three `many-npcs` branches are pushed by now; the game PRs still name `engine-structure` as their head.
+  quakeshack/hellwave-game#2) and quakeshack/engine#20 target `dev/2.0`, with quakeshack/engine#21 stacked on #20
+  (GitHub refuses a new base for a stacked PR: the developer dissolved the stack, changed the base and stacked them
+  again). All three `many-npcs` branches are pushed by now; the game PRs still name `engine-structure` as their head.
   The engine merge into `dev/2.0` is no fast-forward anymore. A fix that lands on `main` is merged into `dev/2.0`
   right away, and a branch that touches the protocol or the game contract starts from `dev/2.0`. Still to write down:
   the list of todos that gate 2.0.0.
