@@ -124,6 +124,8 @@ type LoopbackSocketState = {
   peer: QSocket | null;
   receiveBuffer: Uint8Array;
   receiveLength: number;
+  /** How many of the `receiveLength` bytes are unreliable messages, headers included. */
+  unreliableLength: number;
 };
 
 type ClientWebSocketSocketState = {
@@ -210,8 +212,9 @@ function createLoopbackSocketState(peer: QSocket | null): LoopbackSocketState {
   return {
     kind: 'loopback',
     peer,
-    receiveBuffer: new Uint8Array(new ArrayBuffer(65536)),
+    receiveBuffer: new Uint8Array(new ArrayBuffer(LoopDriver.RECEIVE_BUFFER_SIZE)),
     receiveLength: 0,
+    unreliableLength: 0,
   };
 }
 
@@ -424,6 +427,24 @@ export class BaseDriver {
 }
 
 export class LoopDriver extends BaseDriver {
+  /** Bytes in front of every queued message: its type and its length in 16 bits. */
+  static readonly HEADER_SIZE = 3;
+
+  /** The largest message the loopback carries: the most its 16-bit length can say. */
+  static readonly MAX_MESSAGE_SIZE = 0xffff;
+
+  /**
+   * How many bytes of unreliable messages a receive buffer holds until its socket reads: one of the largest size.
+   * More are dropped.
+   */
+  static readonly UNRELIABLE_ROOM = LoopDriver.MAX_MESSAGE_SIZE + LoopDriver.HEADER_SIZE;
+
+  /**
+   * Size of a socket's receive buffer: the unreliable messages' share and as much again that only reliable messages
+   * get, so that a reliable message of any size fits behind a datagram of any size.
+   */
+  static readonly RECEIVE_BUFFER_SIZE = 2 * LoopDriver.UNRELIABLE_ROOM;
+
   _client: QSocket | null = null;
   _server: QSocket | null = null;
   localconnectpending = false;
@@ -499,10 +520,12 @@ export class LoopDriver extends BaseDriver {
     }
 
     clientState.receiveLength = 0;
+    clientState.unreliableLength = 0;
     this._client.canSend = true;
     this._client.state = QSocket.STATE_CONNECTED;
 
     serverState.receiveLength = 0;
+    serverState.unreliableLength = 0;
     this._server.canSend = true;
     this._server.state = QSocket.STATE_CONNECTED;
 
@@ -539,8 +562,12 @@ export class LoopDriver extends BaseDriver {
 
     const { peer } = loopbackState;
 
-    if (peer !== null && type === 1) {
-      peer.canSend = true;
+    if (type === 1) {
+      if (peer !== null) {
+        peer.canSend = true;
+      }
+    } else {
+      loopbackState.unreliableLength -= length + LoopDriver.HEADER_SIZE;
     }
 
     if (sock.state === QSocket.STATE_DISCONNECTED) {
@@ -550,6 +577,13 @@ export class LoopDriver extends BaseDriver {
     return type;
   }
 
+  /**
+   * Queues a reliable message for the peer. Unreliable messages never take more than `UNRELIABLE_ROOM` of the peer's
+   * receive buffer, so one reliable message always fits, whatever its size and whatever the datagrams before it.
+   * @returns 1 when queued, -1 without a peer.
+   * @throws {HostError} When the message is larger than `MAX_MESSAGE_SIZE`, or when reliable messages the peer has
+   * not read fill the buffer: only a sender that does not wait for `CanSendMessage` can queue more than one.
+   */
   SendMessage(sock: QSocket, data: NetworkPayload): number {
     const peer = getLoopbackState(sock)?.peer ?? null;
     const peerState = peer === null ? null : getLoopbackState(peer);
@@ -558,28 +592,23 @@ export class LoopDriver extends BaseDriver {
       return -1;
     }
 
-    const bufferLength = peerState.receiveLength;
-    peerState.receiveLength += data.cursize + 3;
+    const frameLength = data.cursize + LoopDriver.HEADER_SIZE;
 
-    const buffer = peerState.receiveBuffer;
-
-    if (peerState.receiveLength > buffer.length) {
+    if (data.cursize > LoopDriver.MAX_MESSAGE_SIZE || peerState.receiveLength + frameLength > peerState.receiveBuffer.length) {
       throw new HostError('LoopDriver.SendMessage: overflow');
     }
 
-    buffer[bufferLength] = 1;
-    buffer[bufferLength + 1] = data.cursize & 0xff;
-    buffer[bufferLength + 2] = data.cursize >> 8;
-    buffer.set(new Uint8Array(data.data, 0, data.cursize), bufferLength + 3);
+    LoopDriver.#queue(peerState, 1, data);
     sock.canSend = false;
 
     return 1;
   }
 
   /**
-   * Queues an unreliable message for the peer. One the peer's receive buffer has no room for (it also holds the
-   * reliable message of the frame and whatever the peer has not read yet) is dropped, as a lossy transport would.
-   * @returns 1 when queued or dropped, -1 without a peer.
+   * Queues an unreliable message for the peer. One that is larger than `MAX_MESSAGE_SIZE`, or that comes while the
+   * peer has not read `UNRELIABLE_ROOM` bytes of earlier ones, is dropped, as a lossy transport would: a datagram of
+   * any size arrives as long as the peer read the ones before it.
+   * @returns 1 when queued or dropped (the sender cannot tell, as with any unreliable transport), -1 without a peer.
    */
   SendUnreliableMessage(sock: QSocket, data: NetworkPayload): number {
     const peer = getLoopbackState(sock)?.peer ?? null;
@@ -589,21 +618,33 @@ export class LoopDriver extends BaseDriver {
       return -1;
     }
 
-    const bufferLength = peerState.receiveLength;
-    const buffer = peerState.receiveBuffer;
+    const frameLength = data.cursize + LoopDriver.HEADER_SIZE;
 
-    if (bufferLength + data.cursize + 3 > buffer.length) {
+    // The second check only fails when reliable messages sent without waiting for CanSendMessage piled up.
+    if (peerState.unreliableLength + frameLength > LoopDriver.UNRELIABLE_ROOM
+      || peerState.receiveLength + frameLength > peerState.receiveBuffer.length) {
       return 1;
     }
 
-    peerState.receiveLength += data.cursize + 3;
-
-    buffer[bufferLength] = 2;
-    buffer[bufferLength + 1] = data.cursize & 0xff;
-    buffer[bufferLength + 2] = data.cursize >> 8;
-    buffer.set(new Uint8Array(data.data, 0, data.cursize), bufferLength + 3);
+    LoopDriver.#queue(peerState, 2, data);
+    peerState.unreliableLength += frameLength;
 
     return 1;
+  }
+
+  /**
+   * Appends a message and its header to a receive buffer that has room for it.
+   * @param type 1 for a reliable message, 2 for an unreliable one.
+   */
+  static #queue(peerState: LoopbackSocketState, type: number, data: NetworkPayload): void {
+    const start = peerState.receiveLength;
+    const buffer = peerState.receiveBuffer;
+
+    buffer[start] = type;
+    buffer[start + 1] = data.cursize & 0xff;
+    buffer[start + 2] = data.cursize >> 8;
+    buffer.set(new Uint8Array(data.data, 0, data.cursize), start + LoopDriver.HEADER_SIZE);
+    peerState.receiveLength = start + data.cursize + LoopDriver.HEADER_SIZE;
   }
 
   CanSendMessage(sock: QSocket): boolean {
@@ -625,6 +666,7 @@ export class LoopDriver extends BaseDriver {
     if (loopbackState !== null) {
       loopbackState.peer = null;
       loopbackState.receiveLength = 0;
+      loopbackState.unreliableLength = 0;
     }
 
     sock.canSend = false;

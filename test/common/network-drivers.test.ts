@@ -7,6 +7,8 @@ import { pendingTimers } from '../support/timers.ts';
 import { ABSENT, installGlobals } from '../support/globals.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import NET from '../../source/engine/network/Network.ts';
+import { HostError } from '../../source/engine/common/Errors.ts';
+import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import type { URLs } from '../../source/engine/build-config';
 import { BaseDriver, LoopDriver, QSocket, WebRTCDriver, WebSocketDriver } from '../../source/engine/network/NetworkDrivers.ts';
 
@@ -42,6 +44,40 @@ class RecordingDriver extends BaseDriver {
     this.calls.push(['Close', qsocket]);
     super.Close(qsocket);
   }
+}
+
+/** The size of `ServerClient.message`, the largest reliable message a server sends a client. */
+const RELIABLE_MESSAGE_SIZE = 16000;
+
+/**
+ * Connects the two ends of a loopback, with a receiving message buffer as large as the engine's.
+ * @returns Both sockets and the network whose `message` a read fills.
+ */
+function createLoopPair(): { serverSock: QSocket; clientSock: QSocket; net: ReturnType<typeof createTestNetwork> } {
+  const net = createTestNetwork();
+  net.message = new SzBuffer(1048576, 'net message');
+  const driver = new LoopDriver(net);
+  const serverSock = driver.Connect('local')!;
+  const clientSock = driver.CheckNewConnections()!;
+
+  return { serverSock, clientSock, net };
+}
+
+/**
+ * Builds a message of the given size.
+ * @param size Bytes the message holds.
+ * @param marker Value of its first and last byte.
+ * @returns The full message.
+ */
+function filledMessage(size: number, marker: number): SzBuffer {
+  const message = new SzBuffer(size, `message of ${size} bytes`);
+  const bytes = new Uint8Array(message.data);
+
+  message.cursize = size;
+  bytes[0] = marker;
+  bytes[size - 1] = marker;
+
+  return message;
 }
 
 void describe('NetworkDrivers', () => {
@@ -98,7 +134,7 @@ void describe('NetworkDrivers', () => {
     const driver = new LoopDriver(net);
     const serverSock = driver.Connect('local')!;
     const clientSock = driver.CheckNewConnections()!;
-    // Two of these do not fit the 64 KiB receive buffer together.
+    // Two of these are more than the receive buffer holds of unreliable messages.
     const large = new SzBuffer(40000, 'large datagram');
     const small = new SzBuffer(16, 'small datagram');
 
@@ -115,6 +151,94 @@ void describe('NetworkDrivers', () => {
     assert.equal(serverSock.SendUnreliableMessage(small), 1);
     assert.equal(clientSock.GetMessage(), 2);
     assert.equal(new Uint8Array(net.message.data)[0], 2);
+  });
+
+  // Before, the receive buffer held 64 KiB, three bytes of them the header: the largest datagram was dropped unseen.
+  void test('LoopDriver carries a datagram of the largest size the server sends', () => {
+    const { serverSock, clientSock, net } = createLoopPair();
+
+    assert.ok(ServerMessages.MAX_DATAGRAM <= LoopDriver.MAX_MESSAGE_SIZE, 'the loopback frames whatever the server sends');
+    assert.equal(serverSock.SendUnreliableMessage(filledMessage(ServerMessages.MAX_DATAGRAM, 7)), 1);
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(net.message.cursize, ServerMessages.MAX_DATAGRAM);
+    assert.equal(new Uint8Array(net.message.data)[ServerMessages.MAX_DATAGRAM - 1], 7);
+  });
+
+  // Before, the reliable message of a frame threw HostError when that frame's datagram had filled the buffer.
+  for (const [datagramSize, reliableSize] of [[65533, 16], [52000, 14000], [ServerMessages.MAX_DATAGRAM, RELIABLE_MESSAGE_SIZE]]) {
+    void test(`LoopDriver carries a reliable message of ${reliableSize} bytes after a datagram of ${datagramSize}`, () => {
+      const { serverSock, clientSock, net } = createLoopPair();
+
+      assert.equal(serverSock.SendUnreliableMessage(filledMessage(datagramSize, 3)), 1);
+      assert.equal(serverSock.SendMessage(filledMessage(reliableSize, 4)), 1);
+
+      assert.equal(clientSock.GetMessage(), 2);
+      assert.equal(net.message.cursize, datagramSize);
+      assert.equal(new Uint8Array(net.message.data)[datagramSize - 1], 3);
+      assert.equal(clientSock.GetMessage(), 1);
+      assert.equal(net.message.cursize, reliableSize);
+      assert.equal(new Uint8Array(net.message.data)[reliableSize - 1], 4);
+      assert.equal(clientSock.GetMessage(), 0);
+    });
+  }
+
+  void test('LoopDriver keeps room for the reliable message while datagrams pile up unread', () => {
+    const { serverSock, clientSock, net } = createLoopPair();
+
+    // A client that does not read for a few frames: the datagrams after the first are lost, the reliable message is not.
+    for (let frame = 0; frame < 4; frame++) {
+      assert.equal(serverSock.SendUnreliableMessage(filledMessage(ServerMessages.MAX_DATAGRAM, 10 + frame)), 1);
+    }
+
+    assert.equal(serverSock.SendMessage(filledMessage(RELIABLE_MESSAGE_SIZE, 5)), 1);
+
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(new Uint8Array(net.message.data)[0], 10);
+    assert.equal(clientSock.GetMessage(), 1);
+    assert.equal(net.message.cursize, RELIABLE_MESSAGE_SIZE);
+    assert.equal(new Uint8Array(net.message.data)[RELIABLE_MESSAGE_SIZE - 1], 5);
+    assert.equal(clientSock.GetMessage(), 0);
+
+    // What was read is room again, for both kinds.
+    assert.equal(serverSock.SendUnreliableMessage(filledMessage(ServerMessages.MAX_DATAGRAM, 20)), 1);
+    assert.equal(serverSock.SendMessage(filledMessage(RELIABLE_MESSAGE_SIZE, 6)), 1);
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(new Uint8Array(net.message.data)[0], 20);
+    assert.equal(clientSock.GetMessage(), 1);
+    assert.equal(new Uint8Array(net.message.data)[0], 6);
+  });
+
+  void test('LoopDriver leaves a datagram its room when reliable messages wait unread', () => {
+    const { serverSock, clientSock, net } = createLoopPair();
+
+    assert.equal(serverSock.SendMessage(filledMessage(RELIABLE_MESSAGE_SIZE, 1)), 1);
+    assert.equal(serverSock.SendUnreliableMessage(filledMessage(ServerMessages.MAX_DATAGRAM, 2)), 1);
+
+    assert.equal(clientSock.GetMessage(), 1);
+    assert.equal(clientSock.GetMessage(), 2);
+    assert.equal(net.message.cursize, ServerMessages.MAX_DATAGRAM);
+    assert.equal(new Uint8Array(net.message.data)[0], 2);
+  });
+
+  void test('LoopDriver refuses a reliable message its 16-bit length cannot say', () => {
+    const { serverSock, clientSock } = createLoopPair();
+
+    assert.throws(() => serverSock.SendMessage(filledMessage(LoopDriver.MAX_MESSAGE_SIZE + 1, 1)), HostError);
+    assert.equal(serverSock.SendUnreliableMessage(filledMessage(LoopDriver.MAX_MESSAGE_SIZE + 1, 1)), 1);
+    assert.equal(clientSock.GetMessage(), 0, 'neither was queued');
+  });
+
+  void test('LoopDriver still throws when reliable messages nobody reads fill the buffer', () => {
+    const { serverSock, clientSock } = createLoopPair();
+    const reliable = filledMessage(LoopDriver.MAX_MESSAGE_SIZE, 1);
+
+    // Senders that do not ask CanSendMessage first can queue more than one.
+    assert.equal(serverSock.SendMessage(reliable), 1);
+    assert.equal(serverSock.SendMessage(reliable), 1);
+    assert.throws(() => serverSock.SendMessage(reliable), HostError);
+    assert.equal(clientSock.GetMessage(), 1);
+    assert.equal(clientSock.GetMessage(), 1);
+    assert.equal(clientSock.GetMessage(), 0);
   });
 });
 
