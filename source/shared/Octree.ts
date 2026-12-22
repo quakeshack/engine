@@ -6,6 +6,9 @@ const BOX_STRIDE = 6;
 /**
  * What an octree can hold: a box (`absmin` and `absmax`), or a point (`origin`) when it has no box.
  *
+ * An item with a box is filed and found by the box alone, by the box query and the sphere query alike. Its `origin` is
+ * not looked at: it may lie far outside the box, as a brush entity's does.
+ *
  * The tree files an item by the box it has when it is inserted, and finds it by that box: remove it before changing its
  * box, and insert it again after.
  */
@@ -81,15 +84,11 @@ export class OctreeNode<T extends OctreeItem<T>> {
   }
 
   /**
-   * Counts an item in and grows the box the items fill by it.
+   * Counts an item in and grows the box the items fill by its box.
    */
-  #countIn(item: T, mins: Vector, maxs: Vector): void {
+  #countIn(mins: Vector, maxs: Vector): void {
     this.totalCount++;
     this.#growBounds(mins, maxs);
-
-    if (item.origin !== null) {
-      this.#growBounds(item.origin, item.origin); // `iterateInSphere` goes by the origin, which may lie outside the box
-    }
   }
 
   /**
@@ -199,7 +198,7 @@ export class OctreeNode<T extends OctreeItem<T>> {
         continue;
       }
 
-      child.#countIn(item, mins, maxs);
+      child.#countIn(mins, maxs);
       child.#keep(item, mins, maxs);
       item.octreeNode = child;
     }
@@ -222,7 +221,7 @@ export class OctreeNode<T extends OctreeItem<T>> {
     let node: OctreeNode<T> = this; // eslint-disable-line consistent-this
 
     while (true) {
-      node.#countIn(obj, mins, maxs);
+      node.#countIn(mins, maxs);
 
       if (node.children === null && node.items.length >= node.capacity && node.halfSize > node.minSize) {
         node.#subdivide();
@@ -336,35 +335,39 @@ export class OctreeNode<T extends OctreeItem<T>> {
   }
 
   /**
-   * Walks, lazily, the items of this node and its children within `radius` of `point`.
+   * Walks, lazily, the items of this node and its children that touch the sphere, see `Octree.nearest` for what the
+   * distance of an item is.
    * @param point Center of the sphere.
    * @param radius Radius of the sphere.
-   * @yields Each item inside the sphere, after its distance from `point`.
+   * @yields Each item touching the sphere, after its distance from `point`.
    */
   *iterateInSphere(point: Vector, radius: number): IterableIterator<[number, T]> {
     if (this.totalCount === 0) {
       return;
     }
 
-    const dx = Math.max(0, this.#minX - point[0], point[0] - this.#maxX);
-    const dy = Math.max(0, this.#minY - point[1], point[1] - this.#maxY);
-    const dz = Math.max(0, this.#minZ - point[2], point[2] - this.#maxZ);
-    const dist2 = dx * dx + dy * dy + dz * dz;
+    const x = point[0];
+    const y = point[1];
+    const z = point[2];
+    const radiusSquared = radius * radius;
+    const dx = Math.max(0, this.#minX - x, x - this.#maxX);
+    const dy = Math.max(0, this.#minY - y, y - this.#maxY);
+    const dz = Math.max(0, this.#minZ - z, z - this.#maxZ);
 
-    if (dist2 > radius * radius) {
+    if (dx * dx + dy * dy + dz * dz > radiusSquared) {
       return;
     }
 
-    if (this.items.length > 0) {
-      for (const item of this.items) {
-        if (item.origin === null) {
-          continue;
-        }
+    const boxes = this.#boxes;
 
-        const d = item.origin.copy().subtract(point).len();
-        if (d <= radius) {
-          yield [d, item];
-        }
+    for (let index = 0, box = 0; index < this.items.length; index++, box += BOX_STRIDE) {
+      const itemDx = Math.max(0, boxes[box] - x, x - boxes[box + 3]);
+      const itemDy = Math.max(0, boxes[box + 1] - y, y - boxes[box + 4]);
+      const itemDz = Math.max(0, boxes[box + 2] - z, z - boxes[box + 5]);
+      const distanceSquared = itemDx * itemDx + itemDy * itemDy + itemDz * itemDz;
+
+      if (distanceSquared <= radiusSquared) {
+        yield [Math.sqrt(distanceSquared), this.items[index]];
       }
     }
 
@@ -433,10 +436,11 @@ export class Octree<T extends OctreeItem<T>> {
   }
 
   /**
-   * Finds nearest item to point within maxDist.
+   * Finds nearest item to point within maxDist. The distance of an item is that of its box from the point, zero when the
+   * point is inside it; an item without a box is the point at its origin.
    * @param point point in space to search nearest to
    * @param maxDist maximum distance to search, default unlimited
-   * @returns nearest item whose origin is within maxDist, or null
+   * @returns nearest item within maxDist, or null
    */
   nearest(point: Vector, maxDist = Infinity): T | null {
     let best: T | null = null;

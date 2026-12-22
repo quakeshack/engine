@@ -892,3 +892,37 @@ lights (1.06 against 0.56 with a shadow). No mirrored view appeared in run 2 or 
 - The margin is 0.3 ms on one machine, one map and one monster. Monsters with several materials or more joints cost more.
 - From Phase 7: choosing an entity's probes less often (at most 0.5 ms, can be seen), and the developer's eye on a chasing horde.
 - From Phase 3: the client with 1000 monsters, entities numbered 4096 and up in a browser, `hw_doom.nav` out of date.
+
+### After the pre-merge review (2026-12-22): brush entities no longer stretch the octree's nodes to the map's origin
+
+**Shipped** (committed on `many-npcs`), `source/shared/Octree.ts`:
+
+- A node's box grew by every item's `origin` as well as by its box, so that the sphere query, which went by the origin, stayed right.
+  A brush entity (door, trigger, plat) has its origin at (0,0,0) and its box elsewhere: every node on the way down to one reached to the
+  map's origin, and box queries passing between the two could not skip it.
+- Now an item with a box is filed and found by the box alone. `iterateInSphere` yields the items whose box touches the sphere, with the
+  distance of the box from the point (zero inside it), the same meaning "touches" has in `getItemsInAABB`; an item without a box is still the
+  point at its origin. It reads the boxes the node keeps beside its items instead of each item's `origin`, and no longer allocates a vector
+  per item tested. `Octree.nearest` follows (its JSDoc says so). No signature changed.
+- Who is affected: nobody's results. The only sphere queries are the navigation graph's (`Navigation.ts`, `nearest` and
+  `iterateInSphere`), on nodes without a box. The server's edicts and the collision triangles are only asked by box. The distance is now
+  a square root instead of `Math.hypot`, which can differ in the last digit.
+
+**Measured** (Node, throwaway scripts, three runs each, the same items found before and after):
+
+| | before | after |
+|---|--:|--:|
+| 300,000 box queries, 1000 monster boxes and 300 brush boxes with their origin at (0,0,0) | 109 to 138 ms | 50 to 63 ms |
+| the same, the brushes' origins inside their boxes | 47 to 68 ms | 52 to 54 ms |
+| 200,000 sphere queries of radius 256 over 8000 points (2.2 million found) | 3.0 to 4.0 s | 1.2 to 1.5 s |
+| 200,000 `nearest` within 512 over the same points | 11.9 to 12.9 s | 3.7 to 4.2 s |
+
+The scene is synthetic: how many of a real map's nodes hold a brush entity was not counted, and the headless benchmark was not run again.
+
+**Tests**: `test/common/octree.test.ts`, 9 pass. New: a door whose origin is far from its box is found at its box and not at its origin, by
+box, sphere and `nearest`; 3000 fixed random steps of points and of boxes with their origin at (0,0,0) coming, moving and going through
+splits and merges, both queries and the distances compared with a full scan, every other query at the map's origin. The existing 3000
+steps now expect the sphere query to go by the box. The full suite and `typecheck` are run by the session that merges.
+
+**Left open**: a node's box only grows until the node is empty, so a tree whose items wander for long prunes worse over time (as before
+this change, not measured).
