@@ -129,6 +129,9 @@ void describe('ClientHost', () => {
       assert.equal(result, true);
       assert.ok(names.indexOf('SendCmd') < names.indexOf('runLocalFrame'));
       assert.ok(names.indexOf('runLocalFrame') < names.indexOf('PredictMove'));
+      // prediction moves the player in the world this call collects
+      assert.ok(names.indexOf('runLocalFrame') < names.indexOf('SetUpPlayerPrediction'));
+      assert.ok(names.indexOf('SetUpPlayerPrediction') < names.indexOf('PredictMove'));
       assert.deepEqual(calls.find(([name]) => name === 'runLocalFrame'), ['runLocalFrame', 0.1, 5]);
     });
 

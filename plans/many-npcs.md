@@ -24,8 +24,12 @@ monsters and 4 players (33.2 before, budget 25).
 `many-npcs` (engine only). The client went from 57.7 to 19.5 ms of CPU per drawn frame, but **its budget of 16 ms is not met** (19.5 ms with
 220 to 229 models drawn; not measured at exactly 200). Of the 19.5 ms, 3.6 are the player's prediction, which is Phase 7's.
 
-Next: **Phase 7**, player movement against the physents in reach, the client's prediction first, then the rest of the client's budget
-(see "Left open" of Phase 6). It needs a GPU browser run to check the budget: ask the developer before each.
+**Phase 7** (2026-12-22, player movement against the physents in reach): built, tested and checked in a browser, committed on `many-npcs` (engine only). The server's
+budget is met with three usercmds per client and frame too. The client is at 17.2 ms with 227 to 234 models drawn; whether it meets its 16 ms with
+200 drawn is not measured.
+
+Next: the developer decides ("Left open" of Phase 7) whether the skeletal view pass is instanced, as Phase 8, or the client is first measured
+with 200 models drawn.
 
 ## Context
 
@@ -218,9 +222,10 @@ What Phase 3's numbers say to each: see its entry, "What the numbers name".
    what is left first. Fewer tries change how monsters move: ask the developer before building (decision 11). Measured
    after Phase 4: 34% under `newChaseDir`, and the budget needs another 11 of 36 ms (30%). **Done**, see its entry.
 6. **The client's model draws** (G6), shadow maps first. **Done**, but the budget is missed by about 3.5 ms, see its entry.
-7. (No longer needed for the server's budget after Phase 5: 4.8 of 22 ms. The client's needs it: prediction is 3.6 of 19.5 ms after
-   Phase 6.) **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
+7. **Done**, see its entry. (Thought no longer needed for the server's budget after Phase 5, 4.8 of 22 ms; it was, with more than one usercmd per
+   frame.) **Player movement** against the physents in reach (G1), server and client prediction. After Phase 4 it is 16% of the
    server's time (6 ms of 36), 9% of it `_setupPhysents`: more than Phase 3's table made of it.
+8. (Proposed, not decided) **Instancing the skeletal view pass**, for the client's budget. See "Left open" of Phase 7.
 
 Each phase is re-measured with the same benchmark before and after, against the budgets (decision 10).
 
@@ -747,3 +752,86 @@ ESLint clean on the changed files.
 - A check of the budget with 200 models drawn.
 - Three ESLint errors that were there before (`no-unsafe-enum-comparison` in `ScreenFrame.ts` and `Viewport.ts`), not touched.
 - Phase 5's horde has been seen in a still picture only, not in motion by a person.
+
+### What actually shipped in Phase 7 (2026-12-22)
+
+**Measured before building** (Node, `hw_e1m2`, the real `CL.SetUpPlayerPrediction` and `CL.PredictMove`, 228 monsters and 20 to 60 brush
+models). Per replayed command: 0.03 ms against the world, 0.43 to 0.64 against the 228 boxes, 0.22 to 0.27 against 60 brush models. Building
+the physents took 0.08 to 0.10 ms, twice per host frame, and nothing read the second build.
+
+**Shipped** (committed on `many-npcs`, engine only):
+
+- `Pmove`: a trace or a position test skips a physent whose bounds the move does not touch (`PhysEnt.canBeTouched`).
+  `Pmove.limitReach(origin, velocity, msec, commands)` has `addEntity` leave out what the coming commands cannot reach: QuakeWorld's 256
+  units plus what speed, acceleration and steps add.
+- `_snapPosition` stops at the first candidate nothing can beat; its `break` left only the innermost of three loops.
+- `CL.SetUpPlayerPrediction` runs once per frame instead of twice and collects nothing when no command is pending.
+- `ServerClientPhysics._setupPhysents` limits the reach too.
+- `measure-horde.mts`: `moves=`, the usercmds per stub and server frame. `Pmove.MAX_PHYSENTS`, used nowhere, is gone.
+
+**The numbers.** Client, one build of the physents and the prediction, 228 monsters and 20 brush models, milliseconds:
+
+| | 1 command pending, standing | running | 4 pending, standing | running |
+|---|--:|--:|--:|--:|
+| before | 0.56 | 0.75 | 1.94 | 2.90 |
+| after | 0.08 | 0.12 | 0.19 | 0.25 |
+
+Server, Phase 3's scene (1000 monsters, 4 clients, clients still), mean milliseconds, one run at a time:
+
+| usercmds per frame | | runs | frame | players |
+|--:|---|--:|--:|--:|
+| 3 | before | 2 | 32.8, 41.0 | 14.7, 18.2 |
+| 3 | after | 2 | 20.9, 22.5 | 2.8, 3.1 |
+| 1 | before | 1 | 26.0 | 5.7 |
+| 1 | after | 1 | 23.4 | 1.7 |
+
+The client in a browser, one GPU run with Phase 6's script (Radeon 890M, 1920x1080, `gl_msaa 4`, 86 °C at most), milliseconds of CPU per drawn
+frame, means of five half-second windows. Phase 6's column is its last run, so one run each:
+
+| | Phase 6 | Phase 7 |
+|---|--:|--:|
+| models drawn | 220 to 229 | 227 to 234 |
+| prediction | 3.6 | 0.8 |
+| skeletal models | 4.4 | 4.2 |
+| top-down shadow | 2.3 | 2.6 |
+| point light shadows | 0.9 | 1.0 |
+| dynamic lightmap | 1.1 | 1.5 |
+| **total** | **19.5** (17.5 to 22.3) | **17.2** (15.8 to 19.3) |
+
+The two windows above 18 ms had the most expensive point light shadows. On average 1.1 commands were pending, 2 at most.
+
+**What instancing the skeletal view pass could save**, by the CPU profile of that run: at most 1.2 ms per drawn frame (0.8 of GL calls, 0.4 of
+probe uniforms and binds), less what filling an instance buffer costs. Entity light (0.9), the choice of probes (0.5) and posing (0.5) stay.
+
+**The server's budget was met in Phase 5 only because a stub sends one usercmd per server frame.** A client at 60 frames per second sends three,
+and the server collects the physents for each: that was 33 to 41 ms. It is met with three now.
+
+**Deviations** from design G1: the server does not ask its broad phase for the physents. An entity that turns solid without being
+linked again (id1's zombie getting up) is missing from the octree until it moves, and players would walk through it. It walks the edicts
+and leaves out the distant ones before building anything.
+
+**Kept on purpose**: a player inside *world* solid is `allsolid` only when no entity is listed, however far away. It decides what fall speed a stuck
+player keeps. Skipped entities count as before, so nothing changes.
+
+**Tests**: `pmove.test.ts` (an entity a trace hits is never skipped, 6000 random moves with turned doors; the `allsolid` rule),
+`pmove-determinism.test.ts` (random runs with and without the limit end in the same state), `cl.test.ts` (reach by pending commands
+and speed), `server-client-physics.test.ts` (a solid entity that is not linked is collected), `client-host.test.ts` (order). Four planted bugs were
+each caught. Last runs: 4133/4133 (engine 3591, games 542), `npm run typecheck` zero errors, ESLint clean on the changed files.
+
+**Verification**: old against new movement on `hw_e1m2` (with brushes and with hulls only) and `hw_village`, 7,225 random commands in crowds, about 2,900 of them
+free and the rest stuck in something: every state equal. 738 brush models of 60 maps: none is solid outside its bounds.
+
+In a browser on software GL (12 to 17 frames per second, server in the worker): walking, stairs, a jump, walls, a secret door and 20 standing
+monsters. The player stops at a monster without entering its box and without jitter, and at rest the predicted and the server origin are equal.
+Not checked: lifts and moving brushes, a chasing crowd that pushes, jitter at 60 frames per second, mouse look.
+
+**Docs**: `docs/frame-profiling.md` (`moves=`).
+
+**Left open**:
+
+- The client's budget. Scaling only the skeletal and top-down sections from 230 to 200 models gives about 16.3 ms: an estimate, and inside
+  the spread of the windows.
+- Instancing the skeletal view pass, at most 1.2 ms. Light and probes become per-instance values in shader chunks that alias and mesh models
+  share, so it is a phase of its own.
+- Choosing an entity's probes less often (at most 0.5 ms) can be seen: the developer's decision.
+- How it feels to walk through a chasing horde: the developer's eye on it.

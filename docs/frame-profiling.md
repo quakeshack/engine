@@ -157,6 +157,8 @@ described at the top of the script.
   real rate; `pace=fast` runs the frames back to back, for a quick look.
 - `monsters placed` can be lower than asked: `ent_create` only uses free spots the player can see, and a map holds
   only so many. More vantage points (`spread=`) place more; `hw_e1m2` takes 1000 `monster_army` with `spread=200`.
+- `moves=3` has every stub send three usercmds per server frame, as a client at 60 frames per second does. The default is one, which
+  makes `players` look cheaper than it is in a game: the server moves a player once per command.
 - For attribution, run it under `node --cpu-prof` with both imports and open the profile in Chrome's DevTools; with
   `--expose-gc` the heap is measured after a collection.
 - It reads the game directory's configuration as the dedicated server does, and never writes it.

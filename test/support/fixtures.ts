@@ -297,6 +297,8 @@ export function createBoxBrushModel({ center = [0, 0, 0], halfExtents, name = '*
   brush.maxs = new Vector(centerX + halfExtents[0], centerY + halfExtents[1], centerZ + halfExtents[2]);
   brush._brushTraceCheck = 0;
   model.brushes = [brush];
+  model.mins.set(brush.mins);
+  model.maxs.set(brush.maxs);
 
   // Both lists were assigned above; the property types still allow null.
   return model as BrushModelWithBrushes;

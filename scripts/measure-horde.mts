@@ -5,7 +5,7 @@
  *
  *   node --import tsx scripts/measure-horde.mts [map=hw_e1m2] [monsters=500] [clients=1] [frames=600] [warmup=100]
  *     [classname=monster_army] [game=hellwave] [base=librequake] [motion=still|circle] [yaw=0] [spread=monsters/20]
- *     [hold=15] [pace=realtime|fast] [json=0] [verbose=0]
+ *     [hold=15] [moves=1] [pace=realtime|fast] [json=0] [verbose=0]
  *
  * It boots the dedicated server's realm in Node (`createServerRuntime` and `DedicatedHost`, the real game module, the
  * navigation worker) with a simulated clock, so every frame advances the world by 50 ms, and replaces the network with a
@@ -18,6 +18,9 @@
  * go back to where they spawned, and the horde comes after them. After `warmup` more frames it runs `frames` and prints, per
  * section of the server frame (`sv_speeds`, `ServerSpeeds`), the mean, median and 95th percentile milliseconds, and the
  * edicts, the bytes per client datagram, the entity updates left waiting, the navigation requests and the heap.
+ *
+ * `moves` is how many usercmds a stub sends per server frame, sharing its 50 ms: a real client sends one per frame it draws, so 3 at
+ * 60 frames per second. The server moves the player once per command.
  *
  * `base` is the directory the game is mounted on (`-basedir`), `VITE_BASE_DIR` when set, else `librequake`, which
  * Hellwave needs. `pace=realtime` (default) waits out the rest of each 50 ms, as a server does, so the navigation worker answers at its
@@ -80,6 +83,7 @@ interface Options {
   readonly yaw: number;
   readonly spread: number;
   readonly hold: number;
+  readonly moves: number;
   readonly pace: 'realtime' | 'fast';
   readonly json: boolean;
   readonly verbose: boolean;
@@ -106,6 +110,7 @@ function parseOptions(argv: string[]): Options {
     yaw: number('yaw', 0),
     spread: number('spread', 0),
     hold: number('hold', 15),
+    moves: number('moves', 1),
     pace: values.get('pace') === 'fast' ? 'fast' : 'realtime',
     json: values.get('json') === '1',
     verbose: values.get('verbose') === '1',
@@ -154,12 +159,13 @@ class StubClient {
   /**
    * Queues a usercmd, as one datagram.
    * @param forwardmove Forward speed, 0 to stand still.
+   * @param msec Duration of the command.
    */
-  sendMove(forwardmove: number): void {
+  sendMove(forwardmove: number, msec: number): void {
     const message = new SzBuffer(64, 'StubClient.sendMove');
 
     message.writeByte(Protocol.clc.move);
-    message.writeByte(FRAMETIME * 1000);
+    message.writeByte(msec);
     message.writeAngleVector(new Vector(0.0, this.yaw, 0.0));
     message.writeShort(forwardmove);
     message.writeShort(0);
@@ -561,7 +567,9 @@ function driveStubs(): void {
       stub.yaw = (stub.yaw + 9.0) % 360.0;
     }
 
-    stub.sendMove(options.motion === 'circle' ? 200 : 0);
+    for (let index = 0; index < options.moves; index++) {
+      stub.sendMove(options.motion === 'circle' ? 200 : 0, Math.round(FRAMETIME * 1000 / options.moves));
+    }
   }
 }
 
@@ -632,6 +640,7 @@ const result = {
   monstersWithEnemy: after.withEnemy,
   monstersAtEnd: after.monsters,
   motion: options.motion,
+  moves: options.moves,
   pace: options.pace,
   frames: options.frames,
   milliseconds: Object.fromEntries([
@@ -654,7 +663,7 @@ if (options.json) {
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } else {
   const lines = [
-    `measure-horde: ${result.map} (${result.game}), ${result.clients} client(s) ${result.motion}, ${result.monstersAsked} ${result.classname} asked, ${result.monstersPlaced} monsters placed`,
+    `measure-horde: ${result.map} (${result.game}), ${result.clients} client(s) ${result.motion} with ${result.moves} move(s) a frame, ${result.monstersAsked} ${result.classname} asked, ${result.monstersPlaced} monsters placed`,
     `  ${result.frames} frames after ${options.warmup} of warm-up, paced ${result.pace}; at the end ${result.monstersAtEnd} monsters, ${result.monstersWithEnemy} with an enemy`,
     '  section      mean   median      p95  (ms per frame)',
     ...Object.entries(result.milliseconds)  .map(([name, entry]) => `  ${name.padEnd(8)} ${entry.mean.toFixed(2).padStart(8)} ${entry.median.toFixed(2).padStart(8)} ${entry.p95.toFixed(2).padStart(8)}`),
