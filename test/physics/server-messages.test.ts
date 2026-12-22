@@ -8,6 +8,7 @@ import { ServerClient } from '../../source/engine/server/Client.ts';
 import { ServerEntityState } from '../../source/engine/server/ServerEntityState.ts';
 import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
+import { SoundMessage } from '../../source/engine/network/SoundMessage.ts';
 import Vector from '../../source/shared/Vector.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
@@ -196,9 +197,10 @@ void describe('ServerMessages.startSound', () => {
    * @param options.soundPrecache The server's sound precache list.
    * @param options.clients The clients of the server.
    * @param options.leafnums The leafs the sounding entity is linked into.
+   * @param options.num The sounding entity's number.
    * @returns The context handle.
    */
-  function installStartSoundContext({ soundPrecache = ['', 'weapons/sgun1.wav'], clients = [], leafnums = [3, 7, 9] }: { soundPrecache?: string[]; clients?: FakeClient[]; leafnums?: number[] } = {}): {
+  function installStartSoundContext({ soundPrecache = ['', 'weapons/sgun1.wav'], clients = [], leafnums = [3, 7, 9], num = 5 }: { soundPrecache?: string[]; clients?: FakeClient[]; leafnums?: number[]; num?: number } = {}): {
     sv: Server;
     messages: ServerMessages;
     edict: ServerEdict;
@@ -231,7 +233,7 @@ void describe('ServerMessages.startSound', () => {
 
     // Only the position, bounds and leafs of the sounding entity are read.
     const edict = {
-      num: 5,
+      num,
       leafnums,
       entity: {
         origin: new Vector(100, 0, 0),
@@ -271,17 +273,19 @@ void describe('ServerMessages.startSound', () => {
       // Every spawned client, in or out of PHS, gets an unconditional stopsound first — it's
       // an idempotent no-op client-side, and guarantees a stale looping channel on this exact
       // (entity, channel) pair can never be left orphaned by a PHS miss on the follow-up sound.
-      assert.equal(farClient.expedited_message.cursize, 3);
+      assert.equal(farClient.expedited_message.cursize, 4);
       const farMessage = farClient.expedited_message;
       farMessage.beginReading();
       assert.equal(farMessage.readByte(), Protocol.svc.stopsound);
+      assert.equal(farMessage.readByte(), 0); // fieldMask: the entity and channel fit the packed short
       assert.equal(farMessage.readShort(), (context.edict.num << 3) + 1);
 
-      assert.ok(nearClient.expedited_message.cursize > 3);
+      assert.ok(nearClient.expedited_message.cursize > 4);
 
       const message = nearClient.expedited_message;
       message.beginReading();
       assert.equal(message.readByte(), Protocol.svc.stopsound);
+      assert.equal(message.readByte(), 0);
       assert.equal(message.readShort(), (context.edict.num << 3) + 1);
       assert.equal(message.readByte(), Protocol.svc.sound);
       assert.equal(message.readByte(), 0); // fieldMask: volume===255 and attenuation===1.0, so no optional fields
@@ -290,6 +294,27 @@ void describe('ServerMessages.startSound', () => {
       assert.equal(message.readLong() / 8, 100);
       assert.equal(message.readLong() / 8, 0);
       assert.equal(message.readLong() / 8, 4);
+    } finally {
+      context.restore();
+    }
+  });
+
+  void test('an entity above the packed short\'s range stops and plays its sound on its own number', () => {
+    // Until protocol 48 the entity and channel went as `num << 3 | channel` in a short: entity 65000 wrapped around.
+    const nearClient = createFakeClient(true);
+    const context = installStartSoundContext({ clients: [nearClient], num: 65000 });
+
+    try {
+      context.messages.startSound(context.edict, 2, 'weapons/sgun1.wav', 255, 1.0);
+
+      const message = nearClient.expedited_message;
+      message.beginReading();
+      assert.equal(message.readByte(), Protocol.svc.stopsound);
+      assert.deepEqual(SoundMessage.readStop(message), { entity: 65000, channel: 2 });
+      assert.equal(message.readByte(), Protocol.svc.sound);
+      const sound = SoundMessage.readStart(message);
+      assert.deepEqual([sound.entity, sound.channel, sound.soundIndex], [65000, 2, 1]);
+      assert.equal(message.readcount, message.cursize);
     } finally {
       context.restore();
     }
@@ -332,11 +357,9 @@ void describe('ServerMessages.startSound', () => {
       assert.equal(message.readByte(), Protocol.svc.precache);
       assert.deepEqual(PrecacheMessage.read(message), { kind: PrecacheKind.sound, index: 1, name: 'weapons/newsound.wav', flags: 0 });
       assert.equal(message.readByte(), Protocol.svc.stopsound);
-      message.readShort();
+      SoundMessage.readStop(message);
       assert.equal(message.readByte(), Protocol.svc.sound);
-      message.readByte(); // fieldMask
-      message.readShort(); // entity and channel
-      assert.equal(message.readByte(), 1);
+      assert.equal(SoundMessage.readStart(message).soundIndex, 1);
     } finally {
       context.restore();
     }
@@ -355,7 +378,7 @@ void describe('ServerMessages.startSound', () => {
       assert.equal(nearClient.message.cursize, 0);
       nearClient.expedited_message.beginReading();
       assert.equal(nearClient.expedited_message.readByte(), Protocol.svc.stopsound);
-      nearClient.expedited_message.readShort();
+      SoundMessage.readStop(nearClient.expedited_message);
       assert.equal(nearClient.expedited_message.readByte(), Protocol.svc.sound);
     } finally {
       context.restore();

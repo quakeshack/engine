@@ -67,7 +67,7 @@ stored in flat typed arrays and does not change after loading, so the client's a
 ### Realms
 
 A realm that draws (the browser client) keeps the mesh: `meshData` (bind pose positions, normals, texture coordinates, joint indexes
-and weights, triangles), `meshes` and `materials` (names only; the renderer resolves textures). A realm that does not draw (the
+and weights, triangles, and the joints those need posed), `meshes` and `materials` (names only; the renderer resolves textures). A realm that does not draw (the
 dedicated server, the server worker) reads and validates the same data and then keeps none of it: it has joints, poses, sequences
 and bounds, which is what `setModel()` and tags need. Only a model precached with `{ meshCollision: true }` keeps `meshData` on the
 server too (see Collision). Both realms refuse the same files.
@@ -274,16 +274,20 @@ a little) over `spine0`, `spine1`, `neck` and `head` (0.15, 0.25, 0.25, 0.35, so
 
 `SkeletalModelRenderer` (`source/engine/client/renderer/models/`) is registered for `IQMModel`; a later format registers its own
 class the same way. For every visible entity it picks the two frames to blend from its sequence (see above) or from `lerp.frame` (the plain `frame` while
-`r_interpolation` is off or during a muzzle flash, like alias models), poses and skins the mesh on the CPU
-(`SkeletalAnimation.skinMeshInto`) and draws it with the `skeletal` program, one range of triangles per material.
+`r_interpolation` is off or during a muzzle flash, like alias models), poses the joints on the CPU and draws the mesh with the
+`skeletal` program, one range of triangles per material. The vertex shader skins it (`skeletal-pose.glsl`).
 
-- **Skinning is cached per entity and pose**: the main pass and the shadow passes of a frame share one skinning, and an entity that is
-  culled (the sphere of `boundingradius` around its origin against the view frustum) is never skinned. The skinned vertices are
-  uploaded for every draw into the model's one dynamic vertex buffer. Measured in Node after warm-up, the pose of the player
-  (25 joints) takes about 2 µs and skinning its 794 vertices about 16 µs, so a hundred skinned entities cost under 2 ms of CPU
-  a frame; the numbers in a browser are still to be taken, and GPU skinning waits for them (`r_speeds`, `r_bench`).
+- **A pose is made once per entity and drawn frame** and shared by everything the frame draws: the shadow maps, the mirrored views and the
+  view. `SkeletalPoses` writes it as a run of 3×4 matrices, first the entity's place in the world, then a skinning matrix per joint, into one
+  float texture for all entities. An entity that casts no shadow and is culled (the sphere of `boundingradius` around its origin against the
+  view frustum) is never posed.
+- **The mesh is uploaded once**, in its bind pose. What a frame sends is the poses: 48 bytes per joint, about 1.4 KiB for a monster of 30 joints.
+- **Cost**: posing takes about 3 µs for a monster of 30 joints (measured in Node after warm-up on 2026-12-22), so a rig pays for
+  its joints, not its vertices. A joint that places no vertex, nor a parent of one that does (`SkeletalMeshData.joints`), costs
+  nothing: controls and attachment points are free, a rig with some 270 weighted joints costs as much as eight monsters.
 - **Lighting and shadows** are those of the alias and mesh programs (`entity-lighting.glsl`): the entity's light, dynamic lights, the
-  top-down shadow and point-light shadows on it, and its own shadow through `shadow-brush` and `shadow-point`.
+  top-down shadow and point-light shadows on it, and its own shadow through `shadow-skeletal`: all casters of a mesh in one instanced
+  draw per shadow map.
 - **Winding**: IQM triangles run counter-clockwise, and the engine culls the front face (`gl.cullFace(gl.FRONT)`), so the renderer
   turns every triangle round when it uploads the index buffer.
 - **Translucent entities** (`alpha` between 0 and 1) draw in the blended pass and cast no shadow, as alias models do. The texture's own

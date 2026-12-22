@@ -131,7 +131,8 @@ export class ServerArea {
   }
 
   /**
-   * Iterates all trigger edicts that potentially overlap the provided entity.
+   * Touches every trigger the entity overlaps. A touch can move or remove the entity and the other triggers (a
+   * teleporter, a trigger that fires once), so each trigger is checked again when its turn comes.
    * @param ent Subject edict.
    */
   touchLinks(ent: ServerEdict): void {
@@ -147,7 +148,7 @@ export class ServerArea {
     const absmin = entity.absmin;
     const absmax = entity.absmax;
 
-    for (const touch of activeTree.iterateInAABB(absmin, absmax)) {
+    for (const touch of activeTree.getItemsInAABB(absmin, absmax)) {
       if (touch === ent) {
         continue;
       }
@@ -155,6 +156,10 @@ export class ServerArea {
       const touchEntity = touch.entity;
 
       if (touchEntity === null || !touchEntity.touch || touchEntity.solid !== Defs.solid.SOLID_TRIGGER) {
+        continue;
+      }
+
+      if (!absmin.lte(touchEntity.absmax) || !absmax.gte(touchEntity.absmin)) {
         continue;
       }
 

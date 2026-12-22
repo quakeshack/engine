@@ -98,6 +98,11 @@ function addConvexBrush(model: BrushModel, planes: readonly BrushPlane[], mins: 
  * Adds an axis-aligned box brush.
  */
 function addBox(model: BrushModel, center: readonly [number, number, number], half: readonly [number, number, number]): void {
+  for (let axis = 0; axis < 3; axis++) {
+    model.mins[axis] = Math.min(model.mins[axis], center[axis] - half[axis]);
+    model.maxs[axis] = Math.max(model.maxs[axis], center[axis] + half[axis]);
+  }
+
   addConvexBrush(model, [
     { normal: [1, 0, 0], dist: center[0] + half[0] },
     { normal: [-1, 0, 0], dist: half[0] - center[0] },

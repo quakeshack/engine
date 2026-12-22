@@ -221,3 +221,41 @@ maps. Worth a look in a later run with Hellwave's waves at their largest.
 - **Left open:** a browser run with a scene that fills a 64 KiB datagram (Hellwave's waves at their largest, or a test
   map with many monsters in view) to see the order at work; the levels (16, 128 units) are DarkPlaces-like guesses, not
   tuned. Acknowledged deltas stay a non-goal.
+
+### After the pre-merge review (2026-12-22)
+
+- **What was wrong:** design D left the loopback's receive buffer at 65536 bytes, shared by everything the peer has not
+  read, with 3 bytes of header per message, while `MAX_DATAGRAM` is 0xffff. So in a single player game without a
+  worker (`LoopDriver`), a datagram over 65533 bytes was dropped unseen after the server had already taken its entity
+  states as sent (lost until those fields change again), and a datagram that did fit left no room for the frame's
+  reliable message, which threw `HostError('LoopDriver.SendMessage: overflow')`; the same for any datagram and
+  reliable message of more than 65530 bytes together (52000 and 14000). Main threw there too, but only this plan made
+  a datagram that large an ordinary thing under load. Both reproduced in tests before the fix.
+- **Shipped** (committed on `many-npcs`):
+  - `source/engine/network/NetworkDrivers.ts`: `LoopDriver.HEADER_SIZE` (3), `MAX_MESSAGE_SIZE` (0xffff, what the
+    16-bit length can say), `UNRELIABLE_ROOM` (one such message with its header) and `RECEIVE_BUFFER_SIZE` (twice
+    that). The receive state counts the bytes of unreliable messages it holds (`unreliableLength`): they take at most
+    `UNRELIABLE_ROOM`, the other half is for reliable messages only. A datagram of any size arrives when the peer read
+    the ones before it, and the reliable message behind it always fits. `SendMessage` and `SendUnreliableMessage`
+    share `#queue`. A reliable message over `MAX_MESSAGE_SIZE` throws (the larger buffer would otherwise take it with
+    a length that wraps), an unreliable one is dropped.
+- **What can still overflow, and when:**
+  - Unreliable: a second datagram while the peer has not read the first is dropped when both exceed `UNRELIABLE_ROOM`,
+    still returning 1 (`ServerMessages` knows only -1, "drop the client"; no driver reports a lost datagram). In
+    process it does not happen in play: `ClientHost.Frame` reads everything before it runs the server's frame, the
+    server does not run while the client is `connecting`, and while the client loads a map (`processingServerDataState`
+    1, nothing is read) its server client is `CONNECTED`, not `SPAWNED`, so it gets no datagrams.
+  - Reliable: the throw stays for reliable messages of more than `UNRELIABLE_ROOM` bytes together that wait unread,
+    which takes a sender that does not ask `CanSendMessage` (`ServerClient.changelevel`, `PeerRelay`); every other
+    sender has one in flight at most, and `ServerClient.message` holds 16000 bytes.
+- **Tests:** `test/common/network-drivers.test.ts`: a datagram of `MAX_DATAGRAM` bytes arrives (and `MAX_DATAGRAM` is
+  no more than `LoopDriver.MAX_MESSAGE_SIZE`); a reliable message arrives behind a datagram for 65533 and 16, 52000
+  and 14000, `MAX_DATAGRAM` and 16000 bytes; four unread datagrams leave the reliable message its room and the room
+  is back after reading; a datagram fits behind an unread reliable message; a message over the framing's limit throws
+  (reliable) or is dropped (unreliable); a third unread reliable message of the largest size still throws. The first
+  six failed on the code before (the last two guard the limits that stay). Run: that file and
+  `test/client/client-connection.test.ts`, 155 of 155; ESLint clean on both changed files. `npm test` and `npm run typecheck`
+  are run by the session that merges the fixes.
+- **Left open:** `ServerMessages.MAX_DATAGRAM` and `LoopDriver.MAX_MESSAGE_SIZE` are two constants for the same
+  16-bit framing (a test ties them; the WebSocket and WebRTC drivers frame the same way and check nothing). A dropped
+  datagram stays unreported: acknowledged deltas, non-goal above.

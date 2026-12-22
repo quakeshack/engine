@@ -53,7 +53,7 @@ function withDistantWorldAround(touches: ServerEdict[], callback: () => void): v
 
   withMockEngine(defaultMockEngine({
     area: {
-      tree: { iterateInAABB: () => touches.values() },
+      tree: { getItemsInAABB: () => touches },
       hulls: new EntityHulls(mockedCollisionModelSource()),
     },
     server: { edicts: [worldEdict, ...touches], worldmodel: worldModel, models: [worldModel] },
@@ -608,8 +608,8 @@ void test('ServerCollision.move traces world brush sweeps through shared brush s
           },
         },
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -660,8 +660,8 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
     SV: {
       area: {
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -840,8 +840,8 @@ void test('ServerCollision.pointContents respects world hull ownership masks', (
     SV: {
       area: {
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -870,8 +870,8 @@ void test('ServerCollision.pointContents uses brush-backed world solids before l
     SV: {
       area: {
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -901,8 +901,8 @@ void test('ServerCollision.pointContents normalizes brush-backed current leaves 
     SV: {
       area: {
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -934,8 +934,8 @@ void test('ServerCollision.traceStaticWorldLine uses brush tracing for brush-bac
     SV: {
       area: {
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -996,8 +996,8 @@ void test('ServerCollision.move keeps legacy world hull traces out of foreign cl
           },
         },
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -1065,8 +1065,8 @@ void test('ServerCollision.traceStaticWorldLine keeps legacy world hull traces o
           },
         },
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -1129,8 +1129,8 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
             },
           },
           tree: {
-            iterateInAABB() {
-              return [].values();
+            getItemsInAABB() {
+              return [];
             },
           },
         },
@@ -1227,8 +1227,8 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
       SV: {
         area: {
           tree: {
-            iterateInAABB() {
-              return [badTouch].values();
+            getItemsInAABB() {
+              return [badTouch];
             },
           },
         },
@@ -1317,8 +1317,8 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
     SV: {
       area: {
         tree: {
-          iterateInAABB() {
-            return [bspEdict].values();
+          getItemsInAABB() {
+            return [bspEdict];
           },
         },
       },
@@ -1381,8 +1381,8 @@ void test('ServerCollision.clipMoveToEntity keeps rotated BSP point traces on th
     SV: {
       area: {
         tree: {
-          iterateInAABB() {
-            return [].values();
+          getItemsInAABB() {
+            return [];
           },
         },
       },
@@ -1440,7 +1440,7 @@ void test('ServerCollision.move expands missile traces for monster broadphase an
     SV: {
       area: {
         tree: {
-          iterateInAABB(boxmins, boxmaxs) {
+          getItemsInAABB(boxmins, boxmaxs) {
             queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
 
             const overlapsMonster = !(
@@ -1452,7 +1452,7 @@ void test('ServerCollision.move expands missile traces for monster broadphase an
               || boxmaxs[2] < monsterEntity.absmin[2]
             );
 
-            return (overlapsMonster ? [monsterEdict] : []).values();
+            return overlapsMonster ? [monsterEdict] : [];
           },
         },
       },

@@ -168,6 +168,7 @@ export class MeshModelRenderer extends ModelRenderer {
     // Draw (IBO is captured in the VAO)
     const indexType = clmodel.indices instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT;
     gl.drawElements(gl.TRIANGLES, clmodel.numTriangles * 3, indexType, 0);
+    RenderStats.c_model_draws++;
     GL.UnbindVAO();
 
     // Track non-brush geometry together with alias-model poly counts in r_speeds.
@@ -188,6 +189,7 @@ export class MeshModelRenderer extends ModelRenderer {
 
     const indexType = clmodel.indices instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT;
     gl.drawElements(gl.TRIANGLES, clmodel.numTriangles * 3, indexType, 0);
+    RenderStats.c_model_shadow_draws++;
     GL.UnbindVAO();
   }
 

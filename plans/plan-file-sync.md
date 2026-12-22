@@ -50,6 +50,8 @@ Decided with the developer (2026-12-12):
 19. (2026-12-21) G1 design item 7: id1's entity index is deleted, not finished. Nothing read it, and the lookups (mostly
     when a trigger fires) scan the edicts in the engine; whether an index pays is measured under "More than 1k NPCs"
     (G2) before one is built, and then in the engine behind `FindByFieldAndValue`, for both games.
+20. (2026-12-21) G2 starts with "More than 1k NPCs", measured first: [many-npcs.md](many-npcs.md), on its own branch
+    `many-npcs` stacked on `engine-structure` until G1's PRs merge.
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -209,10 +211,46 @@ stays open for the rest of G1):
   id1 and the outer commit with the id1 pointer (see G1 design item 7). Last run: `npm test` 4086 of 4086,
   `npm run test:game` 541 of 541, `npm run typecheck` 0 errors, ESLint clean, both production builds succeed. No browser
   run (nothing a player sees changed).
-- **G1 is done**: all bugs, the mechanical cleanup and design items 1 to 12. Next: a PR from `engine-structure` to
-  `main` (and one from id1's and Hellwave's `engine-structure` branches), when the developer gives the go-ahead; the
-  browser checks listed above as "worth checking in the next one" are still open and belong in its description. Then G2,
-  broken out plan by plan. Still open: the cleanup's Q3 under "Open questions".
+- **G1 is done**: all bugs, the mechanical cleanup and design items 1 to 12. Pushed and in review since 2026-12-21:
+  quakeshack/engine#20, quakeshack/game#3 (id1, merged first and not squashed: the engine's pointer names its head) and
+  quakeshack/hellwave-game#2 (merged together with the engine; it also carries two game-entity-contract commits that had
+  sat unpushed on Hellwave's local `main`). The browser checks still open are listed in the engine PR. Next: G2, broken
+  out plan by plan. Still open: the cleanup's Q3 under "Open questions".
+- 2026-12-21: G2 began with "More than 1k NPCs" (decision 20): [many-npcs.md](many-npcs.md) written, its Q1 to Q3
+  decided (a Hellwave horde, an engine `spawn` cheat, the sound limit above edict 4095 fixed as its Phase 1). No code
+  changed.
+- 2026-12-22: **"More than 1k NPCs" is done**, G2's first item: [many-npcs.md](many-npcs.md) has no phase left (eight
+  phases; the server at 22.0 ms with 1000 monsters and 4 players, budget 25; the client at 15.7 ms with 200 monsters
+  drawn, budget 16). What it leaves open is in its phase log (entities numbered 4096 and up in a browser, the client with
+  1000 monsters, a mirror in view about 2 ms over the budget, a chasing horde seen in motion).
+- 2026-12-22: a review of `engine-structure` and `many-npcs` before the merge (four read-only reviews by area, then the
+  fixes) found one regression of G1 and four smaller things, all fixed on `many-npcs`: `say_team` reached only its
+  sender with `teamplay` 0 (the contract gained an optional `usesTeams`, [teamplay-to-game.md](teamplay-to-game.md)),
+  Hellwave's ranges for `hw_rounds` and `hw_quiet_time` refused what a config could set before, the octree's node
+  bounds (many-npcs.md), the loopback driver's buffer ([entity-update-overflow.md](entity-update-overflow.md)), the
+  skeletal GL objects at `gl.shutdown`, and three ESLint errors from `intermission` becoming an enum. Last run:
+  `npm test` 4148 of 4148, `npm run typecheck` 0 errors, ESLint clean on `source`. No browser run.
+- **Where the branches stand (2026-12-22), replacing the merge notes of the "G1 is done" entry above**: `many-npcs`
+  holds all of `engine-structure` and 14 commits more in the engine, two more in id1 (`9ace45f`, `4f1ab89`) and one more
+  in Hellwave (`2a35d3b`). None of the three `many-npcs` branches is pushed, and the open PRs (quakeshack/engine#20,
+  quakeshack/game#3, quakeshack/hellwave-game#2) still name `engine-structure`: they carry G1 without the review's
+  fixes, the `say_team` one among them. The engine's id1 pointer on `many-npcs` names `4f1ab89`, which is on no remote
+  yet. So `many-npcs` is what gets merged, in this order: id1 pushed and merged first and not squashed (the pointer
+  names its head), then Hellwave together with the engine. `main` has not moved since `c831cc70`, so the engine merge
+  is a fast-forward. Next in G2: not decided.
+- **The rework merges into `dev/2.0`, not `main` (2026-12-22, decided with the developer), replacing the merge target
+  of the entry above**: protocol 48 and the changed game module contract make this version 2.0.0, called only once
+  the rework's open todos are done. Until then `main` stays at 1.4.0 and releasable, and the branch `dev/2.0` exists
+  in all three repositories, branched from each `main`; the engine's carries `2.0.0-dev` in `package.json`,
+  `package-lock.json` and `Def.productVersion` (`33a93e8c`). The game PRs (quakeshack/game#3,
+  quakeshack/hellwave-game#2) and quakeshack/engine#20 target `dev/2.0`, with quakeshack/engine#21 stacked on #20
+  (GitHub refuses a new base for a stacked PR: the developer dissolved the stack, changed the base and stacked them
+  again). All three `many-npcs` branches are pushed by now, and in both games `engine-structure` was fast-forwarded to
+  `many-npcs` (id1 `4f1ab89`, Hellwave `2a35d3b`), so the game PRs carry the review's fixes. Merge order: id1 first and
+  not squashed (the engine's pointer names `4f1ab89`), Hellwave together with the engine, the engine as #21 then #20.
+  The engine merge into `dev/2.0` is no fast-forward anymore. A fix that lands on `main` is merged into `dev/2.0`
+  right away, and a branch that touches the protocol or the game contract starts from `dev/2.0`. Still to write down:
+  the list of todos that gate 2.0.0.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -703,11 +741,13 @@ A proposal to discuss, not decisions.
 - **Area portals, redone** (decision 12): the client's areas are an unfinished prototype (BSP29 areas
   built by a heuristic, `cl_areaportals` off because it is buggy). Redo them properly first, then areas
   on the server (entity sends and sound filtering), then the `cl_areaportals` default.
-- **More than 1k NPCs** (a target, decision 13): measure first (CLAUDE.md), starting with what section C
+- **More than 1k NPCs** (a target, decision 13; plan [many-npcs.md](many-npcs.md), decision 20): measure first (CLAUDE.md), starting with what section C
   lists (`Edict.Alloc` scanning every slot, the unused `Def.limits.entities`, the per-entity
   allocations of `writeEntitiesToClient`), and the lookups by field (`FindByFieldAndValue` and
   `IterateByFieldAndValue` scan every edict; an index for `classname`/`target`/`targetname` belongs in the engine if it
   pays, decision 19).
+  *Done 2026-12-22 in eight phases on the branch `many-npcs`; an index for the lookups by field was not among what the
+  measurements named, so none was built.*
 - **Acknowledged entity deltas** (found 2026-12-21 by entity-update-overflow.md): the server takes an entity delta as
   held by the client once written, not once it arrived, so a datagram lost on the WebRTC `unreliable` channel leaves
   that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's

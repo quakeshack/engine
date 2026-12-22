@@ -4,11 +4,13 @@ import { createCvarStub } from '../support/cvarStub.ts';
 
 import CL from '../../source/engine/client/CL.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
+import { solid } from '../../source/shared/Defs.ts';
+import Vector from '../../source/shared/Vector.ts';
 import * as Protocol from '../../source/engine/network/Protocol.ts';
-import { PM_TYPE, Pmove, type PhysEnt } from '../../source/engine/common/Pmove.ts';
+import { MoveVars, PM_TYPE, Pmove, type PhysEnt } from '../../source/engine/common/Pmove.ts';
 import type ClientDemos from '../../source/engine/client/ClientDemos.ts';
 import { ClientPlayerState } from '../../source/engine/client/ClientMessages.ts';
-import { createBrushWorldModel } from '../support/fixtures.ts';
+import { createBrushWorldModel, createPmoveBoxEntity } from '../support/fixtures.ts';
 import clientCvars from '../../source/engine/client/ClientCvars.ts';
 import { clientPmove } from '../../source/engine/client/ClientPhysics.ts';
 import { clientStaticState } from '../../source/engine/client/ClientState.ts';
@@ -194,5 +196,65 @@ void describe('CL.SetUpPlayerPrediction', () => {
 
       assert.equal(clientPmove.physents.length, 1, 'setWorldmodel() should populate physent[0] for the world, with no other entities to add');
     });
+  });
+
+  /**
+   * Sets prediction up for a player at the origin with a monster to its side.
+   * @param options.distance How far away the monster stands.
+   * @param options.pending How many commands of 50 ms the server has not acknowledged.
+   * @param options.speed The player's speed towards the monster.
+   * @returns The edict numbers of the entities the player is predicted against.
+   */
+  function collect({ distance, pending, speed = 0 }: { distance: number, pending: number, speed?: number }): Array<number | null> {
+    let collected: Array<number | null> = [];
+    const { viewentity, moveSequence, acknowledgedMoveSequence } = CL.state;
+    const movevars = clientPmove.movevars;
+
+    withRestoredPmoveState(() => {
+      const { clientEntities, cmdBuffer } = CL.state;
+
+      clientCvars.nopred = createCvarStub(0);
+      clientEntities.clear();
+      clientPmove.movevars = new MoveVars();
+      clientPmove.setWorldmodel(createBrushWorldModel({ halfExtents: [32, 32, 32] }));
+      CL.state.viewentity = 1;
+      // across the wrap of the 8 bit sequence number
+      CL.state.acknowledgedMoveSequence = 254;
+      CL.state.moveSequence = (254 + pending) & 0xff;
+
+      for (const slot of cmdBuffer) {
+        slot.cmd.msec = 50;
+      }
+
+      CL.state.playerentity!.msg_velocity[0].setTo(speed, 0, 0);
+
+      const monster = createPmoveBoxEntity({ origin: new Vector(distance, 0, 0), mins: new Vector(-16, -16, -24), maxs: new Vector(16, 16, 40), num: 2 });
+
+      monster.solid = solid.SOLID_SLIDEBOX;
+      clientEntities.entities[2] = monster;
+
+      try {
+        CL.SetUpPlayerPrediction();
+        collected = clientPmove.physents.slice(1).map((physent) => physent.edictId);
+      } finally {
+        clientPmove.movevars = movevars;
+        Object.assign(CL.state, { viewentity, moveSequence, acknowledgedMoveSequence });
+      }
+    });
+
+    return collected;
+  }
+
+  void test('collects the entities the pending commands can reach', () => {
+    assert.deepEqual(collect({ distance: 100, pending: 1 }), [2]);
+    assert.deepEqual(collect({ distance: 1500, pending: 1 }), []);
+    // the reach has to cover all the commands together, not only the last, and the speed the player already has
+    assert.deepEqual(collect({ distance: 1500, pending: 20 }), [2]);
+    assert.deepEqual(collect({ distance: 1500, pending: 6, speed: 0 }), []);
+    assert.deepEqual(collect({ distance: 1500, pending: 6, speed: 4000 }), [2]);
+  });
+
+  void test('collects nothing when there is no command to predict', () => {
+    assert.deepEqual(collect({ distance: 100, pending: 0 }), []);
   });
 });

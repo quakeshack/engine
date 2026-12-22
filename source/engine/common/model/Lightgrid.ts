@@ -236,9 +236,21 @@ export class Lightgrid {
    * @returns Offset of the point in `points`, or -1 when the grid has no sample there.
    */
   findPoint(gridX: number, gridY: number, gridZ: number): number {
+    return this.#findPointFrom(this.rootnode, gridX, gridY, gridZ);
+  }
+
+  /**
+   * Finds a grid point below a node.
+   * @param start The node or leaf to start at, a child reference.
+   * @param gridX Grid coordinate on the x axis.
+   * @param gridY Grid coordinate on the y axis.
+   * @param gridZ Grid coordinate on the z axis.
+   * @returns Offset of the point in `points`, or -1 when there is no sample.
+   */
+  #findPointFrom(start: number, gridX: number, gridY: number, gridZ: number): number {
     const nodes = this.nodes;
     const nodeCount = this.nodeCount;
-    let reference = this.rootnode;
+    let reference = start;
 
     for (let depth = 0; depth < MAX_DEPTH; depth++) {
       if ((reference & LIGHTGRID_NODE_LEAF) !== 0) {
@@ -273,6 +285,37 @@ export class Lightgrid {
     }
 
     return -1;
+  }
+
+  /**
+   * Finds the eight corners of a grid cell, what an interpolated sample needs. The corners nearly always share a leaf,
+   * so the octree is walked once for all of them while no plane of it runs through the cell.
+   * @param out Receives what {@link Lightgrid.findPoint} returns for each corner, x fastest, then y, then z.
+   * @param gridX Grid coordinate of the lowest corner on the x axis.
+   * @param gridY Grid coordinate of the lowest corner on the y axis.
+   * @param gridZ Grid coordinate of the lowest corner on the z axis.
+   */
+  findCellInto(out: Int32Array, gridX: number, gridY: number, gridZ: number): void {
+    const nodes = this.nodes;
+    const nodeCount = this.nodeCount;
+    let reference = this.rootnode;
+
+    for (let depth = 0; depth < MAX_DEPTH && (reference & LIGHTGRID_NODE_LEAF) === 0 && reference < nodeCount; depth++) {
+      const base = reference * NODE_STRIDE;
+      const midX = nodes[base];
+      const midY = nodes[base + 1];
+      const midZ = nodes[base + 2];
+
+      if (gridX + 1 === midX || gridY + 1 === midY || gridZ + 1 === midZ) {
+        break;
+      }
+
+      reference = nodes[base + 3 + (gridZ >= midZ ? 1 : 0) + (gridY >= midY ? 2 : 0) + (gridX >= midX ? 4 : 0)];
+    }
+
+    for (let corner = 0; corner < 8; corner++) {
+      out[corner] = this.#findPointFrom(reference, gridX + (corner & 1), gridY + ((corner >> 1) & 1), gridZ + (corner >> 2));
+    }
   }
 
   /**

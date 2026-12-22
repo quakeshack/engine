@@ -297,6 +297,8 @@ export function createBoxBrushModel({ center = [0, 0, 0], halfExtents, name = '*
   brush.maxs = new Vector(centerX + halfExtents[0], centerY + halfExtents[1], centerZ + halfExtents[2]);
   brush._brushTraceCheck = 0;
   model.brushes = [brush];
+  model.mins.set(brush.mins);
+  model.maxs.set(brush.maxs);
 
   // Both lists were assigned above; the property types still allow null.
   return model as BrushModelWithBrushes;
@@ -480,9 +482,22 @@ export function createMockEntity({
  */
 export function createMockEdict<Entity extends object = MockEntity>(entity: Entity, num = (entity as { num?: number }).num ?? 0): MockEdict<Entity> {
   // The mock has the few members the code under test reads; a real ServerEdict needs a whole server to be built.
+  const boxes = entity as Partial<Pick<MockEntity, 'origin' | 'absmin' | 'absmax'>>;
+
   return {
     entity,
     num,
+    octreeNode: null,
+    // what the area's octree files an edict by
+    get origin() {
+      return boxes.origin ?? null;
+    },
+    get absmin() {
+      return boxes.absmin ?? null;
+    },
+    get absmax() {
+      return boxes.absmax ?? null;
+    },
     isFree() {
       return false;
     },
@@ -671,6 +686,9 @@ export function withMockServerPhysics(callback: (context: MockServerPhysicsConte
 /** The services a server has as members, mapped to the name a test keeps them under in `engineMocks`. */
 const MOCKED_SERVER_SERVICES: Record<string, string> = { con: 'Con', sys: 'Sys', net: 'NET', mod: 'Mod', view: 'V' };
 
+/** The area of a mocked server that brings none: nothing is linked, so nothing stands in anything's way. */
+const EMPTY_AREA = { tree: null, linkEdict(): void {} };
+
 /**
  * A server stand-in that forwards every access to whatever `engineMocks.SV` is at that moment, so a
  * server class can be built once and still see the mock a test installs afterwards.
@@ -683,6 +701,10 @@ export function mockedSV(): Server {
 
       if (!(key in sv) && typeof key === 'string' && key in MOCKED_SERVER_SERVICES) {
         return engineMocks[MOCKED_SERVER_SERVICES[key]];
+      }
+
+      if (!(key in sv) && key === 'area') {
+        return EMPTY_AREA;
       }
 
       if (!(key in sv) && key === 'engineAPI') {

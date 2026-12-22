@@ -21,6 +21,7 @@ import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import { engineMocks } from '../support/engineMocks.ts';
 import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
+import { SoundMessage } from '../../source/engine/network/SoundMessage.ts';
 import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import Mod from '../../source/engine/common/Mod.ts';
@@ -126,6 +127,46 @@ void describe('parseServerMessage', () => {
       assert.equal((engineMocks.SCR as { recalc_refdef: boolean }).recalc_refdef, true);
       assert.deepEqual(mockedRegistry.CL.connection.lastServerMessages, ['serverdata']);
     });
+  });
+});
+
+void describe('svc.sound and svc.stopsound', () => {
+  // Until protocol 48 the client read the packed entity and channel as a signed short: from entity 4096 on, sounds
+  // played and stopped on a negative entity, and nothing above 8191 could be sent at all.
+  void test('reach the sound system with the entity and channel the server sent', () => {
+    const started: [number, number, string][] = [];
+    const stopped: [number, number][] = [];
+    const mockedRegistry = createMockClientRegistry({
+      S: {
+        StartSound(entity: number, channel: number, sfx: { name: string }) {
+          started.push([entity, channel, sfx.name]);
+        },
+        StopSound(entity: number, channel: number) {
+          stopped.push([entity, channel]);
+        },
+      },
+    });
+    const { message } = mockedRegistry.NET;
+    const previousSounds = clientRuntimeState.sound_precache;
+    const pairs: [number, number][] = [[4095, 1], [4096, 1], [8191, 7], [8192, 2], [65000, 9]];
+
+    // Only the name of a precached sound is read on the way to the mocked S.StartSound.
+    clientRuntimeState.sound_precache = [null, { name: 'misc/hum.wav' }] as unknown as typeof clientRuntimeState.sound_precache;
+    for (const [entity, channel] of pairs) {
+      SoundMessage.writeStop(message, entity, channel);
+      SoundMessage.writeStart(message, { entity, channel, soundIndex: 1, origin: new Vector(0, 0, 0), volume: 255, attenuation: 1.0 });
+    }
+
+    try {
+      void withMockClientRegistry(mockedRegistry, () => {
+        parseServerMessage();
+      });
+
+      assert.deepEqual(stopped, pairs);
+      assert.deepEqual(started, pairs.map(([entity, channel]) => [entity, channel, 'misc/hum.wav']));
+    } finally {
+      clientRuntimeState.sound_precache = previousSounds;
+    }
   });
 });
 

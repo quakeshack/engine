@@ -55,6 +55,35 @@ function assertAllNear(actual: ArrayLike<number>, expected: readonly number[], e
 
 const IDENTITY_MATRIX = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
 
+void describe('SkeletalAnimation.jointsOfMesh', () => {
+  // 0 is the root of 1, 2 and 4; 3 hangs on 2; 5 is a root of its own
+  const parents = Int32Array.from([-1, 0, 0, 2, 0, -1]);
+
+  void test('lists the joints with a weight and their parents, parents first, and no other', () => {
+    const joints = SkeletalAnimation.jointsOfMesh(Uint16Array.from([3, 5, 1, 0]), Float32Array.from([1, 0, 0, 0]), parents);
+
+    assert.deepEqual([...joints], [0, 2, 3]);
+  });
+
+  void test('gives computePose what it needs to put those joints where posing all of them does', () => {
+    const frame = [poseOf([1, 2, 3], 20), poseOf([4, 0, 0], 30), poseOf([0, 5, 0], 40), poseOf([6, 0, 0], 50), poseOf([0, 0, 7], 60), poseOf([8, 0, 0], 70)];
+    const model = createModel([...parents], parents.keys().toArray().map(() => poseOf([0, 0, 0])), [frame]);
+    const listed = SkeletalAnimation.jointsOfMesh(Uint16Array.from([3, 5, 1, 0]), Float32Array.from([1, 0, 0, 0]), parents);
+    const joints = new Float32Array(model.jointCount * MATRIX_FLOATS);
+    const skinning = new Float32Array(model.jointCount * MATRIX_FLOATS).fill(-1);
+    const all = pose(model, 0, 0, 0);
+
+    SkeletalAnimation.computePose(model, 0, 0, 0, joints, skinning, null, listed);
+
+    for (let joint = 0; joint < model.jointCount; joint++) {
+      const range = [joint * MATRIX_FLOATS, (joint + 1) * MATRIX_FLOATS] as const;
+      const expected = listed.includes(joint) ? [...all.skinning.subarray(...range)] : new Array<number>(MATRIX_FLOATS).fill(-1);
+
+      assert.deepEqual([...skinning.subarray(...range)], expected, `joint ${joint}`);
+    }
+  });
+});
+
 void describe('SkeletalAnimation.computePose', () => {
   // The two-joint model of the loader tests: `child` sits 10 units along X from `root`; its second frame turns it
   // 90 degrees about Z. A vertex at (10, 1, 0) on `child` therefore ends up at (9, 0, 0), worked out by hand in
@@ -364,61 +393,17 @@ void describe('SkeletalAnimation.computeInverseBindMatrices', () => {
   });
 });
 
-void describe('SkeletalAnimation.skinMeshInto', () => {
-  void test('skins positions and normals of the two-joint model to the hand-worked places', async () => {
+void describe('SkeletalAnimation.skinPositionsInto', () => {
+  void test('skins the positions of the two-joint model to the hand-worked places, from the offset on', async () => {
     // Frame 1 turns `child` 90 degrees about Z. See `createTwoJointSpec`: the vertex shared half-and-half by both
     // joints ends at (7.5, -2.5, 0), the one on `child` at (9, 0, 0), the one on `root` stays.
     const model = await new IQMLoader(createModelLoadContext({ loadRenderData: true })).load(buildIqm(createTwoJointSpec()), 'progs/two.iqm');
     const { skinning } = pose(model, 1, 1, 0);
-    const out = new Float32Array(3 * 8).fill(-7);
+    const out = new Float32Array(2 + 3 * 3).fill(-7);
 
-    SkeletalAnimation.skinMeshInto(model.meshData!, skinning, out, 8, 0, 5);
+    SkeletalAnimation.skinPositionsInto(model.meshData!, skinning, out, 2);
 
-    assertAllNear(out.subarray(0, 3), [9, 0, 0], 1e-5);
-    assertAllNear(out.subarray(8, 11), [0, 1, 0], 1e-5);
-    assertAllNear(out.subarray(16, 19), [7.5, -2.5, 0], 1e-5);
-    // The texture coordinates between position and normal belong to the renderer and are left alone.
-    assert.deepEqual(Array.from(out.subarray(3, 5)), [-7, -7]);
-    assertAllNear(out.subarray(5, 8), [0, 0, 1], 1e-6);
-  });
-
-  void test('turns a normal with its joint and keeps it unit length under scale', () => {
-    // A joint turned 90 degrees about Z and stretched 3 times: the normal (1, 0, 0) must come out (0, 1, 0), not
-    // (0, 3, 0), which would brighten or darken the lighting on stretched joints.
-    const model = createModel([-1], [poseOf([0, 0, 0])], [[poseOf([0, 0, 0], 90, [3, 3, 3])]]);
-    const meshData = {
-      positions: Float32Array.from([1, 0, 0]),
-      normals: Float32Array.from([1, 0, 0]),
-      texcoords: new Float32Array(2),
-      blendIndexes: Uint16Array.from([0, 0, 0, 0]),
-      blendWeights: Float32Array.from([1, 0, 0, 0]),
-      triangles: new Uint32Array(0),
-    };
-    const { skinning } = pose(model, 0, 0, 0);
-    const out = new Float32Array(6);
-
-    SkeletalAnimation.skinMeshInto(meshData, skinning, out, 6, 0, 3);
-
-    assertAllNear(out.subarray(0, 3), [0, 3, 0], 1e-5);
-    assertAllNear(out.subarray(3, 6), [0, 1, 0], 1e-6);
-  });
-
-  void test('gives a normal that cancels out between two joints a defined direction instead of NaN', () => {
-    const model = createModel([-1, -1], [poseOf([0, 0, 0]), poseOf([0, 0, 0])], [[poseOf([0, 0, 0]), poseOf([0, 0, 0], 180)]]);
-    const meshData = {
-      positions: Float32Array.from([0, 0, 0]),
-      normals: Float32Array.from([1, 0, 0]),
-      texcoords: new Float32Array(2),
-      blendIndexes: Uint16Array.from([0, 1, 0, 0]),
-      blendWeights: Float32Array.from([0.5, 0.5, 0, 0]),
-      triangles: new Uint32Array(0),
-    };
-    const { skinning } = pose(model, 0, 0, 0);
-    const out = new Float32Array(6);
-
-    SkeletalAnimation.skinMeshInto(meshData, skinning, out, 6, 0, 3);
-
-    assert.deepEqual(Array.from(out.subarray(3, 6)), [0, 0, 1]);
+    assertAllNear(out, [-7, -7, 9, 0, 0, 0, 1, 0, 7.5, -2.5, 0], 1e-5);
   });
 });
 
@@ -441,7 +426,6 @@ void describe('SkeletalAnimation on the LibreQuake player', () => {
   // Poses and skinned vertices worked out by qs-tools' IQM reader, in float64 and with the interpolation written
   // again in Python: `make-player-pose-reference.py`. Nothing of the engine took part.
   const reference = JSON.parse(readFileSync(new URL('player-pose-reference.json', fixtures), 'utf8')) as PlayerReference;
-  const SKINNED_STRIDE = 6;
 
   /**
    * Loads the player fixture with its mesh, the way the client realm does.
@@ -458,12 +442,12 @@ void describe('SkeletalAnimation on the LibreQuake player', () => {
    * @param frameA First frame.
    * @param frameB Second frame.
    * @param blend Weight of the second frame.
-   * @returns Positions (`x, y, z`) and normals per vertex, `SKINNED_STRIDE` numbers each.
+   * @returns Positions, `x, y, z` per vertex.
    */
   function skinPlayer(model: IQMModel, frameA: number, frameB: number, blend: number): Float32Array {
     const { skinning } = pose(model, frameA, frameB, blend);
-    const out = new Float32Array(model._num_verts * SKINNED_STRIDE);
-    SkeletalAnimation.skinMeshInto(model.meshData!, skinning, out, SKINNED_STRIDE, 0, 3);
+    const out = new Float32Array(model._num_verts * 3);
+    SkeletalAnimation.skinPositionsInto(model.meshData!, skinning, out, 0);
     return out;
   }
 
@@ -488,7 +472,7 @@ void describe('SkeletalAnimation on the LibreQuake player', () => {
         const vertex = picked * reference.vertexStride;
 
         for (let axis = 0; axis < 3; axis++) {
-          worstVertex = Math.max(worstVertex, Math.abs(skinned[vertex * SKINNED_STRIDE + axis] - vertices[picked * 3 + axis]));
+          worstVertex = Math.max(worstVertex, Math.abs(skinned[vertex * 3 + axis] - vertices[picked * 3 + axis]));
         }
       }
     }
@@ -510,23 +494,10 @@ void describe('SkeletalAnimation on the LibreQuake player', () => {
 
       for (let vertex = 0; vertex < model._num_verts; vertex += 5) {
         for (let axis = 0; axis < 3; axis++) {
-          const value = skinned[vertex * SKINNED_STRIDE + axis];
+          const value = skinned[vertex * 3 + axis];
           assert.ok(value >= bounds[axis] - 0.05 && value <= bounds[3 + axis] + 0.05,
             `frame ${frame} vertex ${vertex} axis ${axis}: ${value} outside ${bounds[axis]}..${bounds[3 + axis]}`);
         }
-      }
-    }
-  });
-
-  void test('skinned normals are unit length in every sampled pose', async () => {
-    const model = await loadPlayer();
-
-    for (const frame of [0, 59, 142]) {
-      const skinned = skinPlayer(model, frame, frame, 0);
-
-      for (let vertex = 0; vertex < model._num_verts; vertex++) {
-        const offset = vertex * SKINNED_STRIDE + 3;
-        assertNear(Math.hypot(skinned[offset], skinned[offset + 1], skinned[offset + 2]), 1, 1e-5);
       }
     }
   });

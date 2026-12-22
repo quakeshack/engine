@@ -9,6 +9,7 @@ import { engineApi } from './PageServices.ts';
 import { ModelScope } from '../common/Mod.ts';
 import type { BrushModel } from '../common/model/BSP.ts';
 import { registerClientDeserializer } from '../network/MSG.ts';
+import { SoundMessage } from '../network/SoundMessage.ts';
 import { ServerEdict } from '../server/Edict.ts';
 import { eventBus } from '../common/EventBus.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
@@ -298,18 +299,11 @@ function parseLightstylePacket() {
  * Parses a spatialized sound start request.
  */
 function parseStartSoundPacket() {
-  const fieldMask = net.message.readByte();
-  const volume = ((fieldMask & 1) !== 0) ? net.message.readByte() : 255;
-  const attenuation = ((fieldMask & 2) !== 0) ? net.message.readByte() * 0.015625 : 1.0;
-  const entchannel = net.message.readShort();
-  const soundNum = net.message.readByte();
-  const ent = entchannel >> 3;
-  const channel = entchannel & 7;
-  const pos = net.message.readCoordVector();
+  const sound = SoundMessage.readStart(net.message);
+  const sfx = clientRuntimeState.sound_precache[sound.soundIndex];
 
-  const sound = clientRuntimeState.sound_precache[soundNum];
-  if (sound) {
-    S.StartSound(ent, channel, sound, pos, volume / 255.0, attenuation);
+  if (sfx) {
+    S.StartSound(sound.entity, sound.channel, sfx, sound.origin, sound.volume / 255.0, sound.attenuation);
   }
 }
 
@@ -703,8 +697,8 @@ function handleSound() {
  * Stops a currently playing sound for an entity/channel pair.
  */
 function handleStopSound() {
-  const value = net.message.readShort();
-  S.StopSound(value >> 3, value & 7);
+  const { entity, channel } = SoundMessage.readStop(net.message);
+  S.StopSound(entity, channel);
 }
 
 /**

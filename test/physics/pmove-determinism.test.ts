@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import Vector from '../../source/shared/Vector.ts';
 import * as Defs from '../../source/shared/Defs.ts';
 import CL from '../../source/engine/client/CL.ts';
+import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import { ClientPlayerState } from '../../source/engine/client/ClientMessages.ts';
 import { MOVEVAR_CVARS, MoveVars, PM_TYPE, PMF, Pmove, PmovePlayer, type MoveVarName } from '../../source/engine/common/Pmove.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
@@ -20,6 +21,7 @@ import {
   createDeterminismWorld,
   createDoorModel,
   createMoveVars,
+  createRandom,
   describeDifference,
   hashStates,
   BOX_ENTITY_NUM,
@@ -197,6 +199,69 @@ void describe('Pmove determinism: two worlds, same commands', () => {
         assert.ok(moved > 10 || scenario.pmType === 'dead', `${scenario.name}: ${moved}`);
       }
     });
+  });
+});
+
+void describe('Pmove.limitReach', () => {
+  // The server and the client leave entities out by what each knows, so leaving one out must never change a move.
+  void test('leaves out only what no command could have touched', () => {
+    let leftOut = 0;
+    let touched = 0;
+
+    for (const scenario of SCENARIOS) {
+      for (const seed of RANDOM_SEEDS) {
+        const everything = createSide(scenario);
+        const limited = createSide(scenario);
+        const random = createRandom(seed);
+        const boxes = Array.from({ length: 60 }, (_unused, index) => {
+          const box = new ClientEdict(10 + index);
+
+          box.origin.setTo(scenario.origin[0] + (random() - 0.5) * 2400, scenario.origin[1] + (random() - 0.5) * 2400, 24);
+          box.angles.clear();
+          box.mins.setTo(-16, -16, -24);
+          box.maxs.setTo(16, 16, 40);
+
+          return box;
+        });
+
+        for (const [step, spec] of randomScript(seed, RANDOM_STEPS, [8, 16, 33, 50, 200]).entries()) {
+          if (step % 6 === 0) {
+            // a blast throws the player, so that the moves are long and end at boxes far from the start
+            everything.player.origin.setTo(...scenario.origin);
+            everything.player.velocity.setTo((random() - 0.5) * 4000, (random() - 0.5) * 4000, 100);
+            limited.player.origin.set(everything.player.origin);
+            limited.player.velocity.set(everything.player.velocity);
+          }
+
+          limited.pmove.clearEntities().limitReach(limited.player.origin, limited.player.velocity, spec.msec);
+          everything.pmove.clearEntities();
+
+          for (const { pmove, player, doorModel } of [everything, limited]) {
+            const door = new ClientEdict(DOOR_ENTITY_NUM);
+
+            door.origin.set(scenario.placement(step).doorOrigin);
+            door.angles.clear();
+            pmove.addEntity(door, doorModel);
+
+            for (const box of boxes) {
+              pmove.addEntity(box);
+            }
+
+            player.cmd = toUserCmd(spec);
+            player.move();
+          }
+
+          assert.equal(describeDifference(readState(everything.player), readState(limited.player)), null, `${scenario.name}, seed ${seed}, step ${step}`);
+
+          leftOut += everything.pmove.physents.length - limited.pmove.physents.length;
+          touched += everything.player.touchindices.filter((index) => index > 0).length;
+        }
+      }
+    }
+
+    // or the runs prove nothing
+    assert.ok(leftOut > 1000, `${leftOut} left out`);
+    assert.ok(touched > 100, `${touched} touched`);
   });
 });
 

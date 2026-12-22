@@ -3,7 +3,7 @@
 ## Status
 
 ✅ Phases 0 to 7d are done (2026-11-15 and 2026-11-16, results below), and the branch `skeletal-models` is ready to merge into `main` apart from two checks under
-"Before the merge" that need a real GPU or a second human player (updated 2026-11-17: the others are done). The protocol is at 45. Phase 8 (IQM view weapons) is done in Hellwave (every view model is IQM, looked at by the maintainer on 2026-11-19); open are the rocket launcher's muzzle flash and id1's first-person flash light in a browser (Phase 8 results, Hellwave half). Not started: Phase 9 (polish, only as measured). Phase 10a (2026-11-20): eleven Hellwave monsters are IQM, checked frame by frame against their MDLs and in a browser on the real GPU. Phase 10b (2026-11-20): skeletal `SOLID_MESH` collision with the hit joint, Chthon IQM. Phase 10c (the hit joint for box-shaped entities, decision 27) is planned. All questions were settled on 2026-11-13; quaternion handling
+"Before the merge" that need a real GPU or a second human player (updated 2026-11-17: the others are done). The protocol is at 45. Phase 8 (IQM view weapons) is done in Hellwave (every view model is IQM, looked at by the maintainer on 2026-11-19); open are the rocket launcher's muzzle flash and id1's first-person flash light in a browser (Phase 8 results, Hellwave half). Phase 9: GPU skinning is done as Phase 6 of `plans/many-npcs.md` (2026-12-22); skipping pose updates for far entities is not started. Phase 10a (2026-11-20): eleven Hellwave monsters are IQM, checked frame by frame against their MDLs and in a browser on the real GPU. Phase 10b (2026-11-20): skeletal `SOLID_MESH` collision with the hit joint, Chthon IQM. Phase 10c (the hit joint for box-shaped entities, decision 27) is planned. All questions were settled on 2026-11-13; quaternion handling
 was added on 2026-11-14 (decisions 19–21).
 Reworked on 2026-11-12 from `plans/half-life-studio-models.md` (renamed to this file). The
 format-neutral decisions of that plan carry over. **The focus is IQM.** Half-Life studio models are
@@ -1458,8 +1458,8 @@ at the barrel.* *Exit: Hellwave players carry their weapons.*
 `ViewmodelConfig` sequence fields, view model tags and attached entities in the view model pass.
 `v_axe` is rigged and goes through `export_iqm.py`; the shape-key view weapons (and `v_nail2`, rigged with a shape-key recoil) are baked to bones by `bake_shape_keys.py` instead of being reworked in Blender.
 
-**Phase 9: polish, as measured.** **Not started; waits for real-GPU numbers (see "Before the merge").** GPU skinning if Phase 4's numbers ask for it; skipping pose updates
-for far entities.
+**Phase 9: polish, as measured.** **GPU skinning done** in Phase 6 of `plans/many-npcs.md` (2026-12-22), with the real-GPU numbers. Skipping pose updates
+for far entities is not started.
 
 **Phase 10: Hellwave monsters as IQM.** **Planned 2026-11-20 (decisions 22–26, design M).** For a Hellwave test run where everything skinned is IQM,
 the real-GPU check of "Before the merge" item 2 included. Not needed for the merge itself.

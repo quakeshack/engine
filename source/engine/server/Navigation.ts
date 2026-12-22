@@ -449,6 +449,20 @@ export class Navigation {
   /** holds pending requests for the worker thread. */
   #requests: Record<string, PathRequestResolver> = {};
 
+  /** Paths asked for since the mesh was created, here and through the worker; `sv_speeds` reports the rate. */
+  pathRequestCount = 0;
+
+  /** Paths the worker answered since the mesh was created. */
+  pathAnswerCount = 0;
+
+  /**
+   * Paths asked of the worker and not answered yet.
+   * @returns Their number.
+   */
+  get openPathRequestCount(): number {
+    return Object.keys(this.#requests).length;
+  }
+
   /** worker thread handling navigation lookups. */
   #worker: PlatformWorker | null = null;
 
@@ -574,6 +588,7 @@ export class Navigation {
 
       // since all events are global, we need to check what’s intended for us
       if (id in this.#requests) {
+        this.pathAnswerCount++;
         this.#requests[id](vecpath);
         delete this.#requests[id];
       }
@@ -2133,6 +2148,8 @@ export class Navigation {
       return Promise.resolve(null);
     }
 
+    this.pathRequestCount++;
+
     return new Promise<Vector[] | null>((resolve) => {
       const id = Math.random().toString(36).substring(2, 10);
 
@@ -2151,6 +2168,8 @@ export class Navigation {
    * @returns A path containing the start and goal positions, or null.
    */
   findPath(startPos: Vector, goalPos: Vector, hull = NavigationHull.PLAYER): Vector[] | null {
+    this.pathRequestCount++;
+
     if (!this.graph || !this.graph.nodes || this.graph.nodes.length === 0) {
       return null;
     }

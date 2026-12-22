@@ -20,6 +20,7 @@ import { Navigation } from './Navigation.ts';
 import { ServerPhysics } from './physics/ServerPhysics.ts';
 import { ServerClientPhysics } from './physics/ServerClientPhysics.ts';
 import { ServerMessages } from './ServerMessages.ts';
+import ServerSpeeds from './ServerSpeeds.ts';
 import { ServerMovement } from './physics/ServerMovement.ts';
 import { ServerArea } from './physics/ServerArea.ts';
 import { ServerCollisionModelSource } from './physics/ServerCollisionModelSource.ts';
@@ -116,6 +117,7 @@ const ALLOWED_CLIENT_COMMANDS = Object.freeze([
   'kick',
   'ping',
   'give',
+  'ent_create',
   'ban',
 ] as const);
 
@@ -215,6 +217,8 @@ export default class Server {
   readonly physics: ServerPhysics;
   readonly clientPhysics: ServerClientPhysics;
   readonly messages: ServerMessages;
+  /** The frame timers of `sv_speeds`. */
+  readonly speeds: ServerSpeeds;
   readonly movement: ServerMovement;
   readonly area: ServerArea;
   readonly collision: ServerCollision;
@@ -261,6 +265,7 @@ export default class Server {
     this.physics = new ServerPhysics(this);
     this.clientPhysics = new ServerClientPhysics(this);
     this.messages = new ServerMessages(this);
+    this.speeds = new ServerSpeeds(this);
     this.movement = new ServerMovement(this);
     const modelSource = new ServerCollisionModelSource(this);
 
@@ -297,6 +302,7 @@ export default class Server {
     this.public = new Cvar('sv_public', '1', Cvar.FLAG.ARCHIVE | Cvar.FLAG.SERVER, 'Make this server publicly listed in the master server');
 
     this.pausable = new Cvar('pausable', '1', Cvar.FLAG.SERVER);
+    this.speeds.register();
 
     this.ed.Init();
     Navigation.Init(this, this.dedicated);

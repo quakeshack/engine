@@ -721,7 +721,7 @@ export default class ClientHost {
 
     FrameProfiler.begin('prediction');
 
-    // Set up prediction for other players.
+    // Collect what the player can run into.
     CL.SetUpPlayerPrediction();
 
     if (profiling) {
@@ -734,9 +734,6 @@ export default class ClientHost {
     if (profiling) {
       console.profileEnd('CL.PredictMove');
     }
-
-    // Set up prediction for other players.
-    CL.SetUpPlayerPrediction();
 
     FrameProfiler.end();
 
