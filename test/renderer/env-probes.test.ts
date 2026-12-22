@@ -258,13 +258,6 @@ void describe('EnvProbes.bind', () => {
     assert.ok(calls.includes('parallax 0'));
   });
 
-  void test('clamps the occlusion to 0..1', () => {
-    restores.push(patchMembers(rendererCvars, { envProbeOcclusion: createCvarStub(-2) }));
-    EnvProbes.bind(program, [0, 1], 0);
-
-    assert.ok(calls.includes('occlusion 0'));
-  });
-
   // a probe that is not baked yet has an empty layer: weighing it would darken the surface
   void test('takes a probe that is not baked or does not exist out of the list and the fallback, the others stay in their slots', () => {
     EnvProbes.bind(program, [2, 0, 9, 1], 2);
@@ -445,13 +438,6 @@ void describe('EnvProbes.bindEntity', () => {
     EnvProbes.bindEntity(program, entityAt(40));
 
     assert.deepEqual(calls, ['bind black 15', 'bind black 16', 'weights 4 1 undefined', 'entities 0.25', 'ambientScale 1']);
-  });
-
-  void test('clamps r_envprobe_ambient to 0..1', () => {
-    restores.push(patchMembers(rendererCvars, { envProbeAmbient: createCvarStub(3) }));
-    EnvProbes.bindEntity(program, entityAt(32));
-
-    assert.ok(calls.includes('ambientScale 1'));
   });
 
   void describe('leafOfBrushEntity', () => {

@@ -89,7 +89,7 @@ void describe('Octree', () => {
     assert.notEqual(first.octreeNode, tree.root);
     assert.notEqual(second.octreeNode, tree.root);
     assert.deepEqual(
-      [...tree.queryAABB(new Vector(-16, -16, -16), new Vector(16, 16, 16))].map((item) => item.name).sort(),
+      [...tree.iterateInAABB(new Vector(-16, -16, -16), new Vector(16, 16, 16))].map((item) => item.name).sort(),
       ['first', 'second'],
     );
   });

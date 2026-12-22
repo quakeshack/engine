@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import Vector from '../../source/shared/Vector.ts';
 import { content, flags, moveType, moveTypes, solid } from '../../source/shared/Defs.ts';
 import { BrushModel, BrushSide } from '../../source/engine/common/model/BSP.ts';
-import { BrushTrace, PMF, Pmove, PmovePlayer, Trace } from '../../source/engine/common/Pmove.ts';
+import { BrushTrace, DIST_EPSILON, PMF, Pmove, PmovePlayer, Trace } from '../../source/engine/common/Pmove.ts';
 import { BSP29Loader } from '../../source/engine/common/model/loaders/BSP29Loader.ts';
 import { UserCmd } from '../../source/engine/network/Protocol.ts';
 import { ServerCollision } from '../../source/engine/server/physics/ServerCollision.ts';
@@ -17,10 +17,12 @@ import {
   createAxisPlane,
   createBoxBrushModel,
   createBrushWorldModel,
+  createDistantWorld,
   createLegacyWorldModel,
   createMockEdict,
   createMockEntity,
   createPmoveBoxEntity,
+  defaultMockEngine,
   mockedSV,
   mockedCollisionModelSource,
   createPmoveTrace,
@@ -29,14 +31,34 @@ import {
   withMockServerPhysics,
 } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
+import { ScriptedServerCollision } from '../support/ScriptedServerCollision.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
 import type { MockEntity, RecordedMove } from '../support/fixtures.ts';
 import { createModelLoadContext } from '../support/modelContext.ts';
 import { createClipTree, createLegacyHull } from '../support/hulls.ts';
 import { setBspTree } from '../support/bspTree.ts';
 import { NodeTable } from '../../source/engine/common/model/BspTree.ts';
-import { CollisionTrace, CollisionPlane, type MoveClip } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace, CollisionPlane } from '../../source/engine/common/collision/CollisionTrace.ts';
+import { EntityHulls } from '../../source/engine/common/collision/EntityHulls.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
+
+/**
+ * Runs a callback on a mocked server whose world stays out of the way and whose area's tree finds the given entities
+ * for every move.
+ * @param touches What the tree finds.
+ * @param callback The test.
+ */
+function withDistantWorldAround(touches: ServerEdict[], callback: () => void): void {
+  const { worldEdict, worldModel } = createDistantWorld();
+
+  withMockEngine(defaultMockEngine({
+    area: {
+      tree: { iterateInAABB: () => touches.values() },
+      hulls: new EntityHulls(mockedCollisionModelSource()),
+    },
+    server: { edicts: [worldEdict, ...touches], worldmodel: worldModel, models: [worldModel] },
+  }), callback);
+}
 
 void test('PmovePlayer.DEBUG is disabled before Pmove.Init()', () => {
   assert.equal(PmovePlayer.DEBUG, false);
@@ -529,24 +551,35 @@ void test('PmovePlayer.move integrates one grounded movement frame against a wor
 });
 
 void test('ServerCollision stationary brush tests preserve exact resting contact', () => {
+  // A player standing on a brush entity, traced with start equal to end: a position test. Touching the brush is free; a
+  // box sunk into it is blocked at fraction 0, where a zero-length sweep would leave the fraction at 1.
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const model = createBoxBrushModel({ halfExtents: [16, 16, 16] });
+  const brushEdict = createMockEdict(createMockEntity({
+    origin: new Vector(100, 0, 0),
+    modelindex: 1,
+    movetype: moveType.MOVETYPE_PUSH,
+    solidType: solid.SOLID_BSP,
+  }));
   const position = new Vector(100, 0, 40);
 
-  const trace = collision._traceBrushModel(
-    model,
-    position,
-    Pmove.PLAYER_MINS,
-    Pmove.PLAYER_MAXS,
-    position,
-    new Vector(100, 0, 0),
-    Vector.origin,
-  );
+  withMockEngine(defaultMockEngine({
+    server: { edicts: [createDistantWorld().worldEdict, brushEdict], worldmodel: null, models: [null, model] },
+  }), () => {
+    const trace = collision.clipMoveToEntity(brushEdict, position, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS, position);
 
-  assert.equal(trace.startsolid, false);
-  assert.equal(trace.allsolid, false);
-  assert.equal(trace.fraction, 1.0);
-  assert.deepEqual([...trace.endpos], [...position]);
+    assert.equal(trace.startsolid, false);
+    assert.equal(trace.allsolid, false);
+    assert.equal(trace.fraction, 1.0);
+    assert.deepEqual([...trace.endpos], [...position]);
+
+    const sunk = new Vector(100, 0, 39.9);
+    const sunkTrace = collision.clipMoveToEntity(brushEdict, sunk, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS, sunk);
+
+    assert.equal(sunkTrace.startsolid, true);
+    assert.equal(sunkTrace.allsolid, true);
+    assert.equal(sunkTrace.fraction, 0.0);
+  });
 });
 
 void test('ServerCollision.move traces world brush sweeps through shared brush state', () => {
@@ -575,7 +608,7 @@ void test('ServerCollision.move traces world brush sweeps through shared brush s
           },
         },
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -605,9 +638,8 @@ void test('ServerCollision.move traces world brush sweeps through shared brush s
 });
 
 void test('ServerCollision.move prefers a later legacy hull hit over an earlier world brush point hit', () => {
-  const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldModel = createBoxBrushModel({ halfExtents: [16, 16, 16], name: 'world-brush' });
-  // _clipMoveToHullState is stubbed below and never touches this, but a non-empty
+  // The script answers every hull trace and never touches this, but a non-empty
   // array is required to represent a world that has legacy hulls at all (BSP29/BSP2),
   // which is what this test's hull-preference scenario is about.
   worldModel.hulls = [{}] as unknown as BrushModel['hulls'];
@@ -628,7 +660,7 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -639,15 +671,16 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
       },
     },
   }, () => {
-    collision._traceBrushModel = () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false }));
+    const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+      traceBrushModel: () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false })),
+      clipMoveToHullState: (state, start, mins, maxs, end) => {
+        if (state.ent !== worldEdict) {
+          return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+        }
 
-    collision._clipMoveToHullState = (state, start, mins, maxs, end) => {
-      if (state.ent !== worldEdict) {
-        return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
-      }
-
-      return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
-    };
+        return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
+      },
+    });
 
     const trace = collision.move(
       new Vector(0, 0, 0),
@@ -807,7 +840,7 @@ void test('ServerCollision.pointContents respects world hull ownership masks', (
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -818,12 +851,12 @@ void test('ServerCollision.pointContents respects world hull ownership masks', (
       },
     },
   }, () => {
-    assert.equal(collision.staticWorldContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
-    assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+    assert.equal(collision.pointContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
+    assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
   });
 });
 
-void test('ServerCollision.staticWorldContents uses brush-backed world solids before leaf contents', () => {
+void test('ServerCollision.pointContents uses brush-backed world solids before leaf contents', () => {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldModel = createBrushWorldModel({ halfExtents: [16, 16, 16] });
   const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
@@ -837,7 +870,7 @@ void test('ServerCollision.staticWorldContents uses brush-backed world solids be
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -848,12 +881,12 @@ void test('ServerCollision.staticWorldContents uses brush-backed world solids be
       },
     },
   }, () => {
-    assert.equal(collision.staticWorldContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
-    assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
+    assert.equal(collision.pointContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
+    assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
   });
 });
 
-void test('ServerCollision.staticWorldContents normalizes brush-backed current leaves to water', () => {
+void test('ServerCollision.pointContents normalizes brush-backed current leaves to water', () => {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldModel = createBrushWorldModel({ halfExtents: [16, 16, 16] });
   worldModel.leafTable.contents[1] = content.CONTENT_CURRENT_DOWN;
@@ -868,7 +901,7 @@ void test('ServerCollision.staticWorldContents normalizes brush-backed current l
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -879,7 +912,7 @@ void test('ServerCollision.staticWorldContents normalizes brush-backed current l
       },
     },
   }, () => {
-    assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+    assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
   });
 });
 
@@ -901,7 +934,7 @@ void test('ServerCollision.traceStaticWorldLine uses brush tracing for brush-bac
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -963,7 +996,7 @@ void test('ServerCollision.move keeps legacy world hull traces out of foreign cl
           },
         },
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -990,7 +1023,7 @@ void test('ServerCollision.move keeps legacy world hull traces out of foreign cl
   });
 });
 
-void test('ServerCollision.traceWorldLine keeps legacy world hull traces out of foreign clipnode subtrees', () => {
+void test('ServerCollision.traceStaticWorldLine keeps legacy world hull traces out of foreign clipnode subtrees', () => {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldHull = createLegacyHull({
     clip_mins: new Vector(),
@@ -1032,7 +1065,7 @@ void test('ServerCollision.traceWorldLine keeps legacy world hull traces out of 
           },
         },
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -1096,7 +1129,7 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1125,7 +1158,7 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
     });
   });
 
-  void test('ServerCollision._shouldSkipTouch still clips zero-volume (point) movers against real entities', () => {
+  void test('ServerCollision.move still clips zero-volume (point) movers against real entities', () => {
     const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
     const moverEdict = createMockEdict(createMockEntity({
       mins: new Vector(),
@@ -1139,20 +1172,17 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
       solidType: solid.SOLID_BBOX,
     }));
 
-    withMockEngine({
-      Con: { Print() {}, DPrint() {} },
-      Host: { frametime: 0.1 },
-      SV: {},
-    }, () => {
-      const skip = collision._shouldSkipTouch({ passedict: moverEdict, type: moveTypes.MOVE_NORMAL } as unknown as MoveClip, realVolumeTouch);
+    withDistantWorldAround([realVolumeTouch], () => {
+      const trace = collision.move(new Vector(), Vector.origin, Vector.origin, new Vector(64, 0, 0), moveTypes.MOVE_NORMAL, moverEdict);
 
       // A zero-volume mover (point trace) must still clip against real entities, otherwise
       // point movers clip straight through walls and other solids.
-      assert.equal(skip, false, 'a zero-volume mover (point trace) must still clip against real entities');
+      assert.equal(trace.ent, realVolumeTouch, 'a zero-volume mover (point trace) must still clip against real entities');
+      assertNear(trace.endpos[0], 16 - DIST_EPSILON, 0.001);
     });
   });
 
-  void test('ServerCollision._shouldSkipTouch skips zero-volume touched entities for boxed movers', () => {
+  void test('ServerCollision.move skips zero-volume touched entities for boxed movers', () => {
     const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
     const moverEdict = createMockEdict(createMockEntity({
       mins: Pmove.PLAYER_MINS.copy(),
@@ -1166,20 +1196,16 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
       solidType: solid.SOLID_BBOX,
     }));
 
-    withMockEngine({
-      Con: { Print() {}, DPrint() {} },
-      Host: { frametime: 0.1 },
-      SV: {},
-    }, () => {
-      const skip = collision._shouldSkipTouch({ passedict: moverEdict, type: moveTypes.MOVE_NORMAL } as unknown as MoveClip, zeroVolumeTouch);
+    withDistantWorldAround([zeroVolumeTouch], () => {
+      const trace = collision.move(new Vector(), Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS, new Vector(64, 0, 0), moveTypes.MOVE_NORMAL, moverEdict);
 
       // Stock Quake semantics: a boxed mover never clips against a zero-volume (point) touched entity.
-      assert.equal(skip, true, 'a real boxed mover must skip zero-volume touched entities');
+      assert.equal(trace.ent, null, 'a real boxed mover must skip zero-volume touched entities');
+      assert.equal(trace.fraction, 1.0);
     });
   });
 
   void test('ServerCollision.move asserts when a touched entity returns a malformed trace', () => {
-    const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
     const worldModel = createBrushWorldModel({ center: [1024, 0, 0], halfExtents: [16, 16, 16] });
     const worldEdict = createMockEdict(createMockEntity({
       origin: new Vector(),
@@ -1201,7 +1227,7 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
       SV: {
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [badTouch].values();
             },
           },
@@ -1214,23 +1240,24 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
     }, () => {
       const assertions: Array<{ condition: unknown; args: unknown[] }> = [];
       const originalConsoleAssert = console.assert;
-      const originalClipMoveToEntityWithState = collision._clipMoveToEntityWithState.bind(collision);
-      collision._clipMoveToEntityWithState = (state, start, mins, maxs, end) => {
-        if (state.ent !== badTouch) {
-          return originalClipMoveToEntityWithState(state, start, mins, maxs, end);
-        }
+      const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+        clipMoveToEntityWithState: (state, start, mins, maxs, end, real) => {
+          if (state.ent !== badTouch) {
+            return real(state, start, mins, maxs, end);
+          }
 
-        const invalidEnd = new Vector();
-        invalidEnd[0] = Number.NaN;
-        invalidEnd[1] = Number.NaN;
-        invalidEnd[2] = Number.NaN;
-        const invalidNormal = new Vector();
-        invalidNormal[0] = Number.NaN;
-        invalidNormal[1] = Number.NaN;
-        invalidNormal[2] = Number.NaN;
+          const invalidEnd = new Vector();
+          invalidEnd[0] = Number.NaN;
+          invalidEnd[1] = Number.NaN;
+          invalidEnd[2] = Number.NaN;
+          const invalidNormal = new Vector();
+          invalidNormal[0] = Number.NaN;
+          invalidNormal[1] = Number.NaN;
+          invalidNormal[2] = Number.NaN;
 
-        return new CollisionTrace(invalidEnd, { allsolid: false, startsolid: true, fraction: Number.NaN, plane: new CollisionPlane(invalidNormal, Number.NaN), ent: badTouch, inopen: false, inwater: false });
-      };
+          return new CollisionTrace<ServerEdict>(invalidEnd, { allsolid: false, startsolid: true, fraction: Number.NaN, plane: new CollisionPlane(invalidNormal, Number.NaN), ent: badTouch, inopen: false, inwater: false });
+        },
+      });
 
       console.assert = (condition, ...args) => {
         assertions.push({ condition, args });
@@ -1256,7 +1283,7 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
 
       const malformedTraceAssertions = assertions.filter((entry) =>
         entry.condition === false
-        && entry.args[0] === 'ServerCollision._traceTouch produced malformed trace',
+        && entry.args[0] === 'ServerCollision.#traceTouch produced malformed trace',
       );
 
       assert.equal(malformedTraceAssertions.length, 1);
@@ -1265,10 +1292,9 @@ void describe('ServerCollision.move legacy hull recursion regressions', () => {
 });
 
 void test('ServerCollision.move prefers a later legacy hull hit over an earlier unrotated BSP entity brush point hit', () => {
-  const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldModel = createBoxBrushModel({ halfExtents: [16, 16, 16], name: 'world-brush', submodel: false });
   const entityModel = createBoxBrushModel({ halfExtents: [8, 8, 8], name: '*clip-brush' });
-  // _clipMoveToHullState is stubbed below and never touches this, but a non-empty
+  // The script answers every hull trace and never touches this, but a non-empty
   // array is required to represent an entity model with legacy hulls (BSP29/BSP2),
   // which is what this test's hull-preference scenario is about.
   entityModel.hulls = [{}] as unknown as BrushModel['hulls'];
@@ -1291,7 +1317,7 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [bspEdict].values();
           },
         },
@@ -1303,21 +1329,22 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
       },
     },
   }, () => {
-    collision._traceBrushModel = (model, _start, _mins, _maxs, end) => {
-      if (model === entityModel) {
-        return createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false });
-      }
+    const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+      traceBrushModel: (model, _start, _mins, _maxs, end) => {
+        if (model === entityModel) {
+          return createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false });
+        }
 
-      return createPmoveTrace({ endpos: end.copy(), fraction: 1.0, allsolid: false, startsolid: false, normal: new Vector(), dist: 0.0, inopen: true, inwater: false });
-    };
+        return createPmoveTrace({ endpos: end.copy(), fraction: 1.0, allsolid: false, startsolid: false, normal: new Vector(), dist: 0.0, inopen: true, inwater: false });
+      },
+      clipMoveToHullState: (state, _start, _mins, _maxs, end) => {
+        if (state.ent !== bspEdict) {
+          return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+        }
 
-    collision._clipMoveToHullState = (state, _start, _mins, _maxs, end) => {
-      if (state.ent !== bspEdict) {
-        return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
-      }
-
-      return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
-    };
+        return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
+      },
+    });
 
     const trace = collision.move(
       new Vector(0, 0, 0),
@@ -1335,7 +1362,6 @@ void test('ServerCollision.move prefers a later legacy hull hit over an earlier 
 });
 
 void test('ServerCollision.clipMoveToEntity keeps rotated BSP point traces on the brush path', () => {
-  const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const entityModel = createBoxBrushModel({ halfExtents: [8, 8, 8], name: '*rotating-brush' });
   const bspEntity = createMockEntity({
     origin: new Vector(32, 0, 0),
@@ -1355,7 +1381,7 @@ void test('ServerCollision.clipMoveToEntity keeps rotated BSP point traces on th
     SV: {
       area: {
         tree: {
-          queryAABB() {
+          iterateInAABB() {
             return [].values();
           },
         },
@@ -1367,11 +1393,12 @@ void test('ServerCollision.clipMoveToEntity keeps rotated BSP point traces on th
       },
     },
   }, () => {
-    collision._traceBrushModel = () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false }));
-
-    collision._clipMoveToHullState = () => {
-      throw new Error('rotated BSP point traces should not use legacy hull fallback');
-    };
+    const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+      traceBrushModel: () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false })),
+      clipMoveToHullState: () => {
+        throw new Error('rotated BSP point traces should not use legacy hull fallback');
+      },
+    });
 
     const trace = collision.clipMoveToEntity(
       bspEdict,
@@ -1388,7 +1415,6 @@ void test('ServerCollision.clipMoveToEntity keeps rotated BSP point traces on th
 });
 
 void test('ServerCollision.move expands missile traces for monster broadphase and narrowphase', () => {
-  const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
   const monsterEntity = createMockEntity({
     origin: new Vector(50, 12, 0),
@@ -1414,7 +1440,7 @@ void test('ServerCollision.move expands missile traces for monster broadphase an
     SV: {
       area: {
         tree: {
-          queryAABB(boxmins, boxmaxs) {
+          iterateInAABB(boxmins, boxmaxs) {
             queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
 
             const overlapsMonster = !(
@@ -1436,15 +1462,17 @@ void test('ServerCollision.move expands missile traces for monster broadphase an
       },
     },
   }, () => {
-    collision._clipMoveToEntityWithState = (state, start, mins, maxs, end) => {
-      traceCalls.push({ ent: state.ent, mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
+    const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+      clipMoveToEntityWithState: (state, start, mins, maxs, end) => {
+        traceCalls.push({ ent: state.ent, mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
-      if (state.ent === worldEdict) {
-        return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
-      }
+        if (state.ent === worldEdict) {
+          return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
+        }
 
-      return new CollisionTrace(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
-    };
+        return new CollisionTrace<ServerEdict>(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
+      },
+    });
 
     const start = new Vector(0, 0, 0);
     const end = new Vector(100, 0, 0);
@@ -1544,7 +1572,7 @@ void test('ServerPhysics.pushEntity uses MOVE_MISSILE and preserves origin on al
             type,
             passedict,
           });
-          return new CollisionTrace(new Vector(999, 999, 999), { allsolid: true, startsolid: true, fraction: 0.0, ent: null });
+          return new CollisionTrace<ServerEdict>(new Vector(999, 999, 999), { allsolid: true, startsolid: true, fraction: 0.0, ent: null });
         },
       },
       server: { frametime: 0.1,
@@ -1589,7 +1617,7 @@ void test('ServerPhysics.flyMove clips against a wall and records steptrace', ()
       collision: {
         move(start, mins, maxs, end, type, passedict) {
           moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
-          return new CollisionTrace(new Vector(5, 0, 0), { allsolid: false, startsolid: false, fraction: 0.5, plane: new CollisionPlane(new Vector(-1, 0, 0), 5), ent: blocker });
+          return new CollisionTrace<ServerEdict>(new Vector(5, 0, 0), { allsolid: false, startsolid: false, fraction: 0.5, plane: new CollisionPlane(new Vector(-1, 0, 0), 5), ent: blocker });
         },
       },
       server: { frametime: 0.1,
@@ -1640,10 +1668,10 @@ void test('ServerPhysics.flyMove stops in a two-plane crease', () => {
           moveCallCount += 1;
 
           if (moveCallCount === 1) {
-            return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
+            return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
           }
 
-          return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
+          return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
         },
       },
       server: { frametime: 0.1,
@@ -1691,14 +1719,14 @@ void test('ServerPhysics.flyMove dead-stops when clipped by three non-coplanar p
           moveCallCount += 1;
 
           if (moveCallCount === 1) {
-            return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
+            return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(-1, 0, 0), 0), ent: blockerA });
           }
 
           if (moveCallCount === 2) {
-            return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
+            return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, -1, 0), 0), ent: blockerB });
           }
 
-          return new CollisionTrace(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, -1), 0), ent: blockerC });
+          return new CollisionTrace<ServerEdict>(new Vector(0, 0, 0), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, -1), 0), ent: blockerC });
         },
       },
       server: { frametime: 0.1,
@@ -1744,7 +1772,7 @@ void test('ServerPhysics.flyMove keeps state finite when a degenerate wall norma
         move() {
           moveCallCount += 1;
 
-          return new CollisionTrace(new Vector(5, 6, 7), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, 0), 0), ent: blocker });
+          return new CollisionTrace<ServerEdict>(new Vector(5, 6, 7), { allsolid: false, startsolid: false, fraction: 0.0, plane: new CollisionPlane(new Vector(0, 0, 0), 0), ent: blocker });
         },
       },
       server: { frametime: 0.1,
@@ -1808,7 +1836,7 @@ void test('ServerPhysics.pushEntity uses MOVE_NOMONSTERS for trigger and non-sol
         collision: {
           move(start, mins, maxs, end, type, passedict) {
             moveCalls.push({ solidType, type, passedict, end: end.copy() });
-            return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, plane: new CollisionPlane(new Vector(), 0.0), ent: touchedEdict });
+            return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, plane: new CollisionPlane(new Vector(), 0.0), ent: touchedEdict });
           },
         },
         server: { frametime: 0.1,
@@ -2035,7 +2063,7 @@ void test('ServerPhysics.pushMove restores earlier riders when a later rider blo
       },
       collision: {
         move(start, mins, maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
         },
         testEntityPosition(edict) {
           return edict === riderBEdict;
@@ -2107,7 +2135,7 @@ void test('ServerPhysics.pushMove collapses trigger bounds instead of rolling ba
       },
       collision: {
         move(start, mins, maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
         },
         testEntityPosition(edict) {
           return edict === triggerEdict;
@@ -2524,7 +2552,7 @@ void test('ServerPhysics.physicsToss keeps a bounce entity moving after a hard f
       },
       collision: {
         move(_start, _mins, _maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
         },
         pointContents() {
           return content.CONTENT_EMPTY;
@@ -2583,7 +2611,7 @@ void test('ServerPhysics.physicsToss settles non-bounce tosses on walkable groun
       },
       collision: {
         move(_start, _mins, _maxs, end) {
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 0.5, ent: floorEdict, plane: new CollisionPlane(new Vector(0, 0, 1), 0.0) });
         },
         pointContents() {
           return content.CONTENT_EMPTY;
@@ -2652,7 +2680,7 @@ void test('ServerPhysics.physics applies gravity and toss movement for one frame
       collision: {
         move(start, mins, maxs, end) {
           moveCalls.push({ start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
-          return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null, plane: new CollisionPlane(new Vector(), 0.0) });
+          return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null, plane: new CollisionPlane(new Vector(), 0.0) });
         },
         pointContents() {
           return content.CONTENT_EMPTY;
@@ -2712,7 +2740,7 @@ async function loadBSPMap(mapName: string): Promise<BrushModel> {
   };
   const files = {
     Parse: COMClass.Parse,
-    ParseEntityLump: COMClass.ParseEntityLump,
+    IterateEntityLump: COMClass.IterateEntityLump,
     async LoadFile(name: string) {
       try {
         // The Mod system requests paths like 'maps/test_clip_4.bsp'

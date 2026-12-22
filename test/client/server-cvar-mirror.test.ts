@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
+import type { CvarDescription } from '../../source/engine/common/ServerWorkerProtocol.ts';
+
 import ServerCvarMirror from '../../source/engine/client/ServerCvarMirror.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 
@@ -14,8 +16,8 @@ const SERVER = Cvar.FLAG.SERVER;
  * @param [text] description on the server
  * @returns a description as the server sends it
  */
-function description(name: string, value: string, flags: number = SERVER, text: string | null = null): { name: string, value: string, flags: number, description: string | null } {
-  return { name, value, flags, description: text };
+function description(name: string, value: string, flags: number = SERVER, text: string | null = null): CvarDescription {
+  return { name, value, flags, description: text, min: null, max: null, integer: false, pending: null };
 }
 
 /**
@@ -52,6 +54,21 @@ void describe('ServerCvarMirror', () => {
       assert.equal(cvar!.description, 'How strong gravity is.');
     });
 
+    void test('keep the range of the server, so the page clamps what the console types as the server would', () => {
+      const { mirror, sent } = createMirror();
+
+      mirror.attach([{ ...description('hw_rounds', '10'), min: 2, max: 12, integer: true }]);
+
+      Cvar.Command_f('hw_rounds', '20.5');
+      mirror.stop();
+
+      const cvar = Cvar.FindVar('hw_rounds')!;
+
+      assert.equal(cvar.string, '12');
+      assert.equal(cvar.describeRange(), '2 to 12, whole numbers');
+      assert.deepEqual(sent, [['hw_rounds', '12']]);
+    });
+
     void test('are written to the configuration when the server flags them as archive', () => {
       const { mirror } = createMirror();
 
@@ -84,7 +101,7 @@ void describe('ServerCvarMirror', () => {
       const { mirror, sent } = createMirror();
 
       mirror.attach([description('sv_gravity', '800')]);
-      mirror.remoteChanged('sv_gravity', '200');
+      mirror.remoteChanged('sv_gravity', '200', null);
       mirror.stop();
 
       assert.equal(Cvar.FindVar('sv_gravity')!.string, '200');
@@ -144,7 +161,7 @@ void describe('ServerCvarMirror', () => {
 
       mirror.attach([description('developer', '0', Cvar.FLAG.NONE)]);
       own.set('1');
-      mirror.remoteChanged('developer', '2');
+      mirror.remoteChanged('developer', '2', null);
       mirror.stop();
 
       assert.deepEqual(sent, [['developer', '1']]);
@@ -180,7 +197,7 @@ void describe('ServerCvarMirror', () => {
 
       mirror.attach([]);
 
-      assert.doesNotThrow(() => { mirror.remoteChanged('nothing_here', '1'); });
+      assert.doesNotThrow(() => { mirror.remoteChanged('nothing_here', '1', null); });
       mirror.stop();
     });
 

@@ -201,7 +201,7 @@ async function runMapFrames({
   };
   const files = {
     Parse: COMClass.Parse,
-    ParseEntityLump: COMClass.ParseEntityLump,
+    IterateEntityLump: COMClass.IterateEntityLump,
     async LoadFile(name: string) {
       try {
         const data = await fs.readFile(new URL(name, baseUrl));
@@ -552,6 +552,36 @@ void describe('PmovePlayer', () => {
 
       assert.equal((player.pmFlags & PMF.DUCKED) !== 0, false);
       assert.equal(player.viewheight, 22);
+    });
+
+    void test('the configured eye height decides whether the head is under water', () => {
+      /**
+       * Stands a player in water that reaches 25 units above its origin.
+       * @param viewHeight The standing eye height of the configuration.
+       * @returns The water level the move finds.
+       */
+      function waterlevelWithEyesAt(viewHeight: number): number {
+        const pmove = new Pmove();
+        pmove.configuration.viewHeight = viewHeight;
+        pmove.clipPlayerMove = () => {
+          throw new Error('moving upward fast skips the ground trace');
+        };
+        pmove.staticWorldContents = (point) => point[2] < 25 ? content.CONTENT_WATER : content.CONTENT_EMPTY;
+
+        const player = pmove.newPlayerMove();
+        player.origin.clear();
+        player.velocity.setTo(0, 0, 200);
+        player.cmd = new UserCmd();
+        player.pmFlags = 0;
+
+        player._checkDuck();
+        player._categorizePosition();
+
+        return player.waterlevel;
+      }
+
+      assert.equal(waterlevelWithEyesAt(22), 3);
+      assert.equal(waterlevelWithEyesAt(28), 2);
     });
   });
 

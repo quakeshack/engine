@@ -33,7 +33,7 @@ than the default 8px line). Subclasses:
 | Class | Purpose |
 | - | - |
 | `Action` | Runs a callback on Enter. Dims (`M.Print` instead of `M.PrintWhite`) when `enabled` is false. An optional `font` (`BitmapFont`) draws the label with a stylized atlas instead — variant 0 while focused, 1 otherwise, so the font's own color rows double as the hover/selection highlight. |
-| `Slider` | Adjusts a numeric cvar (or `min`/`max`/`step`/`invert`/`displayScale`) with Left/Right, drawn with `M.DrawSlider`. |
+| `Slider` | Adjusts a numeric cvar with Left/Right, drawn with `M.DrawSlider` (`min`/`max`/`step`/`invert`/`displayScale`). Without `min`/`max` the bar spans the variable's declared range (see [console.md](console.md)), else 0 to 1. |
 | `Toggle` | On/off value backed by a cvar, or a custom `getValue`/`setValue` pair (e.g. bitflags) — see `ColorPicker`-style usage. |
 | `Textbox` | Free-text input, optionally bound to a cvar (loads on `activate()`, commits on `deactivate()`). Supports a `customDraw` hook (see below) for layouts other than "label above box". |
 | `Label` | Non-interactive, non-focusable text. |
@@ -108,7 +108,7 @@ renders differently for pages that don't opt in).
 of `menuStack`, or whichever page `M.withRenderingPage()` is temporarily rendering — see
 `DialogPage`'s backdrop drawing) and resolves every `M.Print`/`M.DrawPic`/... call against it, so
 a page's content is always written in its own virtual coordinates regardless of the real canvas
-size. Exposed to game code as `ClientEngineAPI.Menu.toScreenPosition`/`viewportScale` (for a
+size. Exposed to game code as `ClientEngineAPI.Menu.ToScreenPosition`/`viewportScale` (for a
 `customDraw` that needs to place a resolution-aware `DrawPic`/`DrawString` call at a
 virtual-space position) and `ClientEngineAPI.Menu.MenuViewport` (the class itself, so a mod can
 construct its own instead of using the classic space).
@@ -283,7 +283,9 @@ even here. Every id1-specific command that used to exist (`menu_main`, `menu_sin
 `menu_options`, `menu_keys`, `menu_quit`, ...) was deleted along with the engine-owned pages they
 pointed at. If a mod wants that console/bind compatibility back, it registers its own commands via
 `ClientEngineAPI.RegisterCommand`/`UnregisterCommand`, pointed at `ClientEngineAPI.Menu.Open(...)`
-calls — nothing currently does this by default.
+calls. id1, for example, registers `help` next to its help page: Quake's `default.cfg` binds it to
+F1. id1's sell screen opens the same page on a client event of its own (`SELL_SCREEN`); the engine runs no
+game command by name.
 
 ## `ClientEngineAPI.Menu` — the game-facing API
 
@@ -326,7 +328,7 @@ static readonly Menu = {
   // Mouse position, in the current page's own MenuViewport space
   mouseX: number;
   mouseY: number;
-  toScreenPosition(x: number, y: number): { x: number; y: number }; // virtual-space -> real screen pixels
+  ToScreenPosition(x: number, y: number): { x: number; y: number }; // virtual-space -> real screen pixels
   viewportScale: number;         // current page's resolved virtual-to-real pixel scale
 
   // Low-level drawing primitives (current page's own MenuViewport space -- see M above)
@@ -521,7 +523,7 @@ how) a game module chooses to present them (see [`events.md`](events.md#host) fo
 
 | Event | Arguments | When |
 | - | - | - |
-| `host.alert` | `HostAlertEvent` (`title`, `message`, `severity`) | `ClientHost.EndGame`/`Host.Error` reporting a fault or an expected end-of-game condition. id1 subscribes and opens its `'alert'` page. |
+| `host.alert` | `HostAlertEvent` (`title`, `message`, `severity`) | `ClientHost.EndGame`, or `Host.HandleCrash` recovering from a `HostError`, reporting a fault or an expected end-of-game condition. id1 subscribes and opens its `'alert'` page. |
 | `host.quit-requested` | - | The `quit` command wants confirmation. id1 subscribes and opens its `'quit'` page. |
 
 ## Testing
@@ -543,10 +545,10 @@ how) a game module chooses to present them (see [`events.md`](events.md#host) fo
 - `test/common/client-engine-api-menu.test.ts`,
   `test/common/client-engine-api-multiplayer.test.ts`,
   `test/common/client-engine-api-save-slots.test.ts`,
-  `test/common/client-engine-api-connection-state.test.ts` — `ClientEngineAPI.Menu`/
-  `.Multiplayer`/`.SaveSlots`/`.CL.connected`/`.SV.active` register/open/add-item round-trips,
+  `test/common/client-engine-api-session.test.ts` — `ClientEngineAPI.Menu`/
+  `.Multiplayer`/`.SaveSlots`/`.Session.connected`/`.Session.hosting` register/open/add-item round-trips,
   using the same `engineMocks` pattern as other client API tests.
-- `test/common/host-alert.test.ts` — `ClientHost.EndGame`/`Host.Error` publish `host.alert` with the
+- `test/common/host-alert.test.ts` — `ClientHost.EndGame` and `Host.HandleCrash` (for a `HostError`) publish `host.alert` with the
   right severity, and `Con.PrintError`/`PrintSuccess` still fire even with nothing subscribed.
 - `source/game/id1/test/client/menu.test.ts` — `Id1Menu.Init()`: every built-in page registers
   and the root is `'main'`; each page's actual behavior (main menu navigation, new-game/load/save

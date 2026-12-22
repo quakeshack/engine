@@ -12,7 +12,7 @@ import Cvar from './Cvar.ts';
 import * as Def from './Def.ts';
 import Cmd, { ConsoleCommand } from './Cmd.ts';
 import { eventBus } from './EventBus.ts';
-import { HostError } from './Errors.ts';
+import { HostError, SysError } from './Errors.ts';
 import Con from './Console.ts';
 import { ModelInfoCommand } from './model/ModelInfoCommand.ts';
 
@@ -81,7 +81,6 @@ function crashMessage(error: CrashLike): string {
  */
 export default class Host {
   static developer: Cvar | null = null;
-  static dedicated: Cvar | null = null;
   static framecount = 0;
   static framerate: Cvar | null = null;
   static frametime = 0.0;
@@ -89,7 +88,6 @@ export default class Host {
 
   /** The host of the server that runs in this process, installed by the launcher. `null` while the server runs in a worker. */
   static serverHost: ServerHost | null = null;
-  static inerror = false;
   static isdown = false;
   static noclip_anglehack = false;
   static oldrealtime = 0.0;
@@ -122,31 +120,40 @@ export default class Host {
 
   static #inHandleCrash = false;
 
+  /** Whether a `HostError` is being recovered from. */
+  static #recovering = false;
+
   /**
-   * Reports an error the engine recovers from: prints it, lets the process clean up and tells the game.
-   * @param error What went wrong.
+   * Reports an error the engine recovers from: prints it, lets the process clean up and tells the game. An error the
+   * clean-up raises, or one reported while it runs, crashes the engine instead.
+   * @param message What went wrong.
    */
-  static Error(error: string): never | void {
-    if (Host.inerror) {
-      throw new Error('throw new HostError: recursively entered');
+  static #recoverFrom(message: string): void {
+    if (Host.#recovering) {
+      Host.#crash(new SysError(`Host error while recovering from another: ${message}`));
+      return;
     }
 
-    Host.inerror = true;
+    Host.#recovering = true;
+    Con.PrintError(`Host Error: ${message}\n`);
 
-    Con.PrintError(`Host Error: ${error}\n`);
+    try {
+      Host.recoverFromError();
+    } catch (error) {
+      Host.#crash(error as CrashLike);
+      return;
+    } finally {
+      Host.#recovering = false;
+    }
 
-    Host.recoverFromError();
-
-    Host.inerror = false;
-    eventBus.publish('host.alert', { title: 'Host Error', message: error, severity: 'error' });
+    eventBus.publish('host.alert', { title: 'Host Error', message, severity: 'error' });
   }
 
   /**
    * Registers the cvars of the loop. The command and cvar tables must exist already.
    * @param commitHash The commit the build was made from, if it knows one.
-   * @param dedicated Whether this process runs a dedicated server.
    */
-  static InitLocal(commitHash: string | undefined, dedicated: boolean): void {
+  static InitLocal(commitHash: string | undefined): void {
     const version = commitHash ? `${Def.productVersion}+${commitHash}` : Def.productVersion;
 
     Host.version = new Cvar('version', version, Cvar.FLAG.READONLY);
@@ -157,21 +164,21 @@ export default class Host {
     Host.ticrate = new Cvar('sys_ticrate', '0.05');
     Host.developer = new Cvar('developer', '0');
 
-    // CR: this is a leftover from QuakeC VM times, so that the game could query whether it is running in dedicated or not
-    Host.dedicated = new Cvar('dedicated', dedicated ? '1' : '0', Cvar.FLAG.READONLY, 'Set to 1, if running in dedicated server mode.');
+    // Automatically save when an archive Cvar changed, or the value it keeps for the next map did.
+    eventBus.subscribe('cvar.changed', Host.#writeConfigurationFor);
+    eventBus.subscribe('cvar.latched', Host.#writeConfigurationFor);
+  }
 
-    eventBus.subscribe('cvar.changed', (name: string) => {
-      const cvar = Cvar.FindVar(name);
+  /**
+   * Writes the configuration when the named variable is archived.
+   * @param name The variable that changed.
+   */
+  static #writeConfigurationFor(this: void, name: string): void {
+    const cvar = Cvar.FindVar(name);
 
-      if (cvar === null) {
-        return;
-      }
-
-      // Automatically save when an archive Cvar changed.
-      if ((cvar.flags & Cvar.FLAG.ARCHIVE) && Host.initialized) {
-        Host.WriteConfiguration();
-      }
-    });
+    if (cvar !== null && cvar.archive && Host.initialized) {
+      Host.WriteConfiguration();
+    }
   }
 
   static ConfigReady_f(this: void): void {
@@ -267,13 +274,28 @@ export default class Host {
     }
   }
 
-  // TODO: Sys.Init can handle a crash now since we are main looping without setInterval.
+  // TODO: only the frame loops call this; an error while booting (before the loop of the browser's Sys.Init) skips it
+  // and is shown by the launcher in index.html instead.
+  /**
+   * Handles an error nothing else caught. A `HostError` is recovered from: it is printed, the process leaves the game
+   * (`recoverFromError`) and `host.alert` tells the game. Anything else crashes the engine: it is printed,
+   * `host.crash` is published and the process quits.
+   * @param error What went wrong.
+   */
   static HandleCrash(error: CrashLike): void {
     if (error instanceof HostError) {
-      Host.Error(error.message);
+      Host.#recoverFrom(error.message);
       return;
     }
 
+    Host.#crash(error);
+  }
+
+  /**
+   * Reports an error the engine does not recover from and ends the process.
+   * @param error What went wrong.
+   */
+  static #crash(error: CrashLike): void {
     if (Host.#inHandleCrash) {
       console.error(error);
       // eslint-disable-next-line no-debugger
@@ -296,6 +318,20 @@ export default class Host {
   }
 
   /**
+   * Whether a cheat command that acts on this realm alone may run, by the rule cheat variables follow; tells the
+   * player when it may not.
+   * @returns True when the command may run.
+   */
+  static #allowCheatCommand(): boolean {
+    if (Cvar.CheatsAllowed()) {
+      return true;
+    }
+
+    Con.Print('Cheats are not enabled on this server.\n');
+    return false;
+  }
+
+  /**
    * Registers the commands every process has.
    */
   static InitCommands(): void {
@@ -310,6 +346,7 @@ export default class Host {
 
     Cmd.AddCommand('fatalerror', class HostFatalErrorCommand extends ConsoleCommand {
       override run(message = ''): void {
+        // Deliberately not a SysError or HostError: a plain error is what an unexpected fault looks like.
         throw new Error(message);
       }
     });
@@ -318,7 +355,10 @@ export default class Host {
 
     Cmd.AddCommand('eb_topics', class HostEventBusTopicsCommand extends ConsoleCommand {
       override run(): void {
-        // TODO: do not allow this command when server is having cheats disabled.
+        if (!Host.#allowCheatCommand()) {
+          return;
+        }
+
         for (const topic of eventBus.topics.sort()) {
           Con.Print(`${topic}\n`);
         }
@@ -327,7 +367,10 @@ export default class Host {
 
     Cmd.AddCommand('eb_publish', class HostEventBusPublishCommand extends ConsoleCommand {
       override run(eventName?: string, ...args: string[]): void {
-        // TODO: do not allow this command when server is having cheats disabled.
+        if (!Host.#allowCheatCommand()) {
+          return;
+        }
+
         if (!eventName) {
           Con.Print(`Usage: ${this.command} <eventName> [args...]\n`);
           return;

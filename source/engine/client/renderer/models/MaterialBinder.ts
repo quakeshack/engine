@@ -7,7 +7,6 @@ import Interpolation from '../scene/Interpolation.ts';
 import RenderStats from '../scene/RenderStats.ts';
 import { DEFAULT_ROUGHNESS, MaterialFlags, NoTextureMaterial, PBRMaterial, QuakeMaterial, type BaseMaterial } from './Materials.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
-import type Cvar from '../../../common/Cvar.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -192,7 +191,7 @@ class MaterialBinder {
     }
 
     if (program.uProbeLight !== undefined) {
-      gl.uniform1f(program.uProbeLight!, material.probeLight ?? MaterialBinder.#cvarInRange(rendererCvars.envProbeProbeLight, 0.0, 1.0));
+      gl.uniform1f(program.uProbeLight!, material.probeLight ?? rendererCvars.envProbeProbeLight.value);
     }
 
     if (program.uSpecularFactor !== undefined) {
@@ -205,10 +204,6 @@ class MaterialBinder {
     if (program.uReflectMask !== undefined) {
       gl.uniform1i(program.uReflectMask!, isReflectMask ? 1 : 0);
     }
-  }
-
-  static #cvarInRange(cvar: Cvar, min: number, max: number): number {
-    return Math.max(min, Math.min(cvar.value, max));
   }
 
   static #bindInterpolation(program: GLProgramInfo): void {

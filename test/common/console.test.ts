@@ -3,7 +3,10 @@ import { describe, test } from 'node:test';
 
 import Vector from '../../source/shared/Vector.ts';
 import { Console } from '../../source/engine/common/Console.ts';
+import W from '../../source/engine/common/W.ts';
 import type { ConsoleCapture, ConsoleOutput } from '../../source/engine/common/Services.ts';
+import { eventBus } from '../../source/engine/common/EventBus.ts';
+import type { ConsoleSeverity } from '../../source/shared/EngineEvents.ts';
 
 /**
  * Builds a console of its own with a clock and developer switch the test controls.
@@ -63,6 +66,33 @@ void describe('Console', () => {
       assert.equal(con.text[0].text, 'silent');
     });
 
+    void test('legacy color code 2 colors the line from the palette and leaves the color handed in alone', () => {
+      const con = createConsole();
+      const red = new Vector(1, 0, 0);
+      const saved = W.d_8to24table_u8.slice(95 * 3, 95 * 3 + 3);
+
+      try {
+        W.d_8to24table_u8.set([128, 64, 32], 95 * 3);
+
+        con.Print('\x02title\n', red);
+
+        assert.equal(con.text[0].text, 'title');
+        assert.deepEqual([...con.text[0].color], [0.5, 0.25, 0.125]);
+        // Before, the code wrote the palette color into the caller's vector.
+        assert.deepEqual([...red], [1, 0, 0]);
+      } finally {
+        W.d_8to24table_u8.set(saved, 95 * 3);
+      }
+    });
+
+    void test('a message that starts with an ordinary character keeps it', () => {
+      const con = createConsole();
+
+      con.Print('\x04x\n');
+
+      assert.equal(con.text[0].text, '\x04x');
+    });
+
     void test('works before it was initialized, stamping lines with time 0', () => {
       const con = new Console();
 
@@ -78,6 +108,80 @@ void describe('Console', () => {
       con.Print('new line\n');
 
       assert.equal(con.backscroll, 0);
+    });
+  });
+
+  void describe('console.print-line', () => {
+    /**
+     * Runs a callback and records every line the console publishes meanwhile.
+     * @param callback What prints.
+     * @returns The published lines with their severity.
+     */
+    function recordPublishedLines(callback: () => void): [line: string, severity: ConsoleSeverity][] {
+      const published: [line: string, severity: ConsoleSeverity][] = [];
+      const unsubscribe = eventBus.subscribe('console.print-line', (line: string, severity: ConsoleSeverity) => {
+        published.push([line, severity]);
+      });
+
+      try {
+        callback();
+      } finally {
+        unsubscribe();
+      }
+
+      return published;
+    }
+
+    void test('publishes warnings and errors with their severity and everything else as info', () => {
+      const con = createConsole({ developer: true });
+
+      const published = recordPublishedLines(() => {
+        con.Print('plain\n');
+        con.PrintSuccess('success\n');
+        con.DPrint('debug\n');
+        con.PrintWarning('warning\n');
+        con.PrintError('error\n');
+      });
+
+      assert.deepEqual(published, [
+        ['plain', 'info'],
+        ['success', 'info'],
+        ['debug', 'info'],
+        ['warning', 'warning'],
+        ['error', 'error'],
+      ]);
+    });
+
+    void test('a line written by several calls takes the most serious of them, whichever ends it', () => {
+      const con = createConsole();
+
+      const published = recordPublishedLines(() => {
+        con.Print('loading map: ');
+        con.PrintError('failed');
+        con.Print('\n');
+        con.PrintWarning('missing texture: ');
+        con.Print('sky1\n');
+      });
+
+      assert.deepEqual(published, [
+        ['loading map: failed', 'error'],
+        ['missing texture: sky1', 'warning'],
+      ]);
+    });
+
+    void test('a warning does not carry over to the next line', () => {
+      const con = createConsole();
+
+      const published = recordPublishedLines(() => {
+        con.PrintWarning('first\nsecond');
+        con.Print(' line\nthird\n');
+      });
+
+      assert.deepEqual(published, [
+        ['first', 'warning'],
+        ['second line', 'warning'],
+        ['third', 'info'],
+      ]);
     });
   });
 

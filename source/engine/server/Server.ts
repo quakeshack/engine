@@ -9,6 +9,7 @@ import * as Protocol from '../network/Protocol.ts';
 import * as Def from './../common/Def.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ED, ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import { eventBus, type ServerGameEventMap } from '../common/EventBus.ts';
 import { Scope } from '../common/Scope.ts';
 import { serverGameEventFamilies, serverGameEventNames } from '../../shared/EngineEvents.ts';
@@ -24,7 +25,8 @@ import { ServerArea } from './physics/ServerArea.ts';
 import { ServerCollisionModelSource } from './physics/ServerCollisionModelSource.ts';
 import { ServerCollision } from './physics/ServerCollision.ts';
 import type { ServerDependencies } from './ServerDependencies.ts';
-import { BrushModel, ModelScope } from '../common/Mod.ts';
+import { ModelScope } from '../common/Mod.ts';
+import { BrushModel } from '../common/model/BSP.ts';
 import { ServerClient } from './Client.ts';
 import type { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 
@@ -34,12 +36,6 @@ type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
 type ScheduledGameCommand = () => void;
 type ServerClientSpawnParameters = ServerClient['spawn_parms'];
 type ServerModel = BaseModel | null | Promise<BaseModel | null>;
-type DynamicSpawnClientEntity = ServerClient['entity'] & {
-  restoreSpawnParameters(data: string | null): void;
-};
-type PlayerClientdataEntity = ServerClient['entity'] & {
-  clientdataFields: string[];
-} & Record<string, unknown>;
 
 interface ClientEntityFieldConfig {
   fields: string[];
@@ -70,6 +66,11 @@ interface ServerState {
   clientEntityFields: Record<string, ClientEntityFieldConfig>;
   models: ServerModel[];
   soundPrecache: string[];
+  /**
+   * Sounds precached while the map runs whose `svc.precache` went into the clients' reliable messages since those were
+   * last sent: a sound started from one of them is sent reliably as well, after its announcement.
+   */
+  readonly soundsAnnouncedThisFrame: Set<number>;
   modelPrecache: string[];
   /** Hints sent with each model of `modelPrecache`, by the same index. */
   modelPrecacheFlags: ModelPrecacheFlags[];
@@ -92,7 +93,8 @@ interface ServerStaticState {
   gamestate: null;
   maplist: string[];
   serverflags: number;
-  spawnedClients(): Generator<ServerClient, void, void>;
+  /** Walks, lazily, the clients that have spawned into the map. */
+  iterateSpawnedClients(): Generator<ServerClient, void, void>;
 }
 
 const ALLOWED_CLIENT_COMMANDS = Object.freeze([
@@ -178,6 +180,7 @@ export default class Server {
     clientEntityFields: {},
     models: [],
     soundPrecache: [],
+    soundsAnnouncedThisFrame: new Set(),
     modelPrecache: [],
     modelPrecacheFlags: [],
     lightstyles: [],
@@ -200,7 +203,7 @@ export default class Server {
     maplist: [],
     serverflags: 0,
 
-    *spawnedClients() {
+    *iterateSpawnedClients() {
       for (const client of this.clients) {
         if (client.state === ServerClient.STATE.SPAWNED) {
           yield client;
@@ -239,7 +242,6 @@ export default class Server {
   maplist: Cvar | null = null;
   nextmap: Cvar | null = null;
   pausable: Cvar | null = null;
-  teamplay: Cvar | null = null;
   ['public']: Cvar | null = null;
 
   /** Scheduled game commands. */
@@ -295,7 +297,6 @@ export default class Server {
     this.public = new Cvar('sv_public', '1', Cvar.FLAG.ARCHIVE | Cvar.FLAG.SERVER, 'Make this server publicly listed in the master server');
 
     this.pausable = new Cvar('pausable', '1', Cvar.FLAG.SERVER);
-    this.teamplay = new Cvar('teamplay', '0', Cvar.FLAG.SERVER); // actually a game cvar, but we need it here, since a bunch of server code is using it
 
     this.ed.Init();
     Navigation.Init(this, this.dedicated);
@@ -333,17 +334,12 @@ export default class Server {
   }
 
   InitNextmapStuff(): void {
-    this.maplist = new Cvar('sv_maplist', '', Cvar.FLAG.NONE, 'Comma-separated list of maps to cycle through after each map change');
-    this.nextmap = new Cvar('sv_nextmap', '', Cvar.FLAG.SERVER, 'Next map to change to after the current one, will be autopopulated with the next map in sv_maplist after each map change');
-
-    eventBus.subscribe('cvar.changed.sv_maplist', () => {
-      if (this.maplist!.string.trim() === '') {
-        this.svs.maplist.length = 0;
-        return;
-      }
-
-      this.svs.maplist = this.maplist!.string.split(',').map((value) => value.trim()).filter((value) => value.length > 0);
+    this.maplist = new Cvar('sv_maplist', '', Cvar.FLAG.NONE, 'Comma-separated list of maps to cycle through after each map change', {
+      onChange: (maplist: Cvar) => {
+        this.svs.maplist = maplist.string.split(',').map((value) => value.trim()).filter((value) => value.length > 0);
+      },
     });
+    this.nextmap = new Cvar('sv_nextmap', '', Cvar.FLAG.SERVER, 'Next map to change to after the current one, will be autopopulated with the next map in sv_maplist after each map change');
 
     eventBus.subscribe('server.spawning', ({ mapname }: { mapname: string }) => {
       if (this.svs.maplist.length === 0) {
@@ -381,7 +377,7 @@ export default class Server {
 
   /** Prints a message on the screen of every spawned client. */
   broadcastPrint(text: string): void {
-    for (const client of this.svs.spawnedClients()) {
+    for (const client of this.svs.iterateSpawnedClients()) {
       client.message.writeByte(Protocol.svc.print);
       client.message.writeString(text);
     }
@@ -391,7 +387,7 @@ export default class Server {
    * Removes a client from the server, tells it why, and tells the others that it is gone.
    * @param crash True when the client is dropped because of a failure, the game is not told it left.
    */
-  dropClient(client: ServerClient, crash: boolean, reason: string): void { // TODO: refactor into ServerClient
+  dropClient(client: ServerClient, crash: boolean, reason: string): void {
     if (this.net.CanSendMessage(client.netconnection)) {
       client.message.writeByte(Protocol.svc.disconnect);
       client.message.writeString(reason);
@@ -426,7 +422,7 @@ export default class Server {
         continue;
       }
 
-      // FIXME: consolidate into a single message.
+      // empty the slot on everyone's scoreboard
       spawnedClient.message.writeByte(Protocol.svc.updatename);
       spawnedClient.message.writeByte(num);
       spawnedClient.message.writeByte(0);
@@ -465,9 +461,9 @@ export default class Server {
     client.state = ServerClient.STATE.CONNECTING;
     client.old_frags = Infinity;
 
-    const entity = client.entity as DynamicSpawnClientEntity;
-    console.assert(typeof entity.restoreSpawnParameters === 'function', 'player entity must implement restoreSpawnParameters');
-    entity.restoreSpawnParameters(typeof oldSpawnParms === 'string' ? oldSpawnParms : null);
+    const entity = client.entity;
+    console.assert(entity.restoreSpawnParameters !== undefined, 'player entity must implement restoreSpawnParameters');
+    entity.restoreSpawnParameters!(typeof oldSpawnParms === 'string' ? oldSpawnParms : null);
 
     this.messages.sendServerData(client);
   }
@@ -543,6 +539,10 @@ export default class Server {
   }
 
   async SpawnServer(mapname: string): Promise<boolean> {
+    // Values that waited for the next map are in effect before anyone hears of it and before the game is loaded, so
+    // its init() and spawn functions see them.
+    Cvar.ApplyLatched();
+
     if (this.net.hostname.string.trim() === '') {
       this.net.hostname.set('UNNAMED');
     }
@@ -660,7 +660,7 @@ export default class Server {
 
     console.assert(client.edict.entity !== null, 'ServerClient.entity requires a linked edict entity');
 
-    const entity = client.edict.entity as PlayerClientdataEntity;
+    const entity = client.edict.entity!;
 
     entity.button0 = (cmd.buttons & Protocol.button.attack) === 1;
     entity.button1 = ((cmd.buttons & Protocol.button.use) >> 2) === 1;
@@ -859,6 +859,7 @@ export default class Server {
 
     this.server.soundPrecache.length = 1;
     this.server.soundPrecache[0] = '';
+    this.server.soundsAnnouncedThisFrame.clear();
 
     this.server.modelPrecacheFlags.length = 0;
     this.server.modelPrecache.length = 2 + worldmodel.submodels.length;
@@ -880,11 +881,15 @@ export default class Server {
     for (let i = 0; i < this.svs.maxclients; i++) {
       const ent = this.server.edicts[i + 1] as ServerEdict;
 
-      if (!gameAPI.prepareEntity(ent, 'player')) {
+      const entity = gameAPI.prepareEntity(ent, 'player');
+
+      if (entity === null) {
         this.con.PrintWarning('SV.SpawnServer: Cannot start server, because game does not know what a player entity is.\n');
         this.server.active = false;
         return false;
       }
+
+      ent.entity = entity;
     }
 
     this.con.DPrint('Player entities setup complete\n');
@@ -907,8 +912,7 @@ export default class Server {
     console.assert(playerEntity !== null, 'GameModule player entity must exist');
     console.assert(playerEntity !== null && 'clientdataFields' in playerEntity, 'GameModule player entity must expose clientdataFields');
 
-    const typedPlayerEntity = playerEntity as PlayerClientdataEntity;
-    const fields = typedPlayerEntity.clientdataFields;
+    const fields = playerEntity!.clientdataFields!;
 
     console.assert(fields instanceof Array, 'clientdataFields must be an array');
 
@@ -925,7 +929,8 @@ export default class Server {
     }
 
     for (const field of fields) {
-      console.assert(typedPlayerEntity[field] !== undefined, `Undefined clientdata field ${field}`);
+      // The game names the fields, so they are read by name.
+      console.assert((playerEntity as ServerEntity & Record<string, unknown>)[field] !== undefined, `Undefined clientdata field ${field}`);
     }
 
     this.con.DPrint('Clientdata fields setup complete\n');
@@ -968,17 +973,20 @@ export default class Server {
     console.assert(this.server.gameAPI !== null, 'SV.server.gameAPI is initialized');
     const gameAPI = this.server.gameAPI!;
 
-    if (!gameAPI.prepareEntity(ent, 'worldspawn', {
+    const entity = gameAPI.prepareEntity(ent, 'worldspawn', {
       model: worldmodel.name,
       modelindex: 1,
       solid: Defs.solid.SOLID_BSP,
       movetype: Defs.moveType.MOVETYPE_PUSH,
-    })) {
+    });
+
+    if (entity === null) {
       this.con.PrintWarning('SV.SpawnServer: Cannot start server, because the game does not know what a worldspawn entity is.\n');
       this.server.active = false;
       return false;
     }
 
+    ent.entity = entity;
     gameAPI.spawnPreparedEntity(ent);
     this.con.DPrint('Worldspawn entity spawned\n');
     return true;

@@ -1,6 +1,7 @@
 import type { PlayerEntitySpawnParamsDynamic, SerializableType } from '../../shared/GameInterfaces.ts';
 import type { QSocket } from '../network/NetworkDrivers.ts';
-import type { BaseEntity, ServerEdict } from './Edict.ts';
+import type { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 
 import Vector from '../../shared/Vector.ts';
 import { SzBuffer } from '../network/MSG.ts';
@@ -21,8 +22,6 @@ export enum ServerClientState {
 }
 
 export type ServerClientSpawnParameters = ReturnType<PlayerEntitySpawnParamsDynamic['saveSpawnParameters']> | null;
-type ServerClientEntity = BaseEntity & { netname?: string | null };
-type DynamicSpawnClientEntity = ServerClientEntity & PlayerEntitySpawnParamsDynamic;
 
 /**
  * Runtime state for one connected or connectable server client slot.
@@ -59,6 +58,10 @@ export class ServerClient {
   readonly frames: number[];
   readonly pendingCmds: Protocol.UserCmd[];
   protected _entityStates: Map<string, ServerEntityState>;
+  /** How many entity updates did not fit into the last datagram and wait for a later one, 0 when all fit. */
+  entityUpdatesPending: number;
+  /** By edict number, how many datagrams in a row an entity's update did not fit into; raises its priority. */
+  readonly entityUpdateWaits: number[];
   readonly wishdir: Vector;
   pmFlags: number;
   pmTime: number;
@@ -90,6 +93,8 @@ export class ServerClient {
     this.frames = [];
     this.pendingCmds = [];
     this._entityStates = new Map();
+    this.entityUpdatesPending = 0;
+    this.entityUpdateWaits = [];
     this.wishdir = new Vector();
     this.pmFlags = 0;
     this.pmTime = 0;
@@ -114,12 +119,12 @@ export class ServerClient {
    * Returns the game entity owned by this client slot.
    * @returns The linked game entity.
    */
-  get entity(): ServerClientEntity {
+  get entity(): ServerEntity {
     const entity = this.edict.entity;
 
     console.assert(entity !== null, 'ServerClient.entity requires a linked edict entity');
 
-    return entity as ServerClientEntity;
+    return entity!;
   }
 
   clear(): void {
@@ -139,6 +144,8 @@ export class ServerClient {
     this.last_update = 0.0;
     this.sync_time = 0;
     this._entityStates = new Map();
+    this.entityUpdatesPending = 0;
+    this.entityUpdateWaits.length = 0;
     this.pmFlags = 0;
     this.pmTime = 0;
     this.pmOldButtons = 0;
@@ -159,6 +166,8 @@ export class ServerClient {
     this.netconnection?.SendMessage(reconnect);
 
     this._entityStates.clear();
+    this.entityUpdatesPending = 0;
+    this.entityUpdateWaits.length = 0;
     this.cmd.reset();
     this.lastcmd.reset();
     this.pendingCmds.length = 0;
@@ -206,7 +215,11 @@ export class ServerClient {
   }
 
   saveSpawnparms(): void {
-    this.spawn_parms = (this.entity as DynamicSpawnClientEntity).saveSpawnParameters();
+    const entity = this.entity;
+
+    console.assert(entity.saveSpawnParameters !== undefined, 'player entity must implement saveSpawnParameters');
+
+    this.spawn_parms = entity.saveSpawnParameters!();
   }
 
   /**

@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import { K } from '../../source/shared/Keys.ts';
 import Cmd from '../../source/engine/common/Cmd.ts';
-import Cvar from '../../source/engine/common/Cvar.ts';
+import Cvar, { type CvarOptions } from '../../source/engine/common/Cvar.ts';
 import Key from '../../source/engine/client/Key.ts';
 import {
   Action, ColorPicker, KeyBindItem, MenuItem, NumberInput, SaveSlotItem, Slider, Textbox, Toggle,
@@ -44,8 +44,8 @@ function withMockWidgetRegistry(callback: (recorded: { printed: string[]; sounds
  * @param value initial value
  * @param callback test callback
  */
-function withScratchCvar(name: string, value: string, callback: (cvar: Cvar) => void) {
-  const cvar = new Cvar(name, value);
+function withScratchCvar(name: string, value: string, callback: (cvar: Cvar) => void, options: CvarOptions = {}) {
+  const cvar = new Cvar(name, value, Cvar.FLAG.NONE, null, options);
 
   try {
     callback(cvar);
@@ -144,6 +144,30 @@ void describe('Slider', () => {
         slider.setValue(-10);
         assert.equal(slider.getValue(), 30);
       });
+    });
+  });
+
+  void test('spans the range of its variable when given none of its own', () => {
+    withMockWidgetRegistry(() => {
+      withScratchCvar('test_menu_slider_range', '75', () => {
+        const slider = new Slider({ cvar: 'test_menu_slider_range' });
+
+        assert.equal(slider.getNormalizedValue(), 0.5);
+
+        slider.setValue(500);
+        assert.equal(slider.getValue(), 120);
+      }, { min: 30, max: 120 });
+    });
+  });
+
+  void test('keeps a range of its own, a menu may offer less than the variable takes', () => {
+    withMockWidgetRegistry(() => {
+      withScratchCvar('test_menu_slider_narrow', '5', () => {
+        const slider = new Slider({ cvar: 'test_menu_slider_narrow', min: 1, max: 11 });
+
+        slider.setValue(50);
+        assert.equal(slider.getValue(), 11);
+      }, { min: 0, max: 100 });
     });
   });
 
@@ -752,6 +776,25 @@ void describe('KeyBindItem', () => {
         const item = new KeyBindItem({ label: 'jump', command: '+jump' });
         item.capturing = true;
         item.handleInput(K.ESCAPE);
+
+        assert.equal(item.capturing, false);
+        assert.equal(Cmd.text, '');
+      } finally {
+        Cmd.text = previousCmdText;
+      }
+    });
+  });
+
+  void test('the console key while capturing cancels without binding it', () => {
+    withMockWidgetRegistry(() => {
+      const previousCmdText = Cmd.text;
+
+      try {
+        Cmd.text = '';
+
+        const item = new KeyBindItem({ label: 'jump', command: '+jump' });
+        item.capturing = true;
+        item.handleInput(K.BACKQUOTE);
 
         assert.equal(item.capturing, false);
         assert.equal(Cmd.text, '');

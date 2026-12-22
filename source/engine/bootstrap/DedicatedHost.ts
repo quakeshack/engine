@@ -88,7 +88,7 @@ export default class DedicatedHost {
     GameModule.com = com;
     WorkerManager.services = { con: Con, com, urls: this.#deps.urls };
     PlatformWorker.onCrash = (error) => { Host.HandleCrash(error); };
-    CvarTable.serverState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined };
+    CvarTable.realmState = { isServerActive: () => sv.server.active, reportedCheats: () => undefined, isMapRunning: () => sv.server.active };
 
     Cmd.Init();
     CvarTable.Init();
@@ -134,7 +134,7 @@ export default class DedicatedHost {
     });
     Host.InitCommands();
 
-    Host.InitLocal(this.#deps.commitHash, true);
+    Host.InitLocal(this.#deps.commitHash);
     serverHost.InitLocal();
   }
 
@@ -178,6 +178,8 @@ export default class DedicatedHost {
 
     eventBus.publish('host.shutting-down');
     Host.isdown = true;
+    // what was typed after `quit` (a key's release, the rest of the line) never runs, and must not keep the configuration from being written
+    Cmd.ClearBuffer();
     Host.WriteConfiguration();
 
     this.#deps.net.Shutdown();

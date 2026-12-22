@@ -1,4 +1,5 @@
 import { clientConnectionState } from '../common/Def.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { HostError } from '../common/Errors.ts';
 import Con from '../common/Console.ts';
@@ -96,7 +97,7 @@ export default class ClientDemos {
     }
 
     if ((this.demoofs + 16) >= this.demosize) {
-      CL.StopPlayback();
+      this.#finishPlayback();
       return 0;
     }
 
@@ -117,7 +118,7 @@ export default class ClientDemos {
     this.demoofs += 16;
 
     if ((this.demoofs + net.message.cursize) > this.demosize) {
-      CL.StopPlayback();
+      this.#finishPlayback();
       return 0;
     }
 
@@ -158,16 +159,16 @@ export default class ClientDemos {
     let neg = false;
 
     for (index = 0; index < demoFileBytes.length; index++) {
-      const character = demoFileBytes[index];
+      const character = demoFileBytes[index] as CharacterCode;
 
-      if (character === 10) {
+      if (character === CharacterCode.LINE_FEED) {
         break;
       }
 
-      if (character === 45) {
+      if (character === CharacterCode.MINUS) {
         neg = true;
       } else {
-        this.forcetrack = this.forcetrack * 10 + character - 48;
+        this.forcetrack = this.forcetrack * 10 + character - CharacterCode.DIGIT_ZERO;
       }
     }
 
@@ -291,6 +292,19 @@ export default class ClientDemos {
     this.startPlayback(this.demos[this.demonum++]).catch((error: unknown) => {
       Con.PrintError(`Failed to start playback: ${getErrorMessage(error)}\n`);
     });
+  }
+
+  /**
+   * Ends a demo whose file ran out before its disconnect message, as that message would have: a demo loop goes on with
+   * the next demo, otherwise the client disconnects, which shuts the client game down and brings the menu back.
+   */
+  #finishPlayback(): void {
+    if (this.demonum !== -1) {
+      this.playNext();
+      return;
+    }
+
+    CL.Disconnect();
   }
 
   #finishTimeDemo(): void {

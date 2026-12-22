@@ -263,7 +263,7 @@ class TransparentPass {
     if (rendererCvars.drawentities.value !== 0) {
       const spriteRenderer = modelRendererRegistry.getRendererForModelClass(SpriteModel);
 
-      for (const entity of clientRuntimeState.clientEntities.getVisibleEntities()) {
+      for (const entity of clientRuntimeState.clientEntities.iterateVisibleEntities()) {
         if (entity.model === null || entity.alpha === 0.0) {
           continue;
         }

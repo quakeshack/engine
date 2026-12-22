@@ -5,7 +5,6 @@ import * as services from '../../source/engine/client/PageServices.ts';
 import type COM from '../../source/engine/common/Com.ts';
 import type NET from '../../source/engine/network/Network.ts';
 import { createClientEngineApi } from '../support/clientEngineApi.ts';
-import { GameFlavors } from '../../source/engine/common/GameApiSupport.ts';
 import W from '../../source/engine/common/W.ts';
 
 void describe('PageServices', () => {
@@ -59,25 +58,13 @@ void describe('PageServices', () => {
 });
 
 void describe('CommonEngineAPI editions', () => {
-  void test('a registered game has no flavors', () => {
-    assert.equal(createClientEngineApi({ registered: true, hipnotic: false, rogue: false }).registered, true);
-    assert.deepEqual(createClientEngineApi({ registered: true, hipnotic: false, rogue: false }).gameFlavors, []);
-  });
-
-  void test('shareware and the mission packs are reported as flavors', () => {
-    const engineApi = createClientEngineApi({ registered: false, hipnotic: true, rogue: true });
-
-    assert.equal(engineApi.registered, false);
-    assert.deepEqual(engineApi.gameFlavors, [GameFlavors.shareware, GameFlavors.hipnotic, GameFlavors.rogue]);
-  });
-
   void test('follows the edition as it is detected, it is read on use', () => {
-    const edition = { registered: false, hipnotic: false, rogue: false };
+    const edition = { registered: false };
     const engineApi = createClientEngineApi(edition);
 
-    assert.deepEqual(engineApi.gameFlavors, [GameFlavors.shareware]);
+    assert.equal(engineApi.registered, false);
     edition.registered = true;
-    assert.deepEqual(engineApi.gameFlavors, []);
+    assert.equal(engineApi.registered, true);
   });
 });
 

@@ -1,7 +1,8 @@
 import type { Visibility } from '../common/model/BSP.ts';
 import type { SerializableType } from '../../shared/GameInterfaces.ts';
 import Vector from '../../shared/Vector.ts';
-import type { BaseEntity, ServerEdict } from './Edict.ts';
+import type { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
@@ -14,84 +15,44 @@ import { ServerEntityState } from './ServerEntityState.ts';
 import { PmovePlayer } from '../common/Pmove.ts';
 import type Server from './Server.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
+import { PrecacheMessage, type PrecacheKind } from '../network/PrecacheMessage.ts';
+import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 
 type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
 type DynamicEntityFieldValue = SerializableType | undefined;
 
-interface DamageInflictorEntityLike {
-  edict?: ServerEdict;
-  isFree(): boolean;
-  entity: ServerMessageEntity;
-}
-
-interface WorldspawnMessageEntity {
-  message?: string | null;
-  sounds?: number;
-}
-
-interface ServerMessageEntity extends BaseEntity {
-  alpha: number;
-  ammo_cells: number;
-  ammo_nails: number;
-  ammo_rockets: number;
-  ammo_shells: number;
-  armorvalue: number;
-  classname: string;
-  colormap: number;
-  currentammo: number;
-  dmg_inflictor: DamageInflictorEntityLike | ServerEdict | null;
-  dmg_save: number;
-  dmg_take: number;
-  effects: number;
-  fixangle: boolean;
-  flags: number;
-  frame: number;
-  frags: number;
-  health: number;
-  idealpitch: number;
-  items: number;
-  items2?: number;
-  message?: string | null;
-  mins: Vector;
-  maxs: Vector;
-  model: string | null;
-  modelindex: number;
-  nextthink?: number;
-  origin: Vector;
-  punchangle: Vector;
-  skin: number;
-  solid: number;
-  sounds?: number;
-  velocity: Vector;
-  view_ofs: Vector;
-  waterlevel: Defs.waterlevel;
-  weapon: number;
-  weaponframe: number;
-  weaponmodel: string | null;
+/** What became of one entity's delta in a datagram. */
+const enum DeltaOutcome {
+  /** Nothing changed, nothing to write. */
+  unchanged,
+  /** Written into the datagram. */
+  written,
+  /** Did not fit, waits for a later datagram. */
+  pending,
 }
 
 /**
  * Returns a live entity view for an edict.
  * @returns The typed entity bound to the edict.
  */
-function requireEntity(edict: ServerEdict): ServerMessageEntity {
+function requireEntity(edict: ServerEdict): ServerEntity {
   const entity = edict.entity;
 
   console.assert(entity !== null, 'ServerMessages requires a live edict entity');
 
-  return entity as ServerMessageEntity;
+  return entity!;
 }
 
 /**
  * Returns the initialized worldspawn entity.
  * @returns The current worldspawn entity.
  */
-function requireWorldspawnEntity(sv: Server): WorldspawnMessageEntity {
+function requireWorldspawnEntity(sv: Server): ServerEntity {
   const entity = sv.server.edicts[0]?.entity;
 
   console.assert(entity !== null, 'ServerMessages requires a worldspawn entity');
 
-  return entity as WorldspawnMessageEntity;
+  return entity!;
 }
 
 /**
@@ -143,8 +104,35 @@ export class ServerMessages {
    */
   static readonly PAUSED_DATAGRAM_INTERVAL = 0.1;
 
+  /**
+   * The largest datagram a client is sent: the most the 16-bit length the stream drivers frame a message with can
+   * say.
+   */
+  static readonly MAX_DATAGRAM = 0xffff;
+
+  /**
+   * How many priority levels the entity updates of a datagram are sorted into, highest first, as in DarkPlaces'
+   * protocol 5. Only the order changes, so it matters only when they do not all fit.
+   */
+  static readonly ENTITY_PRIORITY_LEVELS = 32;
+
+  /** The level of an entity at the viewer, before the frames its update waited are added. */
+  static readonly #NEAREST_PRIORITY = 16;
+
+  /** Units of distance from the viewer that cost an entity one priority level, down to level 1. */
+  static readonly #PRIORITY_DISTANCE_STEP = 128;
+
   readonly nullcmd: Protocol.UserCmd;
   private readonly sv: Server;
+  /**
+   * The edict numbers `writeEntitiesToClient` found in a client's view, written or left pending, reused for every
+   * client and frame.
+   */
+  readonly #visibleEdictNumbers = new Set<number>();
+  /** Where one entity delta is written before it is known to fit into the datagram. */
+  readonly #deltaScratch = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'ServerMessages entity delta');
+  /** The edict numbers of one datagram's entity updates by priority level, reused for every client and frame. */
+  readonly #priorityBuckets: number[][] = Array.from({ length: ServerMessages.ENTITY_PRIORITY_LEVELS }, (): number[] => []);
 
   /**
    * @param sv The server whose clients are served.
@@ -174,30 +162,17 @@ export class ServerMessages {
     console.assert(attenuation >= 0.0 && attenuation <= 4.0, 'attenuation out of range', attenuation);
     console.assert(channel >= 0 && channel <= 7, 'channel out of range', channel);
 
-    let i;
-    for (i = 1; i < this.sv.server.soundPrecache.length; i++) {
-      if (sample === this.sv.server.soundPrecache[i]) {
-        break;
-      }
+    const soundIndex = this.sv.server.soundPrecache.indexOf(sample);
+    console.assert(soundIndex > 0, 'ServerMessages.startSound: sound must be precached', sample);
+
+    if (soundIndex <= 0) {
+      return;
     }
-    if (i >= this.sv.server.soundPrecache.length) {
-      const datagram = this.sv.server.datagram;
 
-      // svc.loadsound(1) + index(1) + sample string + null terminator(1)
-      if (!datagram.hasRoom(sample.length + 3)) {
-        return;
-      }
-
-      this.sv.con.Print('SV.StartSound: ' + sample + ' was not precached\n');
-      this.sv.server.soundPrecache.push(sample);
-
-      // Broadcast, not PHS-filtered: every client (present or future) needs this
-      // index-to-sample mapping regardless of whether it's in range to hear this
-      // particular trigger of it.
-      datagram.writeByte(Protocol.svc.loadsound);
-      datagram.writeByte(i);
-      datagram.writeString(sample);
-    }
+    // A sound precached during this frame was announced in each client's reliable message: the sound follows it there,
+    // or it would arrive first, in the datagram, and the client would drop an index it does not know yet (FTE does the
+    // same). Later plays go unreliably as usual.
+    const reliable = this.sv.server.soundsAnnouncedThisFrame.has(soundIndex);
 
     let fieldMask = 0;
 
@@ -232,8 +207,8 @@ export class ServerMessages {
       ? worldmodel!.getPhsByLeafs(edict.leafnums)
       : worldmodel!.getPhsByPoint(origin);
 
-    for (const client of this.sv.svs.spawnedClients()) {
-      const message = client.expedited_message;
+    for (const client of this.sv.svs.iterateSpawnedClients()) {
+      const message = reliable ? client.message : client.expedited_message;
 
       // Any client may still have a looping channel active for this exact (entity, channel)
       // pair from an earlier startSound call (e.g. a door/plat/train move sound with an
@@ -266,8 +241,27 @@ export class ServerMessages {
         message.writeByte(Math.floor(attenuation * 64.0));
       }
       message.writeShort((edict.num << 3) + channel);
-      message.writeByte(i);
+      message.writeByte(soundIndex);
       message.writeCoordVector(origin);
+    }
+  }
+
+  /**
+   * Tells every connected client about a model or sound precached while the map runs. It goes straight into each
+   * client's reliable message, so whatever the game sends reliably after it in this frame (a sound started from it)
+   * arrives after it; a client that connects later gets the entry in `serverdata`.
+   * @param kind A model or a sound.
+   * @param index Its entry in the precache list.
+   * @param name The file name.
+   * @param flags The hints of a model.
+   */
+  broadcastPrecache(kind: PrecacheKind, index: number, name: string, flags: ModelPrecacheFlags = ModelPrecacheFlags.none): void {
+    for (const client of this.sv.svs.clients) {
+      if (client.state < ServerClient.STATE.CONNECTED) {
+        continue;
+      }
+
+      PrecacheMessage.write(client.message, kind, index, name, flags);
     }
   }
 
@@ -327,7 +321,7 @@ export class ServerMessages {
     message.writeByte(Protocol.svc.setview);
     message.writeShort(client.edict.num);
 
-    const serverCvars = Array.from(Cvar.Filter((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0));
+    const serverCvars = Array.from(Cvar.IterateMatching((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0));
     if (serverCvars.length > 0) {
       client.message.writeByte(Protocol.svc.cvar);
       client.message.writeByte(serverCvars.length);
@@ -371,7 +365,16 @@ export class ServerMessages {
     }
   }
 
-  *traversePVS(pvs: Visibility, ignoreEdictIds: number[] = [], alwaysIncludeEdictIds: number[] = [], includeFree = false): Generator<ServerEdict, void, void> {
+  /**
+   * Walks the edicts a client at `pvs` is sent, lazily: those in its potentially visible or hearable set, plus every one
+   * of `alwaysIncludeEdictIds` and what hangs on them.
+   * @param pvs The visibility the client sees from.
+   * @param ignoreEdictIds Edicts never yielded unless also always included.
+   * @param alwaysIncludeEdictIds Edicts yielded whatever their visibility, free ones included.
+   * @param includeFree Whether a free edict in the set is yielded too.
+   * @yields Each edict to send.
+   */
+  *iterateEdictsInPVS(pvs: Visibility, ignoreEdictIds: number[] = [], alwaysIncludeEdictIds: number[] = [], includeFree = false): Generator<ServerEdict, void, void> {
     for (let e = 1; e < this.sv.server.num_edicts; e++) {
       const ent = this.sv.server.edicts[e];
 
@@ -420,7 +423,9 @@ export class ServerMessages {
 
       let pflags = Protocol.pf.PF_MSEC | Protocol.pf.PF_COMMAND;
 
-      if (playerEntity.model !== 'progs/player.mdl') {
+      // QuakeWorld's player updates take a player as wearing the player model unless they say otherwise; here that is
+      // any model the game precached as one players wear. No client reads the index today.
+      if ((this.sv.server.modelPrecacheFlags[playerEntity.modelindex] & ModelPrecacheFlags.playerColors) === 0) {
         pflags |= Protocol.pf.PF_MODEL;
       }
 
@@ -490,7 +495,7 @@ export class ServerMessages {
       }
 
       if (pflags & Protocol.pf.PF_WEAPONFRAME) {
-        msg.writeByte(playerEntity.weaponframe);
+        msg.writeByte(playerEntity.weaponframe!);
       }
 
       changes = true;
@@ -523,7 +528,8 @@ export class ServerMessages {
   }
 
   /**
-   * Writes delta between two entity states to the message.
+   * Writes the delta between two entity states to the message. Changes neither state: taking `to` as what the client
+   * holds is the caller's step, once the delta is sent.
    * @returns True when any entity state data was written.
    */
   writeDeltaEntity(msg: SzBuffer, from: ServerEntityState, to: ServerEntityState): boolean {
@@ -634,7 +640,7 @@ export class ServerMessages {
 
     if (bits & Protocol.u.effects) {
       msg.writeByte(to.effects);
-      msg.writeByte(Math.floor((to.alpha || 1) * 255.0)); // CR: QuakeC may not have alpha
+      msg.writeByte(Math.floor((to.alpha || 1) * 255.0)); // alpha 0 means unset, so opaque, as in FTEQW
     }
 
     if (bits & Protocol.u.solid) {
@@ -679,10 +685,9 @@ export class ServerMessages {
     }
 
     if (bits & Protocol.u.nextthink) {
-      if (from.nextthink <= 0) {
-        from.nextthink = this.sv.server.time;
-      }
-      msg.writeByte(to.nextthink - from.nextthink < 0.250 ? Math.min(255, (to.nextthink - from.nextthink) * 255.0) : 0);
+      // A client that holds no think time takes the interval from now.
+      const thinkInterval = to.nextthink - (from.nextthink > 0 ? from.nextthink : this.sv.server.time);
+      msg.writeByte(thinkInterval < 0.250 ? Math.min(255, thinkInterval * 255.0) : 0);
     }
 
     if (this.sv.server.clientEntityFields[to.classname!]) {
@@ -712,89 +717,236 @@ export class ServerMessages {
     return true;
   }
 
-  writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer): boolean {
+  /**
+   * Writes the players and a delta of every other entity to a client: the entities in its fat PVS (and the client's
+   * own edict, with what hangs on it) as they are, every other edict as free. A delta that does not fit leaves what
+   * the server believes the client holds as it was, so the change waits for a later datagram, and the entity stays on
+   * the client as it was until then. The deltas go by priority (`#updatePriority`), so what does not fit is what
+   * matters least, and an update that waits rises a level with every datagram it misses.
+   * @param clientEdict The edict of the client the message goes to.
+   * @param msg The message to write into.
+   * @param reservedBytes Bytes of `msg` the entities leave free for what is written after them.
+   * @returns Whether anything the client holds changed.
+   */
+  writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer, reservedBytes: number): boolean {
     const clientEntity = requireEntity(clientEdict);
-    const origin = clientEntity.origin.copy().add(clientEntity.view_ofs);
-    const pvs = this.sv.server.worldmodel!.getFatPvsByPoint(origin);
+    const viewOrigin = clientEntity.origin.copy().add(clientEntity.view_ofs);
+    const pvs = this.sv.server.worldmodel!.getFatPvsByPoint(viewOrigin);
 
-    let changes = this.writePlayersToClient(clientEdict, pvs, msg) ? 1 : 0;
+    let changes = this.writePlayersToClient(clientEdict, pvs, msg);
 
-    const cl = this.sv.svs.clients[clientEdict.num - 1];
+    const client = this.sv.svs.clients[clientEdict.num - 1];
 
     msg.writeByte(Protocol.svc.deltapacketentities);
 
-    const visedicts = [];
+    const top = ServerMessages.ENTITY_PRIORITY_LEVELS - 1;
+    const buckets = this.#priorityBuckets;
+    const visibleEdictNumbers = this.#visibleEdictNumbers;
 
-    for (const ent of this.traversePVS(pvs, [], [clientEdict.num])) {
-      if (!msg.hasRoom(16)) {
-        this.sv.con.PrintWarning('SV.WriteEntitiesToClient: packet overflow, not writing more entities\n');
-        break;
-      }
-
-      const entity = requireEntity(ent);
-      const toState = new ServerEntityState(ent.num);
-      toState.classname = entity.classname;
-      toState.modelindex = entity.model ? entity.modelindex : 0;
-      toState.frame = entity.frame;
-      toState.colormap = entity.colormap || 0;
-      toState.skin = entity.skin;
-      toState.solid = entity.solid;
-      toState.origin.set(entity.origin);
-      toState.angles.set(entity.angles);
-      toState.velocity.set(entity.velocity);
-      toState.effects = entity.effects;
-      toState.alpha = entity.alpha;
-      toState.sequence = entity.sequence ?? -1;
-      toState.animtime = entity.animtime ?? null;
-      toState.framerate = entity.framerate ?? 1.0;
-      toState.attachmentParent = ent.attachmentParent?.num ?? 0;
-      toState.attachmentTag = ent.attachmentTagIndex();
-      toState.free = false;
-      toState.maxs.set(entity.maxs);
-      toState.mins.set(entity.mins);
-      toState.nextthink = entity.nextthink || 0;
-
-      if (this.sv.server.clientEntityFields[entity.classname]) {
-        const entityFields = this.sv.server.clientEntityFields[entity.classname];
-        const fields = entityFields.fields;
-        const serializableEntity = entity as ServerMessageEntity & Record<string, DynamicEntityFieldValue>;
-
-        for (const field of fields) {
-          const value = serializableEntity[field];
-
-          if (value !== undefined) {
-            toState.extended[field] = value;
-          }
-        }
-      }
-
-      const fromState = cl.getEntityState(ent.num);
-
-      changes |= this.writeDeltaEntity(msg, fromState, toState) ? 1 : 0;
-
-      fromState.set(toState);
-
-      visedicts.push(ent.num);
+    for (const bucket of buckets) {
+      bucket.length = 0;
     }
 
-    for (let i = 1; i < this.sv.server.num_edicts; i++) {
-      const ent = this.sv.server.edicts[i];
+    visibleEdictNumbers.clear();
 
-      if (visedicts.includes(ent.num)) {
+    for (const edict of this.iterateEdictsInPVS(pvs, [], [clientEdict.num])) {
+      visibleEdictNumbers.add(edict.num);
+      buckets[this.#updatePriority(client, clientEdict, edict, viewOrigin)].push(edict.num);
+    }
+
+    // Every edict out of view is free on the client: the removal of one it shows goes first, telling it about one it
+    // never had goes last.
+    for (let edictNumber = 1; edictNumber < this.sv.server.num_edicts; edictNumber++) {
+      const fromState = client.getEntityState(edictNumber);
+
+      if (visibleEdictNumbers.has(edictNumber) || fromState.free) {
         continue;
       }
 
-      const fromState = cl.getEntityState(ent.num);
-      const toState = new ServerEntityState(ent.num);
-      toState.freeEdict();
+      buckets[fromState.classname === null ? 0 : top].push(edictNumber);
+    }
 
-      changes |= this.writeDeltaEntity(msg, fromState, toState) ? 1 : 0;
-      fromState.set(toState);
+    // The entities end with a short 0, which always has to fit.
+    const limit = msg.maxsize - reservedBytes - 2;
+    const waits = client.entityUpdateWaits;
+    let pending = 0;
+
+    for (let level = top; level >= 0; level--) {
+      for (const edictNumber of buckets[level]) {
+        const toState = visibleEdictNumbers.has(edictNumber)
+          ? this.#captureEntityState(this.sv.server.edicts[edictNumber])
+          : ServerMessages.#freeState(edictNumber);
+
+        switch (this.#writeDeltaWithin(msg, limit, client.getEntityState(edictNumber), toState)) {
+          case DeltaOutcome.written:
+            changes = true;
+            waits[edictNumber] = 0;
+            break;
+          case DeltaOutcome.pending:
+            pending++;
+            waits[edictNumber] = (waits[edictNumber] ?? 0) + 1;
+            break;
+          default:
+            waits[edictNumber] = 0;
+            break;
+        }
+      }
     }
 
     msg.writeShort(0);
 
-    return changes > 0;
+    this.#reportPendingEntityUpdates(client, pending);
+
+    return changes;
+  }
+
+  /**
+   * The priority level of an entity's update to a client, after DarkPlaces' protocol 5. The top level goes to what the
+   * client must not miss: its own edict and what hangs on it, an entity new to it, and a muzzle flash, which is shown
+   * for this frame only. Every other entity gets a level from its distance to the viewer (the middle of its absolute
+   * box, so a brush entity counts where it is), from {@link ServerMessages.#NEAREST_PRIORITY} at the viewer down to 1,
+   * plus one for every datagram its update waited, short of the top. This is the order of sending, not a visibility
+   * test: the PVS decided what is sent.
+   * @param client The client.
+   * @param clientEdict The client's edict.
+   * @param edict The entity, in the client's view.
+   * @param viewOrigin Where the client sees from.
+   * @returns A level from 1 to `ENTITY_PRIORITY_LEVELS - 1`.
+   */
+  #updatePriority(client: ServerClient, clientEdict: ServerEdict, edict: ServerEdict, viewOrigin: Vector): number {
+    const top = ServerMessages.ENTITY_PRIORITY_LEVELS - 1;
+
+    if (edict.num === clientEdict.num || (edict.attachmentParent !== null && edict.attachmentRoot.num === clientEdict.num)) {
+      return top;
+    }
+
+    const fromState = client.getEntityState(edict.num);
+
+    if (fromState.free || fromState.classname === null) {
+      return top;
+    }
+
+    const entity = requireEntity(edict);
+
+    if ((entity.effects & Defs.effect.EF_MUZZLEFLASH) !== 0) {
+      return top;
+    }
+
+    let distanceSquared = 0;
+
+    for (let i = 0; i < 3; i++) {
+      const delta = (entity.absmin[i] + entity.absmax[i]) * 0.5 - viewOrigin[i];
+      distanceSquared += delta * delta;
+    }
+
+    const steps = Math.floor(Math.sqrt(distanceSquared) / ServerMessages.#PRIORITY_DISTANCE_STEP);
+    const nearness = Math.max(1, ServerMessages.#NEAREST_PRIORITY - steps);
+
+    return Math.min(top - 1, nearness + (client.entityUpdateWaits[edict.num] ?? 0));
+  }
+
+  /**
+   * What a client holds of an edict that is out of its view.
+   * @param edictNumber The edict number.
+   * @returns A new free state.
+   */
+  static #freeState(edictNumber: number): ServerEntityState {
+    const state = new ServerEntityState(edictNumber);
+
+    state.freeEdict();
+
+    return state;
+  }
+
+  /**
+   * Takes what a client is sent of an entity.
+   * @param edict The edict, in use.
+   * @returns A new state of it.
+   */
+  #captureEntityState(edict: ServerEdict): ServerEntityState {
+    const entity = requireEntity(edict);
+    const state = new ServerEntityState(edict.num);
+
+    state.classname = entity.classname;
+    state.modelindex = entity.model ? entity.modelindex : 0;
+    state.frame = entity.frame;
+    state.colormap = entity.colormap || 0;
+    state.skin = entity.skin;
+    state.solid = entity.solid;
+    state.origin.set(entity.origin);
+    state.angles.set(entity.angles);
+    state.velocity.set(entity.velocity);
+    state.effects = entity.effects;
+    state.alpha = entity.alpha;
+    state.sequence = entity.sequence ?? -1;
+    state.animtime = entity.animtime ?? null;
+    state.framerate = entity.framerate ?? 1.0;
+    state.attachmentParent = edict.attachmentParent?.num ?? 0;
+    state.attachmentTag = edict.attachmentTagIndex();
+    state.free = false;
+    state.maxs.set(entity.maxs);
+    state.mins.set(entity.mins);
+    state.nextthink = entity.nextthink || 0;
+
+    const entityFields = this.sv.server.clientEntityFields[entity.classname];
+
+    if (entityFields) {
+      const serializableEntity = entity as ServerEntity & Record<string, DynamicEntityFieldValue>;
+
+      for (const field of entityFields.fields) {
+        const value = serializableEntity[field];
+
+        if (value !== undefined) {
+          state.extended[field] = value;
+        }
+      }
+    }
+
+    return state;
+  }
+
+  /**
+   * Writes the delta between what the client holds and an entity's state into `msg` when it fits below `limit`, and
+   * only then takes the state as what the client holds.
+   * @param msg The datagram.
+   * @param limit The size `msg` may grow to.
+   * @param from What the client holds, advanced when the delta is written or empty.
+   * @param to The state to send.
+   * @returns What became of the delta.
+   */
+  #writeDeltaWithin(msg: SzBuffer, limit: number, from: ServerEntityState, to: ServerEntityState): DeltaOutcome {
+    const scratch = this.#deltaScratch;
+
+    scratch.clear();
+
+    if (!this.writeDeltaEntity(scratch, from, to)) {
+      from.set(to);
+      return DeltaOutcome.unchanged;
+    }
+
+    if (msg.cursize + scratch.cursize > limit) {
+      return DeltaOutcome.pending;
+    }
+
+    msg.write(new Uint8Array(scratch.data, 0, scratch.cursize), scratch.cursize);
+    from.set(to);
+
+    return DeltaOutcome.written;
+  }
+
+  /**
+   * Warns once when a client's entity updates start to not fit into its datagrams, and says when they fit again.
+   * @param client The client.
+   * @param pending How many updates the datagram just written left waiting.
+   */
+  #reportPendingEntityUpdates(client: ServerClient, pending: number): void {
+    if (pending > 0 && client.entityUpdatesPending === 0) {
+      this.sv.con.PrintWarning(`ServerMessages.writeEntitiesToClient: datagram full, ${pending} entity updates wait for the next ones\n`);
+    } else if (pending === 0 && client.entityUpdatesPending > 0) {
+      this.sv.con.DPrint('ServerMessages.writeEntitiesToClient: every entity update fits again\n');
+    }
+
+    client.entityUpdatesPending = pending;
   }
 
   writeClientdataToMessage(client: ServerClient, msg: SzBuffer): boolean {
@@ -803,12 +955,13 @@ export class ServerMessages {
 
     if ((clientEntity.dmg_take || clientEntity.dmg_save) && clientEntity.dmg_inflictor) {
       const inflictor = clientEntity.dmg_inflictor;
-      const other = 'edict' in inflictor && inflictor.edict ? inflictor.edict : inflictor;
-      const otherEntity = requireEntity(other as ServerEdict);
+      // The game hands over the inflicting entity or its edict; a live entity always has its edict.
+      const other = ('edict' in inflictor && inflictor.edict ? inflictor.edict : inflictor) as ServerEdict;
+      const otherEntity = requireEntity(other);
       const vec = !other.isFree() ? otherEntity.origin.copy().add(otherEntity.mins.copy().add(otherEntity.maxs).multiply(0.5)) : clientEntity.origin;
       msg.writeByte(Protocol.svc.damage);
-      msg.writeByte(Math.min(255, clientEntity.dmg_save));
-      msg.writeByte(Math.min(255, clientEntity.dmg_take));
+      msg.writeByte(Math.min(255, clientEntity.dmg_save ?? 0));
+      msg.writeByte(Math.min(255, clientEntity.dmg_take ?? 0));
       msg.writeCoordVector(vec);
       clientEntity.dmg_take = 0.0;
       clientEntity.dmg_save = 0.0;
@@ -824,14 +977,14 @@ export class ServerMessages {
     if (clientEntity.view_ofs[2] !== Protocol.default_viewheight) {
       bits |= Protocol.su.viewheight;
     }
-    if (clientEntity.idealpitch !== 0.0) {
+    if ((clientEntity.idealpitch ?? 0.0) !== 0.0) {
       bits |= Protocol.su.idealpitch;
     }
 
     if (clientEntity.flags & Defs.flags.FL_ONGROUND) {
       bits |= Protocol.su.onground;
     }
-    if (clientEntity.waterlevel >= Defs.waterlevel.WATERLEVEL_WAIST) {
+    if ((clientEntity.waterlevel ?? Defs.waterlevel.WATERLEVEL_NONE) >= Defs.waterlevel.WATERLEVEL_WAIST) {
       bits |= Protocol.su.inwater;
     }
 
@@ -853,7 +1006,7 @@ export class ServerMessages {
       msg.writeChar(clientEntity.view_ofs[2]);
     }
     if ((bits & Protocol.su.idealpitch) !== 0) {
-      msg.writeChar(clientEntity.idealpitch);
+      msg.writeChar(clientEntity.idealpitch!);
     }
 
     if ((bits & Protocol.su.punch1) !== 0) {
@@ -885,7 +1038,7 @@ export class ServerMessages {
     let fieldbits = 0;
     const values = [];
     const clientdataSnapshot = client.clientdataSnapshot;
-    const serializableEntity = clientEntity as ServerMessageEntity & Record<string, DynamicEntityFieldValue>;
+    const serializableEntity = clientEntity as ServerEntity & Record<string, DynamicEntityFieldValue>;
 
     for (let i = 0; i < clientdataFields.length; i++) {
       const field = clientdataFields[i];
@@ -923,7 +1076,7 @@ export class ServerMessages {
   sendClientDatagram(client: ServerClient): boolean {
     client.last_datagram_realtime = this.sv.svs.realtime;
 
-    const msg = new SzBuffer(65536, 'SV.SendClientDatagram');
+    const msg = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'SV.SendClientDatagram');
     msg.writeByte(Protocol.svc.time);
     msg.writeFloat(this.sv.server.time);
 
@@ -959,7 +1112,8 @@ export class ServerMessages {
     }
 
     changes |= this.writeClientdataToMessage(client, msg) ? 1 : 0;
-    changes |= this.writeEntitiesToClient(client.edict, msg) ? 1 : 0;
+    // The entities leave room for the frame's sounds and events: an entity's change can wait, they cannot.
+    changes |= this.writeEntitiesToClient(client.edict, msg, this.sv.server.datagram.cursize) ? 1 : 0;
 
     if (client.state !== ServerClient.STATE.SPAWNED) {
       this.sv.con.DPrint('SV.SendClientDatagram: not spawned\n');
@@ -986,7 +1140,7 @@ export class ServerMessages {
   updateToReliableMessages(): void {
     for (let i = 0; i < this.sv.svs.maxclients; i++) {
       const currentClient = this.sv.svs.clients[i];
-      const frags = currentClient.edict.entity ? requireEntity(currentClient.edict).frags | 0 : 0;
+      const frags = currentClient.edict.entity ? (requireEntity(currentClient.edict).frags ?? 0) | 0 : 0;
       if (currentClient.old_frags === frags) {
         continue;
       }
@@ -1048,6 +1202,10 @@ export class ServerMessages {
         client.message.clear();
       }
     }
+
+    // The reliable messages of this frame carried the announcements; a sound started from one of them next frame goes
+    // in the datagram again.
+    this.sv.server.soundsAnnouncedThisFrame.clear();
 
     // A muzzle flash is a one-frame effect: it is cleared once a datagram carried it, not before.
     if (datagrams === 0 && this.sv.server.paused) {

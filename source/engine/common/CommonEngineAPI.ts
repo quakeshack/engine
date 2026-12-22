@@ -1,17 +1,22 @@
 import type ParsedQC from './model/parsers/ParsedQC.ts';
+import type { ConsoleOutput } from './Services.ts';
 
 import Vector from '../../shared/Vector.ts';
 import Cmd from './Cmd.ts';
 import Con from './Console.ts';
-import Cvar from './Cvar.ts';
-import { type GameEdition, GameFlavors } from './GameApiSupport.ts';
+import Cvar, { type CvarOptions } from './Cvar.ts';
+import type { GameEdition } from './GameApiSupport.ts';
 import Mod from './Mod.ts';
 
 /**
  * What a game gets to see of the engine on either side: console output, console variables and the
- * edition of the game data. `ClientEngineAPI` adds the client's parts. One instance belongs to one realm.
+ * edition of the game data. `ClientEngineAPI` and `ServerEngineAPI` add their realm's parts. One instance belongs to
+ * one realm.
  */
-export class CommonEngineAPI {
+export abstract class CommonEngineAPI {
+  /** The flag that marks a game's console variable as its realm's (`Cvar.FLAG.CLIENT` or `Cvar.FLAG.SERVER`). */
+  protected abstract readonly _cvarRealmFlag: number;
+
   readonly #edition: () => GameEdition;
 
   constructor(edition: () => GameEdition) {
@@ -19,34 +24,20 @@ export class CommonEngineAPI {
   }
 
   /**
-   * Whether the registered (non-shareware) game data is in use.
+   * Where the console prints of a game go: the engine's console, unless the realm has its own (a server's).
+   * @returns The console output.
+   */
+  protected get _console(): ConsoleOutput {
+    return Con;
+  }
+
+  /**
+   * Whether the registered (non-shareware) game data is in use: the data has `gfx/pop.lmp`, as Quake's `pak1.pak`
+   * does. A data set that is not Quake's decides this by carrying the file or not.
    * @returns True when the registered game is running.
    */
   get registered(): boolean {
     return this.#edition().registered;
-  }
-
-  /**
-   * The editions of the game data that are in use.
-   * @returns The flavors of the running game data.
-   */
-  get gameFlavors(): GameFlavors[] {
-    const edition = this.#edition();
-    const flavors: GameFlavors[] = [];
-
-    if (!edition.registered) {
-      flavors.push(GameFlavors.shareware);
-    }
-
-    if (edition.hipnotic) {
-      flavors.push(GameFlavors.hipnotic);
-    }
-
-    if (edition.rogue) {
-      flavors.push(GameFlavors.rogue);
-    }
-
-    return flavors;
   }
 
   /**
@@ -77,28 +68,30 @@ export class CommonEngineAPI {
   }
 
   /**
-   * Make sure to free the variable in shutdown().
+   * Registers a game variable of this realm. Make sure to free the variable in shutdown().
+   * @param options Range (`min`, `max`, `integer`: every change is kept within it) and a change callback for the game
+   * code that owns the variable, which lives as long as the variable, not as long as a map's event bus.
    * @see {@link Cvar}
    * @returns The created variable.
    */
-  RegisterCvar(name: string, value: string, flags = 0, description: string | null = null): Cvar {
-    return new Cvar(name, value, flags | Cvar.FLAG.GAME, description);
+  RegisterCvar(name: string, value: string, flags = 0, description: string | null = null, options: CvarOptions = {}): Cvar {
+    return new Cvar(name, value, flags | Cvar.FLAG.GAME | this._cvarRealmFlag, description, options);
   }
 
   ConsolePrint(msg: string, color = new Vector(1.0, 1.0, 1.0)): void {
-    Con.Print(msg, color);
+    this._console.Print(msg, color);
   }
 
   ConsoleWarning(msg: string): void {
-    Con.PrintWarning(msg);
+    this._console.PrintWarning(msg);
   }
 
   ConsoleError(msg: string): void {
-    Con.PrintError(msg);
+    this._console.PrintError(msg);
   }
 
   ConsoleDebug(str: string): void {
-    Con.DPrint(str);
+    this._console.DPrint(str);
   }
 
   /**

@@ -10,10 +10,10 @@ The renderer owns a few effects of its own (bloom, underwater fog, screen-warp).
 
 | Method | Description |
 | --- | --- |
-| `setStack(stack, options?)` | Replace the stack of a channel with new entries. Applied on the next rendered frame, or cross-faded over `options.fade` seconds. |
-| `clearStack(channel?)` | Remove the stack of a channel at once, of every channel without a name. Pulses that are running end on their own. |
-| `hasStack(channel?): boolean` | Returns `true` when a stack is set and meant to stay. Pulses and entries that are fading out do not count. |
-| `pulse(descriptor, options?)` | Start an entry that fades in, holds, fades out and is gone. See "Pulses". |
+| `SetStack(stack, options?)` | Replace the stack of a channel with new entries. Applied on the next rendered frame, or cross-faded over `options.fade` seconds. |
+| `ClearStack(channel?)` | Remove the stack of a channel at once, of every channel without a name. Pulses that are running end on their own. |
+| `HasStack(channel?): boolean` | Returns `true` when a stack is set and meant to stay. Pulses and entries that are fading out do not count. |
+| `Pulse(descriptor, options?)` | Start an entry that fades in, holds, fades out and is gone. See "Pulses". |
 
 Import the types from `GameInterfaces.ts`:
 
@@ -31,23 +31,23 @@ const stack: PostProcessStack = [
   { id: 'blur',        settings: { radius: 6.0 } },
 ];
 
-this.engine.PostProcess.setStack(stack);
+this.engine.PostProcess.SetStack(stack);
 ```
 
 To revert to the normal look:
 
 ```ts
-this.engine.PostProcess.clearStack();
+this.engine.PostProcess.ClearStack();
 ```
 
 ## Fading between stacks
 
-`setStack(stack, { fade })` cross-fades from the previous stack of the channel to the new one over `fade` seconds, so a menu does not have to snap its blur on:
+`SetStack(stack, { fade })` cross-fades from the previous stack of the channel to the new one over `fade` seconds, so a menu does not have to snap its blur on:
 
 ```ts
-this.engine.PostProcess.setStack(buymenuStack, { fade: 0.25 });
+this.engine.PostProcess.SetStack(buymenuStack, { fade: 0.25 });
 // later
-this.engine.PostProcess.setStack([], { fade: 0.25 });
+this.engine.PostProcess.SetStack([], { fade: 0.25 });
 ```
 
 - An entry that is new fades in from nothing, an entry that is gone fades out and is then removed, and an entry that stays moves from its old settings to its new ones.
@@ -61,7 +61,7 @@ this.engine.PostProcess.setStack([], { fade: 0.25 });
 A pulse is an entry that removes itself: a damage flash, the moment of a pickup, a berserk surge on the grade.
 
 ```ts
-this.engine.PostProcess.pulse({
+this.engine.PostProcess.Pulse({
   id: 'color-grade',
   key: 'damage',
   settings: { saturation: 0.4, tintColor: new Vector(1, 0, 0), tintStrength: 0.5 },
@@ -72,11 +72,11 @@ this.engine.PostProcess.pulse({
 - `timing` is in seconds, parts that are left out are zero. The pulse is nothing at its start, full strength after `fadeIn`, held for `hold`, and nothing again after `fadeOut`, when the engine removes it. A pulse without any duration shows for one frame.
 - Starting a pulse with a `key` that is already running starts it over instead of stacking a second one. Without a key every call is its own pulse.
 - `placement: 'below'` puts the pulse in front of the stack entries of its channel, so that the stack is applied over it; `'above'` (the default) puts it behind them. Pulses of one placement are applied in the order they were started.
-- `clearStack()` does not end a pulse.
+- `ClearStack()` does not end a pulse.
 
 ## Channels
 
-`setStack(stack, { channel })` and `pulse(descriptor, { channel })` take a channel name, `'default'` when left out. A channel has its own stack, which is replaced and cleared on its own, so the HUD can own the powerup tint and the gameplay code the death grade without knowing about each other. Channels are composed in the order they were first used; within a channel the order is the pulses placed below, the stack, then the pulses placed above.
+`SetStack(stack, { channel })` and `Pulse(descriptor, { channel })` take a channel name, `'default'` when left out. A channel has its own stack, which is replaced and cleared on its own, so the HUD can own the powerup tint and the gameplay code the death grade without knowing about each other. Channels are composed in the order they were first used; within a channel the order is the pulses placed below, the stack, then the pulses placed above.
 
 ## Several entries of one effect
 
@@ -141,10 +141,10 @@ const gameoverStack: PostProcessStack = [
 ];
 
 // Activate when the game ends
-this.engine.PostProcess.setStack(gameoverStack);
+this.engine.PostProcess.SetStack(gameoverStack);
 
 // Remove when returning to normal play
-this.engine.PostProcess.clearStack();
+this.engine.PostProcess.ClearStack();
 ```
 
 ### Blurred desaturation while a menu is open
@@ -156,11 +156,11 @@ const buymenuStack: PostProcessStack = [
 ];
 
 onMenuOpen(): void {
-  this.engine.PostProcess.setStack(buymenuStack);
+  this.engine.PostProcess.SetStack(buymenuStack);
 }
 
 onMenuClose(): void {
-  this.engine.PostProcess.clearStack();
+  this.engine.PostProcess.ClearStack();
 }
 ```
 
@@ -181,11 +181,11 @@ const berserkStack: PostProcessStack = [
 ];
 
 onBerserkPickup(): void {
-  this.engine.PostProcess.setStack(berserkStack);
+  this.engine.PostProcess.SetStack(berserkStack);
 }
 
 onBerserkExpired(): void {
-  this.engine.PostProcess.clearStack();
+  this.engine.PostProcess.ClearStack();
 }
 ```
 

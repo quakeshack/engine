@@ -413,6 +413,8 @@ void describe('ServerMessages.writeEntitiesToClient with attachments', () => {
     const states = new Map<number, ServerEntityState>();
     const client = {
       state: 0,
+      entityUpdatesPending: 0,
+      entityUpdateWaits: [],
       getEntityState(num: number): ServerEntityState {
         if (!states.has(num)) {
           states.set(num, new ServerEntityState(num));
@@ -428,11 +430,11 @@ void describe('ServerMessages.writeEntitiesToClient with attachments', () => {
     } as unknown as Server;
 
     for (const edict of world.edicts) {
-      Object.assign(edict.entity!, { classname: 'test', model: 'x', colormap: 0, skin: 0, effects: 0, alpha: 1, velocity: new Vector(), maxs: new Vector(), mins: new Vector(), nextthink: 0, view_ofs: new Vector() });
+      Object.assign(edict.entity!, { classname: 'test', model: 'x', colormap: 0, skin: 0, effects: 0, alpha: 1, velocity: new Vector(), maxs: new Vector(), mins: new Vector(), nextthink: 0, view_ofs: new Vector(), absmin: new Vector(), absmax: new Vector() });
     }
 
     // edict 0 is the world and edict 1 the client, which is always included; the others follow the PVS
-    new ServerMessages(sv).writeEntitiesToClient(world.edicts[1], new SzBuffer(4096, 'attachment test'));
+    new ServerMessages(sv).writeEntitiesToClient(world.edicts[1], new SzBuffer(4096, 'attachment test'), 0);
 
     return (num) => client.getEntityState(num);
   }

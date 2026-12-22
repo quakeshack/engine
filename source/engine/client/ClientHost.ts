@@ -21,7 +21,7 @@ import type { AliasModel } from '../common/model/AliasModel.ts';
 import type { ServerSaveState, ViewthingState } from '../common/ServerController.ts';
 import { eventBus } from '../common/EventBus.ts';
 import Vector from '../../shared/Vector.ts';
-import { content } from '../../shared/Defs.ts';
+import { content, intermissionMode } from '../../shared/Defs.ts';
 import CDAudio from './CDAudio.ts';
 import InviteCommand from './InviteCommand.ts';
 import NavigationDebug from './NavigationDebug.ts';
@@ -86,9 +86,13 @@ export default class ClientHost {
 
     // What the shared console and variables need to know about the server this client is connected to.
     Cmd.forwardToServer = (command) => ClientHost.ForwardToServer(command);
-    Cvar.serverState = {
-      isServerActive: () => clientStaticState.serverController.state.active,
+    Cvar.realmState = {
+      // A remote server runs no local server controller: being connected to it counts as well. A demo is no server.
+      isServerActive: () => clientStaticState.serverController.state.active
+        || (clientStaticState.state === Def.clientConnectionState.connected && !clientStaticState.demoplayback),
       reportedCheats: () => clientStaticState.serverInfo?.sv_cheats,
+      // A demo counts: its map was set up with the values in effect, too.
+      isMapRunning: () => clientRuntimeState.worldmodel !== null,
     };
 
     Cmd.AddCommand('invite', InviteCommand);
@@ -188,7 +192,6 @@ export default class ClientHost {
         maxBytes: rendererCvars.spriteMemory.value * 1048576,
       })),
       textures: { loadImage: (filename) => GLTexture.FromImageFile(filename, true) },
-      keptClientModels: () => Object.keys(clientRuntimeState.clientEntities.tempEntityModels),
     });
     net.Init();
     Pmove.Init();
@@ -201,7 +204,7 @@ export default class ClientHost {
     await R.Init();
     await M.Init();
     await SaveSlots.refresh();
-    await CL.Init();
+    CL.Init();
     ScreenFrame.Init();
     CDAudio.Init();
     IN.Init();
@@ -230,6 +233,8 @@ export default class ClientHost {
 
     eventBus.publish('host.shutting-down');
     Host.isdown = true;
+    // what was typed after `quit` (a key's release, the rest of the line) never runs, and must not keep the configuration from being written
+    Cmd.ClearBuffer();
     Host.WriteConfiguration();
 
     S.Shutdown();
@@ -287,7 +292,7 @@ export default class ClientHost {
     Cmd.AddCommand('color', ClientHost.ColorCommand);
     Host.InitCommands();
 
-    Host.InitLocal(buildConfig?.commitHash ?? undefined, false);
+    Host.InitLocal(buildConfig?.commitHash ?? undefined);
     Host.serverHost?.InitLocal();
 
     clientStaticState.state = Def.clientConnectionState.disconnected;
@@ -317,7 +322,8 @@ export default class ClientHost {
   }
 
   /**
-   * Ends the game the player is in, with a notice, or goes on with the next demo.
+   * Ends the game the player is in: a demo loop goes on with the next demo, a demo ends quietly, and anything else
+   * ends with a notice (`host.alert`).
    * @param message Why it ended.
    */
   static EndGame(message: string): void {
@@ -328,7 +334,15 @@ export default class ClientHost {
       return;
     }
 
+    // A demo ends with whatever disconnect its recording ended with, which is no news to the player watching it.
+    const endedDemo = clientStaticState.demoplayback;
+
     CL.Disconnect();
+
+    if (endedDemo) {
+      return;
+    }
+
     eventBus.publish('host.alert', { title: 'Host.EndGame', message, severity: 'info' });
   }
 
@@ -350,6 +364,8 @@ export default class ClientHost {
 
   /** Quits immediately, no confirmation — used once the player has already confirmed (e.g. the quit dialog's Yes). */
   static ForceQuit(): void {
+    // leave the game first, as Quake does: the server hears it from the client, and the frame that ran `quit` reads no more from it
+    CL.Disconnect();
     ClientHost.#ShutdownServer();
 
     com.Shutdown();
@@ -395,7 +411,7 @@ export default class ClientHost {
       return { ok: false, reason: 'Not playing a local game.' };
     }
 
-    if (clientRuntimeState.intermission !== 0) {
+    if (clientRuntimeState.intermission !== intermissionMode.NONE) {
       return { ok: false, reason: 'Can\'t save in intermission.' };
     }
 
@@ -667,6 +683,11 @@ export default class ClientHost {
     Cmd.Execute();
     FrameProfiler.end();
 
+    if (Host.isdown) {
+      // a command quit, and the subsystems the rest of the frame uses are gone
+      return false;
+    }
+
     if (clientStaticState.state === Def.clientConnectionState.connected) {
       FrameProfiler.begin('read messages');
       CL.ReadFromServer();
@@ -848,10 +869,16 @@ export default class ClientHost {
 
   /**
    * Carries out what the game on a server in another realm asked for: that server cannot reset this
-   * client, so a level change or restart arrives here and runs as the matching console command.
+   * client, so a level change or restart arrives here and runs as the matching console command. A
+   * request that arrives after the page stopped that server is dropped.
    * @param request What the server asked for.
    */
   static HandleSessionRequest(request: SessionRequest): void {
+    // a request that crossed with the page stopping that server (its last player left, `quit`) is about a game that is over
+    if (!clientStaticState.serverController.state.active) {
+      return;
+    }
+
     switch (request.kind) {
       case 'changelevel':
         // Asked twice before the first one ran (e.g. two triggers in one frame), the level changes once.
@@ -893,7 +920,6 @@ export default class ClientHost {
     clientStaticState.demonum = -1;
 
     if (clientStaticState.demoplayback) {
-      CL.StopPlayback();
       CL.Disconnect();
     }
 

@@ -9,14 +9,17 @@ import { MeshModel } from '../../source/engine/common/model/MeshModel.ts';
 import { DIST_EPSILON, Pmove } from '../../source/engine/common/Pmove.ts';
 import { BSP29Loader } from '../../source/engine/common/model/loaders/BSP29Loader.ts';
 import { ServerCollision } from '../../source/engine/server/physics/ServerCollision.ts';
-import { AliasCollisionState, CollisionPlane, CollisionTrace, HullCollisionState, MeshCollisionState, SkeletalCollisionState } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { MeshCollisionState, TriangleTraceContext } from '../../source/engine/common/collision/CollisionStates.ts';
+import { EntityHulls } from '../../source/engine/common/collision/EntityHulls.ts';
+import { CollisionPlane, CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 import { IQMLoader } from '../../source/engine/common/model/loaders/IQMLoader.ts';
 import type { IQMModel } from '../../source/engine/common/model/IQMModel.ts';
 import { ServerArea } from '../../source/engine/server/physics/ServerArea.ts';
 
 import { createClipTree, createLegacyHull } from '../support/hulls.ts';
-import { createAxisPlane, createBoxBrushModel, createBrushWorldModel, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource, createPmoveTrace, type MockEntity } from '../support/fixtures.ts';
+import { createAxisPlane, createBoxBrushModel, createBrushWorldModel, createDistantWorld, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource, createPmoveTrace, type MockEntity } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
+import { ScriptedServerCollision } from '../support/ScriptedServerCollision.ts';
 import { createDirectoryFiles, createModelLoadContext } from '../support/modelContext.ts';
 import { IDENTITY_POSE, buildIqm, createTwoJointSpec, type IqmPose } from '../support/iqmBuilder.ts';
 import type { Octree } from '../../source/shared/Octree.ts';
@@ -132,35 +135,30 @@ function createAliasWallModel(frames: AliasModel['frames']): AliasModel {
 
 /** Options of {@link assertMonsterTouchUsesMeshHullFallback}. */
 interface MonsterTouchOptions {
-  /** The model of the blocking entity. */
+  /** The model of the blocking entity: a wall at x = 256 facing -X, 32 wide and high. */
   model: BaseModel;
-  /** The collision state class the blocker is expected to get. */
-  expectedStateCtor: abstract new (...args: never[]) => object;
   /** Changes the blocking entity before it is linked. */
   configureEntity?: (entity: MockEntity) => void;
-  /** The server time. */
-  time?: number;
 }
 
 /**
- * Asserts that a monster moving into a model with no hull falls back to the model's mesh or pose for the touch test.
+ * Asserts that `move` clips a monster against a `SOLID_MESH` entity's bounding box, which is far bigger than its model
+ * here, while anything else is clipped against the model's triangles.
  * @param options What to test.
  */
 function assertMonsterTouchUsesMeshHullFallback({
   model,
-  expectedStateCtor,
   configureEntity = () => {},
-  time = 0.0,
 }: MonsterTouchOptions): void {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
-  const area = new ServerArea(mockedSV(), mockedCollisionModelSource());
-  const movingMonsterEdict = createMockEdict(createMockEntity({
+  const { worldEdict, worldModel } = createDistantWorld();
+  const createMover = (flagsValue: number): ServerEdict => createMockEdict(createMockEntity({
     origin: new Vector(-200, 16, 16),
     mins: Pmove.PLAYER_MINS.copy(),
     maxs: Pmove.PLAYER_MAXS.copy(),
     movetype: moveType.MOVETYPE_WALK,
     solidType: solid.SOLID_SLIDEBOX,
-    flagsValue: flags.FL_MONSTER,
+    flagsValue,
   }));
   const blockerEntity = createMockEntity({
     origin: new Vector(),
@@ -176,40 +174,29 @@ function assertMonsterTouchUsesMeshHullFallback({
   const blockerEdict = createMockEdict(blockerEntity);
 
   withMockEngine(defaultMockEngine({
-    area,
+    area: {
+      tree: { iterateInAABB: () => [blockerEdict].values() },
+      hulls: new EntityHulls(mockedCollisionModelSource()),
+    },
     server: {
-      edicts: [createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP })), blockerEdict],
-      worldmodel: null,
-      models: [null, model],
-      time,
+      edicts: [worldEdict, blockerEdict],
+      worldmodel: worldModel,
+      models: [worldModel, model],
+      time: 0.0,
     },
   }), () => {
-    const collisionState = collision._getEntityCollisionState(blockerEdict);
+    const start = new Vector(-200, 16, 16);
+    const end = new Vector(300, 16, 16);
 
-    assert.ok(collisionState instanceof expectedStateCtor);
+    // The wall at x = 256, less the player's half width.
+    const playerTrace = collision.move(start, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS, end, moveTypes.MOVE_NORMAL, createMover(0));
+    assert.equal(playerTrace.ent, blockerEdict);
+    assertNear(playerTrace.endpos[0], 240 - DIST_EPSILON, 0.001);
 
-    const trace = collision._traceTouch({
-      trace: new CollisionTrace(new Vector(80, 16, 16), {
-        fraction: 1.0,
-        allsolid: false,
-        startsolid: false,
-        plane: new CollisionPlane(new Vector(), 0.0),
-        ent: null,
-      }),
-      start: new Vector(-200, 16, 16),
-      end: new Vector(80, 16, 16),
-      mins: Pmove.PLAYER_MINS.copy(),
-      mins2: Pmove.PLAYER_MINS.copy(),
-      maxs: Pmove.PLAYER_MAXS.copy(),
-      maxs2: Pmove.PLAYER_MAXS.copy(),
-      type: moveTypes.MOVE_NORMAL,
-      passedict: movingMonsterEdict,
-      boxmins: new Vector(-217, 0, -9),
-      boxmaxs: new Vector(97, 32, 49),
-    }, blockerEdict);
-
-    assert.equal(trace.ent, blockerEdict);
-    assert.ok(trace.fraction < 1.0);
+    // The face of the bounding box at x = -160, less the monster's half width.
+    const monsterTrace = collision.move(start, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS, end, moveTypes.MOVE_NORMAL, createMover(flags.FL_MONSTER));
+    assert.equal(monsterTrace.ent, blockerEdict);
+    assertNear(monsterTrace.endpos[0], -176 - DIST_EPSILON, 0.001);
   });
 }
 
@@ -221,7 +208,7 @@ function assertMonsterTouchUsesMeshHullFallback({
  */
 async function loadServerIqm(buffer: ArrayBuffer, collisionGeometry: boolean): Promise<IQMModel> {
   return await new IQMLoader(createModelLoadContext({ loadRenderData: false }))
-    .load(buffer, 'progs/skeletal-wall.iqm', { collisionGeometry, sidecar: true });
+    .load(buffer, 'progs/skeletal-wall.iqm', { collisionGeometry, sidecar: true, playerColors: false });
 }
 
 /**
@@ -251,7 +238,7 @@ function buildSkeletalWall(): ArrayBuffer {
 
 /**
  * Runs a callback with a `SOLID_MESH` entity at the origin that has the model, at the given frame, on a server whose
- * warnings go into `warnings`.
+ * warnings go into `warnings`. Its bounding box reaches from x = -8 to 8 around the wall of {@link buildSkeletalWall}.
  */
 function withSkeletalEntity(
   model: IQMModel,
@@ -261,7 +248,14 @@ function withSkeletalEntity(
 ): void {
   const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
   const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
-  const entity = createMockEntity({ origin: new Vector(), angles: new Vector(), movetype: moveType.MOVETYPE_NONE, solidType: solid.SOLID_MESH });
+  const entity = createMockEntity({
+    origin: new Vector(),
+    angles: new Vector(),
+    mins: new Vector(-8, 0, 0),
+    maxs: new Vector(8, 32, 64),
+    movetype: moveType.MOVETYPE_NONE,
+    solidType: solid.SOLID_MESH,
+  });
   entity.classname = 'monster_test';
   entity.modelindex = 1;
   entity.frame = frame;
@@ -269,7 +263,7 @@ function withSkeletalEntity(
 
   withMockEngine({
     ...defaultMockEngine({
-      area: { tree: { queryAABB() { return [].values(); } } },
+      area: { tree: { iterateInAABB() { return [].values(); } }, hulls: new EntityHulls(mockedCollisionModelSource()) },
       server: { edicts: [worldEdict, edict], worldmodel: null, models: [null, model], time: 0.0 },
     }),
     Con: { Print() {}, DPrint() {}, PrintWarning(message: string) { warnings.push(message); } },
@@ -280,38 +274,49 @@ function withSkeletalEntity(
 
 /**
  * Traces a line through a `SOLID_MESH` entity that has the model, at the entity's frame.
- * @returns The trace and the collision state the entity got.
+ * @returns The trace.
  */
-function traceSkeletalEntity(model: IQMModel, frame: number, start: Vector, end: Vector): { trace: CollisionTrace; state: unknown } {
-  let result: { trace: CollisionTrace; state: unknown } | null = null;
+function traceSkeletalEntity(model: IQMModel, frame: number, start: Vector, end: Vector): CollisionTrace<ServerEdict> {
+  let trace: CollisionTrace<ServerEdict> | null = null;
 
   withSkeletalEntity(model, frame, [], (collision, edict) => {
-    result = { state: collision._getEntityCollisionState(edict), trace: collision.clipMoveToEntity(edict, start, Vector.origin, Vector.origin, end) };
+    trace = collision.clipMoveToEntity(edict, start, Vector.origin, Vector.origin, end);
   });
 
-  return result!;
+  return trace!;
 }
 
 void describe('ServerCollision', () => {
   void test('stationary brush tests preserve exact resting contact', () => {
+    // A player standing on a brush entity, traced with start equal to end: a position test. Touching the brush is free; a
+    // box sunk into it is blocked at fraction 0, where a zero-length sweep would leave the fraction at 1.
     const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
     const model = createBoxBrushModel({ halfExtents: [16, 16, 16] });
+    const brushEdict = createMockEdict(createMockEntity({
+      origin: new Vector(100, 0, 0),
+      modelindex: 1,
+      movetype: moveType.MOVETYPE_PUSH,
+      solidType: solid.SOLID_BSP,
+    }));
     const position = new Vector(100, 0, 40);
 
-    const trace = collision._traceBrushModel(
-      model,
-      position,
-      Pmove.PLAYER_MINS,
-      Pmove.PLAYER_MAXS,
-      position,
-      new Vector(100, 0, 0),
-      Vector.origin,
-    );
+    withMockEngine(defaultMockEngine({
+      server: { edicts: [createDistantWorld().worldEdict, brushEdict], worldmodel: null, models: [null, model] },
+    }), () => {
+      const trace = collision.clipMoveToEntity(brushEdict, position, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS, position);
 
-    assert.equal(trace.startsolid, false);
-    assert.equal(trace.allsolid, false);
-    assert.equal(trace.fraction, 1.0);
-    assert.deepEqual([...trace.endpos], [...position]);
+      assert.equal(trace.startsolid, false);
+      assert.equal(trace.allsolid, false);
+      assert.equal(trace.fraction, 1.0);
+      assert.deepEqual([...trace.endpos], [...position]);
+
+      const sunk = new Vector(100, 0, 39.9);
+      const sunkTrace = collision.clipMoveToEntity(brushEdict, sunk, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS, sunk);
+
+      assert.equal(sunkTrace.startsolid, true);
+      assert.equal(sunkTrace.allsolid, true);
+      assert.equal(sunkTrace.fraction, 0.0);
+    });
   });
 
   void describe('move', () => {
@@ -335,7 +340,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -383,7 +388,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -409,9 +414,8 @@ void describe('ServerCollision', () => {
     });
 
     void test('prefers a later legacy hull hit over an earlier world brush point hit', () => {
-      const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const worldModel = createBoxBrushModel({ halfExtents: [16, 16, 16], name: 'world-brush' });
-      // _clipMoveToHullState is stubbed below and never touches this, but a non-empty
+      // The script answers every hull trace and never touches this, but a non-empty
       // array is required to represent a world that has legacy hulls at all (BSP29/BSP2),
       // which is what this test's hull-preference scenario is about.
       worldModel.hulls = [{}] as unknown as BrushModel['hulls'];
@@ -426,7 +430,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -436,15 +440,16 @@ void describe('ServerCollision', () => {
           worldmodel: worldModel,
         },
       }), () => {
-        collision._traceBrushModel = () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false }));
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          traceBrushModel: () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false })),
+          clipMoveToHullState: (state, start, mins, maxs, end) => {
+            if (state.ent !== worldEdict) {
+              return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            }
 
-        collision._clipMoveToHullState = (state, start, mins, maxs, end) => {
-          if (state.ent !== worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
-          }
-
-          return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
-        };
+            return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: worldEdict, inopen: true, inwater: false });
+          },
+        });
 
         const trace = collision.move(
           new Vector(0, 0, 0),
@@ -497,7 +502,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -560,7 +565,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -589,10 +594,9 @@ void describe('ServerCollision', () => {
     });
 
     void test('prefers a later legacy hull hit over an earlier unrotated BSP entity brush point hit', () => {
-      const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const worldModel = createBoxBrushModel({ halfExtents: [16, 16, 16], name: 'world-brush', submodel: false });
       const entityModel = createBoxBrushModel({ halfExtents: [8, 8, 8], name: '*clip-brush' });
-      // _clipMoveToHullState is stubbed below and never touches this, but a non-empty
+      // The script answers every hull trace and never touches this, but a non-empty
       // array is required to represent an entity model with legacy hulls (BSP29/BSP2),
       // which is what this test's hull-preference scenario is about.
       entityModel.hulls = [{}] as unknown as BrushModel['hulls'];
@@ -609,7 +613,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [bspEdict].values();
             },
           },
@@ -620,21 +624,22 @@ void describe('ServerCollision', () => {
           models: [null, entityModel],
         },
       }), () => {
-        collision._traceBrushModel = (model, _start, _mins, _maxs, end) => {
-          if (model === entityModel) {
-            return createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false });
-          }
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          traceBrushModel: (model, _start, _mins, _maxs, end) => {
+            if (model === entityModel) {
+              return createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false });
+            }
 
-          return createPmoveTrace({ endpos: end.copy(), fraction: 1.0, allsolid: false, startsolid: false, normal: new Vector(), dist: 0.0, inopen: true, inwater: false });
-        };
+            return createPmoveTrace({ endpos: end.copy(), fraction: 1.0, allsolid: false, startsolid: false, normal: new Vector(), dist: 0.0, inopen: true, inwater: false });
+          },
+          clipMoveToHullState: (state, _start, _mins, _maxs, end) => {
+            if (state.ent !== bspEdict) {
+              return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            }
 
-        collision._clipMoveToHullState = (state, _start, _mins, _maxs, end) => {
-          if (state.ent !== bspEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
-          }
-
-          return new CollisionTrace(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
-        };
+            return new CollisionTrace<ServerEdict>(new Vector(50, 0, 0), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -50), ent: bspEdict, inopen: true, inwater: false });
+          },
+        });
 
         const trace = collision.move(
           new Vector(0, 0, 0),
@@ -652,7 +657,6 @@ void describe('ServerCollision', () => {
     });
 
     void test('expands missile traces for monster broadphase and narrowphase', () => {
-      const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
       const monsterEntity = createMockEntity({
         origin: new Vector(50, 12, 0),
@@ -672,7 +676,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB(boxmins, boxmaxs) {
+            iterateInAABB(boxmins, boxmaxs) {
               queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
 
               const overlapsMonster = !(
@@ -693,15 +697,17 @@ void describe('ServerCollision', () => {
           worldmodel: null,
         },
       }), () => {
-        collision._clipMoveToEntityWithState = (state, start, mins, maxs, end) => {
-          traceCalls.push({ ent: state.ent, mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          clipMoveToEntityWithState: (state, start, mins, maxs, end) => {
+            traceCalls.push({ ent: state.ent, mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
-          if (state.ent === worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
-          }
+            if (state.ent === worldEdict) {
+              return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null });
+            }
 
-          return new CollisionTrace(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
-        };
+            return new CollisionTrace<ServerEdict>(new Vector(25, 0, 0), { fraction: 0.25, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), 0.0), ent: monsterEdict });
+          },
+        });
 
         const start = new Vector(0, 0, 0);
         const end = new Vector(100, 0, 0);
@@ -734,7 +740,6 @@ void describe('ServerCollision', () => {
     void test('clips monster touches against MeshModel SOLID_MESH entities through the hull fallback', () => {
       assertMonsterTouchUsesMeshHullFallback({
         model: createWallMeshModel(256),
-        expectedStateCtor: MeshCollisionState,
       });
     });
 
@@ -743,7 +748,6 @@ void describe('ServerCollision', () => {
         model: createAliasWallModel([
           createAliasWallFrame('idle', 256),
         ]),
-        expectedStateCtor: AliasCollisionState,
         configureEntity(entity) {
           entity.frame = 0;
         },
@@ -751,7 +755,6 @@ void describe('ServerCollision', () => {
     });
 
     void test('queries area-linked entities and filters skipped or out-of-bounds touches', () => {
-      const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
       const passedict = createMockEdict(createMockEntity({
         mins: new Vector(-16, -16, -24),
@@ -783,7 +786,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB(boxmins, boxmaxs) {
+            iterateInAABB(boxmins, boxmaxs) {
               queryCalls.push({ boxmins: boxmins.copy(), boxmaxs: boxmaxs.copy() });
               return [passedict, triggerEdict, offBoundsEdict, blockingEdict].values();
             },
@@ -794,15 +797,17 @@ void describe('ServerCollision', () => {
           worldmodel: null,
         },
       }), () => {
-        collision._clipMoveToEntityWithState = (state, start, mins, maxs, end) => {
-          traceCalls.push({ ent: state.ent, start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          clipMoveToEntityWithState: (state, start, mins, maxs, end) => {
+            traceCalls.push({ ent: state.ent, start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
-          if (state.ent === worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
-          }
+            if (state.ent === worldEdict) {
+              return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            }
 
-          return new CollisionTrace(new Vector(20, 40, 40), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: state.ent, inopen: true, inwater: false });
-        };
+            return new CollisionTrace<ServerEdict>(new Vector(20, 40, 40), { fraction: 0.5, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: state.ent, inopen: true, inwater: false });
+          },
+        });
 
         const start = new Vector(10, 20, 30);
         const mins = new Vector(-4, -5, -6);
@@ -834,7 +839,6 @@ void describe('ServerCollision', () => {
     });
 
     void test('keeps the nearest hit across multi-entity clip chains', () => {
-      const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
       const farEdict = createMockEdict(createMockEntity({
         origin: new Vector(72, 0, 0),
@@ -854,7 +858,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [farEdict, nearEdict].values();
             },
           },
@@ -864,19 +868,21 @@ void describe('ServerCollision', () => {
           worldmodel: null,
         },
       }), () => {
-        collision._clipMoveToEntityWithState = (state, start, mins, maxs, end) => {
-          traceCalls.push({ ent: state.ent, start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          clipMoveToEntityWithState: (state, start, mins, maxs, end) => {
+            traceCalls.push({ ent: state.ent, start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy() });
 
-          if (state.ent === worldEdict) {
-            return new CollisionTrace(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
-          }
+            if (state.ent === worldEdict) {
+              return new CollisionTrace<ServerEdict>(end.copy(), { fraction: 1.0, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(), 0.0), ent: null, inopen: false, inwater: false });
+            }
 
-          if (state.ent === farEdict) {
-            return new CollisionTrace(new Vector(60, 0, 0), { fraction: 0.6, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -60), ent: farEdict });
-          }
+            if (state.ent === farEdict) {
+              return new CollisionTrace<ServerEdict>(new Vector(60, 0, 0), { fraction: 0.6, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -60), ent: farEdict });
+            }
 
-          return new CollisionTrace(new Vector(20, 0, 0), { fraction: 0.2, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: nearEdict, inopen: true, inwater: false });
-        };
+            return new CollisionTrace<ServerEdict>(new Vector(20, 0, 0), { fraction: 0.2, allsolid: false, startsolid: false, plane: new CollisionPlane(new Vector(-1, 0, 0), -20), ent: nearEdict, inopen: true, inwater: false });
+          },
+        });
 
         const trace = collision.move(
           new Vector(0, 0, 0),
@@ -912,7 +918,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -954,7 +960,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -979,47 +985,15 @@ void describe('ServerCollision', () => {
     });
 
     void test('queries only overlapping mesh triangles from the cached local broadphase', () => {
-      const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const meshModel = createDoubleWallMeshModel(0, 256);
-      const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
-      const meshEntity = createMockEntity({
-        origin: new Vector(),
-        angles: new Vector(),
-        movetype: moveType.MOVETYPE_NONE,
-        solidType: solid.SOLID_MESH,
-      });
-      meshEntity.modelindex = 1;
-      const meshEdict = createMockEdict(meshEntity);
+      const meshEdict = createMockEdict(createMockEntity({ origin: new Vector(), angles: new Vector(), solidType: solid.SOLID_MESH }));
+      const adapter = new MeshCollisionState(meshEdict, meshModel).createTriangleAdapter(0.0);
+      assert.notEqual(adapter, null);
 
-      withMockEngine(defaultMockEngine({
-        area: {
-          tree: {
-            queryAABB() {
-              return [].values();
-            },
-          },
-        },
-        server: {
-          edicts: [worldEdict, meshEdict],
-          worldmodel: null,
-          models: [null, meshModel],
-        },
-      }), () => {
-        const state = collision._getEntityCollisionState(meshEdict);
+      const triangleTrace = new TriangleTraceContext(meshEdict, adapter!, new Vector(-10, 16, 16), Vector.origin, Vector.origin, new Vector(10, 16, 16));
 
-        assert.ok(state instanceof MeshCollisionState);
-
-        const triangleTrace = collision._createTriangleTraceContext(
-          state,
-          new Vector(-10, 16, 16),
-          Vector.origin,
-          Vector.origin,
-          new Vector(10, 16, 16),
-        );
-
-        assert.notEqual(triangleTrace, null);
-        assert.deepEqual([...triangleTrace!.getCandidateTriangleIndices()].sort((a, b) => a - b), [0, 1]);
-      });
+      // The near wall's two triangles, not the far wall's at x = 256.
+      assert.deepEqual([...triangleTrace.iterateCandidateTriangleIndices()].sort((a, b) => a - b), [0, 1]);
     });
 
     void test('traces AliasModel SOLID_MESH entities through the shared triangle path', () => {
@@ -1041,7 +1015,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1080,6 +1054,8 @@ void describe('ServerCollision', () => {
       const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
       const aliasEntity = createMockEntity({
         origin: new Vector(),
+        mins: new Vector(-8, 0, 0),
+        maxs: new Vector(8, 32, 32),
         movetype: moveType.MOVETYPE_NONE,
         solidType: solid.SOLID_MESH,
       });
@@ -1090,6 +1066,7 @@ void describe('ServerCollision', () => {
 
       withMockEngine({
         ...defaultMockEngine({
+          area: { hulls: new EntityHulls(mockedCollisionModelSource()) },
           server: {
             edicts: [worldEdict, aliasEdict],
             worldmodel: null,
@@ -1098,8 +1075,12 @@ void describe('ServerCollision', () => {
         }),
         Con: { Print() {}, DPrint() {}, PrintWarning(message: string) { warnings.push(message); } },
       }, () => {
-        assert.ok(collision._getEntityCollisionState(aliasEdict) instanceof HullCollisionState);
-        assert.ok(collision._getEntityCollisionState(aliasEdict) instanceof HullCollisionState);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          // The face of the bounding box at x = -8, not the wall at x = 0.
+          const trace = collision.clipMoveToEntity(aliasEdict, new Vector(-32, 16, 16), Vector.origin, Vector.origin, new Vector(32, 16, 16));
+          assert.equal(trace.ent, aliasEdict);
+          assertNear(trace.endpos[0], -8 - DIST_EPSILON, 0.001);
+        }
       });
 
       assert.equal(warnings.length, 1);
@@ -1146,7 +1127,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1185,28 +1166,28 @@ void describe('ServerCollision', () => {
         const upper = [new Vector(-32, 16, 48), new Vector(32, 16, 48)] as const;
         const lower = [new Vector(-32, 16, 16), new Vector(32, 16, 16)] as const;
 
+        // Only a triangle reports a joint: the bounding box (from x = -8) would report none.
         const restUpper = traceSkeletalEntity(model, 0, ...upper);
-        assert.ok(restUpper.state instanceof SkeletalCollisionState);
-        assertNear(restUpper.trace.endpos[0], -DIST_EPSILON, 1e-4);
-        assert.equal(restUpper.trace.joint, model.getTagIndex('torso'));
-        assert.deepEqual([...restUpper.trace.plane.normal], [-1, 0, 0]);
+        assertNear(restUpper.endpos[0], -DIST_EPSILON, 1e-4);
+        assert.equal(restUpper.joint, model.getTagIndex('torso'));
+        assert.deepEqual([...restUpper.plane.normal], [-1, 0, 0]);
 
         // Frame 1 moves only the upper half: the posed triangles are traced, not the rest pose.
         const pushedUpper = traceSkeletalEntity(model, 1, ...upper);
-        assertNear(pushedUpper.trace.endpos[0], 16 - DIST_EPSILON, 1e-4);
-        assert.equal(pushedUpper.trace.joint, model.getTagIndex('torso'));
+        assertNear(pushedUpper.endpos[0], 16 - DIST_EPSILON, 1e-4);
+        assert.equal(pushedUpper.joint, model.getTagIndex('torso'));
 
         const pushedLower = traceSkeletalEntity(model, 1, ...lower);
-        assertNear(pushedLower.trace.endpos[0], -DIST_EPSILON, 1e-4);
-        assert.equal(pushedLower.trace.joint, model.getTagIndex('legs'));
+        assertNear(pushedLower.endpos[0], -DIST_EPSILON, 1e-4);
+        assert.equal(pushedLower.joint, model.getTagIndex('legs'));
       });
 
       void test('a frame number past the model holds the last frame, and a miss reports no joint', async () => {
         const model = await loadServerIqm(buildSkeletalWall(), true);
-        const { trace } = traceSkeletalEntity(model, 7, new Vector(-32, 16, 48), new Vector(32, 16, 48));
+        const trace = traceSkeletalEntity(model, 7, new Vector(-32, 16, 48), new Vector(32, 16, 48));
         assertNear(trace.endpos[0], 16 - DIST_EPSILON, 1e-4);
 
-        const miss = traceSkeletalEntity(model, 0, new Vector(-32, 48, 48), new Vector(32, 48, 48)).trace;
+        const miss = traceSkeletalEntity(model, 0, new Vector(-32, 48, 48), new Vector(32, 48, 48));
         assert.equal(miss.fraction, 1.0);
         assert.equal(miss.joint, -1);
       });
@@ -1217,8 +1198,13 @@ void describe('ServerCollision', () => {
         const warnings: string[] = [];
 
         withSkeletalEntity(model, 0, warnings, (collision, edict) => {
-          assert.ok(collision._getEntityCollisionState(edict) instanceof HullCollisionState);
-          assert.ok(collision._getEntityCollisionState(edict) instanceof HullCollisionState);
+          for (let attempt = 0; attempt < 2; attempt++) {
+            // The face of the bounding box at x = -8, not the wall at x = 0, and no joint.
+            const trace = collision.clipMoveToEntity(edict, new Vector(-32, 16, 16), Vector.origin, Vector.origin, new Vector(32, 16, 16));
+            assert.equal(trace.ent, edict);
+            assertNear(trace.endpos[0], -8 - DIST_EPSILON, 0.001);
+            assert.equal(trace.joint, -1);
+          }
         });
 
         assert.equal(warnings.length, 1);
@@ -1229,7 +1215,7 @@ void describe('ServerCollision', () => {
         // With the winding turned round, the near faces would face away from the trace and the far side would be hit.
         const file = await createDirectoryFiles(new URL('../fixtures/skeletal/', import.meta.url)).LoadFile('player.iqm');
         const model = await loadServerIqm(file!, true);
-        const { trace } = traceSkeletalEntity(model, 0, new Vector(-100, 0, 20), new Vector(100, 0, 20));
+        const trace = traceSkeletalEntity(model, 0, new Vector(-100, 0, 20), new Vector(100, 0, 20));
 
         assert.ok(trace.fraction < 1.0);
         assert.ok(trace.endpos[0] < 0, `hit at x = ${trace.endpos[0]}`);
@@ -1239,7 +1225,6 @@ void describe('ServerCollision', () => {
     });
 
     void test('keeps rotated BSP point traces on the brush path', () => {
-      const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const entityModel = createBoxBrushModel({ halfExtents: [8, 8, 8], name: '*rotating-brush' });
       const bspEntity = createMockEntity({
         origin: new Vector(32, 0, 0),
@@ -1253,7 +1238,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1264,11 +1249,12 @@ void describe('ServerCollision', () => {
           models: [null, entityModel],
         },
       }), () => {
-        collision._traceBrushModel = () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false }));
-
-        collision._clipMoveToHullState = () => {
-          throw new Error('rotated BSP point traces should not use legacy hull fallback');
-        };
+        const collision = new ScriptedServerCollision(mockedSV(), mockedCollisionModelSource(), {
+          traceBrushModel: () => (createPmoveTrace({ endpos: new Vector(25, 0, 0), fraction: 0.25, allsolid: false, startsolid: false, normal: new Vector(-1, 0, 0), dist: -25, inopen: true, inwater: false })),
+          clipMoveToHullState: () => {
+            throw new Error('rotated BSP point traces should not use legacy hull fallback');
+          },
+        });
 
         const trace = collision.clipMoveToEntity(
           bspEdict,
@@ -1332,7 +1318,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1342,13 +1328,13 @@ void describe('ServerCollision', () => {
           worldmodel: { hulls: [worldHull] },
         },
       }), () => {
-        assert.equal(collision.staticWorldContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
-        assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+        assert.equal(collision.pointContents(new Vector(100, 0, 0)), content.CONTENT_EMPTY);
+        assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
       });
     });
   });
 
-  void describe('staticWorldContents', () => {
+  void describe('pointContents', () => {
     void test('uses brush-backed world solids before leaf contents', () => {
       const collision = new ServerCollision(mockedSV(), mockedCollisionModelSource());
       const worldModel = createBrushWorldModel({ halfExtents: [16, 16, 16] });
@@ -1357,7 +1343,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1367,8 +1353,8 @@ void describe('ServerCollision', () => {
           worldmodel: worldModel,
         },
       }), () => {
-        assert.equal(collision.staticWorldContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
-        assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
+        assert.equal(collision.pointContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
+        assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_EMPTY);
       });
     });
 
@@ -1381,7 +1367,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1391,7 +1377,7 @@ void describe('ServerCollision', () => {
           worldmodel: worldModel,
         },
       }), () => {
-        assert.equal(collision.staticWorldContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
+        assert.equal(collision.pointContents(new Vector(-100, 0, 0)), content.CONTENT_WATER);
       });
     });
   });
@@ -1409,7 +1395,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1435,7 +1421,7 @@ void describe('ServerCollision', () => {
       withMockEngine(defaultMockEngine({
         area: {
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1494,7 +1480,7 @@ void describe('ServerCollision', () => {
             },
           },
           tree: {
-            queryAABB() {
+            iterateInAABB() {
               return [].values();
             },
           },
@@ -1568,7 +1554,7 @@ void describe('ServerArea', () => {
 
     // Only the box query is called while touching links.
     area.tree = {
-      queryAABB() {
+      iterateInAABB() {
         return [subjectEdict, triggerEdict].values();
       },
     } as unknown as Octree<ServerEdict>;
@@ -1585,6 +1571,63 @@ void describe('ServerArea', () => {
     assert.equal(touchedEntities.length, 1);
     assert.equal(touchedEntities[0].spawnflags, 1234);
     assert.equal(touchedEntities[0].other, subjectEntity);
+  });
+
+  void describe('linkEdict padding', () => {
+    /**
+     * Links an entity of a 32 by 32 by 56 box at (100, 200, 300) and returns its absolute box.
+     * @param configure Sets the members the scenario needs.
+     * @returns The absolute box after linking, as plain arrays.
+     */
+    function linkedBox(configure: (entity: MockEntity) => void): { absmin: number[]; absmax: number[] } {
+      const area = new ServerArea(mockedSV(), mockedCollisionModelSource());
+      const entity = createMockEntity({
+        origin: new Vector(100, 200, 300),
+        mins: new Vector(0, 0, 0),
+        maxs: new Vector(32, 32, 56),
+        solidType: solid.SOLID_NOT,
+      });
+      configure(entity);
+      const edict = createMockEdict(entity, 1);
+
+      withMockEngine(defaultMockEngine({
+        server: {
+          edicts: [createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }), 0), edict],
+        },
+      }), () => {
+        area.linkEdict(edict);
+      });
+
+      return { absmin: [...entity.absmin], absmax: [...entity.absmax] };
+    }
+
+    void test('links the bare box of an entity that asks for no padding, an item flag notwithstanding', () => {
+      assert.deepEqual(linkedBox((entity) => {
+        entity.flags = flags.FL_ITEM;
+      }), { absmin: [100, 200, 300], absmax: [132, 232, 356] });
+      assert.deepEqual(linkedBox((entity) => {
+        entity.linkPadding = null;
+      }), { absmin: [100, 200, 300], absmax: [132, 232, 356] });
+    });
+
+    void test('widens the box by the padding the entity asks for on each side', () => {
+      assert.deepEqual(linkedBox((entity) => {
+        entity.linkPadding = new Vector(15, 15, 0);
+      }), { absmin: [85, 185, 300], absmax: [147, 247, 356] });
+      assert.deepEqual(linkedBox((entity) => {
+        entity.linkPadding = new Vector(1, 1, 1);
+      }), { absmin: [99, 199, 299], absmax: [133, 233, 357] });
+    });
+
+    void test('leaves the padding as it was, so the entity can share one', () => {
+      const padding = new Vector(1, 1, 1);
+
+      linkedBox((entity) => {
+        entity.linkPadding = padding;
+      });
+
+      assert.deepEqual([...padding], [1, 1, 1]);
+    });
   });
 });
 

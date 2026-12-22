@@ -14,7 +14,7 @@ spawn(): void {
 }
 ```
 
-The same works for client-only entities (`ClientEngineAPI.ModForName`, see [Client Entities](client-entities.md)), and the
+The same works for client-only entities (`ClientEngineAPI.GetModel`, see [Client Entities](client-entities.md)), and the
 same files can be drawn on the screen as HUD elements and screen effects, see [On the screen](#on-the-screen-hud-elements-and-screen-effects).
 
 ## Which format

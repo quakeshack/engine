@@ -14,8 +14,7 @@ never edited by hand. Transport code that only has a name at run time (worker me
 
 | Event | Arguments | Description |
 | - | - | - |
-| com.argv.ready | | `COM.argv`, `COM.rogue`, `COM.hipnotic`, `COM.standard_quake` is now usable. |
-| com.registered | 1. `true` when non-shareware | Original Quake 1 game passed the shareware/registered check. |
+| com.argv.ready | | `COM.argv` is now usable. |
 | com.ready | | `COM` initialized. |
 | com.fs.being | 1. filename | Started working on given filename. |
 | com.fs.end | 1. filename | Finished working on given filename. |
@@ -54,15 +53,16 @@ never edited by hand. Transport code that only has a name at run time (worker me
 
 | Event | Arguments | Description |
 | - | - | - |
-| console.print-line | 1. line | When a full line has been written to the console. |
+| console.print-line | 1. line, 2. severity (`info`, `warning` or `error`) | When a full line has been written to the console. The severity is the most serious of the `Con.Print*` calls that wrote the line (`PrintWarning` is `warning`, `PrintError` is `error`, the rest `info`); the browser prints the line with `console.info`/`warn`/`error` (development builds only), the dedicated server to stdout, or to stderr for a warning or an error. |
 
 ### Cvars
 
 | Event | Arguments | Description |
 | - | - | - |
 | cvar.registered | 1. Cvar name | When a Cvar has been created. A server in a worker reports it to the page's console, see [server-worker.md](server-worker.md). |
-| cvar.changed | 1. Cvar name | When a Cvar has been changed. |
-| cvar.changed.<cvar-name> | 1. Cvar | When a specific Cvar has been changed. |
+| cvar.changed | 1. Cvar name | When the value in effect of a Cvar has been changed, also when a value that waited for the next map is applied (`Cvar.ApplyLatched`). |
+| cvar.changed.<cvar-name> | 1. Cvar | When the value in effect of a specific Cvar has been changed, as `cvar.changed`. |
+| cvar.latched | 1. Cvar name | When the value a Cvar keeps for the next map (`Cvar.pending`, flag `LATCH`) was set or dropped, and the value in effect stayed. The configuration is written and the server worker's mirror forwards it; games do not receive it. See [console.md](console.md#the-latch). |
 
 ### Frontend
 
@@ -84,7 +84,7 @@ never edited by hand. Transport code that only has a name at run time (worker me
 | host.shutting-down | - | Shutting down. Start of `ClientHost.Shutdown`/`DedicatedHost.Shutdown`. |
 | host.shutdown | - | Shut down. End of `ClientHost.Shutdown`/`DedicatedHost.Shutdown`. |
 | host.config.loaded | - | A saved config has been consumed. |
-| host.alert | 1. `HostAlertEvent` (`title`, `message`, `severity`: `'info' \| 'error'`) | `ClientHost.EndGame`/`Host.Error` reporting a fault or an expected end-of-game condition. `Con.PrintError`/`PrintSuccess` already ran unconditionally before this publishes, so it's safe for nothing to be subscribed (e.g. a dedicated server, or before any game module has registered a handler) -- this is purely an opt-in richer presentation, not the only place the message is surfaced. |
+| host.alert | 1. `HostAlertEvent` (`title`, `message`, `severity`: `'info' \| 'error'`) | `ClientHost.EndGame`, or `Host.HandleCrash` recovering from a `HostError`, reporting a fault or an expected end-of-game condition (a kick, a full server, a shutdown). Not published when a demo ends, whatever disconnect its recording ended with. `Con.PrintError`/`PrintSuccess` already ran unconditionally before this publishes, so it's safe for nothing to be subscribed (e.g. a dedicated server, or before any game module has registered a handler) -- this is purely an opt-in richer presentation, not the only place the message is surfaced. |
 | host.quit-requested | - | The `quit` command wants confirmation before actually quitting (skipped when typed directly into an already-open console). The engine has no opinion on what a quit confirmation looks like, or whether one exists at all -- if nothing is subscribed, `quit` simply does nothing until a game module registers a handler. |
 
 ### Network

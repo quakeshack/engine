@@ -193,7 +193,7 @@ export class BSP38Loader extends ModelLoader {
     loadmodel.entities = this.#readString(entitiesLump, 0, entitiesLump.byteLength);
     loadmodel.worldspawnInfo = {};
 
-    for (const currentEntity of COM.ParseEntityLump(loadmodel.entities)) {
+    for (const currentEntity of COM.IterateEntityLump(loadmodel.entities)) {
       if (currentEntity.classname === 'worldspawn') {
         Object.assign(loadmodel.worldspawnInfo, currentEntity);
         break;
@@ -677,7 +677,7 @@ export class BSP38Loader extends ModelLoader {
       const mins = new Vector(-boundary, -boundary, -boundary);
       const maxs = new Vector(boundary, boundary, boundary);
 
-      for (const side of brush.sidesIter()) {
+      for (const side of brush.iterateSides()) {
         const plane = loadmodel.planes[side.planenum];
 
         if (plane.type > 2) {
@@ -963,7 +963,7 @@ export class BSP38Loader extends ModelLoader {
    * areas at a T-junction).
    */
   #parseExplicitPortalKeys(loadmodel: BrushModel): void {
-    for (const ent of COM.ParseEntityLump(loadmodel.entities)) {
+    for (const ent of COM.IterateEntityLump(loadmodel.entities)) {
       if (ent.model === undefined || ent.portal === undefined) {
         continue;
       }

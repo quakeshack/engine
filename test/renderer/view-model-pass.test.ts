@@ -97,7 +97,7 @@ void describe('R.DrawViewModel', () => {
     chase: Chase.active,
     fov: viewCvars.fov,
     gameAPI: clientRuntimeState.gameAPI,
-    viewent: clientRuntimeState.viewent,
+    viewmodelEntity: clientRuntimeState.viewmodelEntity,
     vrect: { ...Camera.refdef.vrect },
     fovY: Camera.refdef.fov_y,
   };
@@ -129,10 +129,10 @@ void describe('R.DrawViewModel', () => {
     Camera.refdef.vrect.height = 400;
     Camera.refdef.fov_y = 70;
 
-    const viewent = new ClientEdict(-1);
-    viewent.model = weaponModel;
-    viewent.origin.setTo(7, 0, 0);
-    clientRuntimeState.viewent = viewent;
+    const viewmodelEntity = new ClientEdict(-1);
+    viewmodelEntity.model = weaponModel;
+    viewmodelEntity.origin.setTo(7, 0, 0);
+    clientRuntimeState.viewmodelEntity = viewmodelEntity;
     clientRuntimeState.gameAPI = { viewmodel: { model: weaponModel, frame: 0, visible: true } } as unknown as ClientGameInterface;
 
     modelRendererRegistry.register(new WeaponRenderer(steps));
@@ -153,7 +153,7 @@ void describe('R.DrawViewModel', () => {
     Chase.active = previous.chase;
     viewCvars.fov = previous.fov;
     clientRuntimeState.gameAPI = previous.gameAPI;
-    clientRuntimeState.viewent = previous.viewent;
+    clientRuntimeState.viewmodelEntity = previous.viewmodelEntity;
     Object.assign(Camera.refdef.vrect, previous.vrect);
     Camera.refdef.fov_y = previous.fovY;
     Camera.UpdateProjection(previous.fovY, previous.vrect.width / previous.vrect.height);
@@ -202,7 +202,7 @@ void describe('R.DrawViewModel', () => {
 
   void test('restores the projection for a model whose renderer is missing', () => {
     mock.method(console, 'assert', () => {});
-    clientRuntimeState.viewent!.model = new BaseModel('models/unknown.bin');
+    clientRuntimeState.viewmodelEntity!.model = new BaseModel('models/unknown.bin');
 
     R.DrawViewModel();
 

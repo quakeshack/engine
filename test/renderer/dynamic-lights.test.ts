@@ -7,7 +7,7 @@ import { publishGlReady } from '../support/glEvents.ts';
 import DynamicLights from '../../source/engine/client/renderer/lighting/DynamicLights.ts';
 import Lightmaps, { LIGHTMAP_BLOCK_SIZE } from '../../source/engine/client/renderer/lighting/Lightmaps.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
-import { ClientDlight } from '../../source/engine/client/ClientEntities.ts';
+import { ClientDynamicLight } from '../../source/engine/client/ClientEntities.ts';
 import * as Def from '../../source/engine/common/Def.ts';
 import { Face, Plane } from '../../source/engine/common/model/BaseModel.ts';
 import { BrushModel, type BrushTexInfo } from '../../source/engine/common/model/BSP.ts';
@@ -56,8 +56,8 @@ function createFloor(): { face: Face; model: BrushModel; root: number } {
  * @param radius How far it reaches.
  * @returns The light, alive until long after the test.
  */
-function createLight(origin: Vector, radius: number): ClientDlight {
-  const light = new ClientDlight();
+function createLight(origin: Vector, radius: number): ClientDynamicLight {
+  const light = new ClientDynamicLight();
 
   light.origin.set(origin);
   light.radius = radius;
@@ -88,11 +88,11 @@ void describe('DynamicLights', () => {
    * @param lights The dynamic lights, the other slots are free.
    * @param collision What `clientCollision` answers.
    */
-  function show(model: BrushModel, lights: ClientDlight[] = [], collision: object = {}): void {
-    const dlights = Array.from({ length: Def.limits.dlights }, (_, index) => lights[index] ?? new ClientDlight());
+  function show(model: BrushModel, lights: ClientDynamicLight[] = [], collision: object = {}): void {
+    const dlights = Array.from({ length: Def.limits.dlights }, (_, index) => lights[index] ?? new ClientDynamicLight());
 
     restores.push(useClientStateOf({
-      state: { time: CLOCK, worldmodel: model, clientEntities: { dlights, getVisibleEntities: () => [] } },
+      state: { time: CLOCK, worldmodel: model, clientEntities: { dlights, iterateVisibleEntities: () => [] } },
       collision,
     }));
   }

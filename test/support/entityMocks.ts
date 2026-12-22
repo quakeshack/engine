@@ -136,7 +136,7 @@ export function createInertEngineApi(overrides: object = {}): ServerGameAPI['eng
     FindByFieldAndValue() {
       return null;
     },
-    FindAllByFieldAndValue() {
+    IterateByFieldAndValue() {
       return [];
     },
     FindInRadius() {

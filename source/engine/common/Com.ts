@@ -8,7 +8,7 @@ import { GeneratedFileStore } from './GeneratedFileStore.ts';
 import { IndexedDbBackend } from './IndexedDbBackend.ts';
 
 import Q from '../../shared/Q.ts';
-import { CorruptedResourceError } from './Errors.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 
 import Cvar from './Cvar.ts';
 import W from './W.ts';
@@ -71,23 +71,19 @@ export default class COM {
   readonly Parse = COM.Parse;
 
   /** Same as the static helper, for code that reaches `COM` through an instance. */
-  readonly ParseEntityLump = COM.ParseEntityLump;
+  readonly IterateEntityLump = COM.IterateEntityLump;
 
   argv: string[] = [];
   searchpaths: SearchPath[] = [];
 
-  hipnotic = false;
-  rogue = false;
-  standard_quake = true;
-  modified = false;
-
+  /** The read-only `registered` variable, 1 when the game data has Quake's `gfx/pop.lmp` (see {@link COM#CheckRegistered}). */
   registered: Cvar | null = null;
 
-  /**
-   * Command line string — starts as a plain string from
-   * {@link COM#InitArgv}, then replaced with a Cvar in {@link COM#Init}.
-   */
-  cmdline: Cvar | string | null = null;
+  /** The read-only `cmdline` variable, made by {@link COM#Init} from the command line {@link COM#InitArgv} was given. */
+  cmdline: Cvar | null = null;
+
+  /** The command line as {@link COM#InitArgv} joined it, until {@link COM#Init} makes the `cmdline` variable of it. */
+  #commandLine = '';
 
   abortController: AbortController | null = null;
 
@@ -144,12 +140,6 @@ export default class COM {
    * @returns parsed token and remaining data
    */
   static Parse(this: void, data: string): ParseResult {
-    // ASCII codes used by Quake's token parser.
-    const CHAR_SPACE = 32; // ' '
-    const CHAR_QUOTE = 34; // '"'
-    const CHAR_LINE_FEED = 10; // '\n'
-    const CHAR_SLASH = 47; // '/'
-
     const length = data.length;
 
     if (length === 0) {
@@ -160,7 +150,7 @@ export default class COM {
 
     // Skip whitespace and // comments.
     while (true) {
-      while (index < length && data.charCodeAt(index) <= CHAR_SPACE) {
+      while (index < length && (data.charCodeAt(index) as CharacterCode) <= CharacterCode.SPACE) {
         index++;
       }
 
@@ -168,23 +158,23 @@ export default class COM {
         return { token: '', data: null };
       }
 
-      if (data.charCodeAt(index) !== CHAR_SLASH || data.charCodeAt(index + 1) !== CHAR_SLASH) {
+      if ((data.charCodeAt(index) as CharacterCode) !== CharacterCode.SLASH || (data.charCodeAt(index + 1) as CharacterCode) !== CharacterCode.SLASH) {
         break;
       }
 
       index += 2;
-      while (index < length && data.charCodeAt(index) !== CHAR_LINE_FEED) {
+      while (index < length && (data.charCodeAt(index) as CharacterCode) !== CharacterCode.LINE_FEED) {
         index++;
       }
     }
 
     // Handle quoted strings.
-    if (data.charCodeAt(index) === CHAR_QUOTE) {
+    if ((data.charCodeAt(index) as CharacterCode) === CharacterCode.QUOTE) {
       const tokenStart = index + 1;
       let cursor = tokenStart;
 
       while (cursor < length) {
-        if (data.charCodeAt(cursor) === CHAR_QUOTE) {
+        if ((data.charCodeAt(cursor) as CharacterCode) === CharacterCode.QUOTE) {
           return {
             token: data.substring(tokenStart, cursor),
             data: data.substring(cursor + 1),
@@ -201,7 +191,7 @@ export default class COM {
 
     // Parse an unquoted token.
     let tokenEnd = index;
-    while (tokenEnd < length && data.charCodeAt(tokenEnd) > CHAR_SPACE) {
+    while (tokenEnd < length && (data.charCodeAt(tokenEnd) as CharacterCode) > CharacterCode.SPACE) {
       tokenEnd++;
     }
 
@@ -220,7 +210,7 @@ export default class COM {
    * parsing the remainder of the lump.
    * @yields one record per entity, in lump order
    */
-  static *ParseEntityLump(this: void, data: string | null): Generator<Record<string, string>> {
+  static *IterateEntityLump(this: void, data: string | null): Generator<Record<string, string>> {
     while (data) {
       const parsed = COM.Parse(data);
       data = parsed.data;
@@ -279,41 +269,25 @@ export default class COM {
     return null;
   }
 
-  async CheckRegistered(): Promise<boolean> { // TODO: consider patching it out or feature flag it
-    const filename = 'gfx/pop.lmp';
-    const h = await this.LoadFile(filename);
+  /**
+   * Sets `registered` when the game data has `gfx/pop.lmp`, which Quake's registered `pak1.pak` carries (and data sets
+   * that stand in for it, such as LibreQuake's), as every Quake engine decides it. Its content is not checked.
+   * @returns True for registered data.
+   */
+  async CheckRegistered(): Promise<boolean> {
+    const registered = await this.LoadOptionalFile('gfx/pop.lmp') !== null;
 
-    if (h === null) {
-      this.con.PrintSuccess('Playing shareware version.\n');
-      eventBus.publish('com.registered', false);
-      return false;
-    }
-
-    // CR: shouldn't be that hard to generate a fake pop.lmp with the same checksum
-    if (CRC16CCITT.Block(new Uint8Array(h)) !== 25990) {
-      throw new CorruptedResourceError(filename, 'not genuine registered version');
-    }
-
-    this.registered!.set(true);
-    this.con.PrintSuccess('Playing registered version.\n');
-    eventBus.publish('com.registered', true);
-    return true;
+    this.registered!.set(registered);
+    this.con.PrintSuccess(registered ? 'Playing registered version.\n' : 'Playing shareware version.\n');
+    return registered;
   }
 
   InitArgv(argv: string[]) {
-    this.cmdline = `${argv.join(' ')} `.substring(0, 256);
+    this.#commandLine = `${argv.join(' ')} `.substring(0, 256);
     this.argv = [...argv];
     if (this.CheckParm('-safe')) {
       this.argv.push('-nosound', '-nocdaudio', '-nomouse');
     }
-    if (this.CheckParm('-rogue')) {
-      this.rogue = true;
-      this.standard_quake = false;
-    } else if (this.CheckParm('-hipnotic')) {
-      this.hipnotic = true;
-      this.standard_quake = false;
-    }
-
     eventBus.publish('com.argv.ready');
   }
 
@@ -321,8 +295,7 @@ export default class COM {
     this.abortController = new AbortController();
 
     this.registered = new Cvar('registered', '0', Cvar.FLAG.READONLY, 'Set to 1, when not playing shareware.');
-    // FIXME: cmdline starts as a string from InitArgv, then becomes a Cvar here
-    this.cmdline = new Cvar('cmdline', this.cmdline as string, Cvar.FLAG.READONLY, 'Command line used to start the game.');
+    this.cmdline = new Cvar('cmdline', this.#commandLine, Cvar.FLAG.READONLY, 'Command line used to start the game.');
 
      
     Cmd.AddCommand('path', () => { this.Path_f(); });
@@ -334,7 +307,7 @@ export default class COM {
 
     await Promise.all([
       this.CheckRegistered(),
-      W.LoadPalette('gfx/palette.lmp'), // CR: we early load the palette here, it's needed in both dedicated and browser processes
+      W.LoadPalette('gfx/palette.lmp'), // here and this early, because the dedicated server needs it as much as the browser
     ]);
 
     this.sys.Print('COM.Init: low-level initialization completed.\n');
@@ -696,7 +669,6 @@ export default class COM {
     if (buildGameDir) {
       await this.AddGameDirectory(effectiveBaseDir);
       if (buildGameDir !== effectiveBaseDir) {
-        this.modified = true;
         this.game = buildGameDir;
         await this.AddGameDirectory(buildGameDir);
       }
@@ -712,23 +684,15 @@ export default class COM {
       await this.AddGameDirectory(defaultBasedir);
     }
 
-    if (this.rogue) {
-      await this.AddGameDirectory('rogue');
-    } else if (this.hipnotic) {
-      await this.AddGameDirectory('hipnotic');
-    }
-
     const gameIdx = this.CheckParm('-game');
     if (gameIdx !== null) {
       const gameArg = this.argv[gameIdx + 1];
       if (gameArg !== undefined) {
-        this.modified = true;
         this.game = gameArg;
         await this.AddGameDirectory(gameArg);
       }
     } else if (defaultGame !== defaultBasedir) {
       this.game = defaultGame;
-      this.modified = true;
       await this.AddGameDirectory(defaultGame);
     }
 

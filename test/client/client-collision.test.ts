@@ -4,37 +4,37 @@ import { describe, test } from 'node:test';
 import Vector from '../../source/shared/Vector.ts';
 import { content, solid } from '../../source/shared/Defs.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
-import ClientCollision from '../../source/engine/client/ClientCollision.ts';
+import { createClientCollision, type ClientCollisionTarget } from '../../source/engine/client/ClientPhysics.ts';
+import type { EntityCollision } from '../../source/engine/common/collision/EntityCollision.ts';
 
 import { createBoxBrushModel, createBrushWorldModel, createLegacyWorldModel, type BrushWorldModelOptions } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
-import type { ClientCollisionTarget } from '../../source/engine/client/ClientCollision.ts';
 
 /**
- * Creates a client collision whose model source only knows the given client world.
+ * Creates the collision of a client whose model source only knows the given client world, as the client builds it.
  * @param worldModel the client's world model
  * @param [models] the client's precached models by index
  * @returns the collision under test
  */
-function createClientCollision(worldModel: BrushModel | null, models: Array<BaseModel | null> = []): ClientCollision {
-  return new ClientCollision({ getWorldEntity: () => null, getWorldModel: () => worldModel, getModelByIndex: (modelIndex) => models[modelIndex] ?? null });
+function createCollision(worldModel: BrushModel | null, models: Array<BaseModel | null> = []): EntityCollision<ClientCollisionTarget> {
+  return createClientCollision({ getWorldEntity: () => null, getWorldModel: () => worldModel, getModelByIndex: (modelIndex) => models[modelIndex] ?? null });
 }
 
 // A wall of 16 units thickness, centered 64 units along +x of the origin: it occupies x in [56, 72].
 const WALL: BrushWorldModelOptions = { axis: 0, center: [64, 0, 0], halfExtents: [8, 8, 8] };
 
-void describe('ClientCollision', () => {
+void describe('client collision', () => {
   void describe('without a world', () => {
     void test('reports empty space at every point', () => {
-      const collision = createClientCollision(null);
+      const collision = createCollision(null);
 
       assert.equal(collision.pointContents(new Vector(1, 2, 3)), content.CONTENT_EMPTY);
     });
 
     void test('lets a trace go the whole way', () => {
-      const collision = createClientCollision(null);
+      const collision = createCollision(null);
       const end = new Vector(100, 0, 0);
       const trace = collision.traceStaticWorldLine(new Vector(0, 0, 0), end);
 
@@ -49,14 +49,14 @@ void describe('ClientCollision', () => {
     const room = () => createLegacyWorldModel(new Vector(-100, -100, -100), new Vector(100, 100, 100));
 
     void test('samples contents through the hull', () => {
-      const collision = createClientCollision(room());
+      const collision = createCollision(room());
 
       assert.equal(collision.pointContents(new Vector(0, 0, 0)), content.CONTENT_EMPTY);
       assert.equal(collision.pointContents(new Vector(150, 0, 0)), content.CONTENT_SOLID);
     });
 
     void test('traces a line through the hull and stops at the room wall', () => {
-      const collision = createClientCollision(room());
+      const collision = createCollision(room());
       const trace = collision.traceStaticWorldLine(new Vector(0, 0, 0), new Vector(200, 0, 0));
 
       assert.ok(trace.fraction < 1.0);
@@ -66,7 +66,7 @@ void describe('ClientCollision', () => {
 
   void describe('pointContents', () => {
     void test('is solid inside brush geometry and empty outside of it', () => {
-      const collision = createClientCollision(createBrushWorldModel(WALL));
+      const collision = createCollision(createBrushWorldModel(WALL));
 
       assert.equal(collision.pointContents(new Vector(64, 0, 0)), content.CONTENT_SOLID);
       assert.equal(collision.pointContents(new Vector(0, 0, 0)), content.CONTENT_EMPTY);
@@ -75,7 +75,7 @@ void describe('ClientCollision', () => {
 
   void describe('traceStaticWorldLine', () => {
     void test('stops in front of a wall and reports its plane', () => {
-      const collision = createClientCollision(createBrushWorldModel(WALL));
+      const collision = createCollision(createBrushWorldModel(WALL));
       const trace = collision.traceStaticWorldLine(new Vector(0, 0, 0), new Vector(200, 0, 0));
 
       assert.equal(trace.allsolid, false);
@@ -86,7 +86,7 @@ void describe('ClientCollision', () => {
     });
 
     void test('goes through open space without hitting anything', () => {
-      const collision = createClientCollision(createBrushWorldModel(WALL));
+      const collision = createCollision(createBrushWorldModel(WALL));
       const trace = collision.traceStaticWorldLine(new Vector(0, 0, 0), new Vector(0, 100, 0));
 
       assert.equal(trace.fraction, 1.0);
@@ -94,28 +94,20 @@ void describe('ClientCollision', () => {
     });
 
     void test('reports a start inside solid as blocked', () => {
-      const collision = createClientCollision(createBrushWorldModel(WALL));
+      const collision = createCollision(createBrushWorldModel(WALL));
       const trace = collision.traceStaticWorldLine(new Vector(64, 0, 0), new Vector(64, 50, 0));
 
       assert.equal(trace.startsolid, true);
     });
 
     void test('treats a zero-length trace as a position test', () => {
-      const collision = createClientCollision(createBrushWorldModel(WALL));
+      const collision = createCollision(createBrushWorldModel(WALL));
       const inside = collision.traceStaticWorldLine(new Vector(64, 0, 0), new Vector(64, 0, 0));
       const outside = collision.traceStaticWorldLine(new Vector(0, 0, 0), new Vector(0, 0, 0));
 
       assert.equal(inside.allsolid, true);
       assert.equal(outside.allsolid, false);
       assert.equal(outside.fraction, 1.0);
-    });
-
-    void test('traceWorldLine is the same query', () => {
-      const collision = createClientCollision(createBrushWorldModel(WALL));
-      const start = new Vector(0, 0, 0);
-      const end = new Vector(200, 0, 0);
-
-      assert.equal(collision.traceWorldLine(start, end).fraction, collision.traceStaticWorldLine(start, end).fraction);
     });
   });
 
@@ -132,12 +124,18 @@ void describe('ClientCollision', () => {
       entity.maxs.setTo(16, 16, 32);
       entity.solid = solid.SOLID_BBOX;
 
-      return { entity, num: 2, equals(other) { return this === other; } };
+      return { entity };
     }
 
     void test('stops a trace at a box entity without needing a server', () => {
-      const collision = createClientCollision(null);
-      const trace = collision.clipMoveToEntity(createTarget(new Vector(64, 0, 0)), new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
+      const collision = createCollision(null);
+      const target = createTarget(new Vector(64, 0, 0));
+      const trace = collision.clipMoveToEntity(target, new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
+
+      // Typed as the client's own target, not a server edict: this line does not compile when the trace loses its type.
+      const hit: ClientCollisionTarget | null = trace.ent;
+
+      assert.equal(hit, target, 'the trace hands back the target it hit');
 
       // The box starts 16 units before its origin, so 48 of 128 units; a trace stops a hair before the surface.
       assertNear(trace.fraction, (64 - 16) / 128, 0.005);
@@ -146,7 +144,7 @@ void describe('ClientCollision', () => {
 
     void test('stops a trace at a BSP entity, with the model from the client\'s own models', () => {
       const door = createBoxBrushModel({ halfExtents: [8, 8, 8], name: '*1' });
-      const collision = createClientCollision(null, [null, door]);
+      const collision = createCollision(null, [null, door]);
       const target = createTarget(new Vector(64, 0, 0));
 
       target.entity.solid = solid.SOLID_BSP;
@@ -160,19 +158,10 @@ void describe('ClientCollision', () => {
     });
 
     void test('lets a trace pass an entity that is out of the way', () => {
-      const collision = createClientCollision(null);
+      const collision = createCollision(null);
       const trace = collision.clipMoveToEntity(createTarget(new Vector(64, 200, 0)), new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
 
       assert.equal(trace.fraction, 1.0);
-    });
-
-    void test('can be asked again, the entity collision is reused', () => {
-      const collision = createClientCollision(null);
-      const target = createTarget(new Vector(64, 0, 0));
-      const first = collision.clipMoveToEntity(target, new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
-      const second = collision.clipMoveToEntity(target, new Vector(0, 0, 0), Vector.origin, Vector.origin, new Vector(128, 0, 0));
-
-      assert.equal(second.fraction, first.fraction);
     });
   });
 });

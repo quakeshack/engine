@@ -16,6 +16,7 @@ import type Server from './Server.ts';
 import type { ServerEdict } from './Edict.ts';
 import Vector from '../../shared/Vector.ts';
 import Q from '../../shared/Q.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import { ServerClient } from './Client.ts';
 import { QSocket } from '../network/NetworkDrivers.ts';
 import * as Defs from '../../shared/Defs.ts';
@@ -255,11 +256,11 @@ export default class ServerHost {
   }
 
   /**
-   * Starts a fresh game on a map, shutting down a running server first.
+   * Starts a fresh game on a map, shutting down a running server first: unlike `changelevel`, this drops every client.
    * @returns False when the map could not be spawned; the server is shut down again then.
    */
   async StartMap(mapname: string): Promise<boolean> {
-    this.ShutdownServer(); // CR: this is the reason why you would need to use changelevel on Counter-Strike 1.6 etc.
+    this.ShutdownServer();
     this.sv.svs.serverflags = 0;
 
     if (!await this.sv.SpawnServer(mapname)) {
@@ -551,6 +552,11 @@ export default class ServerHost {
     message.writeString(newName);
   }
 
+  /**
+   * Sends a chat message from the client that ran the command to every connected client.
+   * @param teamonly `say_team`: only the sender and the clients the game calls the sender's teammates
+   * (`ServerGameInterface.areTeammates`) get it; a game without teams sends it to everybody.
+   */
   say(command: ConsoleCommand, teamonly: boolean, message?: string): void {
     if (command.forward() || !message || command.client === null) {
       return;
@@ -566,7 +572,7 @@ export default class ServerHost {
         continue;
       }
 
-      if (this.sv.teamplay !== null && this.sv.teamplay.value !== 0 && teamonly && client.entity.team !== sender.entity.team) {
+      if (teamonly && client !== sender && this.sv.server.gameAPI?.areTeammates?.(sender.edict, client.edict) === false) {
         continue;
       }
 
@@ -717,7 +723,7 @@ export default class ServerHost {
       return;
     }
 
-    // CR: this.sv.server.signon is a special buffer that is used to send the signon messages.
+    // The signon buffer: what every client gets once, written while the map spawned (the static sounds).
     client.message.write(new Uint8Array(this.sv.server.signon.data), this.sv.server.signon.cursize);
     client.message.writeByte(Protocol.svc.signonnum);
     client.message.writeByte(2);
@@ -756,21 +762,22 @@ export default class ServerHost {
         return;
       }
 
-      gameAPI.prepareEntity(entity, 'player', {
+      const playerEntity = gameAPI.prepareEntity(entity, 'player', {
         netname: client.name,
         colormap: entity.num, // the num, not the entity
         team: (client.colors & 15) + 1,
       });
 
-      const playerEntity = entity.entity;
       console.assert(
-        playerEntity !== null && typeof playerEntity.restoreSpawnParameters === 'function',
+        playerEntity?.restoreSpawnParameters !== undefined,
         'spawn requires a prepared player entity with restoreSpawnParameters',
       );
 
-      if (playerEntity === null || typeof playerEntity.restoreSpawnParameters !== 'function') {
+      if (playerEntity?.restoreSpawnParameters === undefined) {
         return;
       }
+
+      entity.entity = playerEntity;
 
       playerEntity.restoreSpawnParameters(typeof client.spawn_parms === 'string' ? client.spawn_parms : null);
 
@@ -913,7 +920,7 @@ export default class ServerHost {
         offset++;
 
         for (; offset < parsedMessage.data.length; offset++) {
-          if (parsedMessage.data.charCodeAt(offset) !== 32) {
+          if ((parsedMessage.data.charCodeAt(offset) as CharacterCode) !== CharacterCode.SPACE) {
             break;
           }
         }
@@ -922,7 +929,7 @@ export default class ServerHost {
       }
 
       for (; offset < parsedMessage.data.length; offset++) {
-        if (parsedMessage.data.charCodeAt(offset) !== 32) {
+        if ((parsedMessage.data.charCodeAt(offset) as CharacterCode) !== CharacterCode.SPACE) {
           break;
         }
       }
@@ -933,10 +940,11 @@ export default class ServerHost {
     this.sv.dropClient(targetClient, false, dropReason);
   }
 
+  /**
+   * The `give` cheat: spawns an entity of the class in front of the player, when the game allows it
+   * (`ServerGameInterface.canGive`).
+   */
   give(command: ConsoleCommand, classname?: string): void {
-    // CR: unsure if I want a “give item_shells” approach or if I want to push
-    // this piece of code into the game module and let the game handle this instead.
-
     if (command.forward() || this.cheatsDisabled(command)) {
       return;
     }
@@ -954,8 +962,8 @@ export default class ServerHost {
 
     const player = client.edict;
 
-    if (!classname.startsWith('item_') && !classname.startsWith('weapon_')) {
-      this.sv.clientPrint(client, 'Only entity classes item_* and weapon_* are allowed!\n');
+    if (this.sv.server.gameAPI?.canGive?.(classname) !== true) {
+      this.sv.clientPrint(client, `Cannot give ${classname}\n`);
       return;
     }
 

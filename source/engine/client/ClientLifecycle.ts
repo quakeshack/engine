@@ -13,6 +13,7 @@ import clientCvars from './ClientCvars.ts';
 import { EntityTagCommand } from './EntityTagCommand.ts';
 import { clientPmove } from './ClientPhysics.ts';
 import Host from '../common/Host.ts';
+import { SysError } from '../common/Errors.ts';
 
 
 /** The client game can tell the menu what to do when a new game is requested. */
@@ -35,13 +36,12 @@ export class DefaultStartGameFunctions implements StartGameInterface {
 export default class ClientLifecycle {
   static startGame: StartGameInterface | null = null;
 
-  static async init(): Promise<void> {
+  static init(): void {
     CL.ClearState();
     ClientInput.Init();
     clientPmove.movevars = new MoveVars();
     clientCvars.register();
     this.#registerCommands();
-    await clientRuntimeState.clientEntities.initTempEntities();
     CL.ConfigureConnectionIdentity({ name: clientCvars.name, color: clientCvars.color, rcon_password: clientCvars.rcon_password });
     this.initGame();
   }
@@ -53,7 +53,7 @@ export default class ClientLifecycle {
     console.assert(hostVersion !== null, 'Host.version must be registered before initGame');
 
     if (activeGameModule === null) {
-      throw new Error('ClientLifecycle.initGame requires an active game module.');
+      throw new SysError('ClientLifecycle.initGame requires an active game module.');
     }
 
     document.title = `${activeGameModule.identification.name} (${activeGameModule.identification.version.join('.')}) on ${Def.productName} (${hostVersion?.string ?? ''})`;
@@ -65,8 +65,6 @@ export default class ClientLifecycle {
     if (!this.startGame) {
       this.startGame = new DefaultStartGameFunctions();
     }
-
-    CL.gameCapabilities = [...activeGameModule.identification.capabilities];
 
     // Published rather than calling into the menu system directly -- `Menu.ts` already imports
     // this module (for `M.StartSingleplayerGame()`'s routing), so importing back would be

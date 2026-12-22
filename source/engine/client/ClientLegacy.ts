@@ -58,7 +58,7 @@ export class DefaultClientEdictHandler extends BaseClientEdictHandler {
       dl.radius = 400.0 + Math.random() * 32.0;
       // Refreshed every frame while the effect is active, so `die` only
       // matters as the fade-out tail once the effect stops. A near-zero
-      // offset here leaves no headroom for ClientDlight.think()'s smooth
+      // offset here leaves no headroom for ClientDynamicLight.think()'s smooth
       // fade (and dlights are hard-culled from rendering once `die` has
       // passed), so the light previously appeared to vanish abruptly.
       dl.die = clientRuntimeState.time + 0.1;

@@ -219,7 +219,7 @@ interface MockSerializableGame {
   _serializer: { serialize(): unknown; deserialize(data: unknown): void };
   serialize(): unknown;
   deserialize(data: unknown): void;
-  prepareEntity(edict: MockSaveEdict, classname: string): boolean;
+  prepareEntity(edict: MockSaveEdict, classname: string): MockSaveEdict['entity'];
 }
 
 /**
@@ -248,14 +248,14 @@ function createSerializableGameAPI(edicts: Array<MockSaveEdict | undefined>, { w
     },
     prepareEntity(edict: MockSaveEdict, classname: string) {
       callOrder.push(`prepare:${edict.num}:${classname}`);
-      edict.entity = createMockEntity({
+      // Returned, not attached: the engine attaches it, which the restore tests rely on.
+      return createMockEntity({
         classname,
         edictId: edict.num,
         onDeserialize() {
           callOrder.push(`entity-deserialize:${edict.num}`);
         },
       });
-      return true;
     },
   } as MockSerializableGame;
 
@@ -267,17 +267,17 @@ function createSerializableGameAPI(edicts: Array<MockSaveEdict | undefined>, { w
 /**
  * Replaces the console variable lookups of the engine for the duration of a callback.
  * @param options The variables the replacements know.
- * @param options.filterCvars The variables `Cvar.Filter` walks over.
+ * @param options.filterCvars The variables `Cvar.IterateMatching` walks over.
  * @param options.lookupCvars The variables `Cvar.FindVar` finds, by name.
  * @param callback The test callback.
  * @returns What the callback returns; a promise when it is asynchronous.
  */
 function withMockCvarStatics<T>({ filterCvars = [], lookupCvars = {} }: { filterCvars?: MockCvar[]; lookupCvars?: Record<string, MockCvar> } = {}, callback: () => T): T {
-  const previousFilter = Cvar.Filter;
+  const previousFilter = Cvar.IterateMatching;
   const previousFindVar = Cvar.FindVar;
 
   // The save asks for the archived variables and looks single ones up; the mocks answer both.
-  Cvar.Filter = function* Filter(compareFn: (cvar: Cvar) => boolean) {
+  Cvar.IterateMatching = function* IterateMatching(compareFn: (cvar: Cvar) => boolean) {
     for (const cvar of filterCvars as unknown as Cvar[]) {
       if (compareFn(cvar)) {
         yield cvar;
@@ -288,7 +288,7 @@ function withMockCvarStatics<T>({ filterCvars = [], lookupCvars = {} }: { filter
   Cvar.FindVar = (name: string) => (lookupCvars[name] ?? null) as unknown as Cvar | null;
 
   const restore = (): void => {
-    Cvar.Filter = previousFilter;
+    Cvar.IterateMatching = previousFilter;
     Cvar.FindVar = previousFindVar;
   };
 
@@ -416,7 +416,7 @@ function createIntegrationEngineAPI(getEdicts: () => ServerEdict[]): Readonly<Se
         return () => { };
       },
     },
-    maxplayers: 1,
+    maxPlayers: 1,
     PrecacheModel() { },
     PrecacheSound() { },
     ConsoleWarning() { },
@@ -433,7 +433,7 @@ function createIntegrationEngineAPI(getEdicts: () => ServerEdict[]): Readonly<Se
     FindByFieldAndValue() {
       return null;
     },
-    FindAllByFieldAndValue() {
+    IterateByFieldAndValue() {
       return [];
     },
     GetEdictById(edictId: number) {
@@ -515,7 +515,7 @@ void describe('ClientHost.Savegame_f', () => {
       },
     };
 
-    const previousFilter = Cvar.Filter;
+    const previousFilter = Cvar.IterateMatching;
 
     const restoreEngineMocks = installEngineMocks({
       CL: {
@@ -537,7 +537,7 @@ void describe('ClientHost.Savegame_f', () => {
     });
     const restoreParticles = patchMembers(Particles, renderer);
 
-    Cvar.Filter = function* Filter(compareFn: (cvar: Cvar) => boolean) {
+    Cvar.IterateMatching = function* IterateMatching(compareFn: (cvar: Cvar) => boolean) {
       for (const cvar of filterCvars as unknown as Cvar[]) {
         if (compareFn(cvar)) {
           yield cvar;
@@ -548,7 +548,7 @@ void describe('ClientHost.Savegame_f', () => {
     try {
       await runConsoleCommand(ClientHost.Savegame_f, { client: null }, 'save/e1m1');
     } finally {
-      Cvar.Filter = previousFilter;
+      Cvar.IterateMatching = previousFilter;
       restoreEngineMocks();
       restoreParticles();
     }
@@ -961,7 +961,7 @@ void describe('Host.save/load integration', () => {
     const engineAPI = createIntegrationEngineAPI(() => currentEdicts);
     const mockCOM = {
       Parse: COMClass.Parse,
-      ParseEntityLump: COMClass.ParseEntityLump,
+      IterateEntityLump: COMClass.IterateEntityLump,
       DefaultExtension: COMClass.DefaultExtension,
       async LoadFile(name: string) {
         return nodeCom.LoadFile(name);
@@ -1093,14 +1093,15 @@ void describe('Host.save/load integration', () => {
         saveGameAPI.frametime = 0.1;
         saveGameAPI.nextmap = 'e1m2';
 
-        assert.equal(saveGameAPI.prepareEntity(saveEdicts[0], 'worldspawn', {}), true);
-        assert.equal(saveGameAPI.prepareEntity(saveEdicts[1], 'player', {}), true);
-
-        const saveWorldspawn = saveEdicts[0].entity;
-        const savePlayer = saveEdicts[1].entity;
+        const saveWorldspawn = saveGameAPI.prepareEntity(saveEdicts[0], 'worldspawn', {});
+        const savePlayer = saveGameAPI.prepareEntity(saveEdicts[1], 'player', {});
 
         assert.ok(saveWorldspawn instanceof WorldspawnEntity);
         assert.ok(savePlayer instanceof PlayerEntity);
+
+        // What the engine does with what prepareEntity returns.
+        saveEdicts[0].entity = saveWorldspawn;
+        saveEdicts[1].entity = savePlayer;
 
         saveWorldspawn.sounds = 1;
         saveWorldspawn.worldtype = 0;

@@ -4,14 +4,14 @@ import * as Protocol from '../network/Protocol.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import type { PmovePlayer } from '../common/Pmove.ts';
 import { eventBus } from '../common/EventBus.ts';
-import { gameCapabilities, solid } from '../../shared/Defs.ts';
+import { intermissionMode, solid } from '../../shared/Defs.ts';
 import ClientDemos from './ClientDemos.ts';
 import { ClientPlayerState } from './ClientMessages.ts';
 import VID from './VID.ts';
 import { clientRuntimeState, clientStaticState, moduleEventBus } from './ClientState.ts';
 import ClientConnection, { type IdentityCvars } from './ClientConnection.ts';
 import ClientLifecycle from './ClientLifecycle.ts';
-import { BrushModel } from '../common/Mod.ts';
+import { BrushModel } from '../common/model/BSP.ts';
 import type { ServerController } from '../common/ServerController.ts';
 import Con from '../common/Console.ts';
 import clientCvars from './ClientCvars.ts';
@@ -29,8 +29,6 @@ export default class CL {
   static #clientDemos: ClientDemos = null!;
   static #connection: ClientConnection = null!;
 
-  static gameCapabilities: gameCapabilities[] = [];
-
   // Read on use: this module is part of a cycle with the one that creates the state, so it must not touch it while it is being evaluated.
   static get cls(): typeof clientStaticState {
     return clientStaticState;
@@ -43,12 +41,6 @@ export default class CL {
   static get moduleEventBus(): typeof moduleEventBus {
     return moduleEventBus;
   }
-  static svc_strings: Array<[string, number]> = [];
-
-  static {
-    CL.svc_strings = Object.entries(Protocol.svc);
-  }
-
   static nullcmd = new Protocol.UserCmd();
 
   static StartDemos(demos: string[]): void {
@@ -59,10 +51,6 @@ export default class CL {
     await CL.#clientDemos.startPlayback(demoname, timedemo);
   }
 
-  static StopPlayback(): void { // public, by Host.js
-    CL.#clientDemos.stopPlayback();
-  }
-
   static StartRecording(demoname: string, forcetrack = -1): void {
     CL.#clientDemos.startRecording(demoname, forcetrack);
   }
@@ -71,11 +59,11 @@ export default class CL {
     await CL.#clientDemos.stopRecording();
   }
 
-  static NextDemo(): void { // public, by Host.js, M.js
+  static NextDemo(): void {
     CL.#clientDemos.playNext();
   }
 
-  static async Init(): Promise<void> {
+  static Init(): void {
     CL.#clientDemos = new ClientDemos();
     CL.#connection = new ClientConnection({ clientDemos: CL.#clientDemos });
     CL.cls.bindClientDemos(CL.#clientDemos);
@@ -88,11 +76,7 @@ export default class CL {
       CL.SetConnectingStep(3, 'Spawning server');
     });
 
-    return ClientLifecycle.init();
-  }
-
-  static InitGame(): void {
-    ClientLifecycle.initGame();
+    ClientLifecycle.init();
   }
 
   static SetConnectingStep(percentage: number | null, message: string | null): void {
@@ -226,11 +210,12 @@ export default class CL {
         return;
       }
 
-      if (!CL.#clientDemos.demoplayback) {
+      if (!CL.cls.demoplayback) {
         return;
       }
 
-      CL.StopPlayback();
+      // Disconnecting stops the playback and shuts the client game of the demo down.
+      CL.Disconnect();
     }
   };
 
@@ -286,7 +271,7 @@ export default class CL {
     }
   };
 
-  static Draw(): void { // public, called by ScreenFrame // FIXME: maybe put that into M?
+  static Draw(): void { // public, called by ScreenFrame
     if (CL.cls.changelevel || CL.cls.connecting) {
       Draw.BlackScreen();
 
@@ -393,7 +378,7 @@ export default class CL {
     Con.Print('Started moving around.\n');
   }
 
-  static AppendChatMessage(name: string, message: string, direct: boolean): void { // private // TODO: Client
+  static AppendChatMessage(name: string, message: string, direct: boolean): void { // private
     eventBus.publish('client.chat.message', name, message, direct);
   }
 
@@ -409,7 +394,7 @@ export default class CL {
       return;
     }
 
-    if (CL.state.intermission !== 0) {
+    if (CL.state.intermission !== intermissionMode.NONE) {
       // The server freezes the player entity during intermission (movetype
       // none, fixed origin) and never re-sends its origin. Prediction has no
       // notion of that and would keep replaying gravity/collision from the
@@ -538,10 +523,10 @@ export default class CL {
     // which already resolves dead/noclip/normal with the server's precedence
     // (PmovePlayer.resolvePmType), so a noclip/spectating player predicts
     // free-fly movement instead of ordinary gravity/collision. pmove.dead is
-    // intentionally left at its default false — the old
-    // `CL.state.stats[Def.stat.health] <= 0` read was never populated by any
-    // current protocol handler, so it was always true and silently forced
-    // every prediction into PM_TYPE.DEAD, overriding this.
+    // intentionally left at its default false — the old read of a legacy
+    // health stat was never populated by any current protocol handler, so it
+    // was always true and silently forced every prediction into
+    // PM_TYPE.DEAD, overriding this.
     pmove.pmType = from.pmType;
 
     pmove.cmd.set(u);

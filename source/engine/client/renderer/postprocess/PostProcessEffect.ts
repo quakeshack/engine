@@ -1,6 +1,7 @@
 import type { PostProcessStage } from '../../../../shared/GameInterfaces.ts';
 import type { GLRenderTexture } from '../../GL.ts';
 import type RenderTarget from '../frame/RenderTarget.ts';
+import { NotImplementedError } from '../../../common/Errors.ts';
 
 /** Where an effect draws, handed in by the chain that bound it. The chain reuses one object: do not keep it. */
 export interface PostProcessOutput {
@@ -86,7 +87,7 @@ export default class PostProcessEffect {
    * @param output Where it draws. An effect that binds something else on the way puts this back when it is done.
    */
   apply(_inputTexture: GLRenderTexture, _x: number, _y: number, _width: number, _height: number, _settings: object | null | undefined, _output: PostProcessOutput): void {
-    throw new Error(`PostProcessEffect.apply() not implemented for '${this.name}'`);
+    throw new NotImplementedError(`PostProcessEffect.apply() not implemented for '${this.name}'`);
   }
 
   /**

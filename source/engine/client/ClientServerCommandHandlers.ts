@@ -1,12 +1,13 @@
 import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Cmd from '../common/Cmd.ts';
+import Cvar from '../common/Cvar.ts';
 import { HostError } from '../common/Errors.ts';
-import Vector from '../../shared/Vector.ts';
-import { effect } from '../../shared/Defs.ts';
+import { effect, intermissionMode } from '../../shared/Defs.ts';
 import GameModule from '../common/GameModule.ts';
 import { engineApi } from './PageServices.ts';
-import { ModelScope, type BrushModel } from '../common/Mod.ts';
+import { ModelScope } from '../common/Mod.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import { registerClientDeserializer } from '../network/MSG.ts';
 import { ServerEdict } from '../server/Edict.ts';
 import { eventBus } from '../common/EventBus.ts';
@@ -30,6 +31,7 @@ import FirstPersonView from './view/FirstPersonView.ts';
 import { net } from './PageServices.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
+import { PrecacheKind, PrecacheMessage } from '../network/PrecacheMessage.ts';
 
 type ClientSignonState = 0 | 1 | 2 | 3 | 4;
 
@@ -111,6 +113,7 @@ function parseServerData() {
   }
 
   clientRuntimeState.gameAPI = new activeGameModule.ClientGameAPI(engineApi);
+  clientRuntimeState.gameInitialized = false;
 
   clientRuntimeState.maxclients = net.message.readByte();
   if ((clientRuntimeState.maxclients <= 0) || (clientRuntimeState.maxclients > 32)) {
@@ -214,6 +217,7 @@ function parseServerData() {
       const loadedModels = await Promise.all(model_precache.slice(modelStart, modelStart + chunksize).map((m, offset) => Mod.ForNameAsync(m, false, ModelScope.client, {
         collisionGeometry: false,
         sidecar: (modelPrecacheFlags[modelStart + offset] & ModelPrecacheFlags.noSidecar) === 0,
+        playerColors: (modelPrecacheFlags[modelStart + offset] & ModelPrecacheFlags.playerColors) !== 0,
       })));
       storeLoadedSlice(models, modelStart, loadedModels);
 
@@ -239,6 +243,12 @@ function parseServerData() {
     clientRuntimeState.model_precache.push(...models);
     clientRuntimeState.sound_precache.push(...sounds);
 
+    // Known by name and hints, also where a load failed, so a repeat announcement during play is recognized.
+    for (let index = 1; index < model_precache.length; index++) {
+      clientRuntimeState.modelNames[index] = model_precache[index];
+      clientRuntimeState.modelFlags[index] = modelPrecacheFlags[index];
+    }
+
     CL.connection.processingServerDataState = 2;
     clientRuntimeState.worldmodel = clientRuntimeState.model_precache[1] as BrushModel;
     clientPmove.setWorldmodel(clientRuntimeState.worldmodel);
@@ -249,12 +259,15 @@ function parseServerData() {
     ent.spawn();
     CL.SetConnectingStep(85, 'Preparing map');
     CL.SendCmd();
+    // Values that waited for the next map are in effect before the renderer sets it up, which reads some of them.
+    Cvar.ApplyLatched();
     R.NewMap();
     CL.SendCmd();
     Host.noclip_anglehack = false;
     PostProcess.clearStack();
     if (clientRuntimeState.gameAPI) {
       clientRuntimeState.gameAPI.init();
+      clientRuntimeState.gameInitialized = true;
       if (clientRuntimeState.loadClientData && clientRuntimeState.loadClientData[0]) {
         clientRuntimeState.gameAPI.loadGame(clientRuntimeState.loadClientData[0]);
       }
@@ -363,133 +376,6 @@ function parseServerCvars() {
     if (name === 'sv_cheats' && value === '0') {
       CL.ResetCheatCvars();
     }
-  }
-}
-
-/**
- * Parses beam-style temporary entities.
- * @param {BaseModel | null | undefined} model Model to attach to the beam.
- */
-function parseBeam(model: BaseModel | null | undefined) {
-  const ent = net.message.readShort();
-  const start = net.message.readCoordVector();
-  const end = net.message.readCoordVector();
-  if (!model) {
-    return;
-  }
-  for (let i = 0; i < Def.limits.beams; i++) {
-    const beam = clientRuntimeState.clientEntities.beams[i];
-    if (beam.entity !== ent) {
-      continue;
-    }
-    beam.model = model;
-    beam.endtime = clientRuntimeState.time + 0.2;
-    beam.start = start.copy();
-    beam.end = end.copy();
-    return;
-  }
-  for (let i = 0; i < Def.limits.beams; i++) {
-    const beam = clientRuntimeState.clientEntities.beams[i];
-    if ((beam.model !== null) && (beam.endtime >= clientRuntimeState.time)) {
-      continue;
-    }
-    beam.entity = ent;
-    beam.model = model;
-    beam.endtime = clientRuntimeState.time + 0.2;
-    beam.start = start.copy();
-    beam.end = end.copy();
-    return;
-  }
-  Con.PrintWarning('beam list overflow!\n');
-}
-
-/**
- * Decodes temporary entities (explosions, splashes, etc.).
- */
-function parseTemporaryEntity() {
-  const type = net.message.readByte() as Protocol.te;
-  console.assert(Object.values(Protocol.te).includes(type), `CL.ParseTEnt: invalid temp entity type ${type}`);
-
-  switch (type) {
-    case Protocol.te.lightning1:
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/bolt.mdl']);
-      return;
-    case Protocol.te.lightning2:
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/bolt2.mdl']);
-      return;
-    case Protocol.te.lightning3:
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/bolt3.mdl']);
-      return;
-    case Protocol.te.beam: // CR: this model does not exist
-      parseBeam(clientRuntimeState.clientEntities.tempEntityModels['progs/beam.mdl']);
-      return;
-  }
-
-  const pos = net.message.readCoordVector();
-  const sounds = clientRuntimeState.clientEntities.tempEntitySounds;
-
-  switch (type) {
-    case Protocol.te.wizspike:
-      Particles.RunParticleEffect(pos, Vector.origin, 20, 20);
-      if (sounds.wizhit !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.wizhit, pos, 1.0, 1.0);
-      }
-      return;
-    case Protocol.te.knightspike:
-      Particles.RunParticleEffect(pos, Vector.origin, 226, 20);
-      if (sounds.knighthit !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.knighthit, pos, 1.0, 1.0);
-      }
-      return;
-    case Protocol.te.spike:
-      Particles.RunParticleEffect(pos, Vector.origin, 0, 10);
-      return;
-    case Protocol.te.superspike:
-      Particles.RunParticleEffect(pos, Vector.origin, 0, 20);
-      return;
-    case Protocol.te.gunshot:
-      Particles.RunParticleEffect(pos, Vector.origin, 0, 20);
-      return;
-    case Protocol.te.explosion: {
-      Particles.ParticleExplosion(pos);
-      const dl = clientRuntimeState.clientEntities.allocateDynamicLight(0);
-      dl.origin = pos.copy();
-      dl.radius = 350.0;
-      dl.die = clientRuntimeState.time + 0.5;
-      dl.decay = 300.0;
-      if (sounds.explosion !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.explosion, pos, 1.0, 1.0);
-      }
-    }
-      return;
-    case Protocol.te.tarexplosion:
-      Particles.BlobExplosion(pos);
-      if (sounds.explosion !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.explosion, pos, 1.0, 1.0);
-      }
-      return;
-    case Protocol.te.lavasplash:
-      Particles.LavaSplash(pos);
-      return;
-    case Protocol.te.teleport:
-      Particles.TeleportSplash(pos);
-      return;
-    case Protocol.te.explosion2: {
-      const colorStart = net.message.readByte();
-      const colorLength = net.message.readByte();
-      Particles.ParticleExplosion2(pos, colorStart, colorLength);
-      const dl = clientRuntimeState.clientEntities.allocateDynamicLight(0);
-      dl.origin = pos.copy();
-      dl.radius = 350.0;
-      dl.die = clientRuntimeState.time + 0.5;
-      dl.decay = 300.0;
-      if (sounds.explosion !== null && S.IsPositionAudible(pos)) {
-        S.StartSound(-1, 0, sounds.explosion, pos, 1.0, 1.0);
-      }
-    }
-      return;
-    default:
-      throw new Error(`CL.ParseTEnt: bad type ${type}`);
   }
 }
 
@@ -622,7 +508,8 @@ function parsePacketEntities() {
     const classname = clent.classname;
     const clientEntityFields = classname !== null ? clientRuntimeState.clientEntityFields[classname] : undefined;
     if (clientEntityFields) {
-      // TODO: optimize this
+      // TODO: allocates two arrays for every update of an entity with game fields; measure before changing it
+      // (docs/frame-profiling.md)
       const fieldbits = clientEntityFields.bitsReader === 'readByte'
         ? net.message.readByte()
         : clientEntityFields.bitsReader === 'readShort'
@@ -733,7 +620,8 @@ function handlePrint() {
 function handleCenterPrint() {
   const string = net.message.readString();
   eventBus.publish('client.center-print', string);
-  Con.Print(`\x03${string}\n`); // TODO: have a better system for this
+  // TODO: the legacy color code is the only way to print a line without a notify line; id1's HUD does the same
+  Con.Print(`\x03${string}\n`);
 }
 
 /**
@@ -820,16 +708,93 @@ function handleStopSound() {
 }
 
 /**
- * Updates the server-specified sound precache entry.
+ * A model or sound the server precached while its map runs.
  */
-function handleLoadSound() {
-  const index = net.message.readByte();
-  const sound = S.PrecacheSound(net.message.readString());
+function handlePrecache() {
+  const precache = PrecacheMessage.read(net.message);
+
+  switch (precache.kind) {
+    case PrecacheKind.sound:
+      loadPrecachedSound(precache.index, precache.name);
+      break;
+    case PrecacheKind.model:
+      loadPrecachedModel(precache.index, precache.name, precache.flags);
+      break;
+    default:
+      break;
+  }
+}
+
+/**
+ * Loads a model the server precached during play without holding up the messages after it; the entities that already
+ * have its index (their updates come unreliably, ahead of this message) get it once it has loaded, until then they show
+ * no model. A load that finishes after the map changed or the client left is dropped. An announcement the client
+ * already has, loaded or loading, changes nothing; one with other hints loads the model again, and the entities keep
+ * the old one until the new one is there.
+ */
+function loadPrecachedModel(index: number, name: string, flags: ModelPrecacheFlags) {
+  const state = clientRuntimeState;
+
+  if (state.modelNames[index] === name && state.modelFlags[index] === flags
+    && ((state.model_precache[index] ?? null) !== null || (state.modelLoads[index] ?? null) !== null)) {
+    return;
+  }
+
+  const previous = state.modelNames[index] === name ? state.model_precache[index] ?? null : null;
+
+  state.modelNames[index] = name;
+  state.modelFlags[index] = flags;
+  state.model_precache[index] = previous;
+
+  const loading = Mod.ForNameAsync(name, false, ModelScope.client, {
+    collisionGeometry: false,
+    sidecar: (flags & ModelPrecacheFlags.noSidecar) === 0,
+    playerColors: (flags & ModelPrecacheFlags.playerColors) !== 0,
+  });
+
+  state.modelLoads[index] = loading;
+
+  void loading.then((model) => {
+    if (state.modelLoads[index] !== loading) {
+      return;
+    }
+
+    state.modelLoads[index] = null;
+
+    if (model === null) {
+      Con.PrintWarning(`Could not load ${name}, precached by the server during play\n`);
+      return;
+    }
+
+    if (!R.PrepareModel(model)) {
+      Con.PrintWarning(`Cannot draw ${name}: a brush model has to be precached while the map loads\n`);
+      return;
+    }
+
+    state.model_precache[index] = model;
+    state.clientEntities.assignLateModel(index, model, previous);
+    Con.DPrint(`CL.ParseServerMessage: model ${name} precached during play has loaded on slot ${index}\n`);
+  }, (error: unknown) => {
+    if (state.modelLoads[index] === loading) {
+      state.modelLoads[index] = null;
+    }
+
+    Con.PrintWarning(`Could not load ${name}, precached by the server during play: ${error instanceof Error ? error.message : String(error)}\n`);
+  });
+}
+
+/**
+ * Puts a sound into its slot. `S.StartSound` waits for a sound that is still loading.
+ */
+function loadPrecachedSound(index: number, name: string) {
+  const sound = S.PrecacheSound(name);
+
   if (sound === null) {
     return;
   }
+
   clientRuntimeState.sound_precache[index] = sound;
-  Con.DPrint(`CL.ParseServerMessage: load sound "${clientRuntimeState.sound_precache[index].name}" (${clientRuntimeState.sound_precache[index].state}) on slot ${index}\n`);
+  Con.DPrint(`CL.ParseServerMessage: load sound "${sound.name}" (${sound.state}) on slot ${index}\n`);
 }
 
 /**
@@ -913,13 +878,6 @@ function handleSpawnStatic() {
 }
 
 /**
- * Parses temporary entities such as explosions and beam effects.
- */
-function handleTempEntity() {
-  parseTemporaryEntity();
-}
-
-/**
  * Toggles the paused state and publishes pause events.
  */
 function handleSetPause() {
@@ -970,8 +928,7 @@ function handleCdTrack() {
  * Enters the intermission state.
  */
 function handleIntermission() {
-  clientRuntimeState.intermission = 1;
-  clientRuntimeState.completed_time = clientRuntimeState.time;
+  clientRuntimeState.intermission = intermissionMode.MAP_EXIT;
   markRefdefDirty();
 }
 
@@ -979,8 +936,7 @@ function handleIntermission() {
  * Displays the finale text block.
  */
 function handleFinale() {
-  clientRuntimeState.intermission = 2;
-  clientRuntimeState.completed_time = clientRuntimeState.time;
+  clientRuntimeState.intermission = intermissionMode.FINALE;
   markRefdefDirty();
   eventBus.publish('client.center-print', net.message.readString());
 }
@@ -989,17 +945,9 @@ function handleFinale() {
  * Plays a cutscene by showing a center print.
  */
 function handleCutscene() {
-  clientRuntimeState.intermission = 3;
-  clientRuntimeState.completed_time = clientRuntimeState.time;
+  clientRuntimeState.intermission = intermissionMode.CUTSCENE;
   markRefdefDirty();
   eventBus.publish('client.center-print', net.message.readString());
-}
-
-/**
- * Calls the help command when the server requests the sell screen.
- */
-function handleSellScreen() {
-  void Cmd.ExecuteString('help');
 }
 
 /**
@@ -1064,7 +1012,7 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.lightstyle]: handleLightStyle,
   [Protocol.svc.sound]: handleSound,
   [Protocol.svc.stopsound]: handleStopSound,
-  [Protocol.svc.loadsound]: handleLoadSound,
+  [Protocol.svc.precache]: handlePrecache,
   [Protocol.svc.updatename]: handleUpdateName,
   [Protocol.svc.updatefrags]: handleUpdateFrags,
   [Protocol.svc.updatecolors]: handleUpdateColors,
@@ -1072,7 +1020,6 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.particle]: handleParticle,
   [Protocol.svc.spawnbaseline]: handleSpawnBaseline,
   [Protocol.svc.spawnstatic]: handleSpawnStatic,
-  [Protocol.svc.temp_entity]: handleTempEntity,
   [Protocol.svc.setpause]: handleSetPause,
   [Protocol.svc.signonnum]: handleSignonNum,
   [Protocol.svc.spawnstaticsound]: handleSpawnStaticSound,
@@ -1080,13 +1027,29 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.intermission]: handleIntermission,
   [Protocol.svc.finale]: handleFinale,
   [Protocol.svc.cutscene]: handleCutscene,
-  [Protocol.svc.sellscreen]: handleSellScreen,
   [Protocol.svc.playerinfo]: handlePlayerInfo,
   [Protocol.svc.deltapacketentities]: handleDeltaPacketEntities,
   [Protocol.svc.cvar]: handleCvar,
   [Protocol.svc.clientevent]: handleClientEvent,
   [Protocol.svc.setportalstate]: handleSetPortalState,
 };
+
+/** The name of each server message by its number, for `cl_shownet 2` and the last messages printed after an error. */
+const serverMessageNames: readonly (string | undefined)[] = nameServerMessages();
+
+/**
+ * Indexes the names of `Protocol.svc` by number.
+ * @returns A sparse array, a number no message has is `undefined`.
+ */
+function nameServerMessages(): (string | undefined)[] {
+  const names: (string | undefined)[] = [];
+
+  for (const [name, command] of Object.entries(Protocol.svc)) {
+    names[command] = name;
+  }
+
+  return names;
+}
 
 /**
  * Dispatches one in-flight server message through dedicated opcode handlers.
@@ -1129,14 +1092,12 @@ export function parseServerMessage() {
       break;
     }
 
-    const commandEntry = (CL.svc_strings ?? []).find(([, value]) => value === cmd);
+    const command = serverMessageNames[cmd];
 
-    if (!commandEntry) {
+    if (command === undefined) {
       CL.PrintLastServerMessages();
       throw new HostError(`CL.ParseServerMessage: Unknown server message ${cmd}`);
     }
-
-    const command = commandEntry[0];
 
     if (clientCvars.shownet.value === 2) {
       messages.push(command);
@@ -1191,5 +1152,4 @@ export {
   handleIntermission,
   handleFinale,
   handleCutscene,
-  handleSellScreen,
 };

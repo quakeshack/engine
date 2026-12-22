@@ -63,7 +63,7 @@ void describe('TransparentPass.Collect', () => {
       patchMembers(rendererCvars, { drawentities: { value: 1 } }),
       patchMembers(clientRuntimeState, {
         clientEntities: {
-          * getVisibleEntities() {
+          * iterateVisibleEntities() {
             yield* visibleEntities;
           },
         },

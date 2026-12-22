@@ -1,4 +1,4 @@
-import type { ClientDlight, ClientEdict } from './ClientEntities.ts';
+import type { ClientDynamicLight, ClientEdict } from './ClientEntities.ts';
 import { EntityTags } from './EntityTags.ts';
 import { BitmapFont, type BitmapFontConfig } from './BitmapFont.ts';
 import type { GLTexture } from './GL.ts';
@@ -12,7 +12,7 @@ import { type GameTrace, type InternalTraceLike, internalTraceToGameTrace } from
 import { CommonEngineAPI } from '../common/CommonEngineAPI.ts';
 import { PmoveConfiguration } from '../../shared/Pmove.ts';
 import Vector from '../../shared/Vector.ts';
-import { content, solid } from '../../shared/Defs.ts';
+import { content, intermissionMode, solid } from '../../shared/Defs.ts';
 import { clientConnectionState } from '../common/Def.ts';
 import Key, { KeyDestination } from './Key.ts';
 import { Action, ColorPicker, Image, KeyBindItem, Label, MenuItem, NumberInput, SaveSlotItem, Slider, Spacer, Textbox, Toggle } from './menu/MenuItem.ts';
@@ -31,8 +31,8 @@ import W from '../common/W.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
 import type { PostProcessPulseDescriptor, PostProcessPulseOptions, PostProcessStack, PostProcessStackOptions, ViewInput, ViewResult } from '../../shared/GameInterfaces.ts';
 import ConsoleOverlay from './ConsoleOverlay.ts';
-import { clientRuntimeState, clientStaticState } from './ClientState.ts';
-import { clientCollision, clientPmove } from './ClientPhysics.ts';
+import { clientRuntimeState, clientStaticState, type ScoreSlot } from './ClientState.ts';
+import { clientCollision, clientPmove, type ClientCollisionTarget } from './ClientPhysics.ts';
 import CL from './CL.ts';
 import Particles from './renderer/effects/Particles.ts';
 import Decals from './renderer/effects/Decals.ts';
@@ -45,6 +45,7 @@ import type { SpritePlayback } from './renderer/sprite/SpritePlayback.ts';
 import S from './Sound.ts';
 import FirstPersonView from './view/FirstPersonView.ts';
 import viewCvars from './view/ViewCvars.ts';
+import Viewport from './view/Viewport.ts';
 import Camera from './renderer/scene/Camera.ts';
 import Visibility from './renderer/scene/Visibility.ts';
 
@@ -52,12 +53,6 @@ interface ClientTraceOptions {
   readonly includeEntities?: boolean;
   readonly passEntityId?: number | null;
   readonly filter?: ((entity: ClientEdict) => boolean) | null;
-}
-
-interface ClientTraceEntityAdapter {
-  readonly entity: ClientEdict;
-  readonly num: number;
-  equals(other: unknown): boolean;
 }
 
 type ClientEntityFilter = ((entity: ClientEdict) => boolean) | null;
@@ -177,7 +172,7 @@ function traceClientEntities(
 
   let bestTrace: InternalTraceLike = worldTrace;
 
-  for (const entity of clientRuntimeState.clientEntities.getEntities()) {
+  for (const entity of clientRuntimeState.clientEntities.iterateEntities()) {
     if (entity.num === 0 || entity.free || entity.origin.isInfinite() || entity.model === null) {
       continue;
     }
@@ -200,20 +195,14 @@ function traceClientEntities(
       continue;
     }
 
-    const adapter: ClientTraceEntityAdapter = {
-      entity,
-      num: entity.num,
-      equals(other: unknown): boolean {
-        return this === other;
-      },
-    };
-    const trace = clientCollision.clipMoveToEntity(
-      adapter,
+    const target: ClientCollisionTarget = { entity };
+    const trace: InternalTraceLike = clientCollision.clipMoveToEntity(
+      target,
       start,
       Vector.origin,
       Vector.origin,
       bestTrace.endpos,
-    ) as InternalTraceLike;
+    );
 
     if (trace.allsolid || trace.startsolid || trace.fraction < bestTrace.fraction) {
       bestTrace = trace;
@@ -228,14 +217,7 @@ function traceClientEntities(
  * constructor of `ClientGameAPI`. One instance belongs to one page, the composition root installs it.
  */
 export class ClientEngineAPI extends CommonEngineAPI {
-  /**
-   * Make sure to free the variable in shutdown().
-   * @see {@link Cvar}
-   * @returns The created variable.
-   */
-  override RegisterCvar(name: string, value: string, flags = 0, description: string | null = null): Cvar {
-    return new Cvar(name, value, flags | Cvar.FLAG.GAME | Cvar.FLAG.CLIENT, description);
-  }
+  protected override readonly _cvarRealmFlag = Cvar.FLAG.CLIENT;
 
   RegisterCommand(name: string, callback: CommandCallback): void {
     Cmd.AddCommand(name, callback);
@@ -299,7 +281,23 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Load a sound effect. Can be used with PlaySound.
+   * Play a sound effect at a place in the world, for one that belongs to no entity (an impact, an explosion). It is
+   * left out when the listener cannot hear the place (outside its potentially hearable set).
+   * @param sfx A sound from `LoadSound`.
+   * @param origin Where it is heard from.
+   * @param volume From 0 to 1.
+   * @param attenuation How fast it fades with distance, an `attn` value (1, `ATTN_NORM`: normal).
+   */
+  PlaySoundAt(sfx: SFXValue, origin: Vector, volume = 1.0, attenuation = 1.0): void {
+    if (!S.IsPositionAudible(origin)) {
+      return;
+    }
+
+    S.StartSound(-1, 0, sfx, origin, volume, attenuation);
+  }
+
+  /**
+   * Load a sound effect. Can be used with PlaySound and PlaySoundAt.
    * @returns The loaded sound effect.
    */
   LoadSound(sfxName: string): SFXValue {
@@ -361,11 +359,12 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Get all entities in the game. Both client-only and server entities.
+   * Walks every entity of the game, both client-only and server entities. The walk is lazy: it sees changes made
+   * during it, so collect into an array first when the loop spawns or frees entities.
    * @yields Client entities.
    */
-  *GetEntities(filter: ClientEntityFilter = null): Generator<ClientEdict, void, void> {
-    for (const entity of clientRuntimeState.clientEntities.getEntities()) {
+  *IterateEntities(filter: ClientEntityFilter = null): Generator<ClientEdict, void, void> {
+    for (const entity of clientRuntimeState.clientEntities.iterateEntities()) {
       if (filter && !filter(entity)) {
         continue;
       }
@@ -375,11 +374,12 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Get all entities staged for rendering. Both client-only and server entities.
+   * Walks the entities staged for drawing this frame, both client-only and server entities. The walk is lazy: it sees
+   * changes made during it.
    * @yields Visible client entities.
    */
-  *GetVisibleEntities(filter: ClientEntityFilter = null): Generator<ClientEdict, void, void> {
-    for (const entity of clientRuntimeState.clientEntities.getVisibleEntities()) {
+  *IterateVisibleEntities(filter: ClientEntityFilter = null): Generator<ClientEdict, void, void> {
+    for (const entity of clientRuntimeState.clientEntities.iterateVisibleEntities()) {
       if (filter && !filter(entity)) {
         continue;
       }
@@ -397,7 +397,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @returns The trace result.
    */
   Traceline(start: Vector, end: Vector, options: ClientTraceOptions | null = null): GameTrace {
-    const worldTrace = clientCollision.traceWorldLine(start, end) as InternalTraceLike;
+    const worldTrace: InternalTraceLike = clientCollision.traceStaticWorldLine(start, end);
 
     if (options === null || !options.includeEntities) {
       return internalTraceToGameTrace(worldTrace);
@@ -425,23 +425,12 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Allocate a dynamic light for the given entity Id.
-   * @returns The dynamic light instance.
+   * Allocates a dynamic light for an entity, or takes over the one it already has; 0 for a light of no entity.
+   * Set its `die` in `Time.local`.
+   * @returns The dynamic light.
    */
-  AllocDlight(entityId: number): ClientDlight {
+  AllocateDynamicLight(entityId: number): ClientDynamicLight {
     return clientRuntimeState.clientEntities.allocateDynamicLight(entityId);
-  }
-
-  /**
-   * Allocate a new client entity.
-   * This is a client-side entity, not a server-side edict.
-   * Make sure to invoke spawn() when ready.
-   * Make sure to use setOrigin() to set the position of the entity.
-   * @deprecated use `SpawnClientEntity()` instead, which resolves the classname's handler and can mark the entity for save/load.
-   * @returns A new client entity.
-   */
-  AllocEntity(): ClientEdict {
-    return clientRuntimeState.clientEntities.allocateClientEntity();
   }
 
   /**
@@ -478,19 +467,42 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Get a model by name. Must be precached first.
+   * Gets a model the server precached, by its file name. A model the server precached while the map runs arrives a
+   * little later than its announcement: code that can run before then asks {@link ClientEngineAPI.FindModel}.
    * @returns The model.
+   * @throws HostError when the server did not precache it, or it has not loaded (yet).
    */
-  ModForName(modelName: string): BaseModel {
+  GetModel(modelName: string): BaseModel {
+    const model = this.FindModel(modelName);
+
+    if (model !== null) {
+      return model;
+    }
+
+    if (clientRuntimeState.modelNames.includes(modelName)) {
+      throw new HostError(`ClientEngineAPI.GetModel: ${modelName} has not loaded, it is still loading or failed to load`);
+    }
+
+    throw new HostError(`ClientEngineAPI.GetModel: ${modelName} not precached`);
+  }
+
+  /**
+   * Finds a model the server precached, by its file name.
+   * @returns The model, `null` when the server did not precache it or it has not loaded (yet), as a model the server
+   * precached while the map runs until it arrives.
+   */
+  FindModel(modelName: string): BaseModel | null {
     console.assert(typeof modelName === 'string', 'modelName must be a string');
 
     for (let index = 1; index < clientRuntimeState.model_precache.length; index++) {
-      if (clientRuntimeState.model_precache[index].name === modelName) {
-        return clientRuntimeState.model_precache[index];
+      const model = clientRuntimeState.model_precache[index] ?? null;
+
+      if (model !== null && model.name === modelName) {
+        return model;
       }
     }
 
-    throw new HostError(`ClientEngineAPI.ModForName: ${modelName} not precached`);
+    return null;
   }
 
   /**
@@ -502,7 +514,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * model that has no sequences. See [Sprites](docs/sprites.md) and [Skeletal models](docs/skeletal-models.md).
    */
   GetSequenceDuration(modelName: string, sequence = 0): number {
-    return this.ModForName(modelName).sequenceDuration(sequence);
+    return this.GetModel(modelName).sequenceDuration(sequence);
   }
 
   /**
@@ -512,7 +524,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @returns The `sequence` that selects it, -1 when the model has no sequence of that name.
    */
   GetSequenceIndex(modelName: string, name: string): number {
-    return this.ModForName(modelName).sequenceIndex(name);
+    return this.GetModel(modelName).sequenceIndex(name);
   }
 
   /**
@@ -523,7 +535,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
    * @returns The tag's index, -1 when the model has no tag of that name, and for a model that has no tags.
    */
   GetTagIndex(modelName: string, tagName: string): number {
-    return this.ModForName(modelName).getTagIndex(tagName);
+    return this.GetModel(modelName).getTagIndex(tagName);
   }
 
   /**
@@ -542,14 +554,14 @@ export class ClientEngineAPI extends CommonEngineAPI {
 
   /**
    * The entity that draws the first-person weapon, for what an entity is asked: its tags (`GetEntityTag`), its joints
-   * (`SetEntityJointAngles`) and what to attach to (`ClientEdict.setAttachment` on an entity from `AllocEntity`). An entity
+   * (`SetEntityJointAngles`) and what to attach to (`ClientEdict.setAttachment` on an entity from `SpawnClientEntity`). An entity
    * attached to it is drawn with the weapon, in its narrower field of view and depth range, and only while the weapon is drawn.
    * The weapon is placed once the frame's view is calculated, so ask from `updateRefDef` or later in the frame; before that
    * the answer is the previous frame's.
    * @returns The entity, `null` while no map is loaded. Its `model`, `frame` and `sequence` follow the game's `viewmodel`: do not set them.
    */
   GetViewmodelEntity(): ClientEdict | null {
-    return clientRuntimeState.viewent;
+    return clientRuntimeState.viewmodelEntity;
   }
 
   /**
@@ -617,20 +629,6 @@ export class ClientEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Get a model by id.
-   * @returns The model.
-   */
-  ModById(id: number): BaseModel {
-    console.assert(typeof id === 'number' && id > 0, 'id must be a number and greater than 0');
-
-    if (clientRuntimeState.model_precache[id]) {
-      return clientRuntimeState.model_precache[id];
-    }
-
-    throw new HostError(`ClientEngineAPI.ModById: ${id} not found`);
-  }
-
-  /**
    * Set the player movement configuration. This is used by the PMove code to determine how the player will move.
    */
   SetPmoveConfiguration(config: PmoveConfiguration): void {
@@ -639,18 +637,149 @@ export class ClientEngineAPI extends CommonEngineAPI {
     clientPmove.configuration = config;
   }
 
-  readonly CL = {
-    get viewangles(): Vector {
+  /**
+   * The first-person view: where it is, what it looks at, the part of the screen it takes, and the engine's own
+   * calculation of it for a game that calculates its own (`ClientGameInterface.calcView`).
+   */
+  readonly View = {
+    /**
+     * Where the view looks, as the player turns it (pitch, yaw and roll in degrees). Changes with every input frame.
+     * @returns A copy.
+     */
+    get angles(): Vector {
       return clientRuntimeState.viewangles.copy();
     },
-    get vieworigin(): Vector {
-      console.assert(clientRuntimeState.viewent !== null, 'client view entity must exist when reading vieworigin');
 
-      return clientRuntimeState.viewent!.origin.copy();
+    /**
+     * Where the eye is in the world, the origin of the first-person weapon as the last frame placed it.
+     * @returns A copy.
+     */
+    get origin(): Vector {
+      console.assert(clientRuntimeState.viewmodelEntity !== null, 'client view entity must exist when reading View.origin');
+
+      return clientRuntimeState.viewmodelEntity!.origin.copy();
     },
-    get maxclients(): number {
-      return clientRuntimeState.maxclients;
+
+    /**
+     * What the eye is in: the contents of the leaf the view was in when the last frame was drawn. A game that
+     * tints the view for liquid reads it from `startFrame()`; it lags the view by one frame.
+     * @returns `CONTENT_EMPTY` before there is a view.
+     */
+    get contents(): content {
+      return Visibility.viewContents;
     },
+
+    /**
+     * The entity the view is from, normally the local player's, as the server sets it (`svc.setview`).
+     * @returns Its edict number.
+     */
+    get entityNum(): number {
+      return clientRuntimeState.viewentity;
+    },
+
+    /**
+     * The view size the player chose (`viewsize`, 30 to 120): 100 fills the screen above the status bar, 120 hides it.
+     * @returns The value of `viewsize`.
+     */
+    get size(): number {
+      return viewCvars.viewsize.value;
+    },
+
+    /**
+     * The part of the screen the 3D view is drawn into, calculated again when the screen, `viewsize`, `fov` or the
+     * intermission changes.
+     * @returns A copy, in screen pixels.
+     */
+    get rect(): { x: number; y: number; width: number; height: number } {
+      return {
+        x: Camera.refdef.vrect.x,
+        y: Camera.refdef.vrect.y,
+        width: Camera.refdef.vrect.width,
+        height: Camera.refdef.vrect.height,
+      };
+    },
+
+    /**
+     * Calculates the engine's own first-person view: the bob, the roll into a strafe, the damage kick, the idle
+     * sway, the offsets and the smoothing of steps, with the cvars that tune them (`cl_bob*`, `v_kick*`,
+     * `v_idlescale`, `scr_ofs*`). Call it from `calcView` and adjust the result, or leave it and write your own.
+     * @param input What the view is calculated from, as `calcView` was given it.
+     * @param result Where the eye and the weapon go; every member is written.
+     */
+    CalculateDefault(input: ViewInput, result: ViewResult): void {
+      FirstPersonView.Calculate(input, result);
+    },
+  };
+
+  /**
+   * The screen (the canvas the game is drawn on).
+   */
+  readonly Screen = {
+    /**
+     * @returns The width in pixels.
+     */
+    get width(): number {
+      return VID.width;
+    },
+
+    /**
+     * @returns The height in pixels.
+     */
+    get height(): number {
+      return VID.height;
+    },
+
+    /**
+     * @returns Device pixels per CSS pixel.
+     */
+    get pixelRatio(): number {
+      return VID.pixelRatio;
+    },
+  };
+
+  /**
+   * The client's three clocks, in seconds. A client entity's lifetime and an animation go by `local`, what the server
+   * says happened by `game`.
+   */
+  readonly Time = {
+    /**
+     * The client's own clock: the page's real time, set at the start of every frame. It goes on between server
+     * messages and while the game is paused. Client entities, dynamic lights (`die`) and effects count in it.
+     * @returns Seconds.
+     */
+    get local(): number {
+      return clientRuntimeState.time;
+    },
+
+    /**
+     * The server's time of the newest message the client has, so it moves in steps of the server's frames. HUD timers
+     * of what the server counts (a level's time, a round's end) count in it.
+     * @returns Seconds.
+     */
+    get game(): number {
+      return clientRuntimeState.clientMessages.mtime[0];
+    },
+
+    /**
+     * How long the frame that is being drawn took, for what changes by a rate.
+     * @returns Seconds.
+     */
+    get frame(): number {
+      return Host.frametime;
+    },
+  };
+
+  /**
+   * The connection to a game and what the server told about it.
+   */
+  readonly Session = {
+    /**
+     * @returns True while fully connected to a server (local or remote).
+     */
+    get connected(): boolean {
+      return clientStaticState.state === clientConnectionState.connected;
+    },
+
     /**
      * Whether the server has paused the game.
      * @returns True while it is paused.
@@ -658,62 +787,38 @@ export class ClientEngineAPI extends CommonEngineAPI {
     get paused(): boolean {
       return clientRuntimeState.paused;
     },
+
     /**
-     * What the eye is in: the contents of the leaf the view was in when the last frame was drawn. A game that
-     * tints the view for liquid reads it from `startFrame()`; it lags the view by one frame.
-     * @returns `CONTENT_EMPTY` before there is a view.
+     * @returns True while this client runs the (listen) server it plays on.
      */
-    get viewContents(): content {
-      return Visibility.viewContents;
+    get hosting(): boolean {
+      return clientStaticState.serverController.state.active;
     },
-    get levelname(): string {
+
+    /**
+     * How many players the server takes, the number of score slots (`GetScore`).
+     * @returns 1 in single player.
+     */
+    get maxClients(): number {
+      return clientRuntimeState.maxclients;
+    },
+
+    /**
+     * The map's own name, its `message` key (such as "the Slipgate Complex"), not its file name.
+     * @returns An empty string before the server told it.
+     */
+    get levelName(): string {
       return clientRuntimeState.levelname ?? '';
     },
-    get entityNum(): number {
-      return clientRuntimeState.viewentity;
-    },
+
     /**
-     * local time, not game time! If you are looking for SV.server.time, check gametime
-     * @returns Local time.
+     * The server's console variables that it shares with its clients (`Cvar.FLAG.SERVER`), kept up to date as they change.
+     * @returns Key to value.
      */
-    get time(): number { // FIXME: rename to localtime to make the distinction clearer
-      return clientRuntimeState.time;
-    },
-    /**
-     * latest SV.server.time, NOT local time!
-     * @returns Game time.
-     */
-    get gametime(): number {
-      return clientRuntimeState.clientMessages.mtime[0];
-    },
-    get frametime(): number {
-      return Host.frametime;
-    },
-    get intermission(): boolean {
-      return clientRuntimeState.intermission > 0;
-    },
-    /**
-     * Current intermission mode: 0 = none, 1 = map exit, 2 = finale, 3 = cutscene.
-     * @returns Current intermission mode.
-     */
-    get intermissionState(): number {
-      return clientRuntimeState.intermission;
-    },
-    set intermission(value: boolean) {
-      clientRuntimeState.intermission = value ? 1 : 0;
-    },
-    score(num: number) {
-      return clientRuntimeState.scores[num];
-    },
-    get serverInfo() {
+    get serverInfo(): Record<string, string> {
       return clientStaticState.serverInfo;
     },
-    /**
-     * @returns True while fully connected to a server (local or remote).
-     */
-    get connected(): boolean {
-      return clientStaticState.state === clientConnectionState.connected;
-    },
+
     /**
      * Authoritative world gravity strength, synced from the server's `sv_gravity` cvar --
      * the same value `ServerPhysics.addGravity()` scales by a per-entity
@@ -728,26 +833,35 @@ export class ClientEngineAPI extends CommonEngineAPI {
     get gravity(): number {
       return clientPmove.movevars.gravity;
     },
-  };
 
-  readonly SV = {
     /**
-     * @returns True while this client is also hosting a local (listen) server.
+     * Which intermission is on: set by `svc.intermission`, `svc.finale` and `svc.cutscene`, or by the game
+     * (`SetIntermission`), cleared on a new map.
+     * @returns `intermissionMode.NONE` while there is none.
      */
-    get active(): boolean {
-      return clientStaticState.serverController.state.active;
+    get intermission(): intermissionMode {
+      return clientRuntimeState.intermission;
     },
-  };
 
-  readonly VID = {
-    get width(): number {
-      return VID.width;
+    /**
+     * Starts or ends an intermission the client game runs itself, such as one it starts from a client event of its
+     * own instead of `svc.intermission`. The view fills the screen and the player cannot save while one is on.
+     * @param mode `intermissionMode.NONE` ends it.
+     */
+    SetIntermission(mode: intermissionMode): void {
+      clientRuntimeState.intermission = mode;
+      Viewport.Invalidate();
     },
-    get height(): number {
-      return VID.height;
-    },
-    get pixelRatio(): number {
-      return VID.pixelRatio;
+
+    /**
+     * The score slot of a player: name, frags, colors, ping.
+     * @param slot From 0 to `maxClients - 1`, the player's edict number minus one.
+     * @returns The slot; its `isActive` is false while nobody is in it.
+     */
+    GetScore(slot: number): ScoreSlot {
+      console.assert(slot >= 0 && slot < clientRuntimeState.scores.length, 'score slot out of range', slot);
+
+      return clientRuntimeState.scores[slot];
     },
   };
 
@@ -756,44 +870,76 @@ export class ClientEngineAPI extends CommonEngineAPI {
      * Get the string representation of a key binding, e.g. "+attack" -> "mouse1".
      * @returns The bound key string, or `null` when not found.
      */
-    getKeyForBinding(binding: string): string | null {
+    GetKeyForBinding(binding: string): string | null {
       return Key.BindingToString(binding);
     },
   };
 
-  readonly SCR = {
-    /**
-     * @returns The current view size.
-     */
-    get viewsize(): number {
-      return viewCvars.viewsize.value;
-    },
-    /**
-     * @returns The current 3D view rectangle in screen coordinates.
-     */
-    get viewRect(): { x: number; y: number; width: number; height: number } {
-      return {
-        x: Camera.refdef.vrect.x,
-        y: Camera.refdef.vrect.y,
-        width: Camera.refdef.vrect.width,
-        height: Camera.refdef.vrect.height,
-      };
-    },
-  };
-
   /**
-   * The first-person view, for a game that calculates its own (`ClientGameInterface.calcView`).
+   * Effects in the world that a game composes its own from, such as the impacts and explosions of its client events.
+   * Each draws once, where it is told to; a dynamic light (`AllocateDynamicLight`) and a sound (`PlaySoundAt`) go with it.
    */
-  readonly View = {
+  readonly Effects = {
     /**
-     * Calculates the engine's own first-person view: the bob, the roll into a strafe, the damage kick, the idle
-     * sway, the offsets and the smoothing of steps, with the cvars that tune them (`cl_bob*`, `v_kick*`,
-     * `v_idlescale`, `scr_ofs*`). Call it from `calcView` and adjust the result, or leave it and write your own.
-     * @param input What the view is calculated from, as `calcView` was given it.
-     * @param result Where the eye and the weapon go; every member is written.
+     * A small burst of particles that sink slowly and are gone within 0.6 s, as an impact throws up.
+     * @param origin Where it bursts.
+     * @param color A palette index; the particles take the 8 colors of its row (the index rounded down to a multiple of 8).
+     * @param count How many particles.
      */
-    calculateDefault(input: ViewInput, result: ViewResult): void {
-      FirstPersonView.Calculate(input, result);
+    ParticleBurst(origin: Vector, color: number, count: number): void {
+      Particles.RunParticleEffect(origin, Vector.origin, color, count);
+    },
+
+    /**
+     * A rocket's explosion: a large ball of fire-colored particles thrown out in every direction.
+     */
+    Explosion(origin: Vector): void {
+      Particles.ParticleExplosion(origin);
+    },
+
+    /**
+     * An explosion in palette colors of the game's choice, gone after 0.3 s.
+     * @param origin Where it explodes.
+     * @param colorStart The first palette index of the colors.
+     * @param colorLength How many palette indices from `colorStart` on it uses.
+     */
+    ColorExplosion(origin: Vector, colorStart: number, colorLength: number): void {
+      Particles.ParticleExplosion2(origin, colorStart, colorLength);
+    },
+
+    /**
+     * A spawn's explosion (Quake's tarbaby): particles in the palette colors 66 to 72 and 150 to 156 that slow down
+     * and last about a second.
+     */
+    BlobExplosion(origin: Vector): void {
+      Particles.BlobExplosion(origin);
+    },
+
+    /**
+     * A wide fountain of lava-colored particles rising around a point and falling back, for about two seconds.
+     */
+    LavaSplash(origin: Vector): void {
+      Particles.LavaSplash(origin);
+    },
+
+    /**
+     * A box of grey particles that fly apart for a fifth of a second, as at a teleporter's destination.
+     */
+    TeleportSplash(origin: Vector): void {
+      Particles.TeleportSplash(origin);
+    },
+
+    /**
+     * A beam from an entity to a point, drawn for 0.2 s as segments of a model 30 units apart, each with a light. A new
+     * beam of the same entity replaces the last one, so sending one every 0.1 s keeps it on.
+     * @param entityNum The entity the beam comes from (its edict number). The beam starts at its muzzle, when its
+     * model or the weapon it holds has a `tag_flash`, else at `start`; the local player's own beam starts at its origin.
+     * @param model The model of a segment, from `GetModel`: the server precaches it.
+     * @param start Where the beam starts without a muzzle.
+     * @param end Where it ends.
+     */
+    Beam(entityNum: number, model: BaseModel, start: Vector, end: Vector): void {
+      clientRuntimeState.clientEntities.startBeam(entityNum, model, start, end);
     },
   };
 
@@ -807,7 +953,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
      * @param stack The entries in the order they are applied.
      * @param options The channel (`'default'` when left out) and the seconds to cross-fade from its previous stack.
      */
-    setStack(stack: PostProcessStack, options?: PostProcessStackOptions): void {
+    SetStack(stack: PostProcessStack, options?: PostProcessStackOptions): void {
       PostProcess.setStack(stack, options);
     },
 
@@ -815,7 +961,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
      * Removes the stack of a channel at once. Pulses that are running end on their own.
      * @param channel The channel, every channel when left out.
      */
-    clearStack(channel?: string): void {
+    ClearStack(channel?: string): void {
       PostProcess.clearStack(channel);
     },
 
@@ -824,7 +970,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
      * @param channel The channel, any channel when left out.
      * @returns True when there is such an entry.
      */
-    hasStack(channel?: string): boolean {
+    HasStack(channel?: string): boolean {
       return PostProcess.hasStack(channel);
     },
 
@@ -834,7 +980,7 @@ export class ClientEngineAPI extends CommonEngineAPI {
      * @param descriptor The entry and its timing.
      * @param options The channel it is composed with.
      */
-    pulse(descriptor: PostProcessPulseDescriptor, options?: PostProcessPulseOptions): void {
+    Pulse(descriptor: PostProcessPulseDescriptor, options?: PostProcessPulseOptions): void {
       PostProcess.pulse(descriptor, options);
     },
   };
@@ -1076,8 +1222,8 @@ export class ClientEngineAPI extends CommonEngineAPI {
      * at a virtual-space position.
      * @returns The equivalent real screen position.
      */
-    toScreenPosition(x: number, y: number): { x: number; y: number } {
-      return M.toScreenPosition(x, y);
+    ToScreenPosition(x: number, y: number): { x: number; y: number } {
+      return M.ToScreenPosition(x, y);
     },
 
     /**
@@ -1197,7 +1343,8 @@ export class ClientEngineAPI extends CommonEngineAPI {
 
     /**
      * Subscribes to live session updates for this client's active game (mod) over the master
-     * server's real-time `/browser` channel. See {@link SessionDiscovery.subscribe}.
+     * server's real-time `/browser` channel. See {@link SessionDiscovery.subscribe}. The channel
+     * ends when the page's engine shuts down, and the callbacks are not called after that.
      * @returns An unsubscribe function; safe to call more than once.
      */
     SubscribeSessions(

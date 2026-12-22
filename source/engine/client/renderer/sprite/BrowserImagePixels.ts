@@ -1,3 +1,5 @@
+import { SysError } from '../../../common/Errors.ts';
+
 /** A decoded picture with straight (not premultiplied) alpha. */
 export interface StillImagePixels {
   readonly width: number;
@@ -48,7 +50,7 @@ export class BrowserImagePixels {
     }
 
     if (context === null) {
-      throw new Error('no 2D canvas to read pixels with');
+      throw new SysError('no 2D canvas to read pixels with');
     }
 
     context.drawImage(source, 0, 0);

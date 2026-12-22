@@ -11,6 +11,10 @@ import Cvar from '../common/Cvar.ts';
  * server decides its value. One both sides register is shared, and the value of this side counts
  * when the two meet. Changes travel in both directions, a change that came from the other side is
  * never sent back.
+ *
+ * A latched variable (`LATCH`) latches here by this side's own state; the value it keeps for the next
+ * map is sent as an ordinary change, the server latches it under its own rules and answers with both
+ * values, which this side's copy takes as they are.
  */
 export default class ServerCvarMirror {
   readonly #send: (name: string, value: string) => void;
@@ -30,7 +34,15 @@ export default class ServerCvarMirror {
    * @param cvars The variables the server has.
    */
   attach(cvars: readonly CvarDescription[]): void {
-    this.#unsubscribe ??= eventBus.subscribe('cvar.changed', (name: string) => { this.#onLocalChange(name); });
+    if (this.#unsubscribe === null) {
+      const unsubscribeChanged = eventBus.subscribe('cvar.changed', (name: string) => { this.#onLocalChange(name); });
+      const unsubscribeLatched = eventBus.subscribe('cvar.latched', (name: string) => { this.#onLocalChange(name); });
+
+      this.#unsubscribe = () => {
+        unsubscribeChanged();
+        unsubscribeLatched();
+      };
+    }
 
     for (const description of cvars) {
       this.register(description);
@@ -55,7 +67,15 @@ export default class ServerCvarMirror {
       this.#applying = true;
 
       try {
-        void new Cvar(name, description.value, description.flags, description.description);
+        const cvar = new Cvar(name, description.value, description.flags, description.description, {
+          min: description.min ?? undefined,
+          max: description.max ?? undefined,
+          integer: description.integer,
+        });
+
+        if (description.pending !== null) {
+          cvar.mirror(description.value, description.pending);
+        }
       } finally {
         this.#applying = false;
       }
@@ -72,11 +92,12 @@ export default class ServerCvarMirror {
   }
 
   /**
-   * Applies a value the server reports.
+   * Applies the values the server reports, as they are: the server owns them and already applied its range and latch.
    * @param name Name of the variable.
    * @param value Its value on the server.
+   * @param pending The value waiting for the server's next map, `null` for none.
    */
-  remoteChanged(name: string, value: string): void {
+  remoteChanged(name: string, value: string, pending: string | null): void {
     const cvar = Cvar.FindVar(name);
 
     if (cvar === null || !(this.#mirrored.has(name) || this.#shared.has(name))) {
@@ -86,7 +107,7 @@ export default class ServerCvarMirror {
     this.#applying = true;
 
     try {
-      cvar.set(value);
+      cvar.mirror(value, pending);
     } finally {
       this.#applying = false;
     }
@@ -142,7 +163,8 @@ export default class ServerCvarMirror {
     const cvar = Cvar.FindVar(name);
 
     if (cvar !== null) {
-      this.#send(name, cvar.string);
+      // A latched change is forwarded as the value it waits with; one that was dropped as the value in effect.
+      this.#send(name, cvar.pending ?? cvar.string);
     }
   }
 }

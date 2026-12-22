@@ -4,6 +4,7 @@ import { gameCapabilities } from '../../shared/Defs.ts';
 import type { ServerEngineAPI } from '../server/ServerEngineAPI.ts';
 import Con from './Console.ts';
 import type COM from './Com.ts';
+import { SysError } from './Errors.ts';
 
 // The module contract lives in shared/ so game code can check itself against it without importing the engine.
 export type { GameModuleIdentification, GameModuleInterface } from '../../shared/GameInterfaces.ts';
@@ -20,9 +21,10 @@ const supportedGameModuleCapabilities = new Set<string>(Object.values(gameCapabi
 
 let gameModules: Record<string, GameModuleLoader> = {};
 
-// CR: dear future self, do not try to optimize this import.meta.glob usage further.
+// Do not tune this import.meta.glob. Vite resolves it at build time, so the pattern stays a literal, and it stays lazy:
+// every game is a chunk of its own, loaded only when it is the one chosen.
 try {
-  // @ts-ignore, NEVER EVER TOUCH THIS LINE BELOW:
+  // @ts-ignore Vite-specific import.meta.glob
   gameModules = import.meta.glob('../../game/**/main.ts');
 } catch (_error) {
   // Not in Vite environment
@@ -43,7 +45,7 @@ export async function loadGameModule(gameDir: string): Promise<GameModuleInterfa
     return await import(/* @vite-ignore */ modulePath) as GameModuleInterface;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Game module not found: ${gameDir} (${message})`);
+    throw new SysError(`Game module not found: ${gameDir} (${message})`);
   }
 }
 
@@ -92,7 +94,7 @@ export function validateGameModuleContract(gameModule: unknown): GameModuleInter
  */
 export function requireActiveGameModule(): GameModuleInterface {
   if (GameModule.active === null) {
-    throw new Error('Active game module has not been initialized.');
+    throw new SysError('Active game module has not been initialized.');
   }
 
   return GameModule.active;
@@ -119,7 +121,7 @@ export default class GameModule {
     const gameDirectory = com.gamedir?.[0] ?? null;
 
     if (gameDirectory === null) {
-      throw new Error('GameModule.Init: no active game directory configured');
+      throw new SysError('GameModule.Init: no active game directory configured');
     }
 
     const activeGameModule = validateGameModuleContract(await loadGameModule(gameDirectory.filename));

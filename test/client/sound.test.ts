@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import clientCvars from '../../source/engine/client/ClientCvars.ts';
+import Cvar from '../../source/engine/common/Cvar.ts';
 import Host from '../../source/engine/common/Host.ts';
 import Sound, { SFX } from '../../source/engine/client/Sound.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { createTreeModel } from '../support/bspTree.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
-import { installEngineMocks } from '../support/withEngineMocks.ts';
+import { installEngineMocks, withEngineMocks } from '../support/withEngineMocks.ts';
 
 void describe('Sound.IsPositionAudible', () => {
   /**
@@ -411,5 +412,38 @@ void describe('Sound playback', () => {
 
       assert.equal(sources[0].started, true);
     });
+  });
+});
+
+void describe('Sound.Init', () => {
+  const previousVars = new Set(Object.keys(Cvar._vars));
+  let restore: () => void = () => {};
+
+  beforeEach(() => {
+    restore = patchMembers(Sound, { _nosound: null!, volume: null!, bgmvolume: null!, _precache: null!, _ambientLevel: null!, _ambientFade: null! });
+  });
+
+  afterEach(() => {
+    restore();
+
+    for (const name of Object.keys(Cvar._vars)) {
+      if (!previousVars.has(name)) {
+        delete Cvar._vars[name];
+      }
+    }
+  });
+
+  // no sound frame clamps the volumes any more: a volume of 5 would play five times too loud
+  void test('keeps volume and bgmvolume from 0 to 1, whoever sets them', () => {
+    // Node has no AudioContext: Init registers the variables and warns that sound is off
+    withEngineMocks({ COM: { CheckParm: () => null }, Con: { PrintWarning(): void {} } }, () => {
+      Sound.Init();
+    });
+
+    Cvar.Set('volume', 5);
+    Cvar.Set('bgmvolume', -1);
+
+    assert.equal(Sound.volume.value, 1);
+    assert.equal(Sound.bgmvolume.value, 0);
   });
 });

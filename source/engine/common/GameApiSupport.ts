@@ -1,22 +1,11 @@
-import type { BaseEntity } from '../server/Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import type { ClientEdict } from '../client/ClientEntities.ts';
 import type Vector from '../../shared/Vector.ts';
 
-/** Which editions of the game data are in use. */
-export enum GameFlavors {
-  hipnotic = 'hipnotic',
-  rogue = 'rogue',
-  shareware = 'shareware',
-}
-
-/** The facts about the game data that decide a game's flavors, read when a game asks. */
+/** Which edition of the game data is in use, read when a game asks. */
 export interface GameEdition {
-  /** Whether the registered (non-shareware) data is in use. */
+  /** Whether the registered (non-shareware) data is in use: it has `gfx/pop.lmp` (`COM.CheckRegistered`). */
   readonly registered: boolean;
-  /** Whether the hipnotic mission pack is loaded. */
-  readonly hipnotic: boolean;
-  /** Whether the rogue mission pack is loaded. */
-  readonly rogue: boolean;
 }
 
 /**
@@ -24,8 +13,8 @@ export interface GameEdition {
  * @param com The file system, after it checked which game data it has.
  * @returns The edition in use right now.
  */
-export function editionOf(com: { readonly registered: { readonly value: number | string | boolean } | null; readonly hipnotic: boolean; readonly rogue: boolean }): GameEdition {
-  return { registered: com.registered?.value === 1, hipnotic: com.hipnotic, rogue: com.rogue };
+export function editionOf(com: { readonly registered: { readonly value: number | string | boolean } | null }): GameEdition {
+  return { registered: com.registered?.value === 1 };
 }
 
 /** The result of a trace as a game sees it. */
@@ -44,7 +33,7 @@ export interface GameTrace {
     readonly inWater: boolean;
   };
   readonly point: Vector;
-  readonly entity: BaseEntity | ClientEdict | null;
+  readonly entity: ServerEntity | ClientEdict | null;
   /**
    * The joint of the entity's skeletal model that was hit, -1 for none. Only a skeletal entity traced as its triangles
    * (`SOLID_MESH`) reports one; the index is the model's, as `GetTagIndex` gives it, so a game can look its joints up once
@@ -66,7 +55,7 @@ export interface InternalTraceLike {
   readonly inwater: boolean;
   readonly endpos: Vector;
   readonly ent: {
-    readonly entity: BaseEntity | ClientEdict;
+    readonly entity: ServerEntity | ClientEdict;
   } | null;
   /** The skeletal joint hit, set by the server's triangle collision; traces that cannot hit a joint leave it out. */
   readonly joint?: number;

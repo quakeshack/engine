@@ -16,6 +16,10 @@ built without dependencies and given a clock and the `developer` switch through 
 somewhere else (a server worker prints to the console of the page) hands it over with `Con.useDelegate()`; everything the
 shared code prints then goes there instead of into a buffer nobody sees.
 
+Every finished line is also published as `console.print-line` with a severity: `PrintWarning` and `PrintError` reach the
+browser's developer tools as `console.warn` and `console.error` (everything else as `console.info`; a production build strips
+all `console.*` calls, see `vite.config.mjs`), and a dedicated server writes them to stderr instead of stdout. A line written by several calls takes the most serious of them.
+
 `client/ConsoleOverlay.ts` is what shows the buffer and nothing else: `isOpen`, `forcedup`, `vislines`, the toggle and message
 mode commands, and the `Draw*` methods below. Everything on this page called `ConsoleOverlay.isOpen`, `ConsoleOverlay.forcedup`, `ConsoleOverlay.vislines`,
 `ConsoleOverlay.ToggleConsole_f`, `ConsoleOverlay.DrawNotify`, `ConsoleOverlay.DrawInput` or `ConsoleOverlay.DrawConsole` is a member of `ConsoleOverlay`.
@@ -66,30 +70,70 @@ Use the `Cvar` class to register console variables.
 SV.maxvelocity = new Cvar('sv_maxvelocity', '2000');
 ```
 
-It replaced the old interface:
-
-```js
-Host.framerate = Cvar.RegisterVariable('host_framerate', '0');
-```
-
-The new `Cvar` class gives you a bunch of new features such as flags to control whether it’s read-only, it should be written to the config or whether it’s important to server logic.
+The `Cvar` class gives you a bunch of new features such as flags to control whether it’s read-only, it should be written to the config or whether it’s important to server logic.
 
 You can also provide a description that will be shown in the help for it:
 
 ```js
-Host.dedicated = new Cvar('dedicated', dedicated ? '1' : '0', Cvar.FLAG.READONLY, 'Set to 1, if running in dedicated server mode.');
+Host.refreshrate = new Cvar('host_refreshrate', '0', Cvar.FLAG.ARCHIVE, 'Affects main loop sleep time, keep it at 0 for vsync-based timing. Vanilla recommendation is 60.');
 ```
 
-Values in `boolean` will be translated into `'1'` and `'0'`.
+Values in `boolean` will be translated into `'1'` and `'0'`. Read a variable with `string` or `value` (the number).
 
 For all flags, check out `Cvar.FLAG`.
 
-The old `string` and `value` properties remain for now.
+### Ranges
 
+A variable can declare its range in a fifth argument (`CvarOptions`), and games pass the same to `RegisterCvar`:
+
+```ts
+this.fov = new Cvar('fov', '90', Cvar.FLAG.CHEAT, null, { min: 10, max: 170 });
+this.planarReflections = new Cvar('r_planar_reflections', '1', Cvar.FLAG.ARCHIVE, 'Most planes a frame mirrors.', { min: 0, max: 4, integer: true });
+```
+
+A variable with `min`, `max` or `integer` is numeric. Every `set()` keeps it so, whoever calls it (the console, the
+configuration, code, the worker sync, a savegame): a value outside the range becomes the limit, `integer` drops the
+fraction toward zero, and something that is not a finite number (`foo`, `1e999`) is refused, the value stays. `set()` itself is quiet; the
+console warns when it typed a value that was not kept as typed. The registration value must lie in the range. The
+console prints the range with the variable, and a menu `Slider` without `min`/`max` spans it. So code that reads the
+variable needs no clamp and no `NaN` or `Infinity` guard of its own; a limit that depends on something else (the hardware, the map,
+another variable) stays with the code that knows it.
+
+### The latch
+
+A variable that is read only when a map starts (`r_envprobe_max`, the placement of reflection probes) gets
+`Cvar.FLAG.LATCH`, Quake 2's `CVAR_LATCH`. While its realm runs a map, `set()` keeps a new value as `pending` (after the
+range is applied) and leaves `string` and `value` alone; setting the value in effect again drops it. `Cvar.ApplyLatched()`
+puts every pending value in effect as an ordinary change, and each realm calls it when its next map starts: the server
+first thing in `SpawnServer`, before `server.spawning` and before the game is loaded, the client on the server data,
+before the renderer sets up the map. While no map runs, a value applies at once. Whether a map runs is what the realm's
+composition root tells `Cvar.realmState` (`isMapRunning()`: the server is active, the client has a world, a demo too).
+
+- A pending value is announced as `cvar.latched`, not `cvar.changed`: the value in effect did not change. Applying it
+  calls `onChange` and publishes `cvar.changed` like any change.
+- The console prints both (`"r_envprobe_max" is "128", "64" on the next map`) and `- New values wait for the next map.`;
+  `toggle` and `reset` act on the pending value, the warning about a clamped value compares with it.
+- `config.cfg` saves the pending value, so a restart before the next map keeps it.
+- A server variable mirrored on the page latches by the page's state and sends the pending value to the server, which
+  latches it by its own and answers with both values, see [server-worker.md](server-worker.md#console-variables-and-commands).
+
+### Reacting to a change
+
+The code that owns a variable passes `onChange`; it is called after every change, before the bus events, and lives as
+long as the variable:
+
+```ts
+GL.clear = new Cvar('gl_clear', '0', Cvar.FLAG.ARCHIVE, '1 = clear with magenta color, 0 = clear black', { onChange: initClear });
+```
+
+Everyone else listens on the event bus: `cvar.changed` (the name) or `cvar.changed.<name>` (the variable), see
+[events.md](events.md). A game variable's `onChange` outlives the per-map game buses, which are wiped at every map.
+
+### Variable commands
 
 `reset <name or glob> [...]` restores variables to the value they were registered with: `reset r_ssr` or `reset r_*` (`*` any run of characters, `?` one character, case-insensitive). Read-only and currently blocked cheat variables are skipped with a warning.
 
-`cvarlist [prefix or glob] [...]` lists variables with their flags (`A`rchive, `G`ame, `S`erver, `R`ead-only, `C`heat), values and descriptions: all of them, or those matching any pattern, same globs as `reset`. A pattern without `*` or `?` is a prefix, so `cvarlist r_` equals `cvarlist r_*`.
+`cvarlist [prefix or glob] [...]` lists variables with their flags (`A`rchive, `G`ame, `S`erver, `R`ead-only, `C`heat, `L`atch), values (a pending value after the one in effect: `128 -> 64`) and descriptions: all of them, or those matching any pattern, same globs as `reset`. A pattern without `*` or `?` is a prefix, so `cvarlist r_` equals `cvarlist r_*`.
 
 ## Console Commands
 
@@ -159,8 +203,19 @@ Cmd.AddCommand('echo', EchoConsoleCommand);
 
 This is useful when a set of commands share a common prolog or logic.
 
+### Command buffer and scripts
+
+`Cmd.text` is the command buffer; `Cmd.Execute()` runs it once a frame. `wait` stops it until the next frame. `exec`
+reads its file asynchronously, and the rest of the buffer waits for it: the file's commands run before whatever
+followed the `exec`, as in Quake. Both hosts boot with `exec better-quake.rc`, which execs the saved `config.cfg` and
+`autoexec.cfg` and then runs `stuffcmds`, so a `+` argument of the command line overrides a variable the configuration
+saved. A host that shuts down drops what is still in the buffer (`Cmd.ClearBuffer()`) before it writes `config.cfg`:
+whatever followed a `quit`, the release of the key that typed it included, never runs, as in Quake, whose process
+ended there.
+
 ### Conventions
 
 - **A command that does not use its context** is a static method declared `this: void` (`static Quit_f(this: void): void`), so `Cmd.AddCommand('quit', ClientHost.Quit_f)` does not trip `@typescript-eslint/unbound-method`.
 - **A command that does** (`this.client`, `this.forward()`, `this.command`) is a `ConsoleCommand` subclass, the way `Cmd.Exec_f` and `ClientHost.Savegame_f` are: `static Foo_f = class FooConsoleCommand extends ConsoleCommand { override run(...) {} }`. A `this: ConsoleCommand` method is flagged at every registration. A test runs the class with `runConsoleCommand` (`test/support/consoleCommands.ts`) or through `Cmd.ExecuteString`.
+- **A cheat command** that acts on the server forwards itself and is checked there (`if (command.forward() || this.cheatsDisabled(command))` in `ServerHost`). One that acts on its own realm alone, as `eb_publish` and `eb_topics` act on the realm's event bus, asks `Cvar.CheatsAllowed()`, the rule cheat variables follow.
 - **Variables live with the class that reads them.** A group of variables with several readers is a `<Group>Cvars` class (`ClientCvars`, `ViewCvars`, `RendererCvars`) with a `register()` method that creates them in the order `cvarlist` shows them; its owner calls `register()` once at startup. Such a file imports `Cvar` and nothing that could import it back.

@@ -11,6 +11,7 @@ import Cmd from '../../source/engine/common/Cmd.ts';
 import COM from '../../source/engine/common/Com.ts';
 
 import { createTestServer, createTestServerHost, defaultMockEngine, withMockEngine } from '../support/fixtures.ts';
+import { createCvarStub } from '../support/cvarStub.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import type ServerHost from '../../source/engine/server/ServerHost.ts';
 
@@ -332,6 +333,85 @@ void describe('ServerHost', () => {
       serverHost.kick(asCommand({ client: null, argv: ['kick', 'victim'], args: null, forward: () => false }));
 
       assert.deepEqual(dropped, [[target, false, 'Kicked by Operator']]);
+    });
+  });
+
+  void describe('give', () => {
+    /**
+     * Runs `give` for a player on a server with cheats on, whose game answers `canGive` as given.
+     * @returns What the player was told and how many spawns were scheduled.
+     */
+    function give(classname: string, canGive: ((classname: string) => boolean) | null): { prints: string[], scheduled: number } {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const prints: string[] = [];
+      let scheduled = 0;
+
+      sv.cheats = createCvarStub(1);
+      // the game of this test has nothing but the hook
+      sv.server.gameAPI = (canGive !== null ? { canGive } : {}) as Server['server']['gameAPI'];
+      sv.clientPrint = (_client: ServerClient, message: string) => { prints.push(message); };
+      sv.ScheduleGameCommand = () => { scheduled++; };
+
+      serverHost.give(asCommand({ client: { edict: null }, forward: () => false }), classname);
+
+      return { prints, scheduled };
+    }
+
+    void test('spawns what the game allows', () => {
+      assert.deepEqual(give('item_shells', (classname: string) => classname === 'item_shells'), { prints: [], scheduled: 1 });
+    });
+
+    void test('refuses what the game does not allow', () => {
+      assert.deepEqual(give('monster_army', (classname: string) => classname === 'item_shells'), { prints: ['Cannot give monster_army\n'], scheduled: 0 });
+    });
+
+    void test('gives nothing in a game without the hook', () => {
+      assert.deepEqual(give('item_shells', null), { prints: ['Cannot give item_shells\n'], scheduled: 0 });
+    });
+  });
+
+  void describe('say_team', () => {
+    type Player = 'red' | 'blue' | 'me';
+
+    /**
+     * The sender `me` says something to their team on a server with three connected players. The game, when there is
+     * one with teams, calls two players teammates when they share a team other than 0.
+     * @param teams Each player's team, or `null` for a game without teams.
+     * @returns The players that got the message.
+     */
+    function sayTeam(teams: Record<Player, number> | null): Player[] {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const players: Player[] = ['red', 'blue', 'me'];
+      const clients = players.map((name) => asClient({ name, state: ServerClient.STATE.SPAWNED, edict: { name } }));
+      const teamOf = new Map(clients.map((client, index) => [client.edict, teams?.[players[index]] ?? 0]));
+      const recipients: Player[] = [];
+
+      sv.svs.maxclients = clients.length;
+      sv.svs.clients = clients;
+      // the game of this test has nothing but the hook
+      sv.server.gameAPI = (teams !== null ? {
+        areTeammates: (first: ServerEdict, second: ServerEdict) => teamOf.get(first)! > 0 && teamOf.get(first) === teamOf.get(second),
+      } : {}) as Server['server']['gameAPI'];
+      sv.sendChatMessageToClient = (client: ServerClient) => { recipients.push(client.name as Player); };
+
+      serverHost.sayTeam(asCommand({ client: clients[2], forward: () => false }), 'regroup');
+
+      return recipients;
+    }
+
+    // The engine read its own `teamplay` and `team` until the game took over the rule (G1 design item 11).
+    void test('reaches the sender and the teammates the game names', () => {
+      assert.deepEqual(sayTeam({ red: 1, blue: 2, me: 1 }), ['red', 'me']);
+    });
+
+    void test('reaches the sender even when the game gives them no team', () => {
+      assert.deepEqual(sayTeam({ red: 0, blue: 0, me: 0 }), ['me']);
+    });
+
+    void test('reaches everybody in a game without teams', () => {
+      assert.deepEqual(sayTeam(null), ['red', 'blue', 'me']);
     });
   });
 

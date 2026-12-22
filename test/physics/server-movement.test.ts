@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 
 import Vector from '../../source/shared/Vector.ts';
 import { content, flags, solid } from '../../source/shared/Defs.ts';
-import type { BaseEntity, ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import { ServerMovement } from '../../source/engine/server/physics/ServerMovement.ts';
 
 import { createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV, type RecordedMove } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
-import { CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
 
 void describe('ServerMovement', () => {
   void describe('checkBottom', () => {
@@ -31,7 +32,7 @@ void describe('ServerMovement', () => {
           },
           move(...args: unknown[]) {
             moveCalls.push(args);
-            return new CollisionTrace(new Vector(), { fraction: 1.0 });
+            return new CollisionTrace<ServerEdict>(new Vector(), { fraction: 1.0 });
           },
         },
       }), () => {
@@ -63,10 +64,10 @@ void describe('ServerMovement', () => {
             moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
 
             if (moveCalls.length === 1) {
-              return new CollisionTrace(new Vector(start[0], start[1], 0), { fraction: 0.5 });
+              return new CollisionTrace<ServerEdict>(new Vector(start[0], start[1], 0), { fraction: 0.5 });
             }
 
-            return new CollisionTrace(new Vector(start[0], start[1], -19), { fraction: 0.5 });
+            return new CollisionTrace<ServerEdict>(new Vector(start[0], start[1], -19), { fraction: 0.5 });
           },
         },
       }), () => {
@@ -100,7 +101,7 @@ void describe('ServerMovement', () => {
         collision: {
           move(start, mins, maxs, end, type, passedict) {
             moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
-            return new CollisionTrace(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
+            return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: false, fraction: 1.0, ent: null });
           },
         },
       }), () => {
@@ -139,7 +140,7 @@ void describe('ServerMovement', () => {
           move(start, mins, maxs, end, type, passedict) {
             moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
 
-            return new CollisionTrace(end.copy(), { allsolid: false, startsolid: true, fraction: 0.0, ent: null });
+            return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: false, startsolid: true, fraction: 0.0, ent: null });
           },
         },
       }), () => {
@@ -196,8 +197,8 @@ void describe('ServerMovement', () => {
       const enemy = createMockEdict(createMockEntity());
       enemy.isWorld = () => false;
 
-      actor.entity.goalentity = { edict: goal } as unknown as BaseEntity;
-      actor.entity.enemy = { edict: enemy } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: goal } as unknown as ServerEntity;
+      actor.entity.enemy = { edict: enemy } as unknown as ServerEntity;
 
       movement.closeEnough = () => true;
       movement.stepDirection = () => {
@@ -224,7 +225,7 @@ void describe('ServerMovement', () => {
       }));
       actor.entity.yaw_speed = 360;
       actor.entity.ideal_yaw = 90;
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(10, 120, 30) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(10, 120, 30) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
 
       const groundEntity = createMockEntity({ solidType: solid.SOLID_BSP });
@@ -263,7 +264,7 @@ void describe('ServerMovement', () => {
             },
             move(start, mins, maxs, end, type, passedict) {
               moveCalls.push({ start: start.copy(), mins: mins.copy(), maxs: maxs.copy(), end: end.copy(), type, passedict });
-              return new CollisionTrace(new Vector(10, 32, 30), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
+              return new CollisionTrace<ServerEdict>(new Vector(10, 32, 30), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
             },
           },
         }), () => {
@@ -292,7 +293,7 @@ void describe('ServerMovement', () => {
       const actor = createMockEdict(createMockEntity({ flagsValue: flags.FL_ONGROUND }));
       const steps: number[] = [];
 
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(0, 500, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(0, 500, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
       actor.entity.ideal_yaw = 90;
 
@@ -321,7 +322,7 @@ void describe('ServerMovement', () => {
       const target = new Vector(0, -64, 0);
       const chased: Vector[] = [];
 
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(500, 0, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(500, 0, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
 
       movement.stepDirection = () => false;
@@ -339,7 +340,7 @@ void describe('ServerMovement', () => {
       const actor = createMockEdict(createMockEntity({ flagsValue: flags.FL_ONGROUND }));
       const chased: Vector[] = [];
 
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 50, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 50, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
       actor.entity.ideal_yaw = 90;
 
@@ -376,7 +377,7 @@ void describe('ServerMovement', () => {
       }));
       actor.entity.yaw_speed = 360;
       actor.entity.ideal_yaw = 180;
-      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 100, 0) })) } as unknown as BaseEntity;
+      actor.entity.goalentity = { edict: createMockEdict(createMockEntity({ origin: new Vector(100, 100, 0) })) } as unknown as ServerEntity;
       actor.entity.enemy = null;
 
       const groundEntity = createMockEntity({ solidType: solid.SOLID_BSP });
@@ -405,10 +406,10 @@ void describe('ServerMovement', () => {
               moveCalls.push({ start: start.copy(), end: end.copy(), type, passedict });
 
               if (end[0] < 0) {
-                return new CollisionTrace(end.copy(), { allsolid: true, startsolid: false, fraction: 0.0, ent: null });
+                return new CollisionTrace<ServerEdict>(end.copy(), { allsolid: true, startsolid: false, fraction: 0.0, ent: null });
               }
 
-              return new CollisionTrace(new Vector(Math.SQRT1_2 * 12, Math.SQRT1_2 * 12, 0), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
+              return new CollisionTrace<ServerEdict>(new Vector(Math.SQRT1_2 * 12, Math.SQRT1_2 * 12, 0), { allsolid: false, startsolid: false, fraction: 0.5, ent: groundEdict });
             },
           },
         }), () => {

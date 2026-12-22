@@ -39,10 +39,6 @@ eventBus.subscribe('gl.shutdown', () => {
 /** The longest time step a fade takes in one frame, in seconds: after a hitch or a pause of the render it goes on. */
 const MAX_FADE_STEP = 0.1;
 
-/** Smallest and largest share of the scene's size `r_refractreflect_scale` is clamped to. */
-const MIN_SCALE = 0.125;
-const MAX_SCALE = 1.0;
-
 /**
  * What a mirrored view draws with: linear light and no fog, the units a probe sample has, so its picture replaces
  * one in the liquid's shader one for one. Unlike a probe bake it shows the moment: shadows, dynamic lights and the
@@ -174,7 +170,7 @@ export default class PlanarReflections {
    * @param sceneHeight Height of the scene in pixels.
    */
   static Render(sceneWidth: number, sceneHeight: number): void {
-    const budget = PostProcess.needsSceneCapture() ? PlanarSelection.Budget(rendererCvars.planarReflections.value) : 0;
+    const budget = PostProcess.needsSceneCapture() ? rendererCvars.planarReflections.value : 0;
     // a plane that loses its picture in view keeps it while it fades: one mirrored view over the budget meanwhile
     const limit = budget > 0 ? budget + 1 : 0;
     const fades = PlanarReflections.#fades;
@@ -187,7 +183,7 @@ export default class PlanarReflections {
       return;
     }
 
-    const scale = PlanarReflections.#scaleOf(rendererCvars.refractReflectScale.value);
+    const scale = rendererCvars.refractReflectScale.value;
     const width = Math.max(1, Math.round(sceneWidth * scale));
     const height = Math.max(1, Math.round(sceneHeight * scale));
     const output = RenderTarget.bound;
@@ -217,14 +213,6 @@ export default class PlanarReflections {
 
     RenderTarget.bindOutput(output);
     gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-  }
-
-  /**
-   * @param value The value of `r_refractreflect_scale`.
-   * @returns The size of the pictures as a share of the scene's, clamped to what they may be; the smallest for NaN.
-   */
-  static #scaleOf(value: number): number {
-    return Number.isNaN(value) ? MIN_SCALE : Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
   }
 
   /**
@@ -329,7 +317,7 @@ export default class PlanarReflections {
    * `r_envprobe` (which every reflection needs) is off or the budget is 0; no liquid while the view is under one; none
    * the last answer of its occlusion query found hidden, and none all of whose surfaces are beyond the distance fade.
    * Every candidate that covers some of the screen is kept to be asked about after the opaque pass.
-   * @param budget What {@link PlanarSelection.Budget} allows.
+   * @param budget How many planes get a picture: `r_planar_reflections`, 0 when the frame captures no scene.
    * @param limit The most planes that keep a picture, those that fade out included.
    */
   static #choosePlanes(budget: number, limit: number): void {
@@ -349,7 +337,7 @@ export default class PlanarReflections {
     const surfaces = PlanarReflections.#surfaces;
 
     surfaces.length = 0;
-    brushRenderer.collectPlanarSurfaces(worldmodel, clientRuntimeState.clientEntities.getVisibleEntities(), !PlanarReflections.#viewUnderLiquid(worldmodel), surfaces);
+    brushRenderer.collectPlanarSurfaces(worldmodel, clientRuntimeState.clientEntities.iterateVisibleEntities(), !PlanarReflections.#viewUnderLiquid(worldmodel), surfaces);
 
     for (const candidate of PlanarSelection.GatherCandidates(surfaces, Camera.refdef.vieworg, PlanarReflections.#fadeRange.end)) {
       if (candidate.area > 0.0) {
@@ -562,7 +550,7 @@ export default class PlanarReflections {
 
     entities.length = 0;
 
-    for (const entity of clientEntities.getVisibleEntities()) {
+    for (const entity of clientEntities.iterateVisibleEntities()) {
       entities.push(entity);
     }
 

@@ -72,7 +72,7 @@ void describe('PlanarReflections.Render', () => {
         envProbeEmissive: createMutableCvarStub(1),
         refractReflectScale: createMutableCvarStub(0.5),
       }),
-      useClientStateOf({ state: { worldmodel, clientEntities: { getVisibleEntities: () => [], getHiddenBodyEntities: () => [] } } }),
+      useClientStateOf({ state: { worldmodel, clientEntities: { iterateVisibleEntities: () => [], getHiddenBodyEntities: () => [] } } }),
       patchMembers(modelRendererRegistry, { getRendererForModelClass: () => brushRenderer }),
       patchMembers(PostProcess, { needsSceneCapture: () => captured }),
       patchMembers(Host, { get realtime() { return realtime; } }),

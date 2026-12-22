@@ -48,6 +48,13 @@ export type CrashEventReason =
     };
 
 /**
+ * How serious a line written to the console is, as `console.print-line` carries it: `warning` and `error` come from
+ * `Con.PrintWarning` and `Con.PrintError` and go to the platform's own channel for them (`console.warn` and
+ * `console.error` in a browser, stderr on a dedicated server), everything else is `info`.
+ */
+export type ConsoleSeverity = 'info' | 'warning' | 'error';
+
+/**
  * Every event the engine publishes on its realm bus: the event name and, as a labeled tuple, its arguments.
  *
  * This is the one place that says what an event looks like. `docs/events.md` documents the same names, and
@@ -59,7 +66,6 @@ export type CrashEventReason =
 export interface EngineEventMap {
   // Common
   'com.argv.ready': [];
-  'com.registered': [registered: boolean];
   'com.ready': [];
   'com.fs.being': [filename: string];
   'com.fs.end': [filename: string];
@@ -89,12 +95,13 @@ export interface EngineEventMap {
   'menu.closed': [name: string | null];
 
   // Console
-  'console.print-line': [line: string];
+  'console.print-line': [line: string, severity: ConsoleSeverity];
 
   // Cvars
   'cvar.registered': [name: string];
   'cvar.changed': [name: string];
   [name: `cvar.changed.${string}`]: [cvar: CvarValue];
+  'cvar.latched': [name: string];
 
   // Frontend
   'gl.ready': [gl: WebGL2RenderingContext];
@@ -186,7 +193,6 @@ const SERVER_GAME = Object.freeze({ clientGame: false, serverGame: true, crosses
  */
 export const engineEventTable = Object.freeze({
   'com.argv.ready': PAGE_ONLY,
-  'com.registered': PAGE_ONLY,
   'com.ready': PAGE_ONLY,
   'com.fs.being': PAGE_ONLY,
   'com.fs.end': PAGE_ONLY,
@@ -218,6 +224,7 @@ export const engineEventTable = Object.freeze({
   'cvar.registered': PAGE_ONLY,
   'cvar.changed': GAME_BOTH,
   'cvar.changed.<cvar-name>': SERVER_GAME,
+  'cvar.latched': PAGE_ONLY,
 
   'gl.ready': PAGE_ONLY,
   'gl.shutdown': PAGE_ONLY,

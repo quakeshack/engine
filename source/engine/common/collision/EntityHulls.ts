@@ -1,10 +1,10 @@
-import type { ServerEdict } from '../../server/Edict.ts';
 import type Vector from '../../../shared/Vector.ts';
 
 import * as Defs from '../../../shared/Defs.ts';
 import type { CollisionModelSource } from '../CollisionModelSource.ts';
-import { BrushModel } from '../Mod.ts';
+import { BrushModel } from '../model/BSP.ts';
 import { BoxHull, type Hull } from './Hull.ts';
+import type { CollisionEdict } from './CollisionContracts.ts';
 
 /**
  * Finds the hull to clip against for an entity: a hull of its brush model, picked by the size of what moves, or a box
@@ -12,13 +12,13 @@ import { BoxHull, type Hull } from './Hull.ts';
  * traces against, each with the models of its own realm.
  */
 export class EntityHulls {
-  readonly #modelSource: CollisionModelSource;
+  readonly #modelSource: CollisionModelSource<CollisionEdict>;
   readonly #boxHull = new BoxHull();
 
   /**
    * @param modelSource - resolves the model of an entity in the realm that asks
    */
-  constructor(modelSource: CollisionModelSource) {
+  constructor(modelSource: CollisionModelSource<CollisionEdict>) {
     this.#modelSource = modelSource;
   }
 
@@ -30,12 +30,13 @@ export class EntityHulls {
    * @param outOffset - receives the hull offset relative to entity origin
    * @returns the hull structure used for collision tests
    */
-  forEntity(ent: ServerEdict, mins: Vector, maxs: Vector, outOffset: Vector): Hull {
+  forEntity(ent: CollisionEdict, mins: Vector, maxs: Vector, outOffset: Vector): Hull {
     const entity = ent.entity!;
     const model = this.#modelSource.getModelByIndex(entity.modelindex);
     const origin = entity.origin;
 
-    if (entity.solid !== Defs.solid.SOLID_BSP || !(model instanceof BrushModel)) { // CR: don’t ask
+    // A SOLID_BSP entity without a brush model clips as its box, as in FTEQW's World_ClipMoveToEntity.
+    if (entity.solid !== Defs.solid.SOLID_BSP || !(model instanceof BrushModel)) {
       const emaxs = entity.maxs;
       const emins = entity.mins;
       // This mutates a single shared box hull/box planes pair rather than allocating a fresh hull

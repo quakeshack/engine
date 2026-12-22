@@ -12,12 +12,12 @@
 import Vector, { DirectionalVectors } from '../../shared/Vector.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { content, moveType } from '../../shared/Defs.ts';
-import { BrushModel } from './Mod.ts';
+import { BrushModel } from './model/BSP.ts';
 import Cvar from './Cvar.ts';
 import Q from '../../shared/Q.ts';
 import { PmoveConfiguration } from '../../shared/Pmove.ts';
 import type { ClientEdict } from '../client/ClientEntities.ts';
-import type { BaseEntity } from '../server/Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import { BoxHull, DIST_EPSILON, Hull } from './collision/Hull.ts';
 import { BrushTrace } from './collision/BrushTrace.ts';
 import { shouldUseHullTangentFallback } from './collision/BrushHullCompatibility.ts';
@@ -379,6 +379,7 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
   /**
    * Returns clipping hull for this entity (legacy Q1 hull-based path).
    * NOTE: This is not async/wait safe, since it will modify pmove’s boxHull in-place.
+   * A map's hulls have no crouch size, so a ducked player clips with hull 1, the standing one.
    * @returns hull used for legacy player traces
    */
   getClippingHull(): Hull {
@@ -540,8 +541,6 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
     const pointContents = hull.pointContents(this.toHullSpace(position));
     return pointContents !== content.CONTENT_SOLID && pointContents !== content.CONTENT_SKY;
   }
-
-  // CR: we can add getClippingHullCrouch() for BSP30 hulls here later
 }
 
 // ---------------------------------------------------------------------------
@@ -659,7 +658,7 @@ export class PmovePlayer { // pmove_t (player state only)
     this.pmFlags = 0;
     this.pmTime = 0;
 
-    this.viewheight = 22;
+    this.viewheight = pmove.configuration.viewHeight;
 
     this.oldbuttons = 0;
     this.waterjumptime = 0.0;
@@ -858,9 +857,9 @@ export class PmovePlayer { // pmove_t (player state only)
     }
 
     if (this.pmFlags & PMF.DUCKED) {
-      this.viewheight = -2; // TODO: config
+      this.viewheight = this._pmove.configuration.duckedViewHeight;
     } else {
-      this.viewheight = 22; // TODO: config
+      this.viewheight = this._pmove.configuration.viewHeight;
     }
   }
 
@@ -1725,7 +1724,7 @@ export class PmovePlayer { // pmove_t (player state only)
  * Can be called by spectators or noclip modes.
  */
   _flyMove() { // Q2: PM_FlyMove
-    this.viewheight = 22; // TODO: config
+    this.viewheight = this._pmove.configuration.viewHeight;
 
     // friction
     const speed = this.velocity.len();
@@ -2260,7 +2259,7 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
    * @param model - brush model to use for SOLID_BSP-style entities
    * @returns this pmove instance
    */
-  addEntity(entity: BaseEntity | ClientEdict, model: BrushModel | null = null): this {
+  addEntity(entity: ServerEntity | ClientEdict, model: BrushModel | null = null): this {
     const pe = new PhysEnt(this);
 
     console.assert(model === null || model instanceof BrushModel, 'no model or brush model required');

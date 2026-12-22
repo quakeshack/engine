@@ -2,6 +2,7 @@ import { eventBus } from '../../../common/EventBus.ts';
 import { BrushModel } from '../../../common/model/BSP.ts';
 import type { Face } from '../../../common/model/BaseModel.ts';
 import GL, { GLRenderTexture, GLTextureArray } from '../../GL.ts';
+import { SysError } from '../../../common/Errors.ts';
 
 // Lightmap atlas configuration
 // LIGHTMAP_BLOCK_SIZE defines the width and height of each lightmap layer.
@@ -340,7 +341,7 @@ export class Lightmaps {
     }
     best += h;
     if (best > LIGHTMAP_BLOCK_SIZE) {
-      throw new Error('Lightmaps.AllocBlock: full');
+      throw new SysError('Lightmaps.AllocBlock: full');
     }
     for (i = 0; i < w; i++) {
       Lightmaps.allocated[x + i] = best;

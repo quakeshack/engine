@@ -3,9 +3,10 @@ import { describe, test } from 'node:test';
 
 import Vector from '../../source/shared/Vector.ts';
 import { moveType, solid } from '../../source/shared/Defs.ts';
-import { BrushModel } from '../../source/engine/common/Mod.ts';
+import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import type { CollisionModelSource } from '../../source/engine/common/CollisionModelSource.ts';
+import type { CollisionEdict } from '../../source/engine/common/collision/CollisionContracts.ts';
 import { EntityHulls } from '../../source/engine/common/collision/EntityHulls.ts';
 import { ClipTree, Hull, PlaneTable } from '../../source/engine/common/collision/Hull.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
@@ -54,7 +55,7 @@ function createDoorModel(): BrushModel {
  * Makes a model source that knows the given models by index.
  * @returns The source.
  */
-function createSource(models: Array<BaseModel | null>): CollisionModelSource {
+function createSource(models: Array<BaseModel | null>): CollisionModelSource<CollisionEdict> {
   return { getWorldEntity: () => null, getWorldModel: () => null, getModelByIndex: (index) => models[index] ?? null };
 }
 

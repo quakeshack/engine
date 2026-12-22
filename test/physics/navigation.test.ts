@@ -4,12 +4,15 @@ import { readFileSync } from 'node:fs';
 
 import Vector from '../../source/shared/Vector.ts';
 import { moveType, solid } from '../../source/shared/Defs.ts';
+import type { NavigationTeleport } from '../../source/shared/ServerEntity.ts';
+import type { EventPosition } from '../../source/shared/EngineEvents.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { Navigation, NavigationHull, NavMeshOutOfDateException } from '../../source/engine/server/Navigation.ts';
 import { mockedNavigationServices } from '../support/fixtures.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
+import { pendingTimers } from '../support/timers.ts';
 
 const NAV_MONSTER_MINS = new Vector(-16.0, -16.0, -24.0);
 const NAV_MONSTER_MAXS = new Vector(16.0, 16.0, 40.0);
@@ -305,9 +308,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         lineTraceCount++;
         assert.fail('Navigation.build should not use point-sized static line traces');
@@ -366,9 +366,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
       },
@@ -423,9 +420,6 @@ void describe('Navigation.build', () => {
       },
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
-      },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
       },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
@@ -547,9 +541,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
       },
@@ -612,9 +603,6 @@ void describe('Navigation.build', () => {
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
       },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
-      },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
       },
@@ -672,9 +660,6 @@ void describe('Navigation.build', () => {
       },
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
-      },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
       },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
@@ -741,9 +726,6 @@ void describe('Navigation.build (tight corridor)', () => {
       },
       pointContents(point: Vector) {
         return contentsAgainstFlatFloor(point, isSupportedFloorPoint);
-      },
-      staticWorldContents(point: Vector) {
-        return isSupportedFloorPoint(point) ? -1 : 0;
       },
       traceStaticWorldLine() {
         assert.fail('Navigation.build should not use point-sized static line traces');
@@ -1453,15 +1435,15 @@ function createFloorWorldModel(floors: readonly FloorRectangle[]): BrushModel {
   return { checksum: 4242, planes: [{ normal: new Vector(0, 0, 1) }], faces, surfedges, edges, vertexes } as unknown as BrushModel;
 }
 
-/** The members of an entity the navigation builder reads: teleporters, their destinations and movers. */
+/** The members of an entity the navigation builder reads: teleporters and movers. */
 interface BoxWorldEntity {
   readonly classname: string;
-  readonly centerPoint: Vector;
+  readonly origin: Vector;
+  readonly absmin: Vector;
+  readonly absmax: Vector;
   readonly mins: Vector;
   readonly maxs: Vector;
-  readonly target?: string;
-  readonly targetname?: string;
-  readonly spawnflags?: number;
+  readonly navigationTeleport?: () => NavigationTeleport | null;
   readonly movetype?: number;
   readonly solid?: number;
   readonly model?: string;
@@ -1470,12 +1452,14 @@ interface BoxWorldEntity {
 
 /** What else a box world has besides its solids and floors. */
 interface BoxWorldOptions {
-  /** What `FindAllByFieldAndValue` finds while the graph is built. */
+  /** The entities on the map's edicts, which `IterateByFieldAndValue` finds too, while the graph is built. */
   readonly entities?: readonly BoxWorldEntity[];
   /** The solids of each mover's model by model index, where the map draws it. */
   readonly moverSolids?: Readonly<Record<number, readonly Solid[]>>;
   /** Receives the saved `.nav` file. */
   readonly savedFiles?: Uint8Array[];
+  /** Leaves `nav_debug_graph` at 1, for the dots of the graph; the test sets it back to 0. */
+  readonly debugGraph?: boolean;
 }
 
 /**
@@ -1483,12 +1467,12 @@ interface BoxWorldOptions {
  * @returns The navigation with its graph.
  */
 async function buildBoxWorldNavigation(solids: readonly Solid[], floors: readonly FloorRectangle[], options: BoxWorldOptions = {}): Promise<Navigation> {
-  const { entities = [], moverSolids = {}, savedFiles = [] } = options;
+  const { entities = [], moverSolids = {}, savedFiles = [], debugGraph = false } = options;
   const worldmodel = createFloorWorldModel(floors);
   const navigation = new Navigation(worldmodel, mockedNavigationServices());
 
   Navigation.nav_build_process = null;
-  Navigation.nav_debug_graph = createCvarStub(0);
+  Navigation.nav_debug_graph = createCvarStub(debugGraph ? 1 : 0);
   Navigation.nav_debug_waypoints = createCvarStub(0);
   Navigation.nav_debug_path = createCvarStub(0);
 
@@ -1511,9 +1495,14 @@ async function buildBoxWorldNavigation(solids: readonly Solid[], floors: readonl
         staticWorldContents: contents,
         traceModelAtRest: (modelIndex: number, start: Vector, mins: Vector, maxs: Vector, end: Vector): BoxWorldTrace => traceBoxWorld(moverSolids[modelIndex] ?? [], start, mins, maxs, end),
       },
-      server: { mapname: 'box-world-test', worldmodel, num_edicts: 0, edicts: [] },
+      server: {
+        mapname: 'box-world-test',
+        worldmodel,
+        num_edicts: entities.length,
+        edicts: entities.map((entity) => ({ entity, isFree: () => false })),
+      },
       engineAPI: {
-        FindAllByFieldAndValue: (field: keyof BoxWorldEntity, value: string) => entities
+        IterateByFieldAndValue: (field: keyof BoxWorldEntity, value: string) => entities
           .filter((entity) => entity[field] === value)
           .map((entity) => ({ entity })),
       },
@@ -1616,49 +1605,66 @@ void describe('Navigation.findPath (teleporters)', () => {
   const START = new Vector(96, 64, 24);
   const GOAL = new Vector(480, 64, 24);
 
+  const DESTINATION = new Vector(480, 240, 24);
+
+  /**
+   * A teleporter in the first room that sends to the second, a brush trigger as a map has it: at the world origin,
+   * its box where the map draws it, so its middle is (96, 240, 56).
+   * @returns The teleporter.
+   */
+  function teleporter(navigationTeleport: () => NavigationTeleport | null): BoxWorldEntity {
+    return {
+      classname: 'trigger_teleport',
+      origin: new Vector(),
+      absmin: new Vector(64, 208, 0),
+      absmax: new Vector(128, 272, 112),
+      mins: new Vector(64, 208, 0),
+      maxs: new Vector(128, 272, 112),
+      navigationTeleport,
+    };
+  }
+
   /**
    * Builds the two rooms with a teleporter between them.
    * @returns The navigation with its graph.
    */
-  function buildWithTeleporter(spawnflags: number, targetname?: string): Promise<Navigation> {
+  function buildWithTeleporter(monsters: boolean): Promise<Navigation> {
     return buildBoxWorldNavigation(TWO_ROOMS, TWO_ROOM_FLOORS, { entities: [
-      {
-        classname: 'trigger_teleport',
-        centerPoint: new Vector(96, 240, 56),
-        mins: new Vector(-32, -32, -56),
-        maxs: new Vector(32, 32, 56),
-        target: 'there',
-        targetname,
-        spawnflags,
-      },
-      {
-        classname: 'info_teleport_destination',
-        centerPoint: new Vector(480, 240, 24),
-        mins: new Vector(),
-        maxs: new Vector(),
-        targetname: 'there',
-      },
+      teleporter(() => ({ destination: DESTINATION, monsters })),
     ] });
   }
 
   void test('a monster walks through a teleporter that takes monsters', async () => {
-    const navigation = await buildWithTeleporter(0);
+    const navigation = await buildWithTeleporter(true);
 
     assert.ok(navigation.findPath(START, GOAL, Navigation.hullFor(SMALL_BOX)) !== null);
   });
 
-  void test('a monster gets no path through a player-only teleporter, a player does', async () => {
-    // e1m2 has two: monsters walked into them and stood there, the trigger ignoring them
-    const navigation = await buildWithTeleporter(1);
+  void test('a monster gets no path through a teleporter that does not take monsters, a player does', async () => {
+    // e1m2 has two player-only ones: monsters walked into them and stood there, the trigger ignoring them
+    const navigation = await buildWithTeleporter(false);
 
     assert.ok(navigation.findPath(START, GOAL, Navigation.hullFor(null)) !== null);
     assert.equal(navigation.findPath(START, GOAL, Navigation.hullFor(SMALL_BOX)), null);
   });
 
-  void test('a monster gets no path through a teleporter that only works once it was fired', async () => {
-    const navigation = await buildWithTeleporter(0, 'switched-on-later');
+  void test('a brush teleporter gets its node in the middle of its box, as id1\'s centerPoint has it', async () => {
+    const navigation = await buildWithTeleporter(true);
 
-    assert.equal(navigation.findPath(START, GOAL, Navigation.hullFor(SMALL_BOX)), null);
+    assert.deepEqual([...navigation.graph.nodes.at(-1)!.origin], [96, 240, 56]);
+  });
+
+  void test('a teleporter away from the world origin gets its node at its origin', async () => {
+    const pointTeleporter = { ...teleporter(() => ({ destination: DESTINATION, monsters: true })), origin: new Vector(96, 200, 40) };
+    const navigation = await buildBoxWorldNavigation(TWO_ROOMS, TWO_ROOM_FLOORS, { entities: [pointTeleporter] });
+
+    assert.deepEqual([...navigation.graph.nodes.at(-1)!.origin], [96, 200, 40]);
+  });
+
+  void test('a teleporter without a destination links nothing', async () => {
+    const navigation = await buildBoxWorldNavigation(TWO_ROOMS, TWO_ROOM_FLOORS, { entities: [teleporter(() => null)] });
+
+    assert.equal(navigation.findPath(START, GOAL, Navigation.hullFor(null)), null);
   });
 });
 
@@ -1683,7 +1689,9 @@ void describe('Navigation movers (doors)', () => {
   function door(modelIndex: number): BoxWorldEntity {
     return {
       classname: 'func_door',
-      centerPoint: new Vector(288, 48, 64),
+      origin: new Vector(),
+      absmin: new Vector(280, 24, 0),
+      absmax: new Vector(296, 72, 128),
       mins: new Vector(280, 24, 0),
       maxs: new Vector(296, 72, 128),
       movetype: moveType.MOVETYPE_PUSH,
@@ -1814,7 +1822,7 @@ void describe('Navigation movers (doors)', () => {
           traceModelAtRest: (_modelIndex: number, start: Vector, mins: Vector, maxs: Vector, end: Vector): BoxWorldTrace => traceBoxWorld([DOOR_SOLID], start, mins, maxs, end),
         },
         server: { mapname: 'box-world-test', worldmodel: rebuilt.worldmodel, num_edicts: 0, edicts: [] },
-        engineAPI: { FindAllByFieldAndValue: () => [door(2)].map((entity) => ({ entity })) },
+        engineAPI: { IterateByFieldAndValue: () => [door(2)].map((entity) => ({ entity })) },
       },
     }, async () => {
       rebuilt.build();
@@ -1911,6 +1919,80 @@ void describe('Navigation.findPath (test_e1m1.nav — in-game path regression)',
       'Failure indicates missing nav node coverage in the connecting corridor ' +
       '(z=-408 to z=-344 transition). Rebuild test_e1m1.nav.',
     );
+  });
+});
+
+void describe('Navigation debug dots', () => {
+  const FLOORS: readonly FloorRectangle[] = [[0, 0, 576, 320]];
+
+  /**
+   * Builds the enclosed floor with the graph's dots shown and runs the test on what it emitted, with `setTimeout` mocked.
+   */
+  async function withGraphDotsShown(callback: (navigation: Navigation, dots: EventPosition[]) => Promise<void> | void): Promise<void> {
+    const dots: EventPosition[] = [];
+    const unsubscribe = eventBus.subscribe('nav.debug.emit-dot.permanently', (position) => { dots.push(position); });
+
+    mock.timers.enable({ apis: ['setTimeout'] });
+
+    try {
+      await callback(await buildBoxWorldNavigation(ENCLOSED_FLOOR, FLOORS, { debugGraph: true }), dots);
+    } finally {
+      mock.timers.reset();
+      unsubscribe();
+      // the tests of a file run one after the other: nothing else sets the variable meanwhile
+      // eslint-disable-next-line require-atomic-updates
+      Navigation.nav_debug_graph = createCvarStub(0);
+    }
+  }
+
+  // F13: the refresh every build and load scheduled fired during a later test, which had set the debug variables to null.
+  void test('a build with the dots off leaves no timer behind', async () => {
+    const before = pendingTimers();
+
+    await buildBoxWorldNavigation(ENCLOSED_FLOOR, FLOORS);
+
+    assert.equal(pendingTimers(), before);
+  });
+
+  void test('a load with the dots off leaves no timer behind', async () => {
+    const navigation = new Navigation(null, mockedNavigationServices());
+    const before = pendingTimers();
+
+    await withNavigationRegistry({
+      COM: { LoadFile: () => Promise.resolve(navFileBuffer) },
+      Con: { DPrint() {}, PrintWarning() {}, PrintSuccess() {}, PrintError() {} },
+      SV: {},
+    }, async () => {
+      await navigation.load('test_e1m1', 5874);
+    });
+
+    assert.equal(pendingTimers(), before);
+  });
+
+  void test('a build with the graph shown emits a dot for each node a second later', async () => {
+    await withGraphDotsShown((navigation, dots) => {
+      assert.deepEqual(dots, []);
+      mock.timers.tick(1000);
+
+      assert.ok(navigation.graph.nodes.length > 0);
+      assert.equal(dots.length, navigation.graph.nodes.length);
+    });
+  });
+
+  void test('shutdown cancels the refresh still pending', async () => {
+    await withGraphDotsShown(async (navigation, dots) => {
+      await withNavigationRegistry({
+        COM: {},
+        Con: { DPrint() {}, PrintWarning() {}, PrintSuccess() {}, PrintError() {} },
+        SV: {},
+      }, () => {
+        navigation.shutdown();
+      });
+
+      mock.timers.tick(1000);
+
+      assert.deepEqual(dots, []);
+    });
   });
 });
 
@@ -2032,7 +2114,7 @@ void describe('Navigation.load on the worker thread', () => {
       assert.doesNotThrow(() => { mock.timers.tick(2000); });
     } finally {
       mock.timers.reset();
-      // timers of earlier tests are still pending and read these
+      // put back what the earlier tests installed, for the tests that come after
       Object.assign(Navigation, debugCvars);
     }
   });

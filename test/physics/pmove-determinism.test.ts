@@ -456,7 +456,7 @@ function createBareServer(): Server {
     view: { CalcRoll: () => 0 },
     files: { LoadFile: () => Promise.resolve(null), WriteGeneratedFile: () => Promise.resolve(true) },
     engineVersion: () => 'test',
-    gameEdition: () => ({ registered: true, hipnotic: false, rogue: false }),
+    gameEdition: () => ({ registered: true }),
     dedicated: true,
   };
 

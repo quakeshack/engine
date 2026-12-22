@@ -261,7 +261,7 @@ export default class ServerWorkerRuntime {
       return;
     }
 
-    // Like Host.Error: the server goes down, the player is told, the engine stays up.
+    // Like a HostError on the page (Host.HandleCrash): the server goes down, the player is told, the engine stays up.
     try {
       this.#deps.host.ShutdownServer();
     } finally {

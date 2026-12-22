@@ -78,8 +78,6 @@ export class ClientPlayerState extends Protocol.EntityState {
       this.stateTime -= msec / 1000.0;
     }
 
-    // TODO: stateTime, parsecounttime
-
     if (this.flags & Protocol.pf.PF_COMMAND) {
       this.command.set(net.message.readDeltaUsercmd(CL.nullcmd));
     }
