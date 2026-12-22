@@ -10,8 +10,12 @@ Done: **Phase 1** (2026-12-21, sounds for every edict number, protocol 48), comm
 **Phase 2** (2026-12-21, measuring tools: the `ent_create` cheat, `sv_speeds`, `scripts/measure-horde.mts`, the client
 counters), committed on `many-npcs` (engine and id1); checked in a browser (see its entry).
 
-Next: **Phase 3** (baseline): run the benchmark at the N and K of design F, record the numbers and a profile here, one
-browser run (asked for first). Read Phase 2's "Left open" first: `hw_e1m2` holds only some 770 of 1000 soldiers.
+**Phase 3** (2026-12-22, the baseline: server matrix, CPU profile, one browser run), committed on `many-npcs` (engine
+only). Q4 and Q5 decided (decisions 10 and 11).
+
+Next: **Phase 4**, the broad phase (G5). At 1000 monsters and 4 players a server frame takes 107 ms (budget 25), 94% of
+it monster physics; 48% of the server's time is spent walking the octree. Take the "before" with the arguments of
+Phase 3's entry.
 
 ## Context
 
@@ -182,6 +186,10 @@ Named so the numbers can be read against them; none is built unless a measuremen
 6. Client: lerp values computed once per frame, entity light cached per frame, alias model batching or instancing.
 7. `Edict.Alloc` with a free list; an index for the lookups by field (plan-file-sync.md decision 19), engine-side.
 8. Bandwidth: smaller coordinates or a rate, handed to a protocol plan if it dominates.
+9. (added by Phase 3) Blocked chasers: a monster in a crowd that cannot step tries up to a dozen directions, each with
+   its traces and a relink, and does so again at its next think.
+
+What Phase 3's numbers say to each: see its entry, "What the numbers name".
 
 ## Phasing
 
@@ -194,7 +202,14 @@ Named so the numbers can be read against them; none is built unless a measuremen
    `r_speeds` counters, one run.
 3. **Baseline** (F). No code beyond fixes to the tools. Numbers recorded here; the developer picks the budgets and the
    order of the fix phases, written into this plan as Phases 4 and on.
-4. and on: from G, one candidate per phase, each re-measured with the same benchmark before and after.
+4. **The broad phase** (G5), engine only: the octree lookup, 48% of the server's time. A query for a monster-sized box
+   tests 87 items, most of them in big nodes that keep what straddles their children.
+5. **Blocked chasers** (G9): 45% of the time is under `newChaseDir`, partly the same milliseconds as Phase 4's, so measure
+   what is left first. Fewer tries change how monsters move: ask the developer before building (decision 11).
+6. **The client's model draws** (G6), shadow maps first.
+7. **Player movement** against the physents in reach (G1), server and client prediction.
+
+Each phase is re-measured with the same benchmark before and after, against the budgets (decision 10).
 
 ## Documentation
 
@@ -240,11 +255,15 @@ fix phase that touches the client; one run at a time, asked for first.
    which is the kind of cleverness the style guide rules out. Every `startSound` broadcasts a stop to every spawned
    client, so the byte is paid per sound per client; Phase 3's numbers say whether that matters.
 
+10. (2026-12-22, Q4) **Budgets**: a server frame of at most 25 ms on average (half the 50 ms tick) at 1000 monsters and 4
+    clients in `measure-horde.mts` (107 ms in Phase 3), and at most 16 ms of client CPU per drawn frame with 200
+    monsters drawn (34 ms in Phase 3, 7 ms without any). The GPU is left out: it needs 37 ms at 1080p without a monster.
+11. (2026-12-22, Q5) **Order of the fix phases**: the server first, Phases 4 to 7 under "Phasing". Phase 5 goes back to the
+    developer before it changes how monsters move.
+
 ## Open questions
 
-4. **Budgets** (after Phase 3): what the server frame may cost at 1k monsters and 4 clients (proposed: half the 50 ms
-   tick, in Node on the developer's machine), and the client's frame rate with how many in view.
-5. **Order of the fix phases** (after Phase 3), from section G.
+None. Phase 5 brings its own (decision 11).
 
 ## Phase log
 
@@ -365,3 +384,112 @@ and `ent_create` beside `canGive`), id1's `README.md` (`canSpawn`), JSDoc on eve
 - The benchmark loads the boot's `config.cfg`/`autoexec.cfg` (as the dedicated server does) and prints the console's
   warnings, the game's "found no path" lines among them, to stderr.
 - Phase 1's browser check of entities numbered 4096 and up is still open.
+
+### What actually shipped in Phase 3 (2026-12-22)
+
+**Shipped** (committed on `many-npcs`, engine only): the numbers below, and fixes to the tools:
+
+- `scripts/drop-console.mts` (new): a preload that drops every `console.*` call from `source/` as it loads, as the
+  production builds do. Phase 2's first looks timed the assertions and debug output: at 250 monsters `players` read 9.5 ms
+  instead of 1.5 and the frame 28.7 instead of 14.7. **Phase 2's numbers are void.**
+- `scripts/measure-horde.mts`: loading and placing always run back to back (only the warm-up and the measured frames
+  are paced); means next to the medians, and the mean of each half of the run; an outdated navigation mesh (`hw_doom`:
+  version 3, expected 5) no longer ends it, the horde is then placed around the spawn points.
+
+**The server.** `hw_e1m2`, `monster_army`, clients standing still, 200 frames after 100 of warm-up, `pace=realtime`,
+`spread` = monsters / 5 (200 at most), `hold=4` with 1 client and 10 with 4, Ryzen AI 9 HX 370, Node 24.14, pinned to two
+of its fast cores, one run at a time. Milliseconds are medians, the median of three runs (one run at 2000), in brackets
+the lowest and highest run:
+
+| Clients | Asked | Placed | players | physics | sends | frame | frame p95 | Edicts | Datagram bytes, median / p95 | Paths/s | Heap MiB |
+|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 1 | 100 | 100 | 1.1 | 5.2 | 0.2 | 6.3 (6.0–6.8) | 10.6 | 264 | 72 / 283 | 48 | 90 |
+| 1 | 250 | 250 | 1.6 | 19.7 | 0.3 | 21.3 (15.0–24.8) | 26.6 | 446 | 272 / 719 | 123 | 93 |
+| 1 | 500 | 499 | 1.9 | 34.8 | 0.5 | 36.9 (30.5–39.4) | 44.5 | 770 | 458 / 846 | 220 | 98 |
+| 1 | 1000 | 1000 | 2.4 | 61.8 | 1.0 | 65.4 (63.1–66.2) | 71.8 | 1570 | 586 / 1037 | 309 | 107 |
+| 1 | 2000 | 1650 | 3.5 | 168.4 | 1.6 | 173.3 | 187.6 | 2402 | 1148 / 1870 | 628 | 119 |
+| 4 | 100 | 126 | 1.7 | 5.5 | 0.4 | 7.4 (6.3–10.2) | 14.8 | 297 | 144 / 178 | 53 | 92 |
+| 4 | 250 | 254 | 2.3 | 12.0 | 0.6 | 15.1 (13.7–20.5) | 26.2 | 438 | 364 / 694 | 104 | 95 |
+| 4 | 500 | 506 | 2.9 | 41.4 | 0.9 | 45.5 (42.7–46.0) | 52.9 | 712 | 654 / 1180 | 232 | 101 |
+| 4 | 1000 | 993 | 5.1 | 100.1 | 1.8 | 106.7 (103.9–108.0) | 119.3 | 1302 | 1167 / 1771 | 462 | 111 |
+| 4 | 2000 | 1500 | 9.0 | 206.0 | 2.7 | 217.2 | 235.2 | 1871 | 2380 / 3022 | 757 | 121 |
+
+- Monsters think every second frame, so with few of them the median jumps between cheap and expensive frames. The means,
+  one more run each: 6.2 ms (100 monsters, 1 client), 6.0 (126, 4 clients), 15.2 (250, 1) and 15.2 (254, 4). Compare
+  means in the fix phases.
+- No entity update waited, and the navigation worker answered every path in every run.
+- Frames over 50 ms leave the server no pause. Those under it are measured on a CPU that clocks lower for idling: two runs
+  side by side read 18% less than one alone. Never compare runs taken in parallel with these.
+
+**CPU profile**, 1000 monsters, 4 clients, the last 20 s of the run, share of the main thread's busy time (inclusive rows
+overlap):
+
+| Inclusive | | Self | |
+|---|--:|---|--:|
+| monsters' run frames (`AI.run`) | 75.1% | `OctreeNode.iterateInAABB` | 41.2% |
+| `moveToGoal` | 56.6% | `ServerEdict` `absmin` and `absmax` getters | 6.5% |
+| `Octree.iterateInAABB` | 48.3% | garbage collector | 4.5% |
+| `ServerCollision.move` | 46.3% | `BrushTrace._recursiveHullCheck` | 4.1% |
+| `newChaseDir` | 44.6% | `Vector` constructor | 3.8% |
+| `linkEdict` (its `touchLinks` 18.9%) | 23.9% | `_setupPhysents` | 2.0% |
+| `_isVisible` | 14.3% | | |
+| `_runSharedPmove` (its `_setupPhysents` 5.0%) | 8.0% | | |
+| `sendClientMessages` | 2.9% | | |
+
+The navigation worker was busy 5.0 s of those 20 s, some 1.2 ms per path, half of it in `Octree.iterateInSphere` (finding
+the nearest node), a third in A*.
+
+**The octree**, counted in the same scene over 890,000 queries: a query visits 9 nodes and tests **87 items**, most of
+them in big nodes that hold what straddles their children (33 of the 87 in the nodes of half size 1024, 13 in larger
+ones), for boxes the size of a monster.
+
+**The client.** One headless Chromium run on the Radeon 890M (2026-12-22, 86 s, 81 °C at most), production build,
+1920x1080, `gl_msaa 4`, server in the worker, the player at the spawn of `hw_e1m2` with `god`. `ent_create` placed 228 around
+one spot, not 1000 (the page cannot move the player of a server in the worker). `r_speeds 2`, one half-second window each:
+
+| View | Models drawn | Draws into shadow maps | CPU ms | GPU ms | ms between frames |
+|---|--:|--:|--:|--:|--:|
+| no monsters | 2 | 0 | 6.8 | 37.4 | 53.7 |
+| 76 placed | 73 | 265 | 22.3 | 29.4 | 31.8 |
+| 228 placed, the crowd ahead | 200 | 582 | 33.8 | 46.7 | 49.8 |
+| the same, turned 120° away | 5 | 157 | 27.8 | 26.7 | 33.6 |
+| the same, turned 240° | 99 | 198 | 21.4 | 35.1 | 41.7 |
+
+- With 200 drawn the CPU goes to `skeletal models` (9.5 ms), the `top-down` shadow map (8.7), `prediction` (4.2, summed over
+  1.8 host frames; 14.4 with a worst of 55 in the view turned 120°) and the `point lights`' shadows (3.7). The top-down
+  shadow map costs 7.5 ms even with 5 models in view.
+- The GPU is slow without monsters: full-screen passes at 1080p, not the horde. Single windows, so differences of a few
+  ms between the views mean nothing (the first view, right after the load, reads slower than the second).
+- The server in the worker took 8.7 to 9.7 ms per frame at 97 to 106 frames per second: it runs a frame per command of
+  the local player (`docs/server-worker.md`), so in a listen game what a fix saves turns into more frames first.
+
+**What the numbers name** (section G):
+
+| Candidate | Verdict |
+|---|---|
+| 1 player movement | Small on the server (5 ms of 107), though Context called it the likely worst. Matters on the client (`prediction`). |
+| 2 entity sends | No: 1.8 ms for 4 clients. |
+| 3 navigation | No: about half a thread at 1000 monsters once the server keeps up, nothing waits. The nearest-node search is the cheap half if it ever matters. |
+| 4 think queue | No: idle entities do not show in the profile. |
+| 5 broad phase | **Yes, first**: 48% of the server's time. |
+| 6 client models | **Yes**: shadow maps and skeletal draws are over half of the client's CPU time with 200 drawn. |
+| 7 `Alloc`, field index | No: neither shows up. That answers plan-file-sync.md decision 19: no index. |
+| 8 bandwidth | No: 1.8 KB per datagram at most (p95) at 1000 monsters, of 64 KiB. |
+| 9 blocked chasers | **Yes**: 45% under `newChaseDir`, overlapping with 5. |
+
+**Deviations** from design F: one run instead of three at 2000 (the map holds 1500 to 1650 and it is past the target); 200
+measured frames; the client was measured with 228 monsters, not 1000.
+
+**Tests**: none added, no engine code changed. Last runs: 4110/4110 passing (engine 3568, games 542, run side by side),
+`npm run typecheck` zero errors, ESLint clean on both scripts.
+
+**Verification**: the browser run above is the measurement; its screenshot shows the crowd and the `r_speeds` table. The
+script was run on `hw_doom` with its outdated mesh.
+
+**Docs**: `docs/frame-profiling.md`, "The horde benchmark": the preload, one run at a time, means.
+
+**Left open**:
+
+- The client with 1000 monsters, and entities numbered 4096 and up in a browser (Phase 1's open check): neither fits
+  around one spot. A way to move the player of a server in the worker (a `setpos` cheat) would allow both.
+- `hw_doom.nav` is out of date (version 3): the console command `nav` rebuilds it on the running map.

@@ -16,13 +16,14 @@
  * `spread` batches from vantage points spread over the map (nodes of the navigation graph, farthest first): the stubs
  * take turns being moved to one, placing a batch there (what is still missing, shared among the points left) and waiting `hold` frames for it to see them and wake up, then
  * go back to where they spawned, and the horde comes after them. After `warmup` more frames it runs `frames` and prints, per
- * section of the server frame (`sv_speeds`, `ServerSpeeds`), the median and 95th percentile milliseconds, and the
+ * section of the server frame (`sv_speeds`, `ServerSpeeds`), the mean, median and 95th percentile milliseconds, and the
  * edicts, the bytes per client datagram, the entity updates left waiting, the navigation requests and the heap.
  *
  * `base` is the directory the game is mounted on (`-basedir`), `VITE_BASE_DIR` when set, else `librequake`, which
  * Hellwave needs. `pace=realtime` (default) waits out the rest of each 50 ms, as a server does, so the navigation worker answers at its
- * real rate; `pace=fast` runs the frames back to back. `json=1` prints the result as one JSON line, for collecting runs.
- * For attribution run it under `node --cpu-prof --import tsx scripts/measure-horde.mts ...` (the profile covers the
+ * real rate; `pace=fast` runs the frames back to back. Loading and placing always run back to back. `json=1` prints the result as one JSON line, for collecting runs.
+ * Add `--import ./scripts/drop-console.mts` after `--import tsx` to time the code without its assertions and debug output,
+ * as a production build ships it; a baseline is taken that way. For attribution run it under `node --cpu-prof --import tsx scripts/measure-horde.mts ...` (the profile covers the
  * load as well), and with `--expose-gc` the heap is measured after a collection.
  *
  * The boot reads `config.cfg` and `autoexec.cfg` of the game directory as the dedicated server does, and may rebuild a
@@ -53,7 +54,7 @@ import NodeCOM from '../source/engine/server/Com.ts';
 import PlayerRollView from '../source/engine/server/PlayerRollView.ts';
 import type Server from '../source/engine/server/Server.ts';
 import type { ServerEdict } from '../source/engine/server/Edict.ts';
-import { Navigation } from '../source/engine/server/Navigation.ts';
+import { Navigation, NavMeshOutOfDateException } from '../source/engine/server/Navigation.ts';
 import { MissingResourceError } from '../source/engine/common/Errors.ts';
 import { ServerFrameSection } from '../source/engine/server/ServerSpeeds.ts';
 import { flags } from '../source/shared/Defs.ts';
@@ -272,6 +273,15 @@ function percentile(samples: readonly number[], fraction: number): number {
 }
 
 /**
+ * Averages samples. The horde thinks every second frame, so with few monsters cheap and expensive frames alternate
+ * and the median jumps between the two; the mean does not.
+ * @returns The mean, 0 for none.
+ */
+function mean(samples: readonly number[]): number {
+  return samples.length === 0 ? 0 : samples.reduce((sum, sample) => sum + sample, 0) / samples.length;
+}
+
+/**
  * Counts the monsters on the server, and those of them that have an enemy (chasing or fighting).
  * @returns Both counts.
  */
@@ -374,18 +384,18 @@ WorkerManager.Init(workerFactories);
 await host.Init();
 
 /**
- * Runs one server frame of the simulated clock, and paces it.
+ * Runs one server frame of the simulated clock.
+ * @param pace Whether to wait out the rest of the 50 ms, or only to let the navigation worker's answers in.
  */
-async function frame(): Promise<void> {
+async function frame(pace: Options['pace']): Promise<void> {
   const started = performance.now();
 
   clock += FRAMETIME;
   await host.Frame();
 
-  if (options.pace === 'realtime') {
+  if (pace === 'realtime') {
     await sleep(Math.max(0, FRAMETIME * 1000 - (performance.now() - started)));
   } else {
-    // lets the navigation worker's answers in
     await nextTick();
   }
 }
@@ -397,7 +407,7 @@ for (let attempt = 0; !sv.server.active; attempt++) {
     throw new Error(`map ${options.map} did not start`);
   }
 
-  await frame();
+  await frame('fast');
 }
 
 const stubs = Array.from({ length: options.clients }, (_, index) => new StubClient(index + 1, options.yaw + index * (360 / options.clients)));
@@ -439,7 +449,9 @@ async function loadNavigationNodes(): Promise<ReadonlyArray<{ readonly origin: V
   try {
     await reader.load(options.map, sv.server.worldmodel!.checksum);
   } catch (error) {
-    if (!(error instanceof MissingResourceError)) {
+    if (error instanceof NavMeshOutOfDateException) {
+      process.stderr.write(`${error.message}; the horde is placed around the spawn points only, rebuild the mesh to spread it\n`);
+    } else if (!(error instanceof MissingResourceError)) {
       throw error;
     }
   }
@@ -556,12 +568,12 @@ while (stubs.some((stub) => stub.socket === null || stub.actions.length > 0) || 
   }
 
   driveStubs();
-  await frame();
+  await frame('fast');
 }
 
 for (let index = 0; index < options.warmup; index++) {
   driveStubs();
-  await frame();
+  await frame(options.pace);
 }
 
 const placed = countMonsters(sv);
@@ -572,7 +584,7 @@ const pathAnswersBefore = navigation?.pathAnswerCount ?? 0;
 
 for (let index = 0; index < options.frames; index++) {
   driveStubs();
-  await frame();
+  await frame(options.pace);
 
   const cost = sv.speeds.lastFrame;
 
@@ -597,6 +609,7 @@ for (let index = 0; index < options.frames; index++) {
 }
 
 const seconds = options.frames * FRAMETIME;
+const half = Math.floor(samples.total.length / 2);
 const after = countMonsters(sv);
 
 if (globalThis.gc !== undefined) {
@@ -616,9 +629,10 @@ const result = {
   pace: options.pace,
   frames: options.frames,
   milliseconds: Object.fromEntries([
-    ...(['messages', 'players', 'physics', 'sends', 'other'] as const).map((name, section) => [name, { median: percentile(samples.sections[section], 0.5), p95: percentile(samples.sections[section], 0.95) }]),
-    ['frame', { median: percentile(samples.total, 0.5), p95: percentile(samples.total, 0.95), max: percentile(samples.total, 1.0) }],
-  ]) as Record<string, { median: number, p95: number, max?: number }>,
+    ...(['messages', 'players', 'physics', 'sends', 'other'] as const).map((name, section) => [name, { mean: mean(samples.sections[section]), median: percentile(samples.sections[section], 0.5), p95: percentile(samples.sections[section], 0.95) }]),
+    ['frame', { mean: mean(samples.total), median: percentile(samples.total, 0.5), p95: percentile(samples.total, 0.95), max: percentile(samples.total, 1.0) }],
+  ]) as Record<string, { mean: number, median: number, p95: number, max?: number }>,
+  frameMeanByHalf: [mean(samples.total.slice(0, half)), mean(samples.total.slice(half))],
   edictsInUse: countEdictsInUse(sv),
   edictsAllocated: sv.server.num_edicts,
   datagramBytesPerClient: { median: percentile(samples.datagramBytes, 0.5), p95: percentile(samples.datagramBytes, 0.95) },
@@ -636,8 +650,9 @@ if (options.json) {
   const lines = [
     `measure-horde: ${result.map} (${result.game}), ${result.clients} client(s) ${result.motion}, ${result.monstersAsked} ${result.classname} asked, ${result.monstersPlaced} monsters placed`,
     `  ${result.frames} frames after ${options.warmup} of warm-up, paced ${result.pace}; at the end ${result.monstersAtEnd} monsters, ${result.monstersWithEnemy} with an enemy`,
-    '  section    median      p95  (ms per frame)',
-    ...Object.entries(result.milliseconds).map(([name, { median, p95 }]) => `  ${name.padEnd(8)} ${median.toFixed(2).padStart(8)} ${p95.toFixed(2).padStart(8)}`),
+    '  section      mean   median      p95  (ms per frame)',
+    ...Object.entries(result.milliseconds)  .map(([name, entry]) => `  ${name.padEnd(8)} ${entry.mean.toFixed(2).padStart(8)} ${entry.median.toFixed(2).padStart(8)} ${entry.p95.toFixed(2).padStart(8)}`),
+    `  frame mean of the first half ${result.frameMeanByHalf[0].toFixed(2)}, of the second ${result.frameMeanByHalf[1].toFixed(2)}: far apart, the horde has not settled`,
     `  edicts ${result.edictsInUse} in use of ${result.edictsAllocated}`,
     `  datagram ${result.datagramBytesPerClient.median} bytes per client (median), ${result.datagramBytesPerClient.p95} (p95); reliable ${result.reliableBytesPerClientPerSecond.toFixed(0)} bytes per client per second`,
     `  entity updates waiting: ${result.waitingEntityUpdates.median} (median), ${result.waitingEntityUpdates.max} (max)`,

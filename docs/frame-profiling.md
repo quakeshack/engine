@@ -135,22 +135,29 @@ every call returns after a check of a flag. `host_speeds` keeps its meaning, a `
 ## The horde benchmark
 
 ```
-node --import tsx scripts/measure-horde.mts [map=hw_e1m2] [monsters=500] [clients=1] [frames=600] [warmup=100] ...
+node --import tsx --import ./scripts/drop-console.mts scripts/measure-horde.mts [map=hw_e1m2] [monsters=500] [clients=1] ...
 ```
 
 Runs the server of the dedicated server in Node on a map, with `clients` stub players and `monsters` monsters chasing
-them, and prints the median and the 95th percentile of every `sv_speeds` section over `frames` frames, with the edicts,
+them, and prints the mean, the median and the 95th percentile of every `sv_speeds` section over `frames` frames, with the edicts,
 the bytes per client datagram, the entity updates left waiting, the paths per second and the heap (`json=1` prints
 one JSON line instead). It loads the real game (Hellwave by default, on `librequake`) and the navigation worker, but no
 client: the stubs sign on, turn on `god`, place the horde with the `ent_create` cheat from vantage points spread over
 the map, and then stand still or run in circles (`motion=circle`). Every argument and how the horde is placed is
 described at the top of the script.
 
+- **`--import ./scripts/drop-console.mts`** drops every `console.*` call as the source loads, as a production build does.
+  Without it the assertions and debug output are timed too, and they hit some sections far harder than others (at 250
+  monsters `players` measured 9.5 ms instead of 1.5).
+- **Run it alone, one run at a time**, on the same cores (`taskset -c`, on a CPU with fast and slow cores the fast
+  ones). Two runs side by side measured 18% less per frame than one alone, because a busier CPU clocks higher.
+- Compare the **mean** with few monsters: they think every second frame, so cheap and expensive frames alternate and the
+  median jumps between the two. The means of the two halves of a run tell whether the horde has settled.
 - `pace=realtime` (default) runs at 20 frames per second, as a server does, so the navigation worker answers at its
   real rate; `pace=fast` runs the frames back to back, for a quick look.
 - `monsters placed` can be lower than asked: `ent_create` only uses free spots the player can see, and a map holds
-  only so many. More vantage points (`spread=`) place more.
-- For attribution, run it under `node --cpu-prof --import tsx ...` and open the profile in Chrome's DevTools; with
+  only so many. More vantage points (`spread=`) place more; `hw_e1m2` takes 1000 `monster_army` with `spread=200`.
+- For attribution, run it under `node --cpu-prof` with both imports and open the profile in Chrome's DevTools; with
   `--expose-gc` the heap is measured after a collection.
 - It reads the game directory's configuration as the dedicated server does, and never writes it.
 
