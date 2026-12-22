@@ -52,6 +52,8 @@ Decided with the developer (2026-12-12):
     (G2) before one is built, and then in the engine behind `FindByFieldAndValue`, for both games.
 20. (2026-12-21) G2 starts with "More than 1k NPCs", measured first: [many-npcs.md](many-npcs.md), on its own branch
     `many-npcs` stacked on `engine-structure` until G1's PRs merge.
+21. (2026-12-23) "Acknowledged entity deltas" is G2's next item: [entity-delta-acks.md](entity-delta-acks.md), on its own
+    branch `entity-delta-acks` from `dev/2.0`. FTE's resend bits, a delivery enum for client events, redundant moves.
 
 **G1 on the branch `engine-structure`** (from `main` at `c831cc70`; not pushed, no PR, the branch
 stays open for the rest of G1):
@@ -256,7 +258,25 @@ stays open for the rest of G1):
   unmerged in any of the three repositories. Rules for `dev/2.0` from here: one
   squashed commit per PR; a branch that touches the protocol or the game contract starts from it; when a fix lands on
   `main`, `dev/2.0` is rebased onto `main` (not merged with it), so that 2.0.0 reaches `main` as a fast-forward, never
-  as a squash. Still to write down: the list of todos that gate 2.0.0.
+  as a squash. The todos that gate 2.0.0 are listed below ("Before 2.0.0").
+
+- 2026-12-23: the developer picked "Acknowledged entity deltas" as the next item (decision 21). Plan written:
+  [entity-delta-acks.md](entity-delta-acks.md), its Q1 to Q3 decided. No code changed.
+
+### Before 2.0.0
+
+A proposal of 2026-12-23, for the developer to correct. What changes the protocol or the game contract has to land before the
+release; everything else can come at any time.
+
+- [ ] [entity-delta-acks.md](entity-delta-acks.md): protocol 49, and the delivery of client events (contract).
+- [ ] The deprecated `ServerEngineAPI.Navigate` removed (contract). Nothing calls it, in the engine or either game.
+- [ ] Decide whether printing without a notify line becomes a print option now (contract; G2, "Features named by TODOs").
+- [ ] The browser checks quakeshack/engine#20 lists as not done, and the ones [many-npcs.md](many-npcs.md) leaves open.
+- [ ] `2.0.0-dev` becomes `2.0.0` (`package.json`, `package-lock.json`, `Def.productVersion`), then `dev/2.0` reaches `main` as
+  a fast-forward in the engine and both games.
+
+Not gating: [reflections-structure.md](reflections-structure.md) (moves code only), splitting `NetworkDrivers.ts`, renaming
+`moveTypes` (in `source/shared/`, but no game uses it), the runtime fog API (only adds to the contract), area portals.
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -758,6 +778,10 @@ A proposal to discuss, not decisions.
   held by the client once written, not once it arrived, so a datagram lost on the WebRTC `unreliable` channel leaves
   that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's
   snapshots), a protocol change. Fits with "More than 1k NPCs" (the overflow order is done).
+  *Planned 2026-12-23: [entity-delta-acks.md](entity-delta-acks.md). A late datagram does the same damage as a lost one, and takes only one lost packet.*
+- **Every client is sent every player** (found 2026-12-23 by entity-delta-acks.md, from reading):
+  `ServerMessages.writePlayersToClient` tests whether the receiver's own edict is in its view (`clientEdict.isInPXS(pvs)`) where
+  it means the other player's. Before fixing it, look at what the client does with a player state that stops coming.
 - **Particles on the sprite path.**
 - **Quake 2 assets:** PCX, `colormap.pcx`, MD2 (the `README.md` Roadmap already lists them).
 
