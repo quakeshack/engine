@@ -666,6 +666,76 @@ void describe('svc.deltapacketentities attachment', () => {
     }
   });
 });
+void describe('svc.deltapacketentities game fields', () => {
+  /**
+   * Sends one state after the other from the server's writer to the client's parser, all in one packet. What the server
+   * believes the client holds advances with every update, as it does for a client's datagrams.
+   * @param states The states of entity 7, in turn.
+   * @returns The entity the client keeps.
+   */
+  function roundTrip(states: ServerEntityState[]): ClientEdict {
+    const mockedRegistry = createMockClientRegistry();
+    const { message } = mockedRegistry.NET;
+    const previousClientEntities = clientRuntimeState.clientEntities;
+    const previousClientEntityFields = clientRuntimeState.clientEntityFields;
+    const clientEntities = new ClientEntities();
+    // Only the time and the game fields of the server are read by the writer.
+    const messages = new ServerMessages({
+      server: { time: 1, clientEntityFields: { player: { fields: ['items', 'money'], bitsWriter: 'writeByte' } } },
+    } as unknown as Server);
+    const held = new ServerEntityState(7);
+
+    clientRuntimeState.clientEntities = clientEntities;
+    clientRuntimeState.clientEntityFields = { player: { fields: ['items', 'money'], bitsReader: 'readByte' } };
+    message.writeByte(Protocol.svc.deltapacketentities);
+
+    for (const state of states) {
+      messages.writeDeltaEntity(message, held, state);
+      held.set(state);
+    }
+
+    message.writeUint16(0);
+
+    try {
+      void withMockClientRegistry(mockedRegistry, () => {
+        parseServerMessage();
+      });
+
+      return clientEntities.getEntity(7);
+    } finally {
+      clientRuntimeState.clientEntities = previousClientEntities;
+      clientRuntimeState.clientEntityFields = previousClientEntityFields;
+    }
+  }
+
+  /**
+   * Builds the state of a player in view.
+   * @returns The state.
+   */
+  function createPlayerState(): ServerEntityState {
+    const state = new ServerEntityState(7);
+
+    state.classname = 'player';
+    state.origin.setTo(10, 20, 30);
+    state.extended.items = 5;
+    state.extended.money = 800;
+
+    return state;
+  }
+
+  void test('are all there again when an entity left the view and came back with none of them changed', () => {
+    // The client deletes the fields with the entity. The server kept its record of them, took them as still held and
+    // left them out.
+    const outOfView = new ServerEntityState(7);
+    outOfView.freeEdict();
+
+    const entity = roundTrip([createPlayerState(), outOfView, createPlayerState()]);
+
+    assert.equal(entity.classname, 'player');
+    assert.deepEqual(entity.extended, { items: 5, money: 800 });
+  });
+});
+
 void describe('svc.deltapacketentities sequence block', () => {
   /**
    * Sends what the server's writer makes of a state change to the client's parser.
