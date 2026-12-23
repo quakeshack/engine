@@ -6,6 +6,7 @@ import Cvar from '../common/Cvar.ts';
 import { MOVEVAR_CVARS, Pmove } from '../common/Pmove.ts';
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
+import { DatagramAcks } from '../network/DatagramAcks.ts';
 import * as Def from './../common/Def.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ED, ServerEdict } from './Edict.ts';
@@ -752,8 +753,6 @@ export default class Server {
           return false;
         }
 
-        client.ping_times[client.num_pings++ % client.ping_times.length] = this.server.time - client.sync_time;
-
         const cmd = this.net.message.readChar();
 
         if (cmd === -1) {
@@ -1064,8 +1063,8 @@ export default class Server {
         return true;
       }
 
-      case Protocol.clc.sync:
-        client.sync_time = this.net.message.readFloat();
+      case Protocol.clc.ack:
+        client.datagrams.acknowledge(DatagramAcks.readAck(this.net.message), this.net.time);
         return true;
 
       case Protocol.clc.rconcmd:

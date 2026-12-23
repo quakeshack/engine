@@ -50,6 +50,20 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
     *   Uses two channels per peer:
         1.  `reliable`: Ordered, reliable transmission (e.g., game state, events).
         2.  `unreliable`: Unordered, unreliable transmission (e.g., player positions).
+    *   What the engine sends on them, on this driver as on every other:
+        *   Each datagram of the server to a client opens with `svc.datagram`, its sequence (`uint16`, counted per
+            connection, never reset while it lasts). The reliable messages have none. `svc.serverdata` tells the client
+            the sequence the next datagram will have.
+        *   The client acknowledges them with `clc.ack`, in front of its next `clc.move` and in the same unreliable
+            message: the newest sequence it took and a bit for each of the 32 before it. A datagram is named in many
+            acknowledgements, so a lost one costs nothing. One that arrives after a newer one is not named: it counts
+            as lost.
+        *   The server (`DatagramLog`) remembers the last 64 datagrams of each client. `status` shows the share of the
+            last 64 settled ones that were lost, and the ping, the time from sending a datagram to its acknowledgement.
+        *   The client's `clc.move` has its own 8-bit sequence, for the prediction. The two channels are not ordered with
+            each other.
+        *   The format is in `source/engine/network/DatagramAcks.ts`. A lost datagram is not made up for yet
+            (`plans/entity-delta-acks.md`).
 *   **Protocol**:
     *   Encapsulates the standard Quake network protocol (3-byte header) over the DataChannel.
 *   **Signaling socket lifetime**: the driver's own signaling WebSocket is open only while something

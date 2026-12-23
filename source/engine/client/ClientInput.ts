@@ -8,6 +8,8 @@ import Con from '../common/Console.ts';
 import { clientRuntimeState, clientStaticState } from './ClientState.ts';
 import clientCvars from './ClientCvars.ts';
 import Host from '../common/Host.ts';
+import CL from './CL.ts';
+import ClientDatagrams from './ClientDatagrams.ts';
 import PitchDrift from './view/PitchDrift.ts';
 import { net } from './PageServices.ts';
 
@@ -261,6 +263,10 @@ export default class ClientInput {
     ClientInput.impulse = 0;
   }
 
+  /**
+   * Buffers this frame's command for the prediction and sends it to the server, in one datagram with the
+   * acknowledgements of the server's datagrams taken since the last one.
+   */
   static SendMove(): void {
     clientRuntimeState.cmd.buttons = 0;
 
@@ -287,17 +293,6 @@ export default class ClientInput {
     slot.cmd.set(clientRuntimeState.cmd);
     slot.msec = msec;
 
-    const buf = new SzBuffer(20);
-    buf.writeByte(Protocol.clc.move);
-    buf.writeByte(msec);
-    buf.writeAngleVector(clientRuntimeState.cmd.angles);
-    buf.writeShort(clientRuntimeState.cmd.forwardmove);
-    buf.writeShort(clientRuntimeState.cmd.sidemove);
-    buf.writeShort(clientRuntimeState.cmd.upmove);
-    buf.writeByte(clientRuntimeState.cmd.buttons);
-    buf.writeByte(clientRuntimeState.cmd.impulse);
-    buf.writeByte(clientRuntimeState.moveSequence);
-
     if (clientStaticState.demoplayback) {
       return;
     }
@@ -305,7 +300,20 @@ export default class ClientInput {
       return;
     }
     clientRuntimeState.lastcmd.set(clientRuntimeState.cmd);
-    if (net.SendUnreliableMessage(clientStaticState.netcon, buf) === -1) {
+
+    const message = new SzBuffer(20 + ClientDatagrams.MAX_ACKS_SIZE, 'ClientInput.SendMove');
+    CL.connection.datagrams.writeAcks(message);
+    message.writeByte(Protocol.clc.move);
+    message.writeByte(msec);
+    message.writeAngleVector(clientRuntimeState.cmd.angles);
+    message.writeShort(clientRuntimeState.cmd.forwardmove);
+    message.writeShort(clientRuntimeState.cmd.sidemove);
+    message.writeShort(clientRuntimeState.cmd.upmove);
+    message.writeByte(clientRuntimeState.cmd.buttons);
+    message.writeByte(clientRuntimeState.cmd.impulse);
+    message.writeByte(clientRuntimeState.moveSequence);
+
+    if (net.SendUnreliableMessage(clientStaticState.netcon, message) === -1) {
       Con.DPrint('CL.SendMove: lost server connection\n');
       throw new HostError('lost server connection');
     }

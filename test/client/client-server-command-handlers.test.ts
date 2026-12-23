@@ -13,6 +13,7 @@ import { clientPmove } from '../../source/engine/client/ClientPhysics.ts';
 import { MoveVars } from '../../source/engine/common/Pmove.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts';
+import ClientDatagrams from '../../source/engine/client/ClientDatagrams.ts';
 import ClientEntities, { type ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { effect, intermissionMode } from '../../source/shared/Defs.ts';
@@ -21,6 +22,7 @@ import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import { engineMocks } from '../support/engineMocks.ts';
 import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
+import { DatagramAcks } from '../../source/engine/network/DatagramAcks.ts';
 import { SoundMessage } from '../../source/engine/network/SoundMessage.ts';
 import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
@@ -30,7 +32,7 @@ import { withEngineMocks } from '../support/withEngineMocks.ts';
 
 /** The engine parts the server message handlers read, as the tests mock them. */
 interface MockClientRegistry {
-  CL: { connection: { processingServerDataState: number; lastServerMessages: string[] }; [member: string]: unknown };
+  CL: { connection: { processingServerDataState: number; lastServerMessages: string[]; datagrams: ClientDatagrams }; [member: string]: unknown };
   Con: object;
   Host: object;
   Mod: object;
@@ -58,6 +60,7 @@ function createMockClientRegistry(overrides: { [Part in keyof MockClientRegistry
       connection: {
         processingServerDataState: 0,
         lastServerMessages: [],
+        datagrams: new ClientDatagrams(),
       },
       cls: {
         state: Def.clientConnectionState.connected,
@@ -873,11 +876,12 @@ function withActiveGameModule(clientGameAPI: object, callback: () => void): void
 /**
  * Writes a serverdata message up to and including maxclients into the mocked network buffer.
  * @param message The mocked NET.message buffer.
- * @param [options] Game identification the server announces.
+ * @param [options] Game identification and the sequence of the next datagram the server announces.
  */
-function writeServerData(message: SzBuffer, { name = 'Test Game', author = 'test' } = {}) {
+function writeServerData(message: SzBuffer, { name = 'Test Game', author = 'test', nextSequence = 0 } = {}) {
   message.writeByte(Protocol.svc.serverdata);
   message.writeByte(Protocol.version);
+  message.writeUint16(nextSequence);
   message.writeString(name);
   message.writeString(author);
   message.writeByte(1); // server game version 1.0.0
@@ -915,6 +919,33 @@ void describe('parseServerMessage serverdata game construction', () => {
     assert.equal(constructedWith.length, 1);
     assert.equal(constructedWith[0], engineApi);
     assert.ok(gameAPI instanceof ClientGameAPI);
+  });
+
+  void test('starts the record of the datagrams over at the number the server gives', () => {
+    // A datagram of the last map can still arrive after this message, which comes on the reliable channel.
+    const datagrams = new ClientDatagrams();
+    const mockedRegistry = createMockClientRegistry({
+      CL: { ClearState() {}, state: { onground: true }, connection: { processingServerDataState: 0, lastServerMessages: [], datagrams } },
+    });
+    const acks = new SzBuffer(ClientDatagrams.MAX_ACKS_SIZE, 'acknowledgements');
+
+    datagrams.restart(0);
+    datagrams.take(0);
+    writeServerData(mockedRegistry.NET.message, { name: 'Another Game', nextSequence: 300 }); // refused after the number
+
+    void withMockClientRegistry(mockedRegistry, () => {
+      withActiveGameModule(createRecordingClientGame().ClientGameAPI, () => {
+        assert.throws(() => { parseServerMessage(); }, /game mismatch/);
+      });
+    });
+
+    datagrams.take(299);
+    datagrams.writeAcks(acks);
+    assert.equal(acks.cursize, 0, 'neither the datagram taken before nor the late one is acknowledged');
+
+    datagrams.take(300);
+    datagrams.writeAcks(acks);
+    assert.equal(acks.cursize, DatagramAcks.ACK_SIZE);
   });
 
   // A changelevel replaces an initialized game with a new one: leaving while the new map loads must not shut down a

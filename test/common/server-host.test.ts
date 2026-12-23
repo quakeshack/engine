@@ -698,5 +698,48 @@ void describe('ServerHost', () => {
 
       assert.ok(con.lines.some((line) => line.startsWith('map     : e1m1')));
     });
+
+    void test('shows the measured ping and loss of a client, as `ping` shows its ping', () => {
+      const printed: string[] = [];
+      const sv = createTestServer({
+        con: { Print(text: string) { printed.push(text); }, DPrint() {}, PrintWarning() {}, PrintError() {}, PrintSuccess() {}, StartCapturing() {}, StopCapturing: () => '' },
+        net: { hostname: { string: 'host' }, GetListenAddress: () => null, activeconnections: 1, time: 60 } as unknown as ServerDependencies['net'],
+      });
+      const { serverHost } = createTestServerHost({ server: sv });
+      const client = new ServerClient(0, sv);
+
+      client.state = ServerClient.STATE.SPAWNED;
+      // Status prints the address and the time since the connection was made.
+      client.netconnection = { address: 'peer', connecttime: 0 } as unknown as ServerClient['netconnection'];
+      sv.server.active = true;
+      sv.server.edicts = [{}, { entity: { netname: 'Ranger' } }] as unknown as ServerEdict[];
+      sv.svs.maxclients = 1;
+      sv.svs.clients = [client];
+
+      // Of four datagrams the second is lost; the acknowledgement takes 45 ms.
+      for (let index = 0; index < 4; index++) {
+        client.datagrams.record(1.0);
+      }
+
+      client.datagrams.acknowledge({ newest: 3, arrived: 0b101 }, 1.045);
+
+      serverHost.status(asCommand({ client: null, forward: () => false }));
+
+      const columns = printed.find((line) => line.includes('Ranger'))!.split('|').map((column) => column.trim());
+      assert.deepEqual(columns.slice(4, 6), ['45', '25']);
+
+      serverHost.ping(asCommand({ client, forward: () => false }));
+      assert.ok(client.message.cursize > 0);
+      client.message.beginReading();
+
+      const answers: string[] = [];
+
+      while (client.message.readcount < client.message.cursize) {
+        client.message.readByte(); // svc.print
+        answers.push(client.message.readString());
+      }
+
+      assert.deepEqual(answers, ['Client ping times:\n', ' 45 Ranger\n']);
+    });
   });
 });

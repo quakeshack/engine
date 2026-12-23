@@ -6,6 +6,7 @@ import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import Vector from '../../shared/Vector.ts';
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
+import { DatagramLog } from './DatagramLog.ts';
 import { ServerEntityState } from './ServerEntityState.ts';
 
 export enum ServerClientState {
@@ -47,15 +48,13 @@ export class ServerClient {
 
   /** Wall-clock seconds at which the last datagram was built for this client, `-Infinity` before the first. */
   last_datagram_realtime: number;
-  readonly ping_times: number[];
-  num_pings: number;
+  /** The datagrams the client was sent and which of them arrived. */
+  readonly datagrams = new DatagramLog();
   netconnection: QSocket | null;
   local_time: number;
-  sync_time: number;
   spawn_parms: ServerClientSpawnParameters;
   readonly cmd: Protocol.UserCmd;
   readonly lastcmd: Protocol.UserCmd;
-  readonly frames: number[];
   readonly pendingCmds: Protocol.UserCmd[];
   protected _entityStates: Map<string, ServerEntityState>;
   /** How many entity updates did not fit into the last datagram and wait for a later one, 0 when all fit. */
@@ -82,15 +81,11 @@ export class ServerClient {
     this.last_update = 0;
     this.last_ping_update = 0;
     this.last_datagram_realtime = Number.NEGATIVE_INFINITY;
-    this.ping_times = new Array(16);
-    this.num_pings = 0;
     this.netconnection = null;
     this.local_time = 0.0;
-    this.sync_time = 0.0;
     this.spawn_parms = null;
     this.cmd = new Protocol.UserCmd();
     this.lastcmd = new Protocol.UserCmd();
-    this.frames = [];
     this.pendingCmds = [];
     this._entityStates = new Map();
     this.entityUpdatesPending = 0;
@@ -136,13 +131,11 @@ export class ServerClient {
     this.old_frags = 0;
     this.last_ping_update = 0.0;
     this.last_datagram_realtime = Number.NEGATIVE_INFINITY;
-    this.num_pings = 0;
-    this.ping_times.fill(0);
+    this.datagrams.clear();
     this.cmd.reset();
     this.lastcmd.reset();
     this.pendingCmds.length = 0;
     this.last_update = 0.0;
-    this.sync_time = 0;
     this._entityStates = new Map();
     this.entityUpdatesPending = 0;
     this.entityUpdateWaits.length = 0;
@@ -165,6 +158,7 @@ export class ServerClient {
     console.assert(this.netconnection !== null, 'ServerClient.changelevel requires a live connection');
     this.netconnection?.SendMessage(reconnect);
 
+    this.datagrams.forgetOutstanding();
     this._entityStates.clear();
     this.entityUpdatesPending = 0;
     this.entityUpdateWaits.length = 0;
@@ -210,8 +204,20 @@ export class ServerClient {
     return 'N/A';
   }
 
+  /**
+   * The time from sending the client a datagram to its acknowledgement, averaged over the last ones.
+   * @returns Whole milliseconds, 0 before the first acknowledgement.
+   */
   get ping(): number {
-    return Math.round((this.ping_times.reduce((sum, elem) => sum + elem) / this.ping_times.length) * 1000) || 0;
+    return Math.round(this.datagrams.ping * 1000);
+  }
+
+  /**
+   * The share of the client's last datagrams that were lost.
+   * @returns Whole percent.
+   */
+  get loss(): number {
+    return Math.round(this.datagrams.loss * 100);
   }
 
   saveSpawnparms(): void {

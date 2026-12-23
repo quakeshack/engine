@@ -802,8 +802,8 @@ Phase 5; the TODO stays in the code where its place matters). Small, a commit or
   call it; an error while booting is shown by `index.html`'s launcher instead.
 - **Ladders** ([Pmove.ts:991](../source/engine/common/Pmove.ts#L991)): Quake's BSP has no ladder contents; needs a
   `trigger_ladder` or a texture flag.
-- **Packet loss in `status`** ([ServerHost.ts:357](../source/engine/server/ServerHost.ts#L357)): the column is always 0;
-  nothing measures loss.
+- **Packet loss in `status`**: done 2026-12-23 on the branch `entity-delta-acks`
+  ([entity-delta-acks.md](entity-delta-acks.md), Phase 1).
 - **Allocation per entity update with game fields**
   ([ClientServerCommandHandlers.ts:499](../source/engine/client/ClientServerCommandHandlers.ts#L499)): measure first;
   belongs with "More than 1k NPCs" above.

@@ -2,14 +2,20 @@
 
 ## Status
 
-Plan written 2026-12-23 on the branch `entity-delta-acks`, created from `dev/2.0` at `0ba6ad29`. No code changed.
+Plan written 2026-12-23 on the branch `entity-delta-acks`, created from `dev/2.0` at `0ba6ad29`.
+
+- **Phases 0 and 1 are done** (2026-12-23, one session at the developer's request). Results at the end of this file.
+  Phase 0 is `44b2aa41` here and `61d45dbd` on `main` (pushed).
 
 Comes from G2 of [plan-file-sync.md](plan-file-sync.md) ("Acknowledged entity deltas") and is a non-goal of
 [entity-update-overflow.md](entity-update-overflow.md). It changes the protocol, so it belongs in 2.0.0.
 
 Q1 to Q3 decided the same day (see "Decisions").
 
-- **Next:** Phase 0 (the `extended` bug) and Phase 1, in a fresh session.
+- **Next:** Phase 2 (resending), in a fresh session. Read "Left open" of Phase 1 first: found on the way, 3 is part of it,
+  and the horde benchmark's stub clients have to acknowledge from then on.
+- The protocol is 49 on this branch: a client and a server from before it refuse each other, so a dedicated server that
+  still runs from an older build has to be rebuilt.
 - Phases 0, 1, 2 and 4 are engine only. Phase 3 touches both games; they then get a branch of the same name from their
   `dev/2.0`. The checkouts of both games still stand on `many-npcs`, whose content is in their
   `dev/2.0`.
@@ -118,6 +124,16 @@ writes deltas straight into its `ClientEdict`s all speak against snapshots.
    where it means `cl.edict`: always true. Costs bytes and tells a modified client where everyone is. From reading. Not
    fixed here: what the client does with a player state that stops coming has to be looked at first. Recorded in
    plan-file-sync.md (G2).
+3. **A change in nothing but a game field is lost** (found 2026-12-23, in Phase 0). `writeDeltaEntity` returns "nothing
+   changed" when no `u` bit is set, before it compares the game fields, and `#writeDeltaWithin` then takes the new state as
+   what the client holds: the field is not sent later either, unless it changes again together with something else.
+   Reproduced: `items` 5 to 6 on an otherwise unchanged player writes nothing. A player who stands still while their
+   items or money change can be hit; a changed frame or think time hides it. `main` (1.4.0) has it too. Not fixed yet.
+   Phase 2 has to, because a forced game field needs the same path; the wire format allows it (an update with no `u`
+   bit still has the field bits).
+4. **`status` shows too long a play time on a dedicated server** (seen in Phase 1's browser run: 1:47 for a client that had
+   been there for 20 s). Not looked into and not fixed: `connecttime` is `NET.time` when the socket is made, which may be
+   old if no server frame ran for a while.
 
 ## Goals
 
@@ -256,10 +272,10 @@ has already.
 
 One branch, one protocol number (49, taken in Phase 1): nothing between the phases is released.
 
-0. **The `extended` bug** (found on the way, 1): one commit with a test that fails without it.
-1. **Sequences and acknowledgements** (A without refusing, B, C without the entity logs, G, the test channel): the server
+0. (done) **The `extended` bug** (found on the way, 1): one commit with a test that fails without it.
+1. (done) **Sequences and acknowledgements** (A without refusing, B, C without the entity logs, G, the test channel): the server
    knows what arrived, `status` shows it, `clc.sync` is gone. Late datagrams are still applied, as before.
-2. **Resending** (A's refusal, C, D, E, F): state heals.
+2. **Resending** (A's refusal, C, D, E, F, and found on the way, 3): state heals.
 3. **Events that must arrive** (H), engine and both games. Until then a late event is lost where it used to
    come late, so the branch does not merge between Phases 2 and 3.
 4. **Moves** (I).
@@ -302,3 +318,52 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
 ## Open questions
 
 None.
+
+### What actually shipped in Phase 0 (2026-12-23)
+
+- **Shipped**: `ServerEntityState.set` takes the other state's `extended` as it is, `freeEdict` empties it. Committed as
+  `44b2aa41` on `entity-delta-acks` and cherry-picked to `main` as `61d45dbd`, pushed.
+- **Tests**: two in `test/physics/server-entity-state.test.ts` and a round trip from writer to parser in
+  `test/client/client-server-command-handlers.test.ts` (fields are back after leaving the view). All three fail
+  without the fix, on both branches. On the branch 4151 tests passed, on `main` 3686; typecheck and ESLint clean on both.
+- **Verification**: tests only, no browser run of its own.
+- **Left open**: found on the way, 3.
+
+### What actually shipped in Phase 1 (2026-12-23)
+
+- **Shipped**: protocol 49. Committed on `entity-delta-acks`, not pushed.
+  - `network/DatagramAcks.ts`: the header (`svc.datagram`, 113), the acknowledgement (`clc.ack`, 9), and comparing
+    sequences across the wrap.
+  - `client/ClientDatagrams.ts`, owned by `ClientConnection` (`datagrams`): what was taken. `svc.datagram` feeds it,
+    `svc.serverdata` starts it over, `ClientInput.SendMove` writes its acknowledgements in front of the move.
+  - `server/DatagramLog.ts`, one per `ServerClient` (`datagrams`): arrived, lost, overwritten; `ping` and `loss`, which
+    `status`, the `ping` command and `svc.updatepings` show.
+  - Gone: `clc.sync`, `ServerClient.sync_time`, `ping_times`, `num_pings` and the unused `frames`.
+  - `test/support/lossyChannel.ts`: `withLossyChannel`, a server with a player and one more entity, and its client, with the
+    test saying which datagrams and acknowledgements arrive and in which order.
+- **Deviations**:
+  - `serverdata` carries the next sequence already (the plan had it with the refusing), because the client needs it to know
+    where counting starts, on a new connection too.
+  - At most three `clc.ack` go out at once, not one per 33 datagrams without a limit: they reach further back than the 64
+    records of the server, and a page that was hidden for minutes would otherwise send kilobytes that say nothing.
+  - The ping is measured from the newest datagram of each acknowledgement only. The others waited for it (a lost
+    acknowledgement, several datagrams in one frame) and would make it too long.
+  - The ping averages the round trips there are; before, missing ones counted as 0.
+  - `changelevel()` drops the open records and keeps ping and loss; `clear()` drops both. The sequence goes on in both.
+  - A late datagram is still applied (as planned), but it counts as lost: it is never named.
+- **Tests**: new `test/common/datagram-acks.test.ts`, `test/client/client-datagrams.test.ts`,
+  `test/server/datagram-log.test.ts` and `test/client/datagram-delivery.test.ts` (over the test channel); additions to
+  `client-input`, `client-server-command-handlers` and `server-host` (`status`, `ping`). Last run: 4183 tests passing (3639
+  engine, 544 games), typecheck at zero, ESLint clean on `source/engine` and `test`.
+- **Verification**: in a browser with software GL, one run: single player (server in the worker) and a scratch dedicated
+  server over WebSocket. Both load and play, no protocol errors; `status` shows a ping of 113 to 193 ms at 75 to 100 ms a
+  frame and a loss of 0, also after a five second pause and a `changelevel` (single player). **Not checked**: WebRTC, real loss
+  (both connections were local, so a loss above 0 was only seen in tests), a real GPU.
+- **Docs**: `docs/webrtc.md`, `docs/server-worker.md`, JSDoc of the new classes, the loss entry of plan-file-sync.md.
+- **Left open** for Phase 2:
+  - `handleDatagram` (`ClientServerCommandHandlers.ts`) has the TODO for refusing. `ClientDatagrams.take` returns nothing yet;
+    it already knows a late one.
+  - `DatagramLog.record` is called after the datagram was sent; what it carried has to be collected while it is written.
+  - The stub clients of `scripts/measure-horde.mts` never acknowledge. Harmless now, but once a lost datagram is sent
+    again the benchmark measures nothing but resending. Phase 5 has this listed, Phase 2 needs it if it measures.
+  - Found on the way, 3.

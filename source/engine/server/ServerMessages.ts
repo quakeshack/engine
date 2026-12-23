@@ -5,6 +5,7 @@ import type { ServerEdict } from './Edict.ts';
 import type { ServerEntity } from '../../shared/ServerEntity.ts';
 
 import { SzBuffer } from '../network/MSG.ts';
+import { DatagramAcks } from '../network/DatagramAcks.ts';
 import * as Protocol from '../network/Protocol.ts';
 import * as Defs from '../../shared/Defs.ts';
 import { areSerializableValuesEqual } from '../../shared/SerializableValues.ts';
@@ -269,6 +270,7 @@ export class ServerMessages {
 
     message.writeByte(Protocol.svc.serverdata);
     message.writeByte(Protocol.version);
+    message.writeUint16(client.datagrams.nextSequence);
     message.writeString(name);
     message.writeString(author);
     message.writeByte(version[0]);
@@ -1059,13 +1061,14 @@ export class ServerMessages {
   }
 
   /**
-   * Sends a datagram to a specific client.
+   * Sends a datagram to a specific client, numbered (`svc.datagram`) and noted in the client's log.
    * @returns True when the datagram contained any replicated changes.
    */
   sendClientDatagram(client: ServerClient): boolean {
     client.last_datagram_realtime = this.sv.svs.realtime;
 
     const msg = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'SV.SendClientDatagram');
+    DatagramAcks.writeHeader(msg, client.datagrams.nextSequence);
     msg.writeByte(Protocol.svc.time);
     msg.writeFloat(this.sv.server.time);
 
@@ -1125,6 +1128,9 @@ export class ServerMessages {
       this.sv.dropClient(client, true, 'Connectivity issues');
       return false;
     }
+
+    client.datagrams.record(this.sv.net.time);
+
     return true;
   }
 

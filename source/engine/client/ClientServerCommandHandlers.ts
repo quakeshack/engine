@@ -10,6 +10,7 @@ import { ModelScope } from '../common/Mod.ts';
 import type { BrushModel } from '../common/model/BSP.ts';
 import { registerClientDeserializer } from '../network/MSG.ts';
 import { SoundMessage } from '../network/SoundMessage.ts';
+import { DatagramAcks } from '../network/DatagramAcks.ts';
 import { ServerEdict } from '../server/Edict.ts';
 import { eventBus } from '../common/EventBus.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
@@ -90,6 +91,8 @@ function parseServerData() {
   if (version !== Protocol.version) {
     throw new HostError(`Server returned protocol version ${version}, not ${Protocol.version}\n`);
   }
+
+  CL.connection.datagrams.restart(net.message.readUint16());
 
   Con.DPrint('Server is running a game module with ClientGameAPI provided.\n');
 
@@ -571,6 +574,14 @@ function parsePacketEntities() {
 function handleNop() { }
 
 /**
+ * Notes the sequence of the datagram this message is.
+ */
+function handleDatagram() {
+  // TODO: refuse a late datagram once the server resends what it carried (plans/entity-delta-acks.md, Phase 2)
+  CL.connection.datagrams.take(DatagramAcks.readHeader(net.message));
+}
+
+/**
  * Handles svc_time by forwarding to the high-level parser.
  */
 function handleTime() {
@@ -990,6 +1001,7 @@ function handleSetPortalState() {
 
 const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.nop]: handleNop,
+  [Protocol.svc.datagram]: handleDatagram,
   [Protocol.svc.time]: handleTime,
   [Protocol.svc.clientdata]: handleClientData,
   [Protocol.svc.version]: handleVersion,
