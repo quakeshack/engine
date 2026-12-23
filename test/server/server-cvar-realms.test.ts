@@ -230,6 +230,20 @@ void describe('cvars and commands across two realms', () => {
     await until(() => Cvar.FindVar('nav_debug_path')!.string === '0');
   });
 
+  // Set in the menu, where nothing forbids it, and reset by the page as soon as the server says it has no cheats.
+  void test('a cheat variable goes back to its default also when the server has no cheats', async () => {
+    const realm = await open({ own: { net_fakeloss: '0' } });
+
+    realm.controller.attachConsole();
+    await realm.gameSets('net_fakeloss', '0.2');
+    await until(() => Cvar.FindVar('net_fakeloss')?.string === '0.2');
+
+    Cvar.FindVar('net_fakeloss')!.reset();
+
+    assert.equal(await realm.get('net_fakeloss'), '0');
+    assert.equal(Cvar.FindVar('net_fakeloss')!.string, '0');
+  });
+
   void test('a variable both realms have keeps the value of this one', async () => {
     const realm = await open({ own: { developer: '2' } });
 

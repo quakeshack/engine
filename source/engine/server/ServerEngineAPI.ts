@@ -15,6 +15,7 @@ import { CommonEngineAPI } from '../common/CommonEngineAPI.ts';
 import { type GameEdition, type GameTrace, type InternalTraceLike, internalTraceToGameTrace } from '../common/GameApiSupport.ts';
 import { ModelScope } from '../common/Mod.ts';
 import type { ModelLoadOptions } from '../common/model/ModelLoadContext.ts';
+import { EventDelivery } from '../../shared/EventDelivery.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { HostError } from '../common/Errors.ts';
 import { PrecacheKind, PrecacheMessage } from '../network/PrecacheMessage.ts';
@@ -608,18 +609,20 @@ export class ServerEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Make all clients play the specified audio track.
+   * Make all clients play the specified audio track. It is sent reliably, because nothing says it again.
    */
   PlayTrack(track: number): void {
-    this.#sv.server.datagram.writeByte(Protocol.svc.cdtrack);
-    this.#sv.server.datagram.writeByte(track);
-    this.#sv.server.datagram.writeByte(0); // unused
+    for (const client of this.#sv.svs.iterateJoinedClients()) {
+      client.message.writeByte(Protocol.svc.cdtrack);
+      client.message.writeByte(track);
+      client.message.writeByte(0); // unused
+    }
   }
 
   /**
-   * Dispatch a client event to the specified destination buffer.
+   * Write a client event into the specified destination buffer.
    */
-  #DispatchClientEventOnDestination(destination: SzBuffer, eventCode: number, ...args: SerializableType[]): void {
+  #writeClientEvent(destination: SzBuffer, eventCode: number, args: readonly SerializableType[]): void {
     console.assert(typeof eventCode === 'number', 'eventCode must be a number');
 
     destination.writeByte(Protocol.svc.clientevent);
@@ -629,33 +632,63 @@ export class ServerEngineAPI extends CommonEngineAPI {
   }
 
   /**
-   * Dispatch a client event to everyone, unreliably: it arrives at most once, in the next message of this frame.
-   * @param expedited True puts it in front of the entity updates of that message, where it takes the room first; false
-   * after them, where it is the first thing dropped from a full message (what an effect wants: as `svc.temp_entity` was
-   * sent).
+   * Dispatch a client event to everyone. A reliable one also goes to a player who is still joining, once the game put
+   * them into the map (`PutClientInServer`): what the game told them there is brought up to date. The unreliable ones go
+   * out with this frame's datagram, to the players who are in the game.
+   * @param delivery What becomes of the event when a datagram is lost or full, see {@link EventDelivery}.
    * @param eventCode The game's opcode, which its client game handles.
    * @param args What the event carries.
    */
-  BroadcastClientEvent(expedited: boolean, eventCode: number, ...args: SerializableType[]): void {
-    this.#DispatchClientEventOnDestination(expedited ? this.#sv.server.expedited_datagram : this.#sv.server.datagram, eventCode, ...args);
+  BroadcastClientEvent(delivery: EventDelivery, eventCode: number, ...args: SerializableType[]): void {
+    switch (delivery) {
+      case EventDelivery.reliable:
+        // Straight into each client's message, not into `reliable_datagram`, which is appended at the end of the frame:
+        // the event keeps its place among the ones sent to a single player.
+        for (const client of this.#sv.svs.iterateJoinedClients()) {
+          this.#writeClientEvent(client.message, eventCode, args);
+        }
+        break;
+
+      case EventDelivery.expedited:
+        this.#writeClientEvent(this.#sv.server.expedited_datagram, eventCode, args);
+        break;
+
+      case EventDelivery.effect:
+        this.#writeClientEvent(this.#sv.server.datagram, eventCode, args);
+        break;
+
+      default:
+        break;
+    }
   }
 
   /**
-   * Dispatch a client event to one player.
+   * Dispatch a client event to one player. One for a player who has not joined the map yet goes nowhere: their client
+   * has no game to hand it to, and the game is asked to tell them everything when they join (`PutClientInServer`).
    * @param receiverPlayerEdict The edict of a connected player.
-   * @param expedited True sends it unreliably, in front of the entity updates of the next message; false reliably, so it
-   * arrives once, in order, maybe a message later.
+   * @param delivery What becomes of the event when a datagram is lost, see {@link EventDelivery}. An effect in the world
+   * is everyone's, so there is no `effect` for one player.
    * @param eventCode The game's opcode, which its client game handles.
    * @param args What the event carries.
    */
-  DispatchClientEvent(receiverPlayerEdict: ServerEdict, expedited: boolean, eventCode: number, ...args: SerializableType[]): void {
+  DispatchClientEvent(
+    receiverPlayerEdict: ServerEdict,
+    delivery: Exclude<EventDelivery, EventDelivery.effect>,
+    eventCode: number,
+    ...args: SerializableType[]
+  ): void {
     console.assert(receiverPlayerEdict instanceof ServerEdict && receiverPlayerEdict.isClient(), 'emitterEdict must be a ServerEdict connected to a client');
     console.assert(receiverPlayerEdict.getClient() !== null, 'receiverPlayerEdict must have a client');
 
     const receiverClient = receiverPlayerEdict.getClient()!;
-    const destination = expedited ? receiverClient.expedited_message : receiverClient.message;
 
-    this.#DispatchClientEventOnDestination(destination, eventCode, ...args);
+    if (!receiverClient.joined) {
+      return;
+    }
+
+    const destination = delivery === EventDelivery.reliable ? receiverClient.message : receiverClient.expedited_message;
+
+    this.#writeClientEvent(destination, eventCode, args);
   }
 
   /**

@@ -5,6 +5,8 @@ import * as Protocol from '../../source/engine/network/Protocol.ts';
 import * as Defs from '../../source/shared/Defs.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
+import { DatagramContents, type EntityDeltaFields } from '../../source/engine/server/DatagramContents.ts';
+import { PendingResends } from '../../source/engine/server/PendingResends.ts';
 import { ServerEntityState } from '../../source/engine/server/ServerEntityState.ts';
 import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
@@ -92,6 +94,7 @@ void describe('ServerMessages.writeDeltaEntity', () => {
     try {
       context.sv.server.clientEntityFields = {
         monster_ogre: {
+          index: 4,
           fields: ['scale'],
           bitsWriter: 'writeByte',
         },
@@ -112,9 +115,10 @@ void describe('ServerMessages.writeDeltaEntity', () => {
       const view = new DataView(buffer.data);
       assert.equal(view.getUint8(6), 2);
       assert.equal(view.getUint8(7), 255);
-      assert.equal(view.getUint8(8), 1);
-      assert.equal(view.getUint8(9), Protocol.serializableTypes.byte);
-      assert.equal(view.getUint8(10), 7);
+      assert.equal(view.getUint8(8), 4, 'the class the fields belong to');
+      assert.equal(view.getUint8(9), 1);
+      assert.equal(view.getUint8(10), Protocol.serializableTypes.byte);
+      assert.equal(view.getUint8(11), 7);
     } finally {
       context.restore();
     }
@@ -537,6 +541,7 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
   interface FakeClient {
     entityUpdatesPending: number;
     entityUpdateWaits: number[];
+    readonly resends: PendingResends;
     getEntityState(num: number): ServerEntityState;
   }
 
@@ -615,6 +620,7 @@ void describe('ServerMessages.writeEntitiesToClient', () => {
     const client: FakeClient = {
       entityUpdatesPending: 0,
       entityUpdateWaits: [],
+      resends: new PendingResends(),
       getEntityState(num) {
         if (!states.has(num)) {
           states.set(num, new ServerEntityState(num));
@@ -883,6 +889,63 @@ void test('sends an entity in the PVS as it is and one outside it as free', () =
 
       assertNear(client.getEntityState(3).origin[0], 13);
       assert.equal(client.getEntityState(4).free, false, 'still waiting');
+    });
+  });
+
+  void describe('what a lost datagram carried', () => {
+    /**
+     * Loses a datagram that carried an update of one entity.
+     * @param client The client it was sent to.
+     * @param edictNumber The entity.
+     * @param bits What the update carried.
+     */
+    function lose(client: FakeClient, edictNumber: number, bits: number): void {
+      const contents = new DatagramContents();
+      const fields: EntityDeltaFields = { bits, sequenceFields: 0, gameFields: 0, clear() {} };
+
+      contents.addEntity(edictNumber, fields);
+      client.resends.datagramLost(contents);
+    }
+
+    void test('waits for a datagram with room, and is sent once', () => {
+      const { messages, clientEdict, client, reveal } = createContext();
+
+      reveal([5, 9]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+      lose(client, 3, Protocol.u.origin1);
+
+      const full = new SzBuffer(1 + 9 + 2, 'frame 2, one byte short');
+      messages.writeEntitiesToClient(clientEdict, full, 0);
+      assert.equal(full.cursize, 1 + 2);
+
+      const contents = new DatagramContents();
+      const roomy = new SzBuffer(4096, 'frame 3');
+      messages.writeEntitiesToClient(clientEdict, roomy, 0, contents);
+      assert.equal(roomy.cursize, 1 + 10 + 2);
+
+      // It is noted again, for the case that this datagram is lost as well.
+      const noted: number[][] = [];
+      contents.forEachEntity((...entry) => { noted.push(entry); });
+      assert.deepEqual(noted, [[3, Protocol.u.origin1, 0, 0]]);
+
+      const idle = new SzBuffer(4096, 'frame 4');
+      messages.writeEntitiesToClient(clientEdict, idle, 0);
+      assert.equal(idle.cursize, 1 + 2);
+    });
+
+    void test('is dropped when the entity is gone by now and the client knows', () => {
+      const { messages, clientEdict, client, reveal } = createContext();
+
+      reveal([5, 9]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 1'), 0);
+      reveal([5]);
+      messages.writeEntitiesToClient(clientEdict, new SzBuffer(4096, 'frame 2'), 0);
+      lose(client, 3, Protocol.u.origin1);
+
+      // An origin for a free edict would bring it back on the client, without a class or a model.
+      const msg = new SzBuffer(4096, 'frame 3');
+      messages.writeEntitiesToClient(clientEdict, msg, 0);
+      assert.equal(msg.cursize, 1 + 2);
     });
   });
 });

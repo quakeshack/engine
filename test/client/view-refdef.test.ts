@@ -129,6 +129,17 @@ void describe('FirstPersonView', () => {
   });
 
   void describe('CalcRefdef', () => {
+    void test('looks where the player looks before the first update of the player entity', () => {
+      // The roll was taken from the angles of the empty entity, which are infinite, and made the view NaN.
+      player.angles.setTo(Infinity, Infinity, Infinity);
+      velocity.setTo(0, 100, 0);
+      clientRuntimeState.viewangles.setTo(0, 90, 0);
+      FirstPersonView.CalcRefdef();
+
+      assertNear(Camera.refdef.viewangles[1], 90);
+      assert.ok(Number.isFinite(Camera.refdef.viewangles[2]));
+    });
+
     void test('puts the eye at the player origin plus view height, nudged off the grid by 1/32', () => {
       FirstPersonView.CalcRefdef();
 

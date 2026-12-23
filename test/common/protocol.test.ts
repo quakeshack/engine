@@ -5,8 +5,8 @@ import * as Protocol from '../../source/engine/network/Protocol.ts';
 
 void describe('Protocol', () => {
   // A version change breaks every connected peer, so it has to be a deliberate edit here too.
-  void test('stays at protocol version 48', () => {
-    assert.equal(Protocol.version, 48);
+  void test('stays at protocol version 49', () => {
+    assert.equal(Protocol.version, 49);
   });
 
   // The entity update flag word was 16 bits wide until protocol 44 and every bit of it was in use: `u.sequence` is the
@@ -16,7 +16,7 @@ void describe('Protocol', () => {
 
     assert.ok(bits.every((bit) => bit > 0) && Math.max(...bits) > 0xffff);
     assert.equal(new Set(bits).size, bits.length);
-    assert.equal(bits.reduce((all, bit) => all | bit, 0) >>> 0, 0x3ffff);
+    assert.equal(bits.reduce((all, bit) => all | bit, 0) >>> 0, 0x7ffff);
   });
 
   // Until 2026-12 four unused QuakeWorld names shared their numbers with real messages (`updateentertime` was `time`),

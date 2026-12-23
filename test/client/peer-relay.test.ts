@@ -255,6 +255,29 @@ void describe('PeerRelay', () => {
       assert.deepEqual(peers.sent.get(peer), [{ type: 1, bytes: [7, 7] }, { type: 2, bytes: [8] }]);
     });
 
+    // The page and the server's worker share the value, so a packet would be lost twice as often on its way through both.
+    void test('lose packets to net_fakeloss where they are sent, not once more in the relay', () => {
+      const { relay, peers, pageNet, workerNet } = createSetup();
+      const peer = peers.connectPeer('peer-1');
+
+      relay.pump();
+      const sock = workerNet.CheckNewConnections();
+
+      pageNet.fakeloss.set(1);
+      workerNet.SendUnreliableMessage(sock, buffer([8]));
+      peers.receiveFrom(peer, 2, [9]);
+      relay.pump();
+
+      assert.deepEqual(peers.sent.get(peer), [{ type: 2, bytes: [8] }]);
+      assert.equal(workerNet.GetMessage(sock), 2);
+
+      workerNet.fakeloss.set(1);
+      workerNet.SendUnreliableMessage(sock, buffer([8]));
+      relay.pump();
+
+      assert.equal(peers.sent.get(peer)!.length, 1, 'the server loses its own');
+    });
+
     void test('are kept apart', () => {
       const { relay, peers, workerNet } = createSetup();
       const first = peers.connectPeer('peer-1');

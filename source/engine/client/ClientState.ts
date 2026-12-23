@@ -23,6 +23,7 @@ type ClientConnectionProgress = {
 };
 
 type ClientEntityFieldDefinition = {
+  classname: string;
   fields: string[];
   bitsReader: 'readByte' | 'readShort' | 'readLong';
 };
@@ -157,7 +158,8 @@ class ClientRuntimeState {
   // still being evaluated would make the order modules load in matter.
   #clientEntities: ClientEntities | null = null;
   #clientMessages: ClientMessages | null = null;
-  clientEntityFields: Record<string, ClientEntityFieldDefinition> = {};
+  /** The game's own fields of each entity class that has any, by the place the server gave the class in `svc.serverdata`. */
+  clientEntityFields: ClientEntityFieldDefinition[] = [];
   clientdata: Record<string, ClientSerializableType> = {};
   movemessages = 0;
   cmd = new Protocol.UserCmd();
@@ -183,6 +185,8 @@ class ClientRuntimeState {
   ackedPmType = 0;
 
   viewangles = new Vector();
+  /** The serial of the last `svc.setangle` applied on this map, `null` before the first: the server repeats each until one arrived. */
+  turnSerial: number | null = null;
   punchangle = new Vector();
   idealpitch = 0.0;
   pitchvel = 0.0;
@@ -313,6 +317,7 @@ class ClientRuntimeState {
     this.ackedPmOldButtons = 0;
     this.ackedPmType = 0;
     this.viewangles = new Vector();
+    this.turnSerial = null;
     this.punchangle = new Vector();
     this.idealpitch = 0.0;
     this.pitchvel = 0.0;
@@ -339,9 +344,7 @@ class ClientRuntimeState {
     this.inwater = false;
     this.nodrift = false;
     this.paused = false;
-    for (const key of Object.keys(this.clientEntityFields)) {
-      delete this.clientEntityFields[key];
-    }
+    this.clientEntityFields.length = 0;
     this.#mapScope.restart();
   }
 

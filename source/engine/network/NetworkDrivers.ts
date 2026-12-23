@@ -1060,6 +1060,19 @@ export class WebSocketDriver extends BaseDriver {
 
 export class WebRTCDriver extends BaseDriver {
   /**
+   * How the browser treats the messages of the `unreliable` channel. It repeats none: what it sent again would arrive
+   * after newer messages and be refused, and after an outage the repeats hold up everything behind them.
+   */
+  static readonly UNRELIABLE_CHANNEL_OPTIONS: RTCDataChannelInit = { ordered: false, maxRetransmits: 0 };
+
+  /**
+   * How many bytes of the `unreliable` channel may wait in the browser for the network to take them. While there are
+   * more, unreliable messages are dropped: the browser slows down when the network loses packets, and every
+   * message would arrive later than the one before it, by seconds in the end.
+   */
+  static readonly MAX_UNRELIABLE_BACKLOG = 4000;
+
+  /**
    * Host-side caps for out-of-band connections, enforced locally regardless of what the master
    * server or a remote peer claims -- see `plans/session-ping-latency.md` Security.
    */
@@ -2127,7 +2140,7 @@ export class WebRTCDriver extends BaseDriver {
 
     if (initiator) {
       const reliableChannel = peerConnection.createDataChannel('reliable', { ordered: true });
-      const unreliableChannel = peerConnection.createDataChannel('unreliable', { ordered: false, maxRetransmits: 10 });
+      const unreliableChannel = peerConnection.createDataChannel('unreliable', WebRTCDriver.UNRELIABLE_CHANNEL_OPTIONS);
       this.#SetupDataChannel(sock, peerId, reliableChannel, unreliableChannel);
 
       void peerConnection.createOffer()
@@ -2605,6 +2618,12 @@ export class WebRTCDriver extends BaseDriver {
 
       if (channel === undefined || channel.readyState !== 'open') {
         this.net.con.DPrint(`WebRTCDriver._SendToAllPeers: channel to ${peerId} not open (state=${channel?.readyState})\n`);
+        continue;
+      }
+
+      // Lost, as any unreliable message may be: whoever sent it does not learn of it here.
+      if (!reliable && channel.bufferedAmount > WebRTCDriver.MAX_UNRELIABLE_BACKLOG) {
+        sentCount++;
         continue;
       }
 

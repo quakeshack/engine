@@ -199,6 +199,8 @@ export interface TestNetworkOptions {
   mapname?: string;
   maxPlayers?: number;
   game?: string;
+  /** The transports `Init()` starts, those of the engine by default (they need the globals of a page or of Node). */
+  createDrivers?: ConstructorParameters<typeof NET>[0]['createDrivers'];
 }
 
 /** The observable fields of a player movement trace; the ones left out are a clear, unobstructed trace. */
@@ -855,7 +857,7 @@ export function createTestServerHost({ server = createTestServer(), host = {} }:
  * @param options What to replace.
  * @returns The network layer.
  */
-export function createTestNetwork({ dedicated = false, urls = undefined, mapname = 'start', maxPlayers = 4, game = 'id1' }: TestNetworkOptions = {}): NET {
+export function createTestNetwork({ dedicated = false, urls = undefined, mapname = 'start', maxPlayers = 4, game = 'id1', createDrivers = undefined }: TestNetworkOptions = {}): NET {
   const net = new NET({
     con: { DPrint() {}, Print() {}, PrintError() {}, PrintWarning() {}, PrintSuccess() {} },
     sys: { Print() {}, FloatTime() { return 1; } },
@@ -863,6 +865,7 @@ export function createTestNetwork({ dedicated = false, urls = undefined, mapname
     urls: () => urls,
     serverInfo: () => ({ maxPlayers, mapname, game }),
     webSocketModule: () => undefined,
+    createDrivers,
   });
 
   net.time = 1;

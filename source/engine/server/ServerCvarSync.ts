@@ -57,7 +57,9 @@ export default class ServerCvarSync {
   }
 
   /**
-   * Applies a change the page made, if the rules of the variable allow it.
+   * Applies a change the page made, if the rules of the variable allow it. A cheat variable may always go back to the
+   * value it was registered with: the page resets them all once a server without cheats runs, which is when this realm
+   * allows no other change.
    * @param name Name of the variable.
    * @param value The value the page set.
    */
@@ -68,7 +70,9 @@ export default class ServerCvarSync {
       return;
     }
 
-    if (Cvar.GetChangeBlock(cvar) === null) {
+    const changeBlock = Cvar.GetChangeBlock(cvar);
+
+    if (changeBlock === null || (changeBlock === 'cheat' && value === cvar.defaultString)) {
       this.#applying = true;
 
       try {
