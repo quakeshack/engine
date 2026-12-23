@@ -22,6 +22,7 @@ import LightSampler from '../lighting/LightSampler.ts';
 import EntityLighting from '../lighting/EntityLighting.ts';
 import EnvProbes from '../lighting/EnvProbes.ts';
 import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
+import ModelPreview from '../scene/ModelPreview.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Host from '../../../common/Host.ts';
 import Camera, { type ScreenRect } from '../scene/Camera.ts';
@@ -2077,8 +2078,8 @@ export class BrushModelRenderer extends ModelRenderer {
       Lightmaps.lightmap_texture.bind(program.tLightmap!);
     }
 
-    // a reflection probe is baked without dynamic lights, see EnvProbeBaker.baking
-    if (rendererCvars.flashblend.value === 0 && (isWorld || clmodel.submodel) && !EnvProbeBaker.baking) {
+    // a reflection probe is baked without dynamic lights, see EnvProbeBaker.baking, and none reach a model on the screen
+    if (rendererCvars.flashblend.value === 0 && (isWorld || clmodel.submodel) && !EnvProbeBaker.baking && !ModelPreview.drawing) {
       Lightmaps.dlightmap_rgba_texture.bind(program.tDlight!);
     } else {
       DefaultTextures.null_texture.bind(program.tDlight!);

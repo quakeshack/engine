@@ -125,6 +125,12 @@ export class Face {
   light_t = 0;
 }
 
+/** A box, in the space of a model. */
+export interface ModelBounds {
+  readonly mins: Vector;
+  readonly maxs: Vector;
+}
+
 /**
  * Base class for all model types.
  *
@@ -214,6 +220,15 @@ export class BaseModel {
   }
 
   /**
+   * The box around what the model shows, for fitting its picture into a space. `mins` and `maxs` are what gameplay
+   * goes by, which a model may take from its file whether they are true or not.
+   * @returns The box, in the space of the model. Not to be changed.
+   */
+  getVisualBounds(): ModelBounds {
+    return this;
+  }
+
+  /**
    * Finds a tag: a named place on the model that something else can follow, such as the muzzle of a weapon or the hand
    * of a monster. A model without tags has none.
    * @param _name The name of the tag.
@@ -292,6 +307,8 @@ export class BaseModel {
 
   /**
    * Creates a per-scope runtime view that reuses immutable model data.
+   * The view is not made by the constructor, so it has no `#private` members: a method of a model that uses one throws
+   * on it.
    * @returns A scoped model view that shares immutable backing data.
    */
   createScopedView(): this {

@@ -11,6 +11,7 @@ import { clientCollision } from '../../ClientPhysics.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import { EntityLighting } from './EntityLighting.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
+import ModelPreview from '../scene/ModelPreview.ts';
 import { ENTITY_PROBE_SLOTS, EnvProbeEntityChoices } from './EnvProbeEntityChoices.ts';
 import EnvProbeAtlas, { MAX_PROBE_LAYERS, type EnvProbeBake } from './EnvProbeAtlas.ts';
 import BrushEnvProbeWorld, { type EnvProbeCollision } from './BrushEnvProbeWorld.ts';
@@ -221,7 +222,7 @@ export class EnvProbes {
    * `uEnvProbeParallax` (1 when `r_envprobe_parallax` is on and the probes are HDR: their alpha holds distances). The shader weighs the list per pixel by each probe's influence
    * (`envprobe.glsl`, the data row of `EnvProbeAtlas.writeRow`), and what the list leaves gets the fallback. A probe that
    * is not baked yet is -1, and so is every probe during a bake (so that no probe reflects another, and a layer being
-   * filtered into is never sampled); with nothing left the debug view is off, and the shaders reflect no probe
+   * filtered into is never sampled) and for a model drawn on the screen (`ModelPreview`, which is in no world); with nothing left the debug view is off, and the shaders reflect no probe
    * (`hasEnvProbe()`), only a planar picture where the draw has one. `uEnvProbeStrength` (`r_envprobe_strength`) scales
    * the whole reflection, probe, picture and screen alike, so it is written either way. Written only when it differs
    * from what the program was given last.
@@ -230,7 +231,7 @@ export class EnvProbes {
    * @param fallback Index of the probe that takes what the list leaves, -1 for none.
    */
   static bind(program: GLProgramInfo, list: ArrayLike<number>, fallback: number): void {
-    const usable = !EnvProbeBaker.baking && rendererCvars.envProbe.value !== 0;
+    const usable = !EnvProbeBaker.baking && !ModelPreview.drawing && rendererCvars.envProbe.value !== 0;
     let any = false;
 
     for (let slot = 0; slot < PROBE_LIST_SIZE; slot++) {
@@ -305,7 +306,8 @@ export class EnvProbes {
    */
   static bindEntity(program: GLProgramInfo, entity: ClientEdict): void {
     const sample = EntityLighting.GetEntityLightSamplePoint(entity);
-    const choices = EnvProbes.#entityChoices;
+    // a model drawn on the screen is in no world: looking its place up would only fill the cache of the choices
+    const choices = ModelPreview.drawing ? null : EnvProbes.#entityChoices;
 
     if (choices === null) {
       EnvProbes.bind(program, NO_PROBES, -1);

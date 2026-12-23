@@ -343,6 +343,101 @@ void describe('MenuLayout.hitTest', () => {
   });
 });
 
+void describe('arrow keys and MenuLayout.navigate', () => {
+  /**
+   * @param count How many items the grid has.
+   * @param unfocusable The indices of the ones the cursor cannot go to.
+   * @returns A page of three columns.
+   */
+  function createGridPage(count: number, unfocusable: readonly number[] = []): MenuPage {
+    return new MenuPage({
+      items: Array.from({ length: count }, (_value, index) => (unfocusable.includes(index) ? new Label({ label: `${index}` }) : new Action({ label: `${index}` }))),
+      layout: new GridLayout({ columns: 3 }),
+    });
+  }
+
+  /**
+   * Presses a key with the cursor on an item.
+   * @returns Where the cursor is afterwards.
+   */
+  function press(page: MenuPage, from: number, key: K): number {
+    page.cursor = from;
+    assert.equal(page.handleInput(key), true);
+
+    return page.cursor;
+  }
+
+  void test('move within the row and the column of a grid, and wrap at their ends', () => {
+    withMockPageRegistry(() => {
+      const page = createGridPage(9);
+
+      // 0 1 2
+      // 3 4 5
+      // 6 7 8
+      assert.deepEqual([K.LEFTARROW, K.RIGHTARROW, K.UPARROW, K.DOWNARROW].map((key) => press(page, 4, key)), [3, 5, 1, 7]);
+      assert.equal(press(page, 3, K.LEFTARROW), 5);
+      assert.equal(press(page, 5, K.RIGHTARROW), 3);
+      assert.equal(press(page, 1, K.UPARROW), 7);
+      assert.equal(press(page, 7, K.DOWNARROW), 1);
+    });
+  });
+
+  void test('never land on an empty cell of a last row that is not full', () => {
+    withMockPageRegistry(() => {
+      const page = createGridPage(7);
+
+      // 0 1 2
+      // 3 4 5
+      // 6
+      assert.equal(press(page, 5, K.DOWNARROW), 2);
+      assert.equal(press(page, 2, K.UPARROW), 5);
+      assert.equal(press(page, 6, K.RIGHTARROW), 6);
+      assert.equal(press(page, 6, K.LEFTARROW), 6);
+      assert.equal(press(page, 6, K.DOWNARROW), 0);
+    });
+  });
+
+  void test('skip items that cannot be focused, and stay when the row has no other', () => {
+    withMockPageRegistry(() => {
+      const page = createGridPage(9, [1, 3, 5]);
+
+      assert.equal(press(page, 0, K.RIGHTARROW), 2);
+      assert.equal(press(page, 0, K.DOWNARROW), 6);
+      assert.equal(press(page, 4, K.LEFTARROW), 4);
+    });
+  });
+
+  void test('go through the items in order with a layout that has no navigate, and leave Left and Right alone', () => {
+    withMockPageRegistry(() => {
+      const page = new MenuPage({
+        items: [new Action({ label: 'a' }), new Action({ label: 'b' }), new Action({ label: 'c' })],
+        layout: new VerticalLayout({}),
+      });
+
+      assert.equal(press(page, 0, K.DOWNARROW), 1);
+      assert.equal(press(page, 0, K.UPARROW), 2);
+      assert.equal(page.handleInput(K.RIGHTARROW), false);
+      assert.equal(page.cursor, 2);
+    });
+  });
+
+  void test('reach a focused item before the layout, so a slider in a grid still slides', () => {
+    withMockPageRegistry(() => {
+      let steps = 0;
+      const page = createGridPage(3);
+
+      page.items[1].handleInput = (key: K) => {
+        steps += key === K.RIGHTARROW ? 1 : 0;
+
+        return key === K.RIGHTARROW;
+      };
+
+      assert.equal(press(page, 1, K.RIGHTARROW), 1);
+      assert.equal(steps, 1);
+    });
+  });
+});
+
 void describe('MenuPage.updateHover', () => {
   void test('moves the cursor to the item under the point, silently', () => {
     withMockPageRegistry(({ printed }) => {
