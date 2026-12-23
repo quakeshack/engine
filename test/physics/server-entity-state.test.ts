@@ -33,4 +33,26 @@ void describe('ServerEntityState', () => {
     assert.deepEqual([...copiedState.origin], [Infinity, Infinity, Infinity]);
     assert.deepEqual([...copiedState.velocity], [0, 0, 0]);
   });
+
+  void test('takes over the game fields as they are, without keeping one the other state does not have', () => {
+    const held = new ServerEntityState(12);
+    held.extended.items = 5;
+    held.extended.renderfx = 7;
+
+    const next = new ServerEntityState(12);
+    next.extended.items = 6;
+
+    held.set(next);
+
+    assert.deepEqual(held.extended, { items: 6 });
+  });
+
+  void test('holds no game fields once freed, as the client deletes them with the entity', () => {
+    const held = new ServerEntityState(12);
+    held.extended.items = 5;
+
+    held.freeEdict();
+
+    assert.deepEqual(held.extended, {});
+  });
 });
