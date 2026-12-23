@@ -38,7 +38,7 @@ Behavior lives in a `BaseClientEdictHandler` subclass (`source/shared/ClientEdic
 
 | Method | Called | Use it for |
 | - | - | - |
-| `spawn(parameters?)` | Once, when the entity is spawned. `parameters` is what the spawner passed to `ClientEdict.spawn()`. | Setting up state, rolling random values |
+| `spawn(parameters?)` | Once, when the entity is spawned. `parameters` is what the spawner passed to `ClientEdict.spawn()`. A server-mirrored entity gets a new handler and an empty `ClientEdict` every time it comes into view, when another entity takes its number, and when the update that did this may have been lost. Its fields are not filled in yet at that point. | Setting up state, rolling random values |
 | `think()` | Every frame, for every entity that is not free, **whether or not it is visible**. The engine's physics step has already run. | Timers, expiry, own movement of a floating thing |
 | `emit()` | Every frame the entity is visible and drawn | Dynamic lights, trails, particles |
 | `impact(trace)` | The engine-driven physics hit the world | A bounce sound, a decal |

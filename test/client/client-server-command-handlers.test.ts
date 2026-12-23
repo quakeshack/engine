@@ -13,6 +13,7 @@ import { clientPmove } from '../../source/engine/client/ClientPhysics.ts';
 import { MoveVars } from '../../source/engine/common/Pmove.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts';
+import ClientDatagrams from '../../source/engine/client/ClientDatagrams.ts';
 import ClientEntities, { type ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { effect, intermissionMode } from '../../source/shared/Defs.ts';
@@ -21,6 +22,7 @@ import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import { engineMocks } from '../support/engineMocks.ts';
 import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
+import { DatagramAcks } from '../../source/engine/network/DatagramAcks.ts';
 import { SoundMessage } from '../../source/engine/network/SoundMessage.ts';
 import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
@@ -30,7 +32,7 @@ import { withEngineMocks } from '../support/withEngineMocks.ts';
 
 /** The engine parts the server message handlers read, as the tests mock them. */
 interface MockClientRegistry {
-  CL: { connection: { processingServerDataState: number; lastServerMessages: string[] }; [member: string]: unknown };
+  CL: { connection: { processingServerDataState: number; lastServerMessages: string[]; datagrams: ClientDatagrams }; [member: string]: unknown };
   Con: object;
   Host: object;
   Mod: object;
@@ -58,6 +60,7 @@ function createMockClientRegistry(overrides: { [Part in keyof MockClientRegistry
       connection: {
         processingServerDataState: 0,
         lastServerMessages: [],
+        datagrams: new ClientDatagrams(),
       },
       cls: {
         state: Def.clientConnectionState.connected,
@@ -666,6 +669,84 @@ void describe('svc.deltapacketentities attachment', () => {
     }
   });
 });
+void describe('svc.deltapacketentities game fields', () => {
+  /**
+   * Sends one state after the other from the server's writer to the client's parser, all in one packet. What the server
+   * believes the client holds advances with every update, as it does for a client's datagrams.
+   * @param states The states of entity 7, in turn.
+   * @returns The entity the client keeps.
+   */
+  function roundTrip(states: ServerEntityState[]): ClientEdict {
+    const mockedRegistry = createMockClientRegistry();
+    const { message } = mockedRegistry.NET;
+    const previousClientEntities = clientRuntimeState.clientEntities;
+    const previousClientEntityFields = clientRuntimeState.clientEntityFields;
+    const clientEntities = new ClientEntities();
+    // Only the time and the game fields of the server are read by the writer.
+    const messages = new ServerMessages({
+      server: { time: 1, clientEntityFields: { player: { index: 0, fields: ['items', 'money'], bitsWriter: 'writeByte' } } },
+    } as unknown as Server);
+    const held = new ServerEntityState(7);
+
+    clientRuntimeState.clientEntities = clientEntities;
+    clientRuntimeState.clientEntityFields = [{ classname: 'player', fields: ['items', 'money'], bitsReader: 'readByte' }];
+    message.writeByte(Protocol.svc.deltapacketentities);
+
+    for (const state of states) {
+      messages.writeDeltaEntity(message, held, state);
+      held.set(state);
+    }
+
+    message.writeUint16(0);
+
+    try {
+      void withMockClientRegistry(mockedRegistry, () => {
+        parseServerMessage();
+      });
+
+      return clientEntities.getEntity(7);
+    } finally {
+      clientRuntimeState.clientEntities = previousClientEntities;
+      clientRuntimeState.clientEntityFields = previousClientEntityFields;
+    }
+  }
+
+  /**
+   * Builds the state of a player in view.
+   * @returns The state.
+   */
+  function createPlayerState(): ServerEntityState {
+    const state = new ServerEntityState(7);
+
+    state.classname = 'player';
+    state.origin.setTo(10, 20, 30);
+    state.extended.items = 5;
+    state.extended.money = 800;
+
+    return state;
+  }
+
+  void test('are all there again when an entity left the view and came back with none of them changed', () => {
+    // The client deletes the fields with the entity. The server kept its record of them, took them as still held and
+    // left them out.
+    const outOfView = new ServerEntityState(7);
+    outOfView.freeEdict();
+
+    const entity = roundTrip([createPlayerState(), outOfView, createPlayerState()]);
+
+    assert.equal(entity.classname, 'player');
+    assert.deepEqual(entity.extended, { items: 5, money: 800 });
+  });
+
+  void test('arrive when nothing else of the entity changed', () => {
+    // The writer took an update without a single `Protocol.u` bit as "nothing changed", and the field as held.
+    const richer = createPlayerState();
+    richer.extended.money = 900;
+
+    assert.deepEqual(roundTrip([createPlayerState(), richer]).extended, { items: 5, money: 900 });
+  });
+});
+
 void describe('svc.deltapacketentities sequence block', () => {
   /**
    * Sends what the server's writer makes of a state change to the client's parser.
@@ -803,11 +884,12 @@ function withActiveGameModule(clientGameAPI: object, callback: () => void): void
 /**
  * Writes a serverdata message up to and including maxclients into the mocked network buffer.
  * @param message The mocked NET.message buffer.
- * @param [options] Game identification the server announces.
+ * @param [options] Game identification and the sequence of the next datagram the server announces.
  */
-function writeServerData(message: SzBuffer, { name = 'Test Game', author = 'test' } = {}) {
+function writeServerData(message: SzBuffer, { name = 'Test Game', author = 'test', nextSequence = 0 } = {}) {
   message.writeByte(Protocol.svc.serverdata);
   message.writeByte(Protocol.version);
+  message.writeUint16(nextSequence);
   message.writeString(name);
   message.writeString(author);
   message.writeByte(1); // server game version 1.0.0
@@ -845,6 +927,33 @@ void describe('parseServerMessage serverdata game construction', () => {
     assert.equal(constructedWith.length, 1);
     assert.equal(constructedWith[0], engineApi);
     assert.ok(gameAPI instanceof ClientGameAPI);
+  });
+
+  void test('starts the record of the datagrams over at the number the server gives', () => {
+    // A datagram of the last map can still arrive after this message, which comes on the reliable channel.
+    const datagrams = new ClientDatagrams();
+    const mockedRegistry = createMockClientRegistry({
+      CL: { ClearState() {}, state: { onground: true }, connection: { processingServerDataState: 0, lastServerMessages: [], datagrams } },
+    });
+    const acks = new SzBuffer(ClientDatagrams.MAX_ACKS_SIZE, 'acknowledgements');
+
+    datagrams.restart(0);
+    datagrams.take(0);
+    writeServerData(mockedRegistry.NET.message, { name: 'Another Game', nextSequence: 300 }); // refused after the number
+
+    void withMockClientRegistry(mockedRegistry, () => {
+      withActiveGameModule(createRecordingClientGame().ClientGameAPI, () => {
+        assert.throws(() => { parseServerMessage(); }, /game mismatch/);
+      });
+    });
+
+    datagrams.take(299);
+    datagrams.writeAcks(acks);
+    assert.equal(acks.cursize, 0, 'neither the datagram taken before nor the late one is acknowledged');
+
+    datagrams.take(300);
+    datagrams.writeAcks(acks);
+    assert.equal(acks.cursize, DatagramAcks.ACK_SIZE);
   });
 
   // A changelevel replaces an initialized game with a new one: leaving while the new map loads must not shut down a

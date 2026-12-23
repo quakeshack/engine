@@ -77,7 +77,8 @@ second realm in a `worker_threads` worker):
    value but become read-only.
 4. Archived server variables are written to `config.cfg` by the page.
 5. Read-only and cheat flags are enforced by the worker (`Cvar.GetChangeBlock`), not only by the page's copy, and so is a
-   declared range. The worker answers every change with the value the variable has afterwards, so a refused or
+   declared range. A cheat variable may always go back to its registration value: the page resets them all when the
+   server turns `sv_cheats` off. The worker answers every change with the value the variable has afterwards, so a refused or
    clamped change is put right on the page.
 6. A latched variable (`LATCH`, [console.md](console.md#the-latch)) latches on the page by the page's own state and
    sends its pending value as an ordinary change; the worker latches it by its own state and answers. `cvar-changed`
@@ -240,10 +241,11 @@ numbers are the shape, not the absolute values (the frames took 33 ms here, a GP
 A server frame runs when the command arrives, so the reply is normally seen by the next page frame, as in the page's
 thread. When the reply lands just after the page read its messages it shows one frame later; that is the p95. The
 worker costs about 23 MB more in total, because the engine and the game exist twice and the world's geometry is
-loaded by both sides; the textures are not (the worker loads without render data). The local player's ping reads
-higher with the worker (about 300 ms against 75 ms with the frames at 33 ms): it is the round trip of the protocol's
-own ping messages, which are read once per page frame, so it is two or three page frames either way; it scales with
-the frame time and is a lot lower with a GPU.
+loaded by both sides; the textures are not (the worker loads without render data).
+
+The ping of the local player is not zero either: it is the time from sending a datagram to the acknowledgement the page
+sends with its next move (`clc.ack`, [WebRTC](webrtc.md)), so it scales with the frame time, one to three page frames
+with software GL (113 to 193 ms at 75 to 100 ms a frame, 2026-12-23), and is a lot lower with a GPU.
 
 ## Limitations
 

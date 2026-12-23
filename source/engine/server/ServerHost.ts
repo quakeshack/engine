@@ -368,7 +368,7 @@ export default class ServerHost {
         client.uniqueId.substring(0, 19).padEnd(19),
         Q.secsToTime(this.sv.net.time - client.netconnection.connecttime).padEnd(9),
         client.ping.toFixed(0).padStart(4),
-        (0).toFixed(0).padStart(4), // TODO: add loss
+        client.loss.toFixed(0).padStart(4),
         (ServerClient.STATE[client.state] ?? `unknown (${client.state})`).padEnd(10),
         client.netconnection.address,
       ];
@@ -522,13 +522,7 @@ export default class ServerHost {
         continue;
       }
 
-      let total = 0;
-
-      for (let pingIndex = 0; pingIndex < client.ping_times.length; pingIndex++) {
-        total += client.ping_times[pingIndex];
-      }
-
-      this.sv.clientPrint(recipientClient, `${(total * 62.5).toFixed(0).padStart(3)} ${client.name}\n`);
+      this.sv.clientPrint(recipientClient, `${client.ping.toFixed(0).padStart(3)} ${client.name}\n`);
     }
   }
 
@@ -764,6 +758,7 @@ export default class ServerHost {
 
     const message = client.message;
     message.clear();
+    client.joined = true;
 
     message.writeByte(Protocol.svc.time);
     message.writeFloat(this.sv.server.time);
@@ -831,8 +826,7 @@ export default class ServerHost {
       return;
     }
 
-    message.writeByte(Protocol.svc.setangle);
-    message.writeAngleVector(playerEntity.angles);
+    client.resends.turn(playerEntity.angles);
     this.sv.messages.writeClientdataToMessage(client, message);
     message.writeByte(Protocol.svc.signonnum);
     message.writeByte(3);

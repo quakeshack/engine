@@ -6,6 +6,8 @@ import Cvar from '../common/Cvar.ts';
 import { MOVEVAR_CVARS, Pmove } from '../common/Pmove.ts';
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
+import { DatagramAcks } from '../network/DatagramAcks.ts';
+import { MoveMessage } from '../network/MoveMessage.ts';
 import * as Def from './../common/Def.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ED, ServerEdict } from './Edict.ts';
@@ -39,6 +41,8 @@ type ServerClientSpawnParameters = ServerClient['spawn_parms'];
 type ServerModel = BaseModel | null | Promise<BaseModel | null>;
 
 interface ClientEntityFieldConfig {
+  /** The place of the class in the list `svc.serverdata` carries, which names it in an entity update. */
+  index: number;
   fields: string[];
   bitsWriter: BitsWriter | null;
 }
@@ -96,6 +100,8 @@ interface ServerStaticState {
   serverflags: number;
   /** Walks, lazily, the clients that have spawned into the map. */
   iterateSpawnedClients(): Generator<ServerClient, void, void>;
+  /** Walks, lazily, the clients whose player the game put into the map, also those that still have to say `begin`. */
+  iterateJoinedClients(): Generator<ServerClient, void, void>;
 }
 
 const ALLOWED_CLIENT_COMMANDS = Object.freeze([
@@ -208,6 +214,14 @@ export default class Server {
     *iterateSpawnedClients() {
       for (const client of this.clients) {
         if (client.state === ServerClient.STATE.SPAWNED) {
+          yield client;
+        }
+      }
+    },
+
+    *iterateJoinedClients() {
+      for (const client of this.clients) {
+        if (client.joined) {
           yield client;
         }
       }
@@ -653,39 +667,62 @@ export default class Server {
     this.con.DPrint('Server shut down.\n');
   }
 
-  ReadClientMove(client: ServerClient): void {
-    const cmd = new Protocol.UserCmd();
-    cmd.msec = this.net.message.readByte();
-    cmd.angles = this.net.message.readAngleVector();
-    cmd.forwardmove = this.net.message.readShort();
-    cmd.sidemove = this.net.message.readShort();
-    cmd.upmove = this.net.message.readShort();
-    cmd.buttons = this.net.message.readByte();
-    cmd.impulse = this.net.message.readByte();
-    const seq = this.net.message.readByte();
+  /**
+   * Reads a `clc.move` and takes those of its commands that are newer than the last one taken, so that a late message
+   * runs nothing twice and one that was lost is made up for by the next.
+   * @param client The client that sent it.
+   * @returns False when the message is malformed.
+   */
+  ReadClientMove(client: ServerClient): boolean {
+    const moves = MoveMessage.read(this.net.message);
 
+    if (moves === null) {
+      return false;
+    }
+
+    // What is left of the last map: its sequences are of no use here, and would make those of this map look old.
+    if (client.state !== ServerClient.STATE.SPAWNED) {
+      return true;
+    }
+
+    const { sequence, commands } = moves;
+
+    for (const [index, command] of commands.entries()) {
+      const commandSequence = MoveMessage.advance(sequence, index + 1 - commands.length);
+
+      if (MoveMessage.distance(commandSequence, client.lastMoveSequence) > 0) {
+        client.lastMoveSequence = commandSequence;
+        this.#takeClientCommand(client, command);
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Applies the buttons, view angles and impulse of a command, and queues its movement unless the game is paused.
+   * @param client The client it is from.
+   * @param command The command.
+   */
+  #takeClientCommand(client: ServerClient, command: Protocol.UserCmd): void {
     console.assert(client.edict.entity !== null, 'ServerClient.entity requires a linked edict entity');
 
     const entity = client.edict.entity!;
 
-    entity.button0 = (cmd.buttons & Protocol.button.attack) === 1;
-    entity.button1 = ((cmd.buttons & Protocol.button.use) >> 2) === 1;
-    entity.button2 = ((cmd.buttons & Protocol.button.jump) >> 1) === 1;
-    entity.v_angle = cmd.angles;
+    entity.button0 = (command.buttons & Protocol.button.attack) !== 0;
+    entity.button1 = (command.buttons & Protocol.button.use) !== 0;
+    entity.button2 = (command.buttons & Protocol.button.jump) !== 0;
+    entity.v_angle = command.angles;
 
-    if (cmd.impulse !== 0) {
-      entity.impulse = cmd.impulse;
+    if (command.impulse !== 0) {
+      entity.impulse = command.impulse;
     }
 
-    if (this.server.paused) {
-      client.cmd.set(cmd);
-      client.lastMoveSequence = seq;
-      return;
-    }
+    client.cmd.set(command);
 
-    client.pendingCmds.push(cmd);
-    client.cmd.set(cmd);
-    client.lastMoveSequence = seq;
+    if (!this.server.paused) {
+      client.pendingCmds.push(command);
+    }
   }
 
   HandleRconRequest(client: ServerClient): void {
@@ -751,8 +788,6 @@ export default class Server {
           this.con.Print('SV.ReadClientMessage: badread\n');
           return false;
         }
-
-        client.ping_times[client.num_pings++ % client.ping_times.length] = this.server.time - client.sync_time;
 
         const cmd = this.net.message.readChar();
 
@@ -950,8 +985,11 @@ export default class Server {
       delete this.server.clientEntityFields[key];
     }
 
-    for (const [classname, extendedFields] of Object.entries(fields)) {
+    console.assert(Object.keys(fields).length <= 256, 'an entity update names the class of its fields with a byte');
+
+    for (const [index, [classname, extendedFields]] of Object.entries(fields).entries()) {
       const clientEntityField: ClientEntityFieldConfig = {
+        index,
         fields: [],
         bitsWriter: null,
       };
@@ -1064,8 +1102,8 @@ export default class Server {
         return true;
       }
 
-      case Protocol.clc.sync:
-        client.sync_time = this.net.message.readFloat();
+      case Protocol.clc.ack:
+        client.datagrams.acknowledge(DatagramAcks.readAck(this.net.message), this.net.time);
         return true;
 
       case Protocol.clc.rconcmd:
@@ -1076,8 +1114,7 @@ export default class Server {
         return false;
 
       case Protocol.clc.move:
-        this.ReadClientMove(client);
-        return true;
+        return this.ReadClientMove(client);
 
       default:
         this.con.DPrint(`SV.ReadClientMessage: unknown command ${cmd} from ${client.netconnection?.address ?? 'unknown'}\n`);

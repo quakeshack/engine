@@ -2,6 +2,7 @@ import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Cvar from '../common/Cvar.ts';
 import Cmd from '../common/Cmd.ts';
+import ClientDatagrams from './ClientDatagrams.ts';
 import ClientInput from './ClientInput.ts';
 import type ClientDemos from './ClientDemos.ts';
 import { clientRuntimeState, clientStaticState, type ClientRuntimeState, type ClientStaticState } from './ClientState.ts';
@@ -32,6 +33,8 @@ export default class ClientConnection {
   identityCvars: IdentityCvars;
   processingServerDataState: number;
   lastServerMessages: string[];
+  /** The datagrams of the server this client took, for the acknowledgements `ClientInput.SendMove` sends. */
+  readonly datagrams = new ClientDatagrams();
 
   constructor({ clientDemos }: { clientDemos: ClientDemos }) {
     this.cls = clientStaticState;
@@ -116,9 +119,6 @@ export default class ClientConnection {
       ClientInput.BaseMove();
       IN.Move();
       ClientInput.SendMove();
-
-      this.cls.message.writeByte(Protocol.clc.sync);
-      this.cls.message.writeFloat(this.state.clientMessages.mtime[0]);
     } else if (!this.cls.isLocalGame && Host.realtime - this.cls.lastcmdsent > 10.0) {
       Con.DPrint('<-- client to server keepalive\n');
     }

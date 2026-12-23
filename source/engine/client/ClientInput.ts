@@ -2,12 +2,15 @@ import Vector from '../../shared/Vector.ts';
 import * as Protocol from '../network/Protocol.ts';
 import Q from '../../shared/Q.ts';
 import { SzBuffer } from '../network/MSG.ts';
+import { MoveMessage } from '../network/MoveMessage.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { HostError } from '../common/Errors.ts';
 import Con from '../common/Console.ts';
 import { clientRuntimeState, clientStaticState } from './ClientState.ts';
 import clientCvars from './ClientCvars.ts';
 import Host from '../common/Host.ts';
+import CL from './CL.ts';
+import ClientDatagrams from './ClientDatagrams.ts';
 import PitchDrift from './view/PitchDrift.ts';
 import { net } from './PageServices.ts';
 
@@ -261,6 +264,10 @@ export default class ClientInput {
     ClientInput.impulse = 0;
   }
 
+  /**
+   * Buffers this frame's command for the prediction and sends it to the server together with the ones before it, in case
+   * those were lost, in one datagram with the acknowledgements of the server's datagrams taken since the last one.
+   */
   static SendMove(): void {
     clientRuntimeState.cmd.buttons = 0;
 
@@ -282,21 +289,10 @@ export default class ClientInput {
     // --- prediction: always buffer the current command ---
     const msec = Math.min(255, Math.max(1, Math.round(Host.frametime * 1000.0)));
     clientRuntimeState.cmd.msec = msec;
-    clientRuntimeState.moveSequence = (clientRuntimeState.moveSequence + 1) & 0xFF;
+    clientRuntimeState.moveSequence = MoveMessage.advance(clientRuntimeState.moveSequence);
     const slot = clientRuntimeState.cmdBuffer[clientRuntimeState.moveSequence & Protocol.CMD_BUFFER_MASK];
     slot.cmd.set(clientRuntimeState.cmd);
     slot.msec = msec;
-
-    const buf = new SzBuffer(20);
-    buf.writeByte(Protocol.clc.move);
-    buf.writeByte(msec);
-    buf.writeAngleVector(clientRuntimeState.cmd.angles);
-    buf.writeShort(clientRuntimeState.cmd.forwardmove);
-    buf.writeShort(clientRuntimeState.cmd.sidemove);
-    buf.writeShort(clientRuntimeState.cmd.upmove);
-    buf.writeByte(clientRuntimeState.cmd.buttons);
-    buf.writeByte(clientRuntimeState.cmd.impulse);
-    buf.writeByte(clientRuntimeState.moveSequence);
 
     if (clientStaticState.demoplayback) {
       return;
@@ -305,10 +301,31 @@ export default class ClientInput {
       return;
     }
     clientRuntimeState.lastcmd.set(clientRuntimeState.cmd);
-    if (net.SendUnreliableMessage(clientStaticState.netcon, buf) === -1) {
+
+    const message = new SzBuffer(MoveMessage.MAX_SIZE + ClientDatagrams.MAX_ACKS_SIZE, 'ClientInput.SendMove');
+    CL.connection.datagrams.writeAcks(message);
+    MoveMessage.write(message, { sequence: clientRuntimeState.moveSequence, commands: ClientInput.#getCommandsToSend() });
+
+    if (net.SendUnreliableMessage(clientStaticState.netcon, message) === -1) {
       Con.DPrint('CL.SendMove: lost server connection\n');
       throw new HostError('lost server connection');
     }
+  }
+
+  /**
+   * Collects the newest command and the ones before it that the next message repeats.
+   * @returns The commands, oldest first. The first two of a map are not among them: they are never sent, as they may
+   * hold input meant for the last one.
+   */
+  static #getCommandsToSend(): Protocol.UserCmd[] {
+    const count = Math.min(MoveMessage.MAX_COMMANDS, clientRuntimeState.movemessages - 2);
+    const commands: Protocol.UserCmd[] = [];
+
+    for (let age = count - 1; age >= 0; age--) {
+      commands.push(clientRuntimeState.cmdBuffer[(clientRuntimeState.moveSequence - age) & Protocol.CMD_BUFFER_MASK].cmd);
+    }
+
+    return commands;
   }
 
   static Init(): void {

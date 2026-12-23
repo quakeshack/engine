@@ -9,8 +9,8 @@
  *
  * It boots the dedicated server's realm in Node (`createServerRuntime` and `DedicatedHost`, the real game module, the
  * navigation worker) with a simulated clock, so every frame advances the world by 50 ms, and replaces the network with a
- * driver of K stub connections. A stub signs on (`prespawn`, `spawn`, `begin`), turns on `god`, sends a usercmd every
- * frame (standing still, or running in a circle) and counts the bytes the server sends it.
+ * driver of K stub connections. A stub signs on (`prespawn`, `spawn`, `begin`), turns on `god`, acknowledges the server's
+ * datagrams, sends a usercmd every frame (standing still, or running in a circle) and counts the bytes the server sends it.
  *
  * `ent_create` places monsters only where the player sees them, and around one spot few fit, so the horde is placed in
  * `spread` batches from vantage points spread over the map (nodes of the navigation graph, farthest first): the stubs
@@ -49,6 +49,9 @@ import WorkerManager from '../source/engine/common/WorkerManager.ts';
 import workerFactories from '../source/engine/common/WorkerFactories.ts';
 import { createServerRuntime } from '../source/engine/bootstrap/createServerRuntime.ts';
 import DedicatedHost from '../source/engine/bootstrap/DedicatedHost.ts';
+import ClientDatagrams from '../source/engine/client/ClientDatagrams.ts';
+import { DatagramAcks } from '../source/engine/network/DatagramAcks.ts';
+import { MoveMessage } from '../source/engine/network/MoveMessage.ts';
 import { SzBuffer } from '../source/engine/network/MSG.ts';
 import NET from '../source/engine/network/Network.ts';
 import { BaseDriver, QSocket, type NetworkPayload } from '../source/engine/network/NetworkDrivers.ts';
@@ -130,10 +133,14 @@ class StubClient {
   readonly number: number;
   readonly inbox: QueuedMessage[] = [];
   socket: QSocket | null = null;
+  /** The datagrams it was sent: all of them arrive. */
+  readonly datagrams = new ClientDatagrams();
   /** What the stub does in the coming frames, one a frame. */
   readonly actions: Array<() => void> = [];
   yaw: number;
   moveSequence = 0;
+  /** The last usercmds, oldest first. */
+  readonly commands: Protocol.UserCmd[] = [];
   datagramBytesThisFrame = 0;
   reliableBytesThisFrame = 0;
 
@@ -157,22 +164,40 @@ class StubClient {
   }
 
   /**
-   * Queues a usercmd, as one datagram.
+   * Takes a datagram of the server, for the acknowledgement in front of the next usercmd.
+   * @param data The datagram.
+   */
+  takeDatagram(data: SzBuffer): void {
+    this.datagramBytesThisFrame += data.cursize;
+
+    data.beginReading();
+    data.readByte(); // svc.datagram, always the first message
+    this.datagrams.take(DatagramAcks.readHeader(data));
+  }
+
+  /**
+   * Queues a usercmd, as one datagram that repeats the ones before it, as a real client's does.
    * @param forwardmove Forward speed, 0 to stand still.
    * @param msec Duration of the command.
    */
   sendMove(forwardmove: number, msec: number): void {
-    const message = new SzBuffer(64, 'StubClient.sendMove');
+    const message = new SzBuffer(MoveMessage.MAX_SIZE + ClientDatagrams.MAX_ACKS_SIZE, 'StubClient.sendMove');
+    const command = new Protocol.UserCmd();
 
-    message.writeByte(Protocol.clc.move);
-    message.writeByte(msec);
-    message.writeAngleVector(new Vector(0.0, this.yaw, 0.0));
-    message.writeShort(forwardmove);
-    message.writeShort(0);
-    message.writeShort(0);
-    message.writeByte(0);
-    message.writeByte(0);
-    message.writeByte(this.moveSequence++ & 0xff);
+    command.msec = msec;
+    command.angles[1] = this.yaw;
+    command.forwardmove = forwardmove;
+
+    this.commands.push(command);
+
+    if (this.commands.length > MoveMessage.MAX_COMMANDS) {
+      this.commands.shift();
+    }
+
+    this.moveSequence = MoveMessage.advance(this.moveSequence);
+
+    this.datagrams.writeAcks(message);
+    MoveMessage.write(message, { sequence: this.moveSequence, commands: this.commands });
 
     this.inbox.push({ type: 2, bytes: new Uint8Array(message.data, 0, message.cursize).slice() });
   }
@@ -242,7 +267,7 @@ class StubDriver extends BaseDriver {
     const stub = this.#bySocket.get(socket);
 
     if (stub !== undefined && data instanceof SzBuffer) {
-      stub.datagramBytesThisFrame += data.cursize;
+      stub.takeDatagram(data);
     }
 
     return 1;

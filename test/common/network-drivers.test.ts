@@ -609,6 +609,8 @@ class MockRTCDataChannel {
   onerror: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
   sentMessages: ArrayBuffer[] = [];
+  /** Bytes the network has not taken yet; a test sets it. */
+  bufferedAmount = 0;
 
   constructor(label: string, options: object = {}) {
     this.label = label;
@@ -1033,6 +1035,64 @@ void describe('WebRTCDriver joined client and peer-left', () => {
 
       assert.equal(sock.state, QSocket.STATE_DISCONNECTED);
       assert.equal(hostConnection.closed, true);
+    });
+  });
+});
+
+void describe('WebRTCDriver backlog', () => {
+  /**
+   * Opens the two data channels the host would, on the joined client's side.
+   * @param hostConnection The client's connection to the host.
+   * @returns Both channels.
+   */
+  function openDataChannels(hostConnection: MockRTCPeerConnection): { reliable: MockRTCDataChannel; unreliable: MockRTCDataChannel } {
+    const reliable = new MockRTCDataChannel('reliable');
+    const unreliable = new MockRTCDataChannel('unreliable');
+
+    for (const channel of [reliable, unreliable]) {
+      hostConnection.ondatachannel!({ channel });
+      channel.onopen!();
+    }
+
+    return { reliable, unreliable };
+  }
+
+  // The browser keeps what a lossy network does not take: without a limit the picture of the other side got seconds old.
+  void test('drops unreliable messages while the network is behind, and sends again once it has caught up', async () => {
+    await withJoinedClientScenario(({ driver, sock, hostConnection }) => {
+      const { unreliable } = openDataChannels(hostConnection);
+
+      unreliable.bufferedAmount = WebRTCDriver.MAX_UNRELIABLE_BACKLOG + 1;
+      assert.equal(driver.SendUnreliableMessage(sock, filledMessage(10, 1)), 1); // -1 would drop the client
+      assert.equal(unreliable.sentMessages.length, 0);
+
+      unreliable.bufferedAmount = 0;
+      driver.SendUnreliableMessage(sock, filledMessage(10, 2));
+
+      // Its marker sits behind the 3 bytes of header: the first message is gone, not held back.
+      assert.deepEqual(unreliable.sentMessages.map((message) => new Uint8Array(message)[3]), [2]);
+    });
+  });
+
+  void test('sends a message larger than the limit when nothing waits', async () => {
+    await withJoinedClientScenario(({ driver, sock, hostConnection }) => {
+      const { unreliable } = openDataChannels(hostConnection);
+
+      driver.SendUnreliableMessage(sock, filledMessage(WebRTCDriver.MAX_UNRELIABLE_BACKLOG * 2, 1));
+
+      assert.equal(unreliable.sentMessages.length, 1);
+    });
+  });
+
+  void test('never drops a reliable message', async () => {
+    await withJoinedClientScenario(({ driver, sock, hostConnection }) => {
+      const { reliable, unreliable } = openDataChannels(hostConnection);
+
+      reliable.bufferedAmount = WebRTCDriver.MAX_UNRELIABLE_BACKLOG * 10;
+      unreliable.bufferedAmount = WebRTCDriver.MAX_UNRELIABLE_BACKLOG * 10;
+      driver.SendMessage(sock, filledMessage(10, 1));
+
+      assert.equal(reliable.sentMessages.length, 1);
     });
   });
 });

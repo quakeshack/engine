@@ -1,11 +1,16 @@
 import Vector from '../../shared/Vector.ts';
 
-export const version = 48;
+export const version = 49;
 
+/** How many datagrams to a client the server remembers until they are acknowledged (`DatagramLog`), a power of two. */
 export const update_backup = 64;
 export const update_mask = update_backup - 1;
 
 export enum u {
+  /**
+   * The entity is new to the client, or another one has its number now: everything the client holds under the number is
+   * freed, and the rest of the update is what differs from an empty entity. An empty name comes with a removal (`free`).
+   */
   classname = 1 << 0,
   origin1 = 1 << 1,
   origin2 = 1 << 2,
@@ -26,6 +31,12 @@ export enum u {
   sequence = 1 << 16,
   /** A `uint16` parent entity number (0 detaches) and a signed short tag index follow (`ServerMessages.writeDeltaEntity`). Added in protocol 45. */
   attachment = 1 << 17,
+  /**
+   * The game's own fields follow last: a byte for the class they belong to (its place in the list of `svc.serverdata`),
+   * the bits of the fields, as wide as that class needs, and their values. The class is named because the client may not
+   * have the update that said what the entity is. Added in protocol 49.
+   */
+  gameFields = 1 << 18,
 }
 
 /** Which fields of the sequence block follow, in this order. Sent after `u.sequence` and in `svc_spawnstatic`. */
@@ -73,6 +84,10 @@ export const svc = Object.freeze({
   time: 7,
   print: 8,
   stufftext: 9,
+  /**
+   * A serial byte, then the angles. Repeated in every datagram until one arrived (`PendingResends.turn`); the client applies
+   * each serial once. The serial was added in protocol 49.
+   */
   setangle: 10,
   serverdata: 11,
   lightstyle: 12,
@@ -107,15 +122,20 @@ export const svc = Object.freeze({
   setportalstate: 111,
   /** A model or sound the server precached while its map runs (`PrecacheMessage`). */
   precache: 112,
+  /** The sequence of a datagram, its first message (`DatagramAcks`). A message without it came reliably. Added in protocol 49. */
+  datagram: 113,
 } as const);
 
 export enum clc {
   nop = 1,
   disconnect = 2,
+  /** The newest commands of the player (`MoveMessage`). One command without the ones before it until protocol 49. */
   move = 3,
   stringcmd = 4,
   rconcmd = 5,
-  sync = 8,
+  // 8 was sync until protocol 49: the server takes the ping from the acknowledged datagrams.
+  /** Which datagrams the client took (`DatagramAcks`). Added in protocol 49. */
+  ack = 9,
 }
 
 export const serializableTypes = Object.freeze({

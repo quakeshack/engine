@@ -31,6 +31,7 @@ export class ServerEntityState {
   readonly maxs: Vector;
   readonly velocity: Vector;
   nextthink: number;
+  /** The game's own fields, those of its `clientEntityFields`. */
   readonly extended: Record<string, SerializableType>;
 
   constructor(num: number | null = null) {
@@ -60,7 +61,7 @@ export class ServerEntityState {
   }
 
   /**
-   * Copies the full state from another entity snapshot.
+   * Copies the full state from another entity snapshot. A game field the other one does not have is gone afterwards.
    */
   set(other: ServerEntityState): void {
     this.num = other.num;
@@ -86,13 +87,18 @@ export class ServerEntityState {
     this.maxs.set(other.maxs);
     this.nextthink = other.nextthink;
 
-    for (const [key, value] of Object.entries(other.extended)) {
-      this.extended[key] = value;
+    for (const key of Object.keys(this.extended)) {
+      if (!Object.hasOwn(other.extended, key)) {
+        delete this.extended[key];
+      }
     }
+
+    Object.assign(this.extended, other.extended);
   }
 
   /**
-   * Marks the state as free and restores the default baseline values.
+   * Marks the state as free and restores the default baseline values. The game fields go as well, as the client deletes
+   * them with the entity (`ClientEdict.freeEdict`).
    */
   freeEdict(): void {
     this.free = true;
@@ -114,5 +120,9 @@ export class ServerEntityState {
     this.attachmentTag = -1;
     this.solid = 0;
     this.classname = null;
+
+    for (const key of Object.keys(this.extended)) {
+      delete this.extended[key];
+    }
   }
 }
