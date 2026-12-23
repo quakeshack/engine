@@ -2,16 +2,16 @@
 
 ## Status
 
-Phase 1 (engine: models in menus, arrow keys in grids, 2026-12-23) and Phase 2 (Hellwave: the purchase rules and the queue, 2026-12-24) are
-done: see "What actually shipped" for each. `DrawModel` works for all nine items, so the icon sheet is not needed.
+All three phases are done: the engine (models in menus, arrow keys in grids, 2026-12-23), the purchase rules and the queue (2026-12-24) and the
+grid (2026-12-24). See "What actually shipped" for each.
 
-- **Next:** Phase 3 (Hellwave: the grid, D), in a fresh session. Read "For Phase 3" at the end of the Phase 2 results first.
+- **Next:** the pull requests, one per repo, once the developer says so. Before that a live test with a real mouse and a real GPU (see "Left
+  open" of Phase 3).
 - **Branch:** `hellwave-buy-menu-grid`, in the engine and in `source/game/hellwave` (from `dev/2.0`). In the engine it
   starts from `release-checks` (79c7b38c), not from `dev/2.0`: the developer had the pending fixes of the browser checks committed there
   first. `release-checks` was three commits ahead of `dev/2.0`, so it has to land there before this branch, or with it.
-- Both phases are committed, not pushed: Phase 1 on the engine's branch, Phase 2 on Hellwave's (this plan on the engine's).
-- **Open:** the time on a real GPU (see "Left open" of Phase 1), and a weapon key that can overwrite a purchase on its way (see "Left open" of
-  Phase 2).
+- All phases are committed, not pushed: Phase 1 on the engine's branch, Phases 2 and 3 on Hellwave's (this plan on the engine's).
+- **Open:** everything under "Left open" of Phase 3, which repeats what is still open from the earlier phases.
 
 ## Context
 
@@ -177,7 +177,7 @@ column, skipping what cannot be focused), and the buy menu's layout uses it too.
 
 1. **Engine (done):** A and E, with tests. The riskiest part comes first; if A fails, the plan goes on with the icon sheet.
 2. **Hellwave, rules and keys (done):** B and C. The old list keeps working, with correct rules and a queue.
-3. **Hellwave, the grid:** D, on top of both.
+3. **Hellwave, the grid (done):** D, on top of both.
 
 ## Documentation
 
@@ -325,3 +325,51 @@ missing answer, leaving the zone, end of the map, the closing key. `npm test` 43
   (`focusable` is separate) and ignores Enter and clicks, so the detail line can say what is missing.
 - The rows' `(grants)` go away with the list.
 - In `buy-menu.test.ts`, `createBuyMenuHud()` has a `Key` stand-in (`bindings`), and `createShopping()` types keys and answers.
+
+### What actually shipped in Phase 3 (2026-12-24)
+
+**Shipped** (all in `source/game/hellwave`, committed on its branch; nothing changed in the engine or in id1):
+
+- `BuyMenuCard` (`client/menu/BuyMenuCard.ts`): the state of an item (full, too expensive, buyable, decided in this order), owned, and the text of the detail line.
+- `BuyMenuLayout` (`client/menu/BuyMenuLayout.ts`): draws the nine cards, `hitTest` without the gaps, arrow keys through the engine's `GridLayout`. The selected
+  model turns 45 degrees per second, from its resting angle.
+- `BuyMenu.ts`: the page's items are the nine `Action`s only. Title, time left, balance and the detail line (or the answer to a purchase, for 3 seconds) are drawn
+  around the layout.
+- **The card of a bought item flashes green** and fades out within 0.6 seconds (asked for by the developer after seeing the grid). `BUY_MESSAGE` carries the
+  id of the bought item as its second argument, null for a refusal, so the client does not have to read it out of the message.
+- `MenuCommon`: `drawText`, `drawCenteredText`, `measureText`, `drawTitle`. `HellwaveHUD.getQuietTimeLeft()`. `BuyMenuItem.weapon`, which "owned" needs, set
+  together with `available` by `weaponRules()` (was `weaponAvailability()`).
+
+**Deviations** from D:
+
+- **The HUD leaves out its bottom line and its clock while the menu is open.** They shone through right behind the detail line.
+- **The title is an `Action` that is on no page**: games get the header font only through one, `DrawBitmapString` is not part of their API.
+
+**Tests:** `buy-menu.test.ts`: the tests of rows are replaced by card states and detail lines, refresh on ammo and money, dimmed and missing models, the turning model,
+hit tests on cards and gaps, arrow keys, time left, the answer in place of the detail line, the HUD's lines, the flash. All tests pass (engine 3761, games 571, run as
+`test:engine` and `test:game`), `npm run typecheck` 0 errors, ESLint clean on Hellwave.
+
+**Verification** (headless Chromium, software GL at about 1 frame per second, `hw_doom`, server in the page with `?serverthread`):
+
+- 1280x720, 1920x1080, 1024x768 and 900x1000: names inside their cards, all nine models whole and recognizable, texts centered within 3 pixels (1024x768 measured
+  after a fix, 900x1000 not measured).
+- All states, by selecting, buying and setting values on the server. Arrow keys wrap. Every item was bought by its key, the Heavy Armor also with Enter, the Shotgun also with a click.
+- `1 2 2 5 9` with 20 ms between keys: five purchases in order, Q20000 to Q15500, also right after a shot. The answer goes away after 3 seconds.
+- The flash, with the client's clock held (software GL is too slow to see it in motion): only on the bought card, on two at once, again for a second purchase, not
+  for a refusal. It was checked at a peak of 0.75, where `OWNED` got lost, and then set to 0.5, close to a strength seen in the same run (0.52).
+- The game view and HUD are normal after closing with `b` and Escape. No WebGL errors. `r_speeds 2` shows `model previews` with 9 calls.
+
+**Docs:** "Buy menu" in Hellwave's `README.md`, `BUY_MESSAGE` in its `docs/events.md`, JSDoc.
+
+**Left open:**
+
+- **Time on a real GPU** (`r_speeds 2`, `model previews`): needs the developer's go-ahead.
+- **Live test with a real mouse:** hover, and clicks with pointer lock. Also whether the 0.6 seconds of the flash feel right at a normal frame rate.
+- **Keys typed before the menu has opened are lost.** `hw_buymenu` runs with the next frame, so a digit in the same frame as `b` still goes to the game and selects a
+  weapon. Seen at 1 frame per second (`b 1 2 2 5 9` without a pause lost the first two); at 60 it takes less than 17 ms between `b` and the first digit.
+- **Letters stand close together at some window sizes** (1024x768: 16 pixels wide, 12 apart) or are small and far apart (900x1000). `Draw.Char` rounds the size of a
+  character to whole multiples, `Draw.String` does not round the distance. This is the engine's, and the same in every menu.
+- **Pickup messages and chat** still show faintly behind the open menu, at 1024x768 behind the detail line.
+- Dimmed weapons, the Thunderbolt most of all, are hard to make out on the dark cards at the drafted 45 %.
+- From Phase 2: a weapon key can overwrite a purchase on its way (`Server.#takeClientCommand`), and an answer slower than a second is taken for the next one's.
+- From Phase 1, not from this work: the garbled sky at the start of `hw_doom` on software GL.
