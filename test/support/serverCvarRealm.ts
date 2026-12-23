@@ -28,6 +28,7 @@ parentPort!.once('message', ({ port }: { port: MessagePort }) => {
   new Cvar('registered', '0', Cvar.FLAG.READONLY);
   new Cvar('nav_debug_path', '0', Cvar.FLAG.CHEAT);
   new Cvar('developer', '0');
+  new Cvar('net_fakeloss', '0', Cvar.FLAG.CHEAT);
   new Cvar('hw_rounds', '10', Cvar.FLAG.SERVER | Cvar.FLAG.GAME | Cvar.FLAG.ARCHIVE | Cvar.FLAG.LATCH, 'Rounds of a game.', { min: 2, max: 12, integer: true });
 
   const executed: string[] = [];

@@ -77,7 +77,8 @@ second realm in a `worker_threads` worker):
    value but become read-only.
 4. Archived server variables are written to `config.cfg` by the page.
 5. Read-only and cheat flags are enforced by the worker (`Cvar.GetChangeBlock`), not only by the page's copy, and so is a
-   declared range. The worker answers every change with the value the variable has afterwards, so a refused or
+   declared range. A cheat variable may always go back to its registration value: the page resets them all when the
+   server turns `sv_cheats` off. The worker answers every change with the value the variable has afterwards, so a refused or
    clamped change is put right on the page.
 6. A latched variable (`LATCH`, [console.md](console.md#the-latch)) latches on the page by the page's own state and
    sends its pending value as an ordinary change; the worker latches it by its own state and answers. `cvar-changed`

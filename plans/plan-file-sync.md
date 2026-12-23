@@ -262,13 +262,16 @@ stays open for the rest of G1):
 
 - 2026-12-23: the developer picked "Acknowledged entity deltas" as the next item (decision 21). Plan written:
   [entity-delta-acks.md](entity-delta-acks.md), its Q1 to Q3 decided. No code changed.
+- 2026-12-23: **"Acknowledged entity deltas" is done**, all six phases, on `entity-delta-acks` in the engine and both games.
+  Not merged. Next in G2: not decided.
 
 ### Before 2.0.0
 
 A proposal of 2026-12-23, for the developer to correct. What changes the protocol or the game contract has to land before the
 release; everything else can come at any time.
 
-- [ ] [entity-delta-acks.md](entity-delta-acks.md): protocol 49, and the delivery of client events (contract).
+- [ ] [entity-delta-acks.md](entity-delta-acks.md): protocol 49, and the delivery of client events (contract). *Done on
+      its branch, waits for its PRs.*
 - [ ] The deprecated `ServerEngineAPI.Navigate` removed (contract). Nothing calls it, in the engine or either game.
 - [ ] Decide whether printing without a notify line becomes a print option now (contract; G2, "Features named by TODOs").
 - [ ] The browser checks quakeshack/engine#20 lists as not done, and the ones [many-npcs.md](many-npcs.md) leaves open.
@@ -779,6 +782,9 @@ A proposal to discuss, not decisions.
   that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's
   snapshots), a protocol change. Fits with "More than 1k NPCs" (the overflow order is done).
   *Planned 2026-12-23: [entity-delta-acks.md](entity-delta-acks.md). A late datagram does the same damage as a lost one, and takes only one lost packet.*
+  *Done 2026-12-23 in six phases on the branch `entity-delta-acks` (protocol 49), not merged yet: sequences and
+  acknowledgements, FTE's resend bits, client events with a delivery, redundant moves, `net_fakeloss`. The data channel
+  repeats nothing any more, and the driver drops what the browser cannot send in time.*
 - **Every client is sent every player** (found 2026-12-23 by entity-delta-acks.md, from reading):
   `ServerMessages.writePlayersToClient` tests whether the receiver's own edict is in its view (`clientEdict.isInPXS(pvs)`) where
   it means the other player's. Before fixing it, look at what the client does with a player state that stops coming.

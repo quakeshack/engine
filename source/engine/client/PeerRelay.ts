@@ -4,7 +4,7 @@ import type { QSocket } from '../network/NetworkDrivers.ts';
 import type { ChannelDriver } from '../network/ChannelDriver.ts';
 
 /** The part of the network layer a relay uses. */
-export type PeerRelayNetwork = Pick<NET, 'message' | 'listening' | 'CheckNewConnections' | 'GetMessage' | 'SendMessage' | 'SendUnreliableMessage' | 'Close'>;
+export type PeerRelayNetwork = Pick<NET, 'message' | 'listening' | 'CheckNewConnections' | 'GetMessage' | 'SendMessage' | 'RelayUnreliableMessage' | 'Close'>;
 
 /** What a `PeerRelay` is built from. */
 export interface PeerRelayDependencies {
@@ -136,7 +136,7 @@ export default class PeerRelay {
         return false;
       }
 
-      const sent = type === 1 ? net.SendMessage(to, net.message) : net.SendUnreliableMessage(to, net.message);
+      const sent = type === 1 ? net.SendMessage(to, net.message) : net.RelayUnreliableMessage(to, net.message);
 
       if (sent < 0) {
         return false;

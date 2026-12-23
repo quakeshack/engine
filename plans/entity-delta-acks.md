@@ -4,17 +4,18 @@
 
 Plan written 2026-12-23 on the branch `entity-delta-acks`, created from `dev/2.0` at `0ba6ad29`.
 
-- **Phases 0 to 4 are done** (2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
+- **All phases are done** (0 to 5, 2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
   `61d45dbd` on `main` (pushed), Phase 1 is `0f5391ee`, Phase 2 `e90172fc`, Phase 3 `6d6dce5a`,
-  with `6fd6dfe` in id1 and `d0d43e4` in Hellwave, Phase 4 the commit after `6d6dce5a`. Nothing from Phase 1 on is pushed,
-  in none of the three.
+  with `6fd6dfe` in id1 and `d0d43e4` in Hellwave, Phase 4 `8c273c6e`, Phase 5 the commit after it. Nothing from
+  Phase 1 on is pushed, in none of the three.
 
 Comes from G2 of [plan-file-sync.md](plan-file-sync.md) ("Acknowledged entity deltas") and is a non-goal of
 [entity-update-overflow.md](entity-update-overflow.md). It changes the protocol, so it belongs in 2.0.0.
 
 Q1 to Q3 decided the same day (see "Decisions").
 
-- **Next:** Phase 5 (measure and tune), in a fresh session. It is the last one. Read "Left open" of Phases 2, 3 and 4 first.
+- **Next:** the PRs, into `dev/2.0` of each repository, the two games first. id1's has to keep `6fd6dfe` (a merge commit, not
+  squashed): the engine's pointer names it. What nobody has checked yet is under "Verification" and "Left open" of Phase 5.
 - The protocol is 49 on this branch: a client and a server from before it refuse each other, so a dedicated server that
   still runs from an older build has to be rebuilt.
 - Phases 0, 1, 2 and 4 are engine only. Phase 3 touches both games, which have a branch `entity-delta-acks` too, from
@@ -150,6 +151,9 @@ writes deltas straight into its `ClientEdict`s all speak against snapshots.
    movement of every command, but the game's `PlayerPreThink` runs once per frame and sees only the buttons of the last command
    that came in. At 60 commands per second and 20 frames that is one command of three. On every transport, with nothing
    lost, and `main` has it too. QuakeWorld runs the game's think once per command. Not reproduced, not fixed.
+9. **The browser queues what a lossy network does not take** (measured in Phase 5). SCTP slows down on loss like TCP, and
+   an unreliable channel still queues everything it is given: at 5 % loss and a round trip of 60 ms, datagrams of 3 kB at 60 per
+   second were 5 s old on average after 25 s, and getting older. `main` has it too. *Fixed in Phase 5 (decision 5).*
 
 ## Goals
 
@@ -287,6 +291,7 @@ has already.
   phase makes sure the value reaches both.
 - The channel's `maxRetransmits: 10` was right as long as late was better than never. Once late datagrams are refused, most
   retransmissions are wasted, but 0 would lose a large datagram with any one of its packets. Phase 5 measures it and decides.
+  *It is 0, and the driver drops what the browser cannot send in time (results of Phase 5).*
 
 ## Phasing
 
@@ -298,7 +303,7 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
 2. (done) **Resending** (A's refusal, C, D, E, F, and found on the way, 3): state heals.
 3. (done) **Events that must arrive** (H), engine and both games.
 4. (done) **Moves** (I).
-5. **Measure and tune** (`net_fakeloss`, `maxRetransmits`, the horde benchmark in full, two players over WebRTC).
+5. (done) **Measure and tune** (`net_fakeloss`, `maxRetransmits`, the horde benchmark in full, two players over WebRTC).
 
 ## Documentation
 
@@ -334,6 +339,10 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
 2. (2026-12-23, Q2) **A delivery enum** (`reliable`, `expedited`, `effect`) replaces the `expedited` boolean of
    `BroadcastClientEvent` and `DispatchClientEvent`, and both games' state events become reliable (Phase 3).
 3. (2026-12-23, Q3) **Redundant moves are part of this plan** (Phase 4).
+4. (2026-12-23, Phase 5) **The move sequence stays at 8 bits**, starting over on every map. With `maxRetransmits: 0` its limit
+   can be reached, and cost a third of a second at most in the measurements.
+5. (2026-12-23, Phase 5) **The WebRTC driver drops unreliable messages while more than 4000 bytes wait to be sent.** Not in the
+   plan before; without it the first goal does not hold for large datagrams on a lossy connection.
 
 ## Open questions
 
@@ -522,3 +531,84 @@ None.
     last map that arrives after `begin` could otherwise block the new one for far longer than 127 commands, which is the most
     now. To decide once `maxRetransmits` is measured, which says how likely such a run of losses is.
   - Found on the way, 8.
+
+### What actually shipped in Phase 5 (2026-12-23)
+
+- **Shipped**: a bad connection can be tried out, and the data channel is tuned. Engine only, no change of the wire format,
+  still protocol 49. Committed on `entity-delta-acks`, not pushed.
+  - `net_fakeloss` (0 to 1, a cheat) in `NET.SendUnreliableMessage`, on every driver. The page and the server worker share the
+    value, as they do every variable both register.
+  - `NET.RelayUnreliableMessage` (new), used by `PeerRelay`: what the page passes on for a remote player is not lost a second time.
+  - `WebRTCDriver.UNRELIABLE_CHANNEL_OPTIONS`: `maxRetransmits` is 0, was 10.
+  - `WebRTCDriver.MAX_UNRELIABLE_BACKLOG` (4000 bytes, decision 5).
+- **Deviations**:
+  - Outside the plan: **`ServerCvarSync` lets a cheat variable go back to its default without cheats.** The page resets them when
+    `sv_cheats` goes off, the worker refused that as a cheat and sent the old value back.
+  - `net_fakeloss` loses on sending only, where FTE's does on receiving as well: each side sets its own.
+- **Tests**: `network` (the share, 0 and 1, reliable messages, a closed connection), `peer-relay` (lost once), `server-cvar-realms`
+  (the reset, over a real worker), `network-drivers` (the backlog). Breaking five parts of the implementation one at a time made a
+  test fail each time. Last run: 4252 tests passing (3705 engine, 547 games), typecheck at zero, ESLint clean on `source/engine`,
+  `source/shared` and `test`.
+- **Measured, the horde** (`hw_e1m2`, `monster_army`, `monsters=1000 clients=4 frames=200 warmup=100 spread=200 hold=10
+  pace=realtime`, `taskset -c 0,1`, `drop-console.mts`, Ryzen AI 9 HX 370, run alone, before (`44b2aa41`) and after in turns, three runs
+  each, 979 to 993 monsters placed), mean milliseconds. **The budget of 25 ms holds, and no cost of the plan shows**:
+
+  | usercmds per frame | | frame | runs | physics | players | sends |
+  |--:|---|--:|---|--:|--:|--:|
+  | 1 | before | 19.6 | 17.4, 17.5, 23.8 | 15.7 | 1.7 | 2.07 |
+  | 1 | after | **18.2** | 19.6, 17.6, 17.4 | 14.6 | 1.6 | 1.96 |
+  | 3 | before | 19.1 | 19.0, 20.3, 18.1 | 14.2 | 2.9 | 1.93 |
+  | 3 | after | **18.5** | 18.7, 17.7, 19.0 | 13.9 | 2.7 | 1.85 |
+
+  The 95th percentile is 26 to 35 ms after, 26 to 49 before. No entity update waited in any run.
+- **Measured, the data channel**: headless Chromium 1234, two `RTCPeerConnection`s in one page, loss and delay by `tc netem` in a
+  network namespace (`docs/webrtc.md`), 60 datagrams of the server and 60 moves of the client per second, one run of 25 s per
+  row, all variants side by side. "Applied" is the share of datagrams that arrived and were not late, the age that of the newest
+  state the client has.
+
+  | Loss, round trip, size | applied, 10 retransmits | 0 | mean age, 10 | 0 | 0 with the backlog limit |
+  |---|--:|--:|--:|--:|--:|
+  | 5 %, 60 ms, 400 B | 93.9 % | 94.7 % | 40 ms | 39 | 39 |
+  | 5 %, 60 ms, 1400 B | 88.3 % | 87.4 % | 83 ms | 61 | 48 |
+  | 5 %, 60 ms, 3000 B | 52.4 % | 52.1 % | 5679 ms | 5325 | 91 |
+  | 5 %, 6 ms, 1400 B | 90.2 % | 89.5 % | 12 ms | 12 | 12 |
+  | 5 %, 150 ms, 1400 B | 47.0 % | 47.2 % | 6388 ms | 6858 | 163 |
+  | 10 %, 60 ms, 1400 B | 78.4 % | 76.3 % | 640 ms | 343 | 62 |
+  | 20 %, 60 ms, 400 B | 79.8 % | 80.9 % | 43 ms | 42 | 91 |
+
+  - **Retransmissions never help**: every one arrives after a newer datagram, on a round trip of 6 ms too, and they took 2 %
+    (at 1 % loss) to 26 % (at 20 %) more bytes at 400 B.
+  - **After an outage they hurt**: once the network was back after 3 s, a player moved again after 0.1 s with 0 and
+    after 2.9 s with 10 (60 and 144 moves per second; at 240 it was about 3 s with both). After 8 s: 0.1 to 0.2 and 0.9 s.
+  - `maxPacketLifeTime: 100` instead was no better than 0 with the backlog limit, and lost up to 1870 moves in a row.
+  - The ages of seconds were still growing when the run ended. At 20 % loss the limit costs small datagrams something (91 against
+    42 ms).
+- **Measured, the limit of 8 bits**: the most messages with moves lost in a row, and how much longer the player stands still
+  with 8 bits than with 16, with `maxRetransmits: 0`; the second number of each with the backlog limit:
+
+  | Outage | 60 per second | 144 | 240 |
+  |---|---|---|---|
+  | 1 s | 48, 0 ms | not taken | 127, 0 ms |
+  | 3 s | 88, 0 ms | 125, 0 ms | 166 and 659, 246 and 184 ms |
+  | 8 s | 103, 0 ms | 139 and 1063, 180 and 339 ms | 181 and 1858, 126 and 184 ms |
+
+  With 1 or more retransmits, and no backlog limit, 77 was the most. Decision 4 was made on these numbers, though the question put
+  to the developer named 0.13 to 0.25 s, the cost without the backlog limit: with it, it was up to 0.34 s.
+- **Verification**: in a browser with software GL (6 to 7 frames per second with two pages, so few datagrams), one run at a time.
+  - Two pages over WebRTC with a local signaling server, a round trip of 60 ms. id1: joining, walking, both sides agree on both
+    players at rest with no loss, with 5 % real loss (`status` 6) and with `net_fakeloss 0.2` on both (17 for the remote player: lost
+    once). With 5 % and 0.2 together: 10 of 10 weapon switches, an outage of 3 s while walking, the intermission and the next
+    map on both. Hellwave: the change to the action phase, round, kills and monster count the same on both.
+  - Single player, server in the worker, `net_fakeloss 0.2` (`status` 19 to 22): id1's intermission and next map; Hellwave's quiet,
+    normal and action phase, game over and the restart, with the countdown right on the HUD; `sv_cheats 0` ends the loss on
+    both sides. No protocol error and nobody dropped in any run.
+  - **Not checked**: a real GPU and its frame rates, two machines, a real bad network, Firefox and Safari, mouse look, audible music, doors under
+    loss, the backlog limit in the game itself (only the channel measurement and unit tests: the pages were too slow to fill it),
+    Hellwave's second round, buying and `NAV_HINT`.
+- **Docs**: `docs/webrtc.md` (the channel, a section on trying out a bad connection), `docs/server-worker.md`,
+  `docs/browser-verification.md` (two real clients), G2's entry in plan-file-sync.md, JSDoc.
+- **Left open**:
+  - `net_fakeloss` is back at 0 after `map`, `connect` and `disconnect`, as every cheat variable: set it in the game.
+  - A dedicated server does not reset its cheat variables when `sv_cheats` goes off, and then refuses to change them until it is
+    on again. From reading; `nav_debug_path` has it already.
+  - Found on the way, 2 and 4 to 8, are open as before.
