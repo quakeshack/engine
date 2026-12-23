@@ -1,4 +1,5 @@
 import ClientDatagrams from '../../source/engine/client/ClientDatagrams.ts';
+import ClientInput, { kbuttons } from '../../source/engine/client/ClientInput.ts';
 import ClientEntities, { type ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import { ClientMessages } from '../../source/engine/client/ClientMessages.ts';
 import { parseServerMessage } from '../../source/engine/client/ClientServerCommandHandlers.ts';
@@ -81,8 +82,8 @@ function createEdict(num: number, classname: string, hidden: ReadonlySet<number>
 
 /**
  * A server with one player and one more entity (or several), and its client, over a connection that delivers only what the test says,
- * in the order it says: the real `ServerMessages` and `Server.ReadClientMessage` against the real message parser and
- * `ClientDatagrams`. Built by {@link withLossyChannel}.
+ * in the order it says: the real `ServerMessages` and `Server.ReadClientMessage` against the real message parser,
+ * `ClientDatagrams` and `ClientInput.SendMove`. Built by {@link withLossyChannel}.
  */
 export class LossyChannel {
   /** The number of the first entity that is not the player. */
@@ -101,17 +102,21 @@ export class LossyChannel {
   readonly #serverMessage = new SzBuffer(256, 'LossyChannel, to the server');
   /** Every datagram the server sent, whether it was delivered or not. */
   readonly #sent: Uint8Array[] = [];
-  /** What {@link LossyChannel.deliverAcks} hands the server. */
+  /** Every message with a move the client sent, whether it was delivered or not. */
+  readonly #sentMoves: Uint8Array[];
+  /** What {@link LossyChannel.deliverAcks} and {@link LossyChannel.deliverMoves} hand the server. */
   #toServer: Uint8Array | null = null;
 
   /**
    * @param clientDatagrams The client's record of the datagrams.
    * @param clientMessage The buffer the client parses messages from.
+   * @param sentMoves The messages the client's network sent.
    * @param entityCount How many entities there are besides the player.
    */
-  constructor(clientDatagrams: ClientDatagrams, clientMessage: SzBuffer, entityCount: number) {
+  constructor(clientDatagrams: ClientDatagrams, clientMessage: SzBuffer, sentMoves: Uint8Array[], entityCount: number) {
     this.#clientDatagrams = clientDatagrams;
     this.#clientMessage = clientMessage;
+    this.#sentMoves = sentMoves;
     this.server = createTestServer({ net: this.#createServerNetwork() });
 
     const { server, svs } = this.server;
@@ -218,6 +223,42 @@ export class LossyChannel {
     this.#clientDatagrams.restart(this.client.datagrams.nextSequence);
     clientRuntimeState.clientEntities = new ClientEntities();
     clientRuntimeState.turnSerial = null;
+    clientRuntimeState.moveSequence = 0;
+    clientRuntimeState.movemessages = 0;
+  }
+
+  /**
+   * Lets the client make the commands of the next frames, one a frame, and send each as it does in the game: none for the
+   * first two of a map. None arrives before it is delivered.
+   * @param commands What the player does in each frame.
+   * @returns The number of the message of the last one, for {@link LossyChannel.deliverMoves}: 0 for the first of the
+   * channel, -1 when none was sent yet.
+   */
+  sendMoves(...commands: Array<{ forwardmove?: number; impulse?: number }>): number {
+    for (const { forwardmove = 0, impulse = 0 } of commands) {
+      Object.assign(clientRuntimeState.cmd, { forwardmove, impulse });
+      ClientInput.SendMove();
+    }
+
+    return this.#sentMoves.length - 1;
+  }
+
+  /**
+   * Hands messages with moves to the server, in this order.
+   * @param numbers Their numbers, as {@link LossyChannel.sendMoves} returns them.
+   * @returns False when the server refused one and would drop the client.
+   */
+  deliverMoves(...numbers: number[]): boolean {
+    return numbers.every((number) => this.deliverAcks(this.#sentMoves[number]));
+  }
+
+  /**
+   * The size of a message with a move.
+   * @param number Its number, as {@link LossyChannel.sendMoves} returns it.
+   * @returns Bytes.
+   */
+  sizeOfMove(number: number): number {
+    return this.#sentMoves[number].length;
   }
 
   /**
@@ -312,6 +353,7 @@ export class LossyChannel {
 export function withLossyChannel(callback: (channel: LossyChannel) => void, entityCount = 1): void {
   const datagrams = new ClientDatagrams();
   const message = new SzBuffer(0xffff, 'LossyChannel, to the client');
+  const sentMoves: Uint8Array[] = [];
   const previousGameModule = GameModule.active;
 
   withEngineMocks({
@@ -325,25 +367,41 @@ export function withLossyChannel(callback: (channel: LossyChannel) => void, enti
         ],
         viewangles: new Vector(),
         turnSerial: null,
+        cmd: new Protocol.UserCmd(),
+        moveSequence: 0,
+        acknowledgedMoveSequence: 0,
+        movemessages: 0,
         clientEntities: new ClientEntities(),
         clientMessages: new ClientMessages(),
         gameAPI: { clientdata: {} },
         scores: [{ ping: 0 }],
       },
-      cls: { state: Def.clientConnectionState.connected, signon: 4 },
+      cls: { state: Def.clientConnectionState.connected, signon: 4, demoplayback: false },
       connection: { processingServerDataState: 0, lastServerMessages: [], datagrams },
       PrintLastServerMessages() {},
     },
     Con: { Print() {}, DPrint() {}, PrintWarning() {} },
-    Host: { realtime: 0 },
-    NET: { message },
+    Host: { realtime: 0, frametime: 0.016 },
+    NET: {
+      message,
+      SendUnreliableMessage(_socket: QSocket | null, data: SzBuffer): number {
+        sentMoves.push(new Uint8Array(data.data, 0, data.cursize).slice());
+
+        return 1;
+      },
+    },
   }, () => {
+    // No key is held; `ClientInput.Init` does this in the game.
+    for (let index = 0; index < kbuttons.length; index++) {
+      kbuttons[index] = { down: [0, 0], state: 0 };
+    }
+
     // The client asks the game for the handler of each class; this game has none, so every entity gets the default one.
     GameModule.active = createGameModuleStub({ ClientGameAPI: { GetClientEdictHandler: () => null } });
 
     try {
       clientRuntimeState.clientMessages.clientdataFields = ['health', 'ammo'];
-      callback(new LossyChannel(datagrams, message, entityCount));
+      callback(new LossyChannel(datagrams, message, sentMoves, entityCount));
     } finally {
       GameModule.active = previousGameModule;
     }

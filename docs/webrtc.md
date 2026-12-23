@@ -60,8 +60,13 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
             refused whole and not named: it counts as lost.
         *   The server (`DatagramLog`) remembers the last 64 datagrams of each client. `status` shows the share of the
             last 64 settled ones that were lost, and the ping, the time from sending a datagram to its acknowledgement.
-        *   The client's `clc.move` has its own 8-bit sequence, for the prediction. The two channels are not ordered with
-            each other.
+        *   The client's `clc.move` carries its last three commands, the newest with an 8-bit sequence of its own that starts
+            over on every map. The server runs those newer than the last one it took (`Server.ReadClientMove`): a late
+            message runs nothing twice and sets nothing back, and up to two lost in a row are made up for by the next,
+            impulses included. After 129 to 255 lost in a row the next ones look old, and up to 127 are refused before one
+            runs again. The server takes no moves from a client that has not spawned: they are left over from the last
+            map. The format is in `source/engine/network/MoveMessage.ts`.
+        *   The two channels are not ordered with each other.
         *   What a lost datagram carried of the entities, the game's `clientdata` fields and the view angles goes out
             again, with the values of that moment (`PendingResends`): right again after a round trip and the next
             datagram. Sounds, particles, damage and unreliable client events in it are gone. A game sends the events

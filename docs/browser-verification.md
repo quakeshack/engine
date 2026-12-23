@@ -74,6 +74,9 @@ cannot find its navigation worker. For a client-only check you do not need a new
 build's `dist/browser/` is served by the dedicated server that is already running, and a server that runs in
 the browser's own worker (the default, `?serverthread` opts out, see [server-worker.md](server-worker.md)) needs nothing from it.
 
+A dedicated build from a scratch copy of the tree leaves `dist/` alone. Give that copy a real copy of the game directory the
+server gets a configuration file in: through a symlinked `data/`, writing or deleting a file there does it in the repository.
+
 If a `vite build --watch` process was already running, don't assume it picked up your
 latest edit — check before trusting it:
 

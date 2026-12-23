@@ -51,6 +51,7 @@ import { createServerRuntime } from '../source/engine/bootstrap/createServerRunt
 import DedicatedHost from '../source/engine/bootstrap/DedicatedHost.ts';
 import ClientDatagrams from '../source/engine/client/ClientDatagrams.ts';
 import { DatagramAcks } from '../source/engine/network/DatagramAcks.ts';
+import { MoveMessage } from '../source/engine/network/MoveMessage.ts';
 import { SzBuffer } from '../source/engine/network/MSG.ts';
 import NET from '../source/engine/network/Network.ts';
 import { BaseDriver, QSocket, type NetworkPayload } from '../source/engine/network/NetworkDrivers.ts';
@@ -138,6 +139,8 @@ class StubClient {
   readonly actions: Array<() => void> = [];
   yaw: number;
   moveSequence = 0;
+  /** The last usercmds, oldest first. */
+  readonly commands: Protocol.UserCmd[] = [];
   datagramBytesThisFrame = 0;
   reliableBytesThisFrame = 0;
 
@@ -173,23 +176,28 @@ class StubClient {
   }
 
   /**
-   * Queues a usercmd, as one datagram.
+   * Queues a usercmd, as one datagram that repeats the ones before it, as a real client's does.
    * @param forwardmove Forward speed, 0 to stand still.
    * @param msec Duration of the command.
    */
   sendMove(forwardmove: number, msec: number): void {
-    const message = new SzBuffer(64 + ClientDatagrams.MAX_ACKS_SIZE, 'StubClient.sendMove');
+    const message = new SzBuffer(MoveMessage.MAX_SIZE + ClientDatagrams.MAX_ACKS_SIZE, 'StubClient.sendMove');
+    const command = new Protocol.UserCmd();
+
+    command.msec = msec;
+    command.angles[1] = this.yaw;
+    command.forwardmove = forwardmove;
+
+    this.commands.push(command);
+
+    if (this.commands.length > MoveMessage.MAX_COMMANDS) {
+      this.commands.shift();
+    }
+
+    this.moveSequence = MoveMessage.advance(this.moveSequence);
 
     this.datagrams.writeAcks(message);
-    message.writeByte(Protocol.clc.move);
-    message.writeByte(msec);
-    message.writeAngleVector(new Vector(0.0, this.yaw, 0.0));
-    message.writeShort(forwardmove);
-    message.writeShort(0);
-    message.writeShort(0);
-    message.writeByte(0);
-    message.writeByte(0);
-    message.writeByte(this.moveSequence++ & 0xff);
+    MoveMessage.write(message, { sequence: this.moveSequence, commands: this.commands });
 
     this.inbox.push({ type: 2, bytes: new Uint8Array(message.data, 0, message.cursize).slice() });
   }

@@ -7,6 +7,7 @@ import { MOVEVAR_CVARS, Pmove } from '../common/Pmove.ts';
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { DatagramAcks } from '../network/DatagramAcks.ts';
+import { MoveMessage } from '../network/MoveMessage.ts';
 import * as Def from './../common/Def.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ED, ServerEdict } from './Edict.ts';
@@ -666,39 +667,62 @@ export default class Server {
     this.con.DPrint('Server shut down.\n');
   }
 
-  ReadClientMove(client: ServerClient): void {
-    const cmd = new Protocol.UserCmd();
-    cmd.msec = this.net.message.readByte();
-    cmd.angles = this.net.message.readAngleVector();
-    cmd.forwardmove = this.net.message.readShort();
-    cmd.sidemove = this.net.message.readShort();
-    cmd.upmove = this.net.message.readShort();
-    cmd.buttons = this.net.message.readByte();
-    cmd.impulse = this.net.message.readByte();
-    const seq = this.net.message.readByte();
+  /**
+   * Reads a `clc.move` and takes those of its commands that are newer than the last one taken, so that a late message
+   * runs nothing twice and one that was lost is made up for by the next.
+   * @param client The client that sent it.
+   * @returns False when the message is malformed.
+   */
+  ReadClientMove(client: ServerClient): boolean {
+    const moves = MoveMessage.read(this.net.message);
 
+    if (moves === null) {
+      return false;
+    }
+
+    // What is left of the last map: its sequences are of no use here, and would make those of this map look old.
+    if (client.state !== ServerClient.STATE.SPAWNED) {
+      return true;
+    }
+
+    const { sequence, commands } = moves;
+
+    for (const [index, command] of commands.entries()) {
+      const commandSequence = MoveMessage.advance(sequence, index + 1 - commands.length);
+
+      if (MoveMessage.distance(commandSequence, client.lastMoveSequence) > 0) {
+        client.lastMoveSequence = commandSequence;
+        this.#takeClientCommand(client, command);
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Applies the buttons, view angles and impulse of a command, and queues its movement unless the game is paused.
+   * @param client The client it is from.
+   * @param command The command.
+   */
+  #takeClientCommand(client: ServerClient, command: Protocol.UserCmd): void {
     console.assert(client.edict.entity !== null, 'ServerClient.entity requires a linked edict entity');
 
     const entity = client.edict.entity!;
 
-    entity.button0 = (cmd.buttons & Protocol.button.attack) === 1;
-    entity.button1 = ((cmd.buttons & Protocol.button.use) >> 2) === 1;
-    entity.button2 = ((cmd.buttons & Protocol.button.jump) >> 1) === 1;
-    entity.v_angle = cmd.angles;
+    entity.button0 = (command.buttons & Protocol.button.attack) !== 0;
+    entity.button1 = (command.buttons & Protocol.button.use) !== 0;
+    entity.button2 = (command.buttons & Protocol.button.jump) !== 0;
+    entity.v_angle = command.angles;
 
-    if (cmd.impulse !== 0) {
-      entity.impulse = cmd.impulse;
+    if (command.impulse !== 0) {
+      entity.impulse = command.impulse;
     }
 
-    if (this.server.paused) {
-      client.cmd.set(cmd);
-      client.lastMoveSequence = seq;
-      return;
-    }
+    client.cmd.set(command);
 
-    client.pendingCmds.push(cmd);
-    client.cmd.set(cmd);
-    client.lastMoveSequence = seq;
+    if (!this.server.paused) {
+      client.pendingCmds.push(command);
+    }
   }
 
   HandleRconRequest(client: ServerClient): void {
@@ -1090,8 +1114,7 @@ export default class Server {
         return false;
 
       case Protocol.clc.move:
-        this.ReadClientMove(client);
-        return true;
+        return this.ReadClientMove(client);
 
       default:
         this.con.DPrint(`SV.ReadClientMessage: unknown command ${cmd} from ${client.netconnection?.address ?? 'unknown'}\n`);

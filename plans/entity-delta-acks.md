@@ -4,16 +4,17 @@
 
 Plan written 2026-12-23 on the branch `entity-delta-acks`, created from `dev/2.0` at `0ba6ad29`.
 
-- **Phases 0, 1, 2 and 3 are done** (2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
-  `61d45dbd` on `main` (pushed), Phase 1 is `0f5391ee`, Phase 2 `e90172fc`, Phase 3 the commit after it,
-  with `6fd6dfe` in id1 and `d0d43e4` in Hellwave. Nothing from Phase 1 on is pushed, in none of the three.
+- **Phases 0 to 4 are done** (2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
+  `61d45dbd` on `main` (pushed), Phase 1 is `0f5391ee`, Phase 2 `e90172fc`, Phase 3 `6d6dce5a`,
+  with `6fd6dfe` in id1 and `d0d43e4` in Hellwave, Phase 4 the commit after `6d6dce5a`. Nothing from Phase 1 on is pushed,
+  in none of the three.
 
 Comes from G2 of [plan-file-sync.md](plan-file-sync.md) ("Acknowledged entity deltas") and is a non-goal of
 [entity-update-overflow.md](entity-update-overflow.md). It changes the protocol, so it belongs in 2.0.0.
 
 Q1 to Q3 decided the same day (see "Decisions").
 
-- **Next:** Phase 4 (moves, design I), in a fresh session. Engine only.
+- **Next:** Phase 5 (measure and tune), in a fresh session. It is the last one. Read "Left open" of Phases 2, 3 and 4 first.
 - The protocol is 49 on this branch: a client and a server from before it refuse each other, so a dedicated server that
   still runs from an older build has to be rebuilt.
 - Phases 0, 1, 2 and 4 are engine only. Phase 3 touches both games, which have a branch `entity-delta-acks` too, from
@@ -145,6 +146,10 @@ writes deltas straight into its `ClientEdict`s all speak against snapshots.
    overflow drops the client; `STATS_UPDATED` for a killed monster is about 26 bytes, so some 600 kills in one frame would do
    it. Not a new limit: the shared buffer they went into before held 16384 bytes and threw instead. No case in the
    games is known that kills that many at once. Calculated, not reproduced. The contract page warns of it.
+8. **A tap on attack that is shorter than a server frame can go unnoticed** (from reading, in Phase 4). The server runs the
+   movement of every command, but the game's `PlayerPreThink` runs once per frame and sees only the buttons of the last command
+   that came in. At 60 commands per second and 20 frames that is one command of three. On every transport, with nothing
+   lost, and `main` has it too. QuakeWorld runs the game's think once per command. Not reproduced, not fixed.
 
 ## Goals
 
@@ -270,6 +275,8 @@ newer than `lastMoveSequence` (8 bits, compared across the wrap). A late message
 lost one is made up for by the next. A message grows from 17 to about 44 bytes, less with `writeDeltaUsercmd`, which `MSG.ts`
 has already.
 
+*Shipped with `writeDeltaUsercmd`: 20.5 bytes on average, 23 at most in the case measured (results of Phase 4).*
+
 ### J. Testing against a bad connection
 
 - `test/support/lossyChannel.ts` (new): the real `ServerMessages` and the real client parser, with a script that says which
@@ -290,7 +297,7 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
    knows what arrived, `status` shows it, `clc.sync` is gone. Late datagrams are still applied, as before.
 2. (done) **Resending** (A's refusal, C, D, E, F, and found on the way, 3): state heals.
 3. (done) **Events that must arrive** (H), engine and both games.
-4. **Moves** (I).
+4. (done) **Moves** (I).
 5. **Measure and tune** (`net_fakeloss`, `maxRetransmits`, the horde benchmark in full, two players over WebRTC).
 
 ## Documentation
@@ -300,6 +307,7 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
 - Phase 2: `docs/webrtc.md`; `docs/client-entities.md` if `u.reset` changes when a handler's `spawn` runs; JSDoc of
   `writeDeltaEntity` and `writeEntitiesToClient`.
 - Phase 3: `docs/game-module-contract.md`, `GameInterfaces.ts`, each game's own docs where they name the flag.
+- Phase 4: `docs/webrtc.md`, JSDoc of `MoveMessage` and `Server.ReadClientMove`.
 - Phase 5: `net_fakeloss` where the `net_*` variables are described (none of the `docs/` does today; its description string at
   the least).
 - `docs/events.md`: not affected, no event bus event changes.
@@ -473,3 +481,44 @@ None.
     arrives, so after a loss it can be a round trip late. From reading.
   - Found on the way, 6 and 7.
   - For Phase 5: try the intermission and Hellwave's phases with `net_fakeloss`, and with two players over WebRTC.
+
+### What actually shipped in Phase 4 (2026-12-23)
+
+- **Shipped**: a lost move is made up for, a late one does nothing. Committed on `entity-delta-acks`, not pushed. Engine only,
+  still protocol 49, but not compatible with a build of Phase 3.
+  - `network/MoveMessage.ts` (new): `clc.move` is the sequence of the newest command, a count and one to three commands, oldest
+    first, each as the difference to the one before it (`writeDeltaUsercmd`). It also compares sequences across the wrap.
+  - `ClientInput.SendMove` takes the commands from the prediction's `cmdBuffer`.
+  - `Server.ReadClientMove` runs those newer than `lastMoveSequence`. A malformed or cut off move drops the client, as an
+    unknown command does.
+  - `scripts/measure-horde.mts`: its stubs send three commands too, and count from 1 (0 is never newer than the start).
+- **Deviations**:
+  - **A count byte.** The client never sends its first two commands of a map, which may hold input meant for the last one.
+    Without a count the first messages would have repeated them.
+  - **No moves from a client that has not spawned.** Both sides start the sequence over on a map change, and the server
+    used to read what was left of the last map afterwards. That healed with the next move before; now a leftover
+    with sequence 100 would have kept the player standing until the new map had counted past it, on every transport.
+- **Tests**: new `test/common/move-message.test.ts` and `test/client/move-delivery.test.ts`, the real `SendMove` against the real
+  `ReadClientMessage` over the test channel (`sendMoves` and `deliverMoves` are new): lost, late, doubled, three in a row, the
+  impulse, the first two of a map, a move of the last map, and 2000 random commands with a fifth lost and a fifth late (three
+  seeds). `test/physics/server.test.ts` reads real messages now. Breaking eleven parts of the implementation one at a time made a
+  test fail each time. Last run: 4243 tests passing (3696 engine, 547 games), typecheck at zero, ESLint clean on
+  `source/engine`, `test` and `measure-horde.mts`.
+- **Measured**: 11 bytes standing still, 20.5 on average and 23 at most with a synthetic turn in most frames (17 before, always). The
+  horde script ran once with 22 monsters to see that it works; its numbers say nothing.
+- **Verification**: in a browser with software GL (about 10 frames per second), id1. Single player: walking and stopping (client and
+  server agree at rest), jumping, weapon switches, `changelevel` and `restart` five times (the player moves 331 to 359 ms after
+  the key), two wraps past 255, pause. A scratch dedicated server behind a proxy that dropped 20 % of the client's
+  unreliable messages and held back another 20 %: three runs of 20 s without a disconnect or protocol error, at rest both sides
+  agree; 29 of 30 weapon switches took effect (the one missing had all three messages lost or late), 30 of 30 with the other
+  direction lossy too. **Not checked**: WebRTC, a real GPU, mouse look, attack and use, Hellwave, an impulse during a
+  pause, the old build for comparison.
+- **Docs**: `docs/webrtc.md`, JSDoc; a warning about a symlinked `data/` in `docs/browser-verification.md`.
+- **Left open**, for Phase 5:
+  - **The limit of 8 bits.** After 129 to 255 messages lost in a row (129 are 2.1 s at 60 frames per second, 0.9 s at 144) the next
+    ones look old, and up to 127 of them are refused: the player stands still for as long again. Measured over the test
+    channel: 129 lost, 127 refused; 200 lost, 56 refused. Before this phase the first move to arrive healed it. 16 bits would end
+    it, for one byte more in `clc.move` and in `clientdata`, but then the sequence should go on across maps: a move of the
+    last map that arrives after `begin` could otherwise block the new one for far longer than 127 commands, which is the most
+    now. To decide once `maxRetransmits` is measured, which says how likely such a run of losses is.
+  - Found on the way, 8.

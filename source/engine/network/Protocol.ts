@@ -129,6 +129,7 @@ export const svc = Object.freeze({
 export enum clc {
   nop = 1,
   disconnect = 2,
+  /** The newest commands of the player (`MoveMessage`). One command without the ones before it until protocol 49. */
   move = 3,
   stringcmd = 4,
   rconcmd = 5,

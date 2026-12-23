@@ -73,6 +73,7 @@ export class ServerClient {
   pmFlags: number;
   pmTime: number;
   pmOldButtons: number;
+  /** The sequence of the newest command taken on this map (`MoveMessage`), 0 before the first: older ones are not run any more. */
   lastMoveSequence: number;
   clientdataSnapshot: Record<string, SerializableType>;
 
