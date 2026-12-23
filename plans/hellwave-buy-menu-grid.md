@@ -2,15 +2,16 @@
 
 ## Status
 
-Phase 1 (engine: models in menus, arrow keys in grids) is done, 2026-12-23: see "What actually shipped in Phase 1". `DrawModel` works for
-all nine items, the brush model of the Megahealth included, so the icon sheet is not needed.
+Phase 1 (engine: models in menus, arrow keys in grids, 2026-12-23) and Phase 2 (Hellwave: the purchase rules and the queue, 2026-12-24) are
+done: see "What actually shipped" for each. `DrawModel` works for all nine items, so the icon sheet is not needed.
 
-- **Next:** Phase 2 (Hellwave: the purchase rules and the queue, B and C), in a fresh session.
-- **Branch:** `hellwave-buy-menu-grid`, in the engine and in `source/game/hellwave` (there from `dev/2.0`, without a commit yet). In the engine it
+- **Next:** Phase 3 (Hellwave: the grid, D), in a fresh session. Read "For Phase 3" at the end of the Phase 2 results first.
+- **Branch:** `hellwave-buy-menu-grid`, in the engine and in `source/game/hellwave` (from `dev/2.0`). In the engine it
   starts from `release-checks` (79c7b38c), not from `dev/2.0`: the developer had the pending fixes of the browser checks committed there
   first. `release-checks` was three commits ahead of `dev/2.0`, so it has to land there before this branch, or with it.
-- Phase 1 is committed on the engine's branch, not pushed.
-- **Open:** the time on a real GPU (see "Left open" of Phase 1).
+- Both phases are committed, not pushed: Phase 1 on the engine's branch, Phase 2 on Hellwave's (this plan on the engine's).
+- **Open:** the time on a real GPU (see "Left open" of Phase 1), and a weapon key that can overwrite a purchase on its way (see "Left open" of
+  Phase 2).
 
 ## Context
 
@@ -114,6 +115,8 @@ draft's pictures), to be drawn with `LoadSprite` and `DrawSprite`. The cards sta
 
 ### B. The catalog and the rules (`entity/Player.ts`)
 
+What shipped does more than this, see "What actually shipped in Phase 2".
+
 - `BuyMenuItem` gets `model` and `skin` for the card (the heavy armor is skin 2) and `grants` (the text of the detail line, such as `230 nails`).
   "Shotgun / 20 shells" becomes "Shotgun"; the shells move to `grants`.
 - What a purchase brings in total, the picked up weapon plus the backpack: 200 armor, 20 shells, 55 shells, 130 nails, 230 nails,
@@ -123,7 +126,7 @@ draft's pictures), to be drawn with `LoadSprite` and `DrawSprite`. The cards sta
   them are in `clientdata` already, so nothing changes on the wire.
 - The server's refusal says `you can't carry more <item>` instead of `you already have <item>`.
 
-### C. Purchases in order (`client/menu/BuyMenu.ts`)
+### C. Purchases in order (`client/menu/PurchaseQueue.ts`)
 
 - Keys, Enter and clicks put the purchase into a queue. The first is sent at once, the next when the `BUY_MESSAGE` of the one before
   has arrived, or after one second without an answer. No purchase can overwrite another, and neither the engine nor the
@@ -173,7 +176,7 @@ column, skipping what cannot be focused), and the buy menu's layout uses it too.
 ## Phasing
 
 1. **Engine (done):** A and E, with tests. The riskiest part comes first; if A fails, the plan goes on with the icon sheet.
-2. **Hellwave, rules and keys:** B and C. The old list keeps working, with correct rules and a queue.
+2. **Hellwave, rules and keys (done):** B and C. The old list keeps working, with correct rules and a queue.
 3. **Hellwave, the grid:** D, on top of both.
 
 ## Documentation
@@ -266,3 +269,59 @@ Developer, 2026-12-23, after seeing the draft:
 - Hover and click with a real mouse, as for every menu, need a live test (Phase 3).
 - Not from this work: the sky in the ceiling opening at the start of `hw_doom` is garbled (stripes and a black wedge) on software GL. A build of
   79c7b38c shows the same. Not checked on a real GPU.
+
+### What actually shipped in Phase 2 (2026-12-24)
+
+**Shipped** (all in `source/game/hellwave`, committed on its branch; nothing changed in the engine or in id1):
+
+- `buyMenuItems` (`entity/Player.ts`): every item has `grants`, `model` and `available()`, the heavy armor `skin: 2`. One rule for the weapons
+  (`weaponAvailability()`). `BuyMenuAvailabilityContext` has `items`, `health`, `armorvalue` and the four ammo counts; the HUD hands out its `clientdata`.
+- The refusal says `you can't carry more <item>`.
+- `PurchaseQueue` (`client/menu/PurchaseQueue.ts`), used by keys, Enter and clicks. `HellwaveBuyMenu.handleAnswer()` (was `showFeedback()`) sends the
+  next purchase, `leaveBuyzone()` closes the menu and empties the queue, `dispose()` empties it.
+- The key bound to `hw_buymenu` closes the menu, also with Shift held.
+
+**Deviations** from B and C:
+
+- **A bought item is handed over on the spot** (`entity.touch(this)` right after `SpawnEntity`, before the backpack). It used to lie on the floor until the
+  next tick. Read from the code: another player next to the buyer could take an armor or a Megahealth somebody else had paid for, and a weapon
+  stayed on the floor for good when the backpack had already filled the ammo (nailgun with 480 nails). The `owner` check in `applyBackpack()` was there for
+  these items only and did not prevent it (it came after the ammo was added), so it is gone.
+- **A purchase no longer waits for `attack_finished`.** `_weaponFrame()` handles it first. With the queue alone, holding the fire button of a nailgun would have
+  held up the answer for as long as it fires, and after the second's wait the next purchase would have overwritten it. Other impulses wait as before.
+- **The second without an answer counts in the server's time** (`Time.game`), which stands still while nothing arrives.
+- **`hw_buymenu` closes an open menu too.** Keys that are no text (F1) run their command in a menu instead of reaching the page.
+- **The list refreshes on `items`, `health`, armor and ammo already**, planned for Phase 3: with the new rules, rows would have been wrong without it.
+- The rows show `grants` in parentheses, so that the "20 shells" which left the shotgun's name are still to be seen.
+
+**Tests:** `hellwave-player.test.ts` buys with the game's real item entities: `grants` against what a purchase adds for all nine items, a full player pays nothing,
+unowned weapons with full ammo, the nailgun at 480 nails, exactly one message per purchase, a purchase during a shot. `buy-menu.test.ts`: order, clicks, closing,
+missing answer, leaving the zone, end of the map, the closing key. `npm test` 4325 of 4325, `npm run typecheck` 0 errors, ESLint clean on Hellwave.
+
+**Verification** (headless Chromium, software GL at about 2 frames per second, `hw_doom`, real key events, server in the page with `?serverthread`):
+
+- `b 1 2 2 5 9 b` with everything after the first `b` in one frame: menu closed, armor 200, 40 shells, 230 nails, 200 health, exactly Q4500 spent, nothing on the
+  floor. The same right after a shot, and `1 2 2 9` while firing the Super Nailgun.
+- Full items are dimmed, their keys do nothing, and what was queued before is refused without taking money. The row of the Megahealth lights up again below 250 health
+  (set on the server by hand). The Nailgun at 460 nails ends at 500 with nothing on the floor.
+- Escape, `b` and Shift+B close the menu; weapon keys work with it closed. No console errors from the purchases.
+- Not checked: the mouse (clicks, hover), the server in its worker, normal frame rates, a real network, a second player next to the buyer, and the wait for a
+  missing answer (unit test only).
+
+**Docs:** `BUY_MESSAGE` in Hellwave's `docs/events.md`, JSDoc on `BuyMenuItem`, `BuyMenuAvailabilityContext`, `_buyMenuPurchase()` and `PurchaseQueue`.
+
+**Left open:**
+
+- **A weapon key can still overwrite a purchase.** Weapon selection is an impulse too. After `B 5 B`, a weapon key that reaches the server in the same tick as a
+  purchase on its way replaces it: nothing is bought or paid, there is no message, and the queue goes on after a second. Read from the code
+  (`Server.#takeClientCommand`), not reproduced. The queue cannot resend, because a late answer would then mean buying twice. A fix belongs in the
+  engine: keep the impulses of a tick in order instead of the last one only.
+- If an answer takes longer than a second (a very slow connection), the queue goes on and takes it for the answer to the next purchase.
+
+**For Phase 3:**
+
+- Already there: `grants`, `model` and `skin` for the cards, and the refresh. `available()` and the price are the card's states.
+- `#refreshActions()` puts "full" and "too expensive" into one `enabled`; the cards have to tell them apart. A disabled `Action` can still be selected
+  (`focusable` is separate) and ignores Enter and clicks, so the detail line can say what is missing.
+- The rows' `(grants)` go away with the list.
+- In `buy-menu.test.ts`, `createBuyMenuHud()` has a `Key` stand-in (`bindings`), and `createShopping()` types keys and answers.
