@@ -3,8 +3,9 @@ import { describe, test } from 'node:test';
 
 import type { ConsoleCommand } from '../../source/engine/common/Cmd.ts';
 import type { SzBuffer } from '../../source/engine/network/MSG.ts';
+import * as Protocol from '../../source/engine/network/Protocol.ts';
 import type { ServerDependencies } from '../../source/engine/server/ServerDependencies.ts';
-import type { ServerEdict } from '../../source/engine/server/Edict.ts';
+import { ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import Cmd from '../../source/engine/common/Cmd.ts';
@@ -18,6 +19,7 @@ import type { ServerEngineAPI } from '../../source/engine/server/ServerEngineAPI
 import type { GameTrace } from '../../source/engine/common/GameApiSupport.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { content } from '../../source/shared/Defs.ts';
+import { EventDelivery } from '../../source/shared/EventDelivery.ts';
 import { assertNear } from '../support/assertions.ts';
 
 // The commands and the clients of these tests are stand-ins with the members the host reads.
@@ -663,6 +665,98 @@ void describe('ServerHost', () => {
       const { serverHost } = createMapHost([{ classname: 'worldspawn' }]);
 
       assert.doesNotThrow(() => { serverHost.setViewthingFrame(5); });
+    });
+  });
+
+  void describe('spawn', () => {
+    /** The opcode of the event that carries a value the client keeps. */
+    const VALUE_EVENT = 4;
+
+    /**
+     * A server whose game tells a joining player one value, and a client that has been sent the server data.
+     * @returns The host, its server and the client.
+     */
+    function createJoiningClient(): { serverHost: ServerHost; sv: Server; client: ServerClient } {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const client = new ServerClient(0, sv);
+
+      client.state = ServerClient.STATE.CONNECTED;
+      sv.svs.maxclients = 1;
+      sv.svs.clients = [client];
+      sv.server.edicts = [new ServerEdict(0, sv), new ServerEdict(1, sv)];
+      sv.messages.writeClientdataToMessage = () => true;
+
+      // `spawn` reads the name and the angles of the player, and calls these four.
+      const player = { netname: 'Ranger', angles: new Vector(), restoreSpawnParameters() {} };
+
+      client.edict.entity = player as unknown as ServerEdict['entity'];
+      sv.server.gameAPI = {
+        prepareEntity: () => player,
+        ClientConnect() {},
+        PutClientInServer(player: ServerEdict) {
+          sv.engineAPI.DispatchClientEvent(player, EventDelivery.reliable, VALUE_EVENT, 1);
+        },
+      } as unknown as Server['server']['gameAPI'];
+
+      return { serverHost, sv, client };
+    }
+
+    /**
+     * Finds the values a client was told.
+     * @param client The client.
+     * @returns The argument of each {@link VALUE_EVENT} in its reliable message, in order.
+     */
+    function toldValues(client: ServerClient): number[] {
+      const bytes = [...new Uint8Array(client.message.data, 0, client.message.cursize)];
+      const values: number[] = [];
+
+      for (let index = 0; index < bytes.length; index++) {
+        if (bytes[index] === Protocol.svc.clientevent && bytes[index + 1] === VALUE_EVENT) {
+          values.push(bytes[index + 3]);
+        }
+      }
+
+      return values;
+    }
+
+    void test('from it on a client is told what changes, before it says `begin`', () => {
+      const { serverHost, sv, client } = createJoiningClient();
+
+      // Before that the game has not told it anything that could be out of date.
+      sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, VALUE_EVENT, 7);
+      serverHost.spawn(asCommand({ client }));
+      sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, VALUE_EVENT, 2);
+
+      assert.equal(client.state, ServerClient.STATE.CONNECTED);
+      assert.deepEqual(toldValues(client), [1, 2]);
+    });
+
+    void test('a level change ends that: events of the last map do not reach the next one', () => {
+      const { serverHost, sv, client } = createJoiningClient();
+
+      serverHost.spawn(asCommand({ client }));
+      sv.engineAPI.DispatchClientEvent(client.edict, EventDelivery.expedited, VALUE_EVENT, 3);
+      client.message.clear();
+      // Told about the level change directly.
+      client.netconnection = { SendMessage: () => 1 } as unknown as ServerClient['netconnection'];
+      client.changelevel('e1m2');
+      // What the next map broadcasts while it spawns its entities.
+      sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, VALUE_EVENT, 4);
+
+      assert.equal(client.message.cursize, 0);
+      assert.equal(client.expedited_message.cursize, 0);
+    });
+
+    void test('the next player in the slot is not sent what the last one missed', () => {
+      const { serverHost, sv, client } = createJoiningClient();
+
+      serverHost.spawn(asCommand({ client }));
+      sv.engineAPI.DispatchClientEvent(client.edict, EventDelivery.expedited, VALUE_EVENT, 3);
+      client.clear();
+
+      assert.equal(client.expedited_message.cursize, 0);
+      assert.equal(client.joined, false);
     });
   });
 

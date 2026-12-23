@@ -3,16 +3,19 @@ import assert from 'node:assert/strict';
 
 import Vector from '../../source/shared/Vector.ts';
 import { moveTypes, solid } from '../../source/shared/Defs.ts';
+import { EventDelivery } from '../../source/shared/EventDelivery.ts';
 import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
 import ClientEntities, { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import GameModule from '../../source/engine/common/GameModule.ts';
 import { createClientEngineApi } from '../support/clientEngineApi.ts';
+import { ServerClient } from '../../source/engine/server/Client.ts';
 import { ED, ServerEdict } from '../../source/engine/server/Edict.ts';
+import type Server from '../../source/engine/server/Server.ts';
 import { ServerArea } from '../../source/engine/server/physics/ServerArea.ts';
 import { ServerCollision } from '../../source/engine/server/physics/ServerCollision.ts';
 import { CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
-import { defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource } from '../support/fixtures.ts';
+import { createTestServer, defaultMockEngine, withMockEngine, mockedSV, mockedCollisionModelSource } from '../support/fixtures.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 import * as Protocol from '../../source/engine/network/Protocol.ts';
@@ -241,39 +244,129 @@ void describe('ServerEngineAPI.SpawnEntity', () => {
   });
 });
 
+/** A server with a client that is in the game, one that is still joining, and one that has only connected. */
+interface DeliveryServer {
+  readonly sv: Server;
+  readonly playing: ServerClient;
+  readonly joining: ServerClient;
+  readonly connected: ServerClient;
+}
+
 /**
- * Broadcasts one client event and says which of the two broadcast buffers it went into.
- * @param expedited The flag the game passes.
- * @returns The buffers that hold an event afterwards, by name.
+ * Builds the server the client events are sent from.
+ * @returns The server and its clients.
  */
-function broadcastBuffers(expedited: boolean): string[] {
-  const datagram = new SzBuffer(64, 'test datagram');
-  const expeditedDatagram = new SzBuffer(64, 'test expedited datagram');
+function createDeliveryServer(): DeliveryServer {
+  const sv = createTestServer();
+  const clients = [0, 1, 2].map((slot) => new ServerClient(slot, sv));
+  const [playing, joining, connected] = clients;
 
-  withMockEngine(defaultMockEngine({ server: { datagram, expedited_datagram: expeditedDatagram } }), () => {
-    serverEngineAPI.BroadcastClientEvent(expedited, 14, new Vector(1, 2, 3));
-  });
-
-  const filled: string[] = [];
-
-  for (const [name, buffer] of [['datagram', datagram], ['expedited_datagram', expeditedDatagram]] as const) {
-    if (buffer.cursize > 0) {
-      assert.equal(new Uint8Array(buffer.data)[0], Protocol.svc.clientevent);
-      filled.push(name);
-    }
+  for (const client of clients) {
+    client.state = ServerClient.STATE.CONNECTED;
   }
 
-  return filled;
+  playing.state = ServerClient.STATE.SPAWNED;
+  playing.joined = true;
+  joining.joined = true;
+
+  sv.svs.clients = clients;
+  sv.svs.maxclients = clients.length;
+  sv.server.edicts = [0, 1, 2, 3].map((num) => new ServerEdict(num, sv));
+
+  return { sv, playing, joining, connected };
+}
+
+/**
+ * Reads the client events in a buffer, each sent with one argument between 0 and 255.
+ * @param buffer What the server wrote them into.
+ * @returns The opcode and the argument of each, in order.
+ */
+function readEvents(buffer: SzBuffer): [eventCode: number, argument: number][] {
+  const events: [number, number][] = [];
+
+  buffer.beginReading();
+
+  while (buffer.readcount < buffer.cursize) {
+    assert.equal(buffer.readByte(), Protocol.svc.clientevent);
+    const eventCode = buffer.readByte();
+    assert.equal(buffer.readByte(), Protocol.serializableTypes.byte);
+    events.push([eventCode, buffer.readByte()]);
+    assert.equal(buffer.readByte(), Protocol.serializableTypes.none);
+  }
+
+  return events;
 }
 
 void describe('ServerEngineAPI.BroadcastClientEvent', () => {
-  // The flag was inverted from the start (3fb3325b): `true` went behind the entity updates.
-  void test('an expedited event goes into the buffer sent before the entity updates', () => {
-    assert.deepEqual(broadcastBuffers(true), ['expedited_datagram']);
+  void test('a reliable event goes to everyone who has joined, also who has yet to say `begin`, and into no datagram', () => {
+    const { sv, playing, joining, connected } = createDeliveryServer();
+
+    sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, 14, 1);
+
+    assert.deepEqual(readEvents(playing.message), [[14, 1]]);
+    assert.deepEqual(readEvents(joining.message), [[14, 1]]);
+    // Their client has no game yet to hand it to.
+    assert.equal(connected.message.cursize, 0);
+    assert.equal(sv.server.datagram.cursize, 0);
+    assert.equal(sv.server.expedited_datagram.cursize, 0);
   });
 
-  void test('any other event goes into the buffer sent after them, where svc.temp_entity went', () => {
-    assert.deepEqual(broadcastBuffers(false), ['datagram']);
+  void test('a reliable event keeps its place among the ones sent to one player', () => {
+    const { sv, playing } = createDeliveryServer();
+    const player = playing.edict;
+
+    // An older value that overtakes a newer one would stay.
+    sv.engineAPI.DispatchClientEvent(player, EventDelivery.reliable, 4, 1);
+    sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, 3, 2);
+    sv.engineAPI.DispatchClientEvent(player, EventDelivery.reliable, 4, 3);
+
+    assert.deepEqual(readEvents(playing.message), [[4, 1], [3, 2], [4, 3]]);
+  });
+
+  // The flag before `EventDelivery` was inverted from the start (3fb3325b): `true` went behind the entity updates.
+  void test('an expedited event goes into the buffer sent before the entity updates, an effect into the one after them', () => {
+    const { sv, playing } = createDeliveryServer();
+
+    sv.engineAPI.BroadcastClientEvent(EventDelivery.expedited, 14, 1);
+    sv.engineAPI.BroadcastClientEvent(EventDelivery.effect, 15, 2);
+
+    assert.deepEqual(readEvents(sv.server.expedited_datagram), [[14, 1]]);
+    assert.deepEqual(readEvents(sv.server.datagram), [[15, 2]]);
+    assert.equal(playing.message.cursize, 0);
+  });
+});
+
+void describe('ServerEngineAPI.DispatchClientEvent', () => {
+  void test('sends to that player alone, reliably or in front of the entity updates', () => {
+    const { sv, playing, joining } = createDeliveryServer();
+
+    sv.engineAPI.DispatchClientEvent(playing.edict, EventDelivery.reliable, 14, 1);
+    sv.engineAPI.DispatchClientEvent(playing.edict, EventDelivery.expedited, 15, 2);
+
+    assert.deepEqual(readEvents(playing.message), [[14, 1]]);
+    assert.deepEqual(readEvents(playing.expedited_message), [[15, 2]]);
+    assert.equal(joining.message.cursize + joining.expedited_message.cursize, 0);
+  });
+
+  void test('sends nothing to a player who has not joined, whose client would have no game for it', () => {
+    const { sv, connected } = createDeliveryServer();
+
+    sv.engineAPI.DispatchClientEvent(connected.edict, EventDelivery.reliable, 14, 1);
+    sv.engineAPI.DispatchClientEvent(connected.edict, EventDelivery.expedited, 14, 1);
+
+    assert.equal(connected.message.cursize + connected.expedited_message.cursize, 0);
+  });
+});
+
+void describe('ServerEngineAPI.PlayTrack', () => {
+  void test('is sent reliably: a lost one left the wrong music playing', () => {
+    const { sv, playing, connected } = createDeliveryServer();
+
+    sv.engineAPI.PlayTrack(3);
+
+    assert.deepEqual([...new Uint8Array(playing.message.data, 0, playing.message.cursize)], [Protocol.svc.cdtrack, 3, 0]);
+    assert.equal(connected.message.cursize, 0);
+    assert.equal(sv.server.datagram.cursize, 0);
   });
 });
 

@@ -4,22 +4,22 @@
 
 Plan written 2026-12-23 on the branch `entity-delta-acks`, created from `dev/2.0` at `0ba6ad29`.
 
-- **Phases 0, 1 and 2 are done** (2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
-  `61d45dbd` on `main` (pushed), Phase 1 is `0f5391ee`, Phase 2 the commit after it (neither pushed).
+- **Phases 0, 1, 2 and 3 are done** (2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
+  `61d45dbd` on `main` (pushed), Phase 1 is `0f5391ee`, Phase 2 `e90172fc`, Phase 3 the commit after it,
+  with `6fd6dfe` in id1 and `d0d43e4` in Hellwave. Nothing from Phase 1 on is pushed, in none of the three.
 
 Comes from G2 of [plan-file-sync.md](plan-file-sync.md) ("Acknowledged entity deltas") and is a non-goal of
 [entity-update-overflow.md](entity-update-overflow.md). It changes the protocol, so it belongs in 2.0.0.
 
 Q1 to Q3 decided the same day (see "Decisions").
 
-- **Next:** Phase 3 (events that must arrive), in a fresh session. It touches both games: read "Left open" of Phase 2 and the
-  note on their branches below. The branch does not merge before it, because a late event is lost now where it used
-  to come late.
+- **Next:** Phase 4 (moves, design I), in a fresh session. Engine only.
 - The protocol is 49 on this branch: a client and a server from before it refuse each other, so a dedicated server that
   still runs from an older build has to be rebuilt.
-- Phases 0, 1, 2 and 4 are engine only. Phase 3 touches both games; they then get a branch of the same name from their
-  `dev/2.0`. The checkouts of both games still stand on `many-npcs`, whose content is in their
-  `dev/2.0`.
+- Phases 0, 1, 2 and 4 are engine only. Phase 3 touches both games, which have a branch `entity-delta-acks` too, from
+  their `dev/2.0` (id1 `9e8a9dd`, Hellwave `a88d897`), checked out in `source/game/`. The three belong together: an engine
+  with `EventDelivery` does not type-check with a game that passes the boolean, nor the other way round. Push
+  the games before the engine, whose pointer names id1's commit.
 
 ## Context
 
@@ -138,6 +138,13 @@ writes deltas straight into its `ClientEdict`s all speak against snapshots.
    `#writeDeltaWithin` takes the new state as held also when the difference was too small to send, so slow movement
    never adds up to a change. Under 0.2 units per second at 20 frames, so hardly visible. Not fixed: skipping the copy also
    changes from when the next think interval counts. `main` has it too.
+6. **Hellwave's squad counts are 0 until somebody dies or leaves** (seen in Phase 3's browser run). `GameManager.checkSquadStatus`
+   runs on a death and a disconnect only, so a joining player is sent 0 of 0. Nothing in
+   the HUD draws them. Not fixed.
+7. **An event for each of many things can drop every client.** A client's reliable message holds 16000 bytes and an
+   overflow drops the client; `STATS_UPDATED` for a killed monster is about 26 bytes, so some 600 kills in one frame would do
+   it. Not a new limit: the shared buffer they went into before held 16384 bytes and threw instead. No case in the
+   games is known that kills that many at once. Calculated, not reproduced. The contract page warns of it.
 
 ## Goals
 
@@ -282,8 +289,7 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
 1. (done) **Sequences and acknowledgements** (A without refusing, B, C without the entity logs, G, the test channel): the server
    knows what arrived, `status` shows it, `clc.sync` is gone. Late datagrams are still applied, as before.
 2. (done) **Resending** (A's refusal, C, D, E, F, and found on the way, 3): state heals.
-3. **Events that must arrive** (H), engine and both games. Until then a late event is lost where it used to
-   come late, so the branch does not merge between Phases 2 and 3.
+3. (done) **Events that must arrive** (H), engine and both games.
 4. **Moves** (I).
 5. **Measure and tune** (`net_fakeloss`, `maxRetransmits`, the horde benchmark in full, two players over WebRTC).
 
@@ -425,3 +431,45 @@ None.
   - For Phase 3: events are still lost with their datagram, and a late one is now refused with it, state events included.
   - Found on the way, 5. Whether 3 and the NaN view are worth a fix on `main` is the developer's call.
   - The proxy was a throwaway script. `net_fakeloss` (Phase 5) replaces it.
+
+### What actually shipped in Phase 3 (2026-12-23)
+
+- **Shipped**: an event that must arrive arrives. Committed on `entity-delta-acks` in the engine, id1
+  (`6fd6dfe`) and Hellwave (`d0d43e4`), not pushed. No change of the wire format, still protocol 49.
+  - `source/shared/EventDelivery.ts` (new): `reliable`, `expedited`, `effect`. `BroadcastClientEvent` and
+    `DispatchClientEvent` take it in place of the boolean, without an alias.
+  - A reliable broadcast goes straight into each client's reliable message, not into `reliable_datagram`, which is appended
+    at the end of the frame: a `STATS_INIT` and a `STATS_UPDATED` of one frame would change places there.
+  - id1: the stats, `ITEM_PICKED`, `WEAPON_SELECTED`, `OBITUARY`, `INTERMISSION_START` and the text of an item (`HUD_MESSAGE`) are
+    reliable, the `EMIT_*` events effects. `PlayerEntity.dispatchExpeditedEvent` is gone, `dispatchEvent` is the one way.
+  - Hellwave: everything in `HellwaveStats.ts` is reliable. `NAV_HINT`, `MONEY_UPDATE` and `BUY_MESSAGE` were.
+- **Deviations**:
+  - **`ServerClient.joined` and `svs.iterateJoinedClients()`** (new): reliable broadcasts go to a client from its `spawn` on, not
+    from `begin`. The game tells a player how things stand in `PutClientInServer`; what changed between that and `begin`
+    was never sent to them, before this plan either. Before `spawn` a client has no game to hand an event to, so
+    `DispatchClientEvent` drops one then. A level change ends it, so what a map broadcasts while it spawns its entities (each
+    Hellwave monster) does not pile up in front of its `serverdata`.
+  - **`DispatchClientEvent` does not take `effect`** (a type error): one player has no buffer behind the entities, and nothing
+    needs one.
+  - Outside the plan: **`PlayTrack` is reliable** (`svc.cdtrack`). It was in the droppable part of the datagram and is sent
+    once, so losing it left the wrong music on.
+  - Outside the plan: `ServerClient.clear()` and `changelevel()` empty `expedited_message`. What was left in it went to the next
+    map, or to the next player in the slot.
+  - Nothing in the two games is `expedited` now. The engine keeps it (reliable sounds aside, `startSound` uses the same buffer).
+- **Tests**: `game-apis` (who gets a reliable broadcast, its order with events for one player, the two unreliable buffers, a
+  player who has not joined, `PlayTrack`), `server-host` (`spawn`: told what changes before `begin`; nothing of the last map or
+  the last player), id1's `player-lifecycle` (intermission, obituary, pickup) and the stats tests of both games. Last run:
+  4220 tests passing in `npm test`, which includes the 547 of the games, typecheck at zero, ESLint clean on
+  `source/engine/server`, `source/shared`, `test` and both games.
+- **Verification**: in a browser with software GL, one run. id1 single player: level stats from the start, a pickup reported
+  once, a kill counted, intermission at the exit, the next map's stats, two `changelevel`, the CD track number right on the client.
+  Hellwave as a listen server (`hw_e1m2`): round, countdown and money after joining, the change to the normal phase, the
+  monster count. A scratch dedicated server over WebSocket: joining only. No protocol error, nobody dropped. **Not checked**:
+  a lossy connection (nothing was lost in these runs, so that a reliable event survives a loss rests on the unit tests and
+  the channel), WebRTC, a second player, joining a running round, buying, `NAV_HINT`, the finale, audible music, a real GPU.
+- **Docs**: `docs/game-module-contract.md`, `docs/webrtc.md`, both games' `docs/events.md`, JSDoc.
+- **Left open**:
+  - `INTERMISSION_START` is no longer in the datagram with its server time: the client takes the map's time when the event
+    arrives, so after a loss it can be a round trip late. From reading.
+  - Found on the way, 6 and 7.
+  - For Phase 5: try the intermission and Hellwave's phases with `net_fakeloss`, and with two players over WebRTC.

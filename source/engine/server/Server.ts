@@ -99,6 +99,8 @@ interface ServerStaticState {
   serverflags: number;
   /** Walks, lazily, the clients that have spawned into the map. */
   iterateSpawnedClients(): Generator<ServerClient, void, void>;
+  /** Walks, lazily, the clients whose player the game put into the map, also those that still have to say `begin`. */
+  iterateJoinedClients(): Generator<ServerClient, void, void>;
 }
 
 const ALLOWED_CLIENT_COMMANDS = Object.freeze([
@@ -211,6 +213,14 @@ export default class Server {
     *iterateSpawnedClients() {
       for (const client of this.clients) {
         if (client.state === ServerClient.STATE.SPAWNED) {
+          yield client;
+        }
+      }
+    },
+
+    *iterateJoinedClients() {
+      for (const client of this.clients) {
+        if (client.joined) {
           yield client;
         }
       }

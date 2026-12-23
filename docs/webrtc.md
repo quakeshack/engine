@@ -64,7 +64,9 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
             each other.
         *   What a lost datagram carried of the entities, the game's `clientdata` fields and the view angles goes out
             again, with the values of that moment (`PendingResends`): right again after a round trip and the next
-            datagram. Sounds, particles, damage and unreliable client events in it are gone.
+            datagram. Sounds, particles, damage and unreliable client events in it are gone. A game sends the events
+            that must arrive as `EventDelivery.reliable`, on the reliable channel
+            ([game module contract](game-module-contract.md#current-behavior-worth-knowing)).
         *   A client that acknowledges nothing for 64 datagrams (a page in the background) is not sent anything again
             until it is heard; then it gets everything it may have missed.
         *   The format is in `source/engine/network/DatagramAcks.ts`.

@@ -39,6 +39,11 @@ export class ServerClient {
   readonly #sv: ServerClientOwner;
 
   state: ServerClientState;
+  /**
+   * Whether the client is told what happens in the map: from its `spawn` on, where the game puts the player into the map
+   * and tells it how things stand, so earlier than {@link ServerClient.state} says that it has spawned (`begin`).
+   */
+  joined = false;
   readonly num: number;
   readonly message: SzBuffer;
   readonly expedited_message: SzBuffer;
@@ -128,7 +133,9 @@ export class ServerClient {
   clear(): void {
     this.state = ServerClient.STATE.FREE;
     this.netconnection = null;
+    this.joined = false;
     this.message.clear();
+    this.expedited_message.clear();
     this.wishdir.clear();
     this.colors = 0;
     this.old_frags = 0;
@@ -162,6 +169,9 @@ export class ServerClient {
     console.assert(this.netconnection !== null, 'ServerClient.changelevel requires a live connection');
     this.netconnection?.SendMessage(reconnect);
 
+    // What happened in the last map is of no use in the next one.
+    this.joined = false;
+    this.expedited_message.clear();
     this.datagrams.forgetOutstanding();
     this.resends.clear();
     this._entityStates.clear();

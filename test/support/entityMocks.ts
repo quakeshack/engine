@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import type { EventDelivery } from '../../source/shared/EventDelivery.ts';
 import Vector from '../../source/shared/Vector.ts';
 import type { GameTrace } from '../../source/engine/common/GameApiSupport.ts';
 import type { ServerEdict } from '../../source/engine/server/Edict.ts';
@@ -236,7 +237,7 @@ export function finishMove(call: CalcMoveCall | undefined, entity: BaseEntity): 
 
 /** A client event the game asked the engine to broadcast or dispatch. */
 export interface RecordedClientEvent {
-  readonly expedited: boolean;
+  readonly delivery: EventDelivery;
   readonly eventCode: clientEvent;
   readonly args: readonly unknown[];
 }
@@ -248,8 +249,8 @@ export interface RecordedClientEvent {
 export function createBroadcastRecorder(): { engine: ServerGameAPI['engine']; events: RecordedClientEvent[] } {
   const events: RecordedClientEvent[] = [];
   const engine = createInertEngineApi({
-    BroadcastClientEvent(expedited: boolean, eventCode: number, ...args: unknown[]): void {
-      events.push({ expedited, eventCode: eventCode as clientEvent, args });
+    BroadcastClientEvent(delivery: EventDelivery, eventCode: number, ...args: unknown[]): void {
+      events.push({ delivery, eventCode: eventCode as clientEvent, args });
     },
   });
 

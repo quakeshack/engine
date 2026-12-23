@@ -758,6 +758,7 @@ export default class ServerHost {
 
     const message = client.message;
     message.clear();
+    client.joined = true;
 
     message.writeByte(Protocol.svc.time);
     message.writeFloat(this.sv.server.time);
