@@ -1068,7 +1068,8 @@ export class WebRTCDriver extends BaseDriver {
   /**
    * How many bytes of the `unreliable` channel may wait in the browser for the network to take them. While there are
    * more, unreliable messages are dropped: the browser slows down when the network loses packets, and every
-   * message would arrive later than the one before it, by seconds in the end.
+   * message would arrive later than the one before it, by seconds in the end. What the current task has sent itself does
+   * not count (`#backlogBeforeTask`), so a burst goes out whole or not at all.
    */
   static readonly MAX_UNRELIABLE_BACKLOG = 4000;
 
@@ -1113,6 +1114,9 @@ export class WebRTCDriver extends BaseDriver {
   signalingWs: WebSocket | null = null;
   /** Viewer-side ping probes, keyed by the probed sessionId. See `plans/session-ping-latency.md`. */
   viewerOobProbes = new Map<string, ViewerOobProbeState>();
+
+  /** What waited in each channel when the current task first sent on it, empty between tasks. */
+  readonly #taskBacklogs = new Map<RTCDataChannel, number>();
 
   /**
    * Tears down an in-progress hosted session when the tab actually closes, instead of leaving
@@ -2601,6 +2605,32 @@ export class WebRTCDriver extends BaseDriver {
     return 1;
   }
 
+  /**
+   * How far the network is behind on a channel: what waited in it before the current task sent anything.
+   * `bufferedAmount` only goes down between tasks, so within one it also counts what the task itself has just sent. A
+   * host that carries several datagrams at once (`PeerRelay.pump` after a slow frame) would take its own burst
+   * for a slow network and drop the end of it, the newest state.
+   * @returns The bytes that waited.
+   */
+  #backlogBeforeTask(channel: RTCDataChannel): number {
+    const known = this.#taskBacklogs.get(channel);
+
+    if (known !== undefined) {
+      return known;
+    }
+
+    if (this.#taskBacklogs.size === 0) {
+      // Runs once the code of this task has returned, before `bufferedAmount` can change.
+      queueMicrotask(() => { this.#taskBacklogs.clear(); });
+    }
+
+    const backlog = channel.bufferedAmount;
+
+    this.#taskBacklogs.set(channel, backlog);
+
+    return backlog;
+  }
+
   #SendToAllPeers(qsocket: QSocket, buffer: Uint8Array, reliable: boolean): number {
     console.assert(qsocket.transportState?.kind === 'webrtc', 'WebRTCDriver._SendToAllPeers: Invalid socket');
 
@@ -2622,7 +2652,7 @@ export class WebRTCDriver extends BaseDriver {
       }
 
       // Lost, as any unreliable message may be: whoever sent it does not learn of it here.
-      if (!reliable && channel.bufferedAmount > WebRTCDriver.MAX_UNRELIABLE_BACKLOG) {
+      if (!reliable && this.#backlogBeforeTask(channel) > WebRTCDriver.MAX_UNRELIABLE_BACKLOG) {
         sentCount++;
         continue;
       }

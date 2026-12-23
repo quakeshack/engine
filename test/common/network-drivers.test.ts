@@ -609,7 +609,7 @@ class MockRTCDataChannel {
   onerror: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
   sentMessages: ArrayBuffer[] = [];
-  /** Bytes the network has not taken yet; a test sets it. */
+  /** Bytes the network has not taken yet: grows with every send, as in a browser, and a test sets it to let them go. */
   bufferedAmount = 0;
 
   constructor(label: string, options: object = {}) {
@@ -623,6 +623,7 @@ class MockRTCDataChannel {
     }
 
     this.sentMessages.push(data);
+    this.bufferedAmount += data.byteLength;
   }
 
   close() {
@@ -1059,18 +1060,46 @@ void describe('WebRTCDriver backlog', () => {
 
   // The browser keeps what a lossy network does not take: without a limit the picture of the other side got seconds old.
   void test('drops unreliable messages while the network is behind, and sends again once it has caught up', async () => {
-    await withJoinedClientScenario(({ driver, sock, hostConnection }) => {
+    await withJoinedClientScenario(async ({ driver, sock, hostConnection }) => {
       const { unreliable } = openDataChannels(hostConnection);
 
       unreliable.bufferedAmount = WebRTCDriver.MAX_UNRELIABLE_BACKLOG + 1;
       assert.equal(driver.SendUnreliableMessage(sock, filledMessage(10, 1)), 1); // -1 would drop the client
       assert.equal(unreliable.sentMessages.length, 0);
 
+      await flushMicrotasks();
       unreliable.bufferedAmount = 0;
       driver.SendUnreliableMessage(sock, filledMessage(10, 2));
 
       // Its marker sits behind the 3 bytes of header: the first message is gone, not held back.
       assert.deepEqual(unreliable.sentMessages.map((message) => new Uint8Array(message)[3]), [2]);
+    });
+  });
+
+  // `PeerRelay.pump` carries all that waits in one task, and `bufferedAmount` does not go down before the task ends: the
+  // driver took the burst itself for a slow network and dropped the newest datagrams on a perfect one.
+  void test('sends a burst whole when nothing waited before it, and none of the next one while it still waits', async () => {
+    await withJoinedClientScenario(async ({ driver, sock, hostConnection }) => {
+      const { unreliable } = openDataChannels(hostConnection);
+      const markers = (): number[] => unreliable.sentMessages.map((message) => new Uint8Array(message)[3]);
+      const sendBurst = (...burst: number[]): void => {
+        for (const marker of burst) {
+          driver.SendUnreliableMessage(sock, filledMessage(WebRTCDriver.MAX_UNRELIABLE_BACKLOG - 100, marker));
+        }
+      };
+
+      sendBurst(1, 2, 3, 4);
+      assert.deepEqual(markers(), [1, 2, 3, 4]);
+
+      // The next task finds the first burst still waiting.
+      await flushMicrotasks();
+      sendBurst(5, 6);
+      assert.deepEqual(markers(), [1, 2, 3, 4]);
+
+      await flushMicrotasks();
+      unreliable.bufferedAmount = 0;
+      sendBurst(7, 8);
+      assert.deepEqual(markers(), [1, 2, 3, 4, 7, 8]);
     });
   });
 

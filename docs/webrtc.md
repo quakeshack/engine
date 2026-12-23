@@ -55,7 +55,8 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
     *   The browser sends more slowly when the network loses packets, and queues the rest. While more than 4000 bytes wait
         in the queue of `unreliable` (`WebRTCDriver.MAX_UNRELIABLE_BACKLOG`), the driver drops unreliable messages instead of
         adding to it: without that the world a client sees is seconds old in a big scene on a bad connection. For the engine a
-        dropped message is a lost one.
+        dropped message is a lost one. What counts is the queue before the current task sent anything: several datagrams the
+        host carries at once, after a slow frame, are sent together or not at all.
     *   What the engine sends on them, on this driver as on every other:
         *   Each datagram of the server to a client opens with `svc.datagram`, its sequence (`uint16`, counted per
             connection, never reset while it lasts). The reliable messages have none. `svc.serverdata` tells the client
