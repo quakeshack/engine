@@ -370,24 +370,8 @@ void describe('ServerEngineAPI.PlayTrack', () => {
   });
 });
 
-void describe('ServerEngineAPI.Navigate', () => {
-  void test('passes through a missing synchronous path as null', () => {
-    withMockEngine(defaultMockEngine({
-      server: {
-        navigation: {
-          findPath() {
-            return null;
-          },
-        },
-      },
-    }), () => {
-      const path = serverEngineAPI.Navigate(new Vector(1, 2, 3), new Vector(4, 5, 6));
-
-      assert.equal(path, null);
-    });
-  });
-
-  void test('passes through a missing asynchronous path as null', async () => {
+void describe('ServerEngineAPI.NavigateAsync', () => {
+  void test('passes through a missing path as null', async () => {
     await withMockEngine(defaultMockEngine({
       server: {
         navigation: {

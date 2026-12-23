@@ -78,8 +78,7 @@ const monsterPath = await engine.NavigateAsync(monster.origin, goal, { mins: mon
 ```
 
 A box that fits the walker gets `SMALL`, anything wider or taller `LARGE`. `NavigateAsync` resolves to `null` when there
-is no path or `nav_enabled` is 0. `Navigate` is the deprecated synchronous variant; it only answers on the thread that
-holds the graph.
+is no path or `nav_enabled` is 0.
 
 ## Doors and other movers
 
