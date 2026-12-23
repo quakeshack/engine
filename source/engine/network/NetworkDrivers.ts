@@ -155,6 +155,8 @@ type WebSocketSocketState = ClientWebSocketSocketState | ServerWebSocketSocketSt
 type WebRTCSocketState = {
   kind: 'webrtc';
   dataChannels: Map<string, DataChannelPair>;
+  /** Ends the socket of a guest whose session was closed, unless the data channel does so before. */
+  hostGoodbyeTimer: ReturnType<typeof setTimeout> | null;
   isHost: boolean;
   onSignalingReady?: () => void;
   peerConnections: Map<string, RTCPeerConnection>;
@@ -237,6 +239,7 @@ function createWebRTCSocketState(options: {
   return {
     kind: 'webrtc',
     dataChannels: new Map(),
+    hostGoodbyeTimer: null,
     isHost,
     peerConnections: new Map(),
     peerId,
@@ -872,6 +875,7 @@ export class WebSocketDriver extends BaseDriver {
 
     if (socketState !== null) {
       WebSocketDriver.#ClearDelays(socketState);
+      socketState.receiveQueue.length = 0;
     }
 
     qsocket.state = QSocket.STATE_DISCONNECTED;
@@ -1068,9 +1072,19 @@ export class WebRTCDriver extends BaseDriver {
   /**
    * How many bytes of the `unreliable` channel may wait in the browser for the network to take them. While there are
    * more, unreliable messages are dropped: the browser slows down when the network loses packets, and every
-   * message would arrive later than the one before it, by seconds in the end.
+   * message would arrive later than the one before it, by seconds in the end. What the current task has sent itself does
+   * not count (`#backlogBeforeTask`), so a burst goes out whole or not at all.
    */
   static readonly MAX_UNRELIABLE_BACKLOG = 4000;
+
+  /** What a browser reports as an error when the other side has closed the connection on purpose (RFC 4960, 3.3.10.12). */
+  static readonly SCTP_USER_INITIATED_ABORT = 12;
+
+  /** How long a closed connection may take to deliver its last reliable messages before it is cut off. */
+  static readonly CLOSE_TIMEOUT_MS = 2000;
+
+  /** How long a guest whose session was closed waits for the host's last words on the data channel. */
+  static readonly SESSION_CLOSED_GRACE_MS = 1000;
 
   /**
    * Host-side caps for out-of-band connections, enforced locally regardless of what the master
@@ -1113,6 +1127,9 @@ export class WebRTCDriver extends BaseDriver {
   signalingWs: WebSocket | null = null;
   /** Viewer-side ping probes, keyed by the probed sessionId. See `plans/session-ping-latency.md`. */
   viewerOobProbes = new Map<string, ViewerOobProbeState>();
+
+  /** What waited in each channel when the current task first sent on it, empty between tasks. */
+  readonly #taskBacklogs = new Map<RTCDataChannel, number>();
 
   /**
    * Tears down an in-progress hosted session when the tab actually closes, instead of leaving
@@ -1643,6 +1660,12 @@ export class WebRTCDriver extends BaseDriver {
    * @param qsocket The socket that ended.
    */
   #MarkDisconnected(qsocket: QSocket): void {
+    const socketData = getWebRTCSocketState(qsocket);
+
+    if (socketData !== null) {
+      WebRTCDriver.#StopWaitingForHost(socketData);
+    }
+
     qsocket.state = QSocket.STATE_DISCONNECTED;
     this.#ReleaseUnneededSignaling();
   }
@@ -2085,8 +2108,27 @@ export class WebRTCDriver extends BaseDriver {
     this.peerId = null;
     this.isHost = false;
 
-    if (sock !== null) {
-      this.#MarkDisconnected(sock);
+    if (sock === null) {
+      return;
+    }
+
+    const socketData = getWebRTCSocketState(sock);
+
+    // The master server can be faster than the host's own goodbye, which is on its way on the data channel. The channel
+    // closes after it, and ends the socket then.
+    if (socketData !== null && this.CanSendMessage(sock)) {
+      WebRTCDriver.#StopWaitingForHost(socketData);
+      socketData.hostGoodbyeTimer = setTimeout(() => { this.#MarkDisconnected(sock); }, WebRTCDriver.SESSION_CLOSED_GRACE_MS);
+      return;
+    }
+
+    this.#MarkDisconnected(sock);
+  }
+
+  static #StopWaitingForHost(socketData: WebRTCSocketState): void {
+    if (socketData.hostGoodbyeTimer !== null) {
+      clearTimeout(socketData.hostGoodbyeTimer);
+      socketData.hostGoodbyeTimer = null;
     }
   }
 
@@ -2224,7 +2266,14 @@ export class WebRTCDriver extends BaseDriver {
     };
 
     channel.onerror = (event) => {
-      this.net.con.PrintError(`WebRTCDriver: Data channel error with ${peerId}: ${event.error.message} (${event.error.errorDetail})\n`);
+      const message = `WebRTCDriver: Data channel error with ${peerId}: ${event.error.message} (${event.error.errorDetail})\n`;
+
+      if (event.error.sctpCauseCode === WebRTCDriver.SCTP_USER_INITIATED_ABORT) {
+        this.net.con.DPrint(message);
+      } else {
+        this.net.con.PrintError(message);
+      }
+
       this.#MarkDisconnected(sock);
     };
 
@@ -2601,6 +2650,32 @@ export class WebRTCDriver extends BaseDriver {
     return 1;
   }
 
+  /**
+   * How far the network is behind on a channel: what waited in it before the current task sent anything.
+   * `bufferedAmount` only goes down between tasks, so within one it also counts what the task itself has just sent. A
+   * host that carries several datagrams at once (`PeerRelay.pump` after a slow frame) would take its own burst
+   * for a slow network and drop the end of it, the newest state.
+   * @returns The bytes that waited.
+   */
+  #backlogBeforeTask(channel: RTCDataChannel): number {
+    const known = this.#taskBacklogs.get(channel);
+
+    if (known !== undefined) {
+      return known;
+    }
+
+    if (this.#taskBacklogs.size === 0) {
+      // Runs once the code of this task has returned, before `bufferedAmount` can change.
+      queueMicrotask(() => { this.#taskBacklogs.clear(); });
+    }
+
+    const backlog = channel.bufferedAmount;
+
+    this.#taskBacklogs.set(channel, backlog);
+
+    return backlog;
+  }
+
   #SendToAllPeers(qsocket: QSocket, buffer: Uint8Array, reliable: boolean): number {
     console.assert(qsocket.transportState?.kind === 'webrtc', 'WebRTCDriver._SendToAllPeers: Invalid socket');
 
@@ -2622,7 +2697,7 @@ export class WebRTCDriver extends BaseDriver {
       }
 
       // Lost, as any unreliable message may be: whoever sent it does not learn of it here.
-      if (!reliable && channel.bufferedAmount > WebRTCDriver.MAX_UNRELIABLE_BACKLOG) {
+      if (!reliable && this.#backlogBeforeTask(channel) > WebRTCDriver.MAX_UNRELIABLE_BACKLOG) {
         sentCount++;
         continue;
       }
@@ -2687,6 +2762,60 @@ export class WebRTCDriver extends BaseDriver {
     this.#ForceClose(qsocket);
   }
 
+  /**
+   * Lets go of every peer connection of a socket this side closes. The connections end on their own, see
+   * `#CloseAfterDelivery`; the socket is free for another connection at once.
+   */
+  static #ReleasePeerConnections(socketData: WebRTCSocketState): void {
+    WebRTCDriver.#StopWaitingForHost(socketData);
+
+    for (const [peerId, peerConnection] of socketData.peerConnections) {
+      WebRTCDriver.#CloseAfterDelivery(peerConnection, socketData.dataChannels.get(peerId));
+    }
+
+    socketData.peerConnections.clear();
+    socketData.dataChannels.clear();
+    socketData.receiveQueue.length = 0;
+  }
+
+  /**
+   * Closes a connection once the other side has the reliable messages sent so far. `RTCPeerConnection.close()` throws
+   * away what is still on its way, the reason of a disconnect for one; a data channel delivers it before it closes.
+   *
+   * It outlives the driver's `Shutdown` on purpose, by `CLOSE_TIMEOUT_MS` at most: the player who quits is the one whose
+   * guests have to hear of it.
+   */
+  static #CloseAfterDelivery(peerConnection: RTCPeerConnection, channels: DataChannelPair | undefined): void {
+    // The socket may belong to another connection by the time one of these would fire.
+    peerConnection.onconnectionstatechange = null;
+    peerConnection.ondatachannel = null;
+    peerConnection.onicecandidate = null;
+
+    for (const channel of [channels?.reliable, channels?.unreliable]) {
+      if (channel !== undefined) {
+        channel.onopen = null;
+        channel.onclose = null;
+        channel.onerror = null;
+        channel.onmessage = null;
+      }
+    }
+
+    const reliable = channels?.reliable;
+
+    if (reliable === undefined || reliable.readyState !== 'open') {
+      peerConnection.close();
+      return;
+    }
+
+    const timeout = setTimeout(() => { peerConnection.close(); }, WebRTCDriver.CLOSE_TIMEOUT_MS);
+
+    reliable.onclose = () => {
+      clearTimeout(timeout);
+      peerConnection.close();
+    };
+    reliable.close();
+  }
+
   #ForceClose(qsocket: QSocket): void {
     const socketData = getWebRTCSocketState(qsocket);
 
@@ -2695,12 +2824,7 @@ export class WebRTCDriver extends BaseDriver {
       return;
     }
 
-    for (const peerConnection of socketData.peerConnections.values()) {
-      peerConnection.close();
-    }
-
-    socketData.peerConnections.clear();
-    socketData.dataChannels.clear();
+    WebRTCDriver.#ReleasePeerConnections(socketData);
 
     const isSessionSocket = socketData.isHost || (!this.isHost && socketData.sessionId === this.sessionId);
 
@@ -2789,12 +2913,7 @@ export class WebRTCDriver extends BaseDriver {
       const socketData = sock === undefined ? null : getWebRTCSocketState(sock);
 
       if (sock !== undefined && sock.driver === this && socketData !== null) {
-        for (const peerConnection of socketData.peerConnections.values()) {
-          peerConnection.close();
-        }
-
-        socketData.peerConnections.clear();
-        socketData.dataChannels.clear();
+        WebRTCDriver.#ReleasePeerConnections(socketData);
         sock.state = QSocket.STATE_DISCONNECTED;
       }
     }

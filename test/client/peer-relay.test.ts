@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 import PeerRelay from '../../source/engine/client/PeerRelay.ts';
 import { ChannelDriver, type ChannelEndpoint } from '../../source/engine/network/ChannelDriver.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
+import * as Protocol from '../../source/engine/network/Protocol.ts';
 import NET from '../../source/engine/network/Network.ts';
 import { BaseDriver, QSocket } from '../../source/engine/network/NetworkDrivers.ts';
 import { createChannelEndpointPair } from '../support/fixtures.ts';
@@ -323,6 +324,50 @@ void describe('PeerRelay', () => {
 
       assert.ok(peers.closed.has(peer));
       assert.equal(relay.peerCount, 0);
+    });
+
+    /** What a guest gets when the host ends the game: the disconnect message with its reason. */
+    const goodbye = { type: 1, bytes: [Protocol.svc.disconnect, ...Buffer.from(PeerRelay.SHUTDOWN_REASON), 0] };
+
+    // The page quits before the server in the worker can say anything: a guest read "lost server connection".
+    void test('are told that the server shuts down when the relay stops, after what the server had sent', () => {
+      const { relay, peers, workerNet } = createSetup();
+      const peer = peers.connectPeer('peer-1');
+
+      relay.pump();
+      workerNet.SendMessage(workerNet.CheckNewConnections(), buffer([7]));
+      relay.stop();
+
+      assert.deepEqual(peers.sent.get(peer), [{ type: 1, bytes: [7] }, goodbye]);
+      assert.ok(peers.closed.has(peer));
+    });
+
+    // `listen 0` cuts everyone off, and the relay runs it as soon as the page knows that its server stops.
+    void test('are told that the server shuts down before the page stops listening', () => {
+      const { relay, peers, state, listening } = createSetup();
+      const peer = peers.connectPeer('peer-1');
+
+      relay.pump();
+      state.active = false;
+      relay.pump();
+
+      assert.deepEqual(peers.sent.get(peer), [goodbye]);
+      assert.ok(peers.closed.has(peer));
+      assert.deepEqual(listening, [true, false]);
+    });
+
+    void test('get the reason of the server alone when it dropped them itself', () => {
+      const { relay, peers, workerNet } = createSetup();
+      const peer = peers.connectPeer('peer-1');
+
+      relay.pump();
+      const sock = workerNet.CheckNewConnections();
+
+      workerNet.SendMessage(sock, buffer([7]));
+      workerNet.Close(sock);
+      relay.stop();
+
+      assert.deepEqual(peers.sent.get(peer), [{ type: 1, bytes: [7] }]);
     });
 
     void test('all go when the relay lets go', () => {

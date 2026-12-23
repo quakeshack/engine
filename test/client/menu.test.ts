@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { K } from '../../source/shared/Keys.ts';
+import CL from '../../source/engine/client/CL.ts';
 import { clientConnectionState } from '../../source/engine/common/Def.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { installGlobals } from '../support/globals.ts';
+import { runConsoleCommand } from '../support/consoleCommands.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 import type { MenuPage } from '../../source/engine/client/menu/MenuPage.ts';
 import Key, { KeyDestination } from '../../source/engine/client/Key.ts';
+import ClientDemos from '../../source/engine/client/ClientDemos.ts';
+import { clientStaticState } from '../../source/engine/client/ClientState.ts';
 import { MenuViewport } from '../../source/engine/client/menu/MenuViewport.ts';
 
 /**
@@ -621,6 +625,100 @@ void describe('M.Init: closing the menu when a connection attempt starts', () =>
 
       assert.equal(M.menuStack.isEmpty(), true);
       assert.equal(Key.destination, KeyDestination.game);
+    });
+  });
+});
+
+// Every signon of a demo closes the menu, also when none is open. That wrote back the place in the loop from when a menu was
+// last opened over the one `playNext` had just advanced, and the loop played one demo for ever.
+void describe('the menu and a demo loop', () => {
+  /**
+   * Runs a callback while the demo loop plays its first demo (the cursor is on the second one) and no menu is open.
+   * @param callback The test body. It gets the demo subsystem.
+   */
+  function withDemoLoop(callback: (demos: ClientDemos) => void): void {
+    const mainPage = asMenuPage({ title: 'Main', activate() {}, deactivate() {}, updateHover() {}, handleInput() { return false; }, getBackButtonAnchor: () => null });
+    const demos = new ClientDemos();
+
+    demos.demoplayback = true;
+    demos.demonum = 1;
+    clientStaticState.bindClientDemos(demos);
+
+    try {
+      withMenuEnvironment({ destination: KeyDestination.game, CL: { cls: { state: clientConnectionState.connected, connecting: null } }, IN: true, rootPage: mainPage }, () => {
+        M.ForgetPausedDemoLoop();
+        callback(demos);
+      });
+    } finally {
+      clientStaticState.bindClientDemos(new ClientDemos());
+    }
+  }
+
+  void test('closing a menu that is not open leaves the loop where it is', () => {
+    withDemoLoop((demos) => {
+      M.Menu_Main_f();
+      M.CloseMenu();
+      demos.demonum = 2; // the next demo began
+
+      M.CloseMenu();
+
+      assert.equal(demos.demonum, 2);
+    });
+  });
+
+  void test('an open menu pauses the loop, closing it goes on where the loop was', () => {
+    withDemoLoop((demos) => {
+      M.Menu_Main_f();
+      assert.equal(demos.demonum, -1);
+
+      M.CloseMenu();
+      assert.equal(demos.demonum, 1);
+    });
+  });
+
+  void test('a menu opened without a demo ends the loop', () => {
+    withDemoLoop((demos) => {
+      demos.demoplayback = false;
+      M.Menu_Main_f();
+      M.CloseMenu();
+
+      assert.equal(demos.demonum, -1);
+    });
+  });
+
+  void test('the demos command goes on where the loop was, although disconnecting opens the menu', (context) => {
+    withDemoLoop((demos) => {
+      const played: number[] = [];
+
+      context.mock.method(CL, 'Disconnect', () => {
+        demos.demoplayback = false;
+        eventBus.publish('client.disconnected');
+      });
+      context.mock.method(CL, 'NextDemo', () => {
+        played.push(demos.demonum);
+      });
+
+      demos.demonum = 2;
+      void runConsoleCommand(CL.Demos_f, {});
+      demos.demonum = -1;
+      void runConsoleCommand(CL.Demos_f, {});
+
+      assert.deepEqual(played, [2, 1]);
+    });
+  });
+
+  void test('a single demo played after the loop ended does not go on into the loop', () => {
+    withDemoLoop((demos) => {
+      M.Menu_Main_f();
+      demos.demoplayback = false;
+      clientStaticState.state = clientConnectionState.disconnected;
+      eventBus.publish('client.disconnected');
+
+      demos.demoplayback = true;
+      clientStaticState.state = clientConnectionState.connected;
+      M.CloseMenu();
+
+      assert.equal(demos.demonum, -1);
     });
   });
 });

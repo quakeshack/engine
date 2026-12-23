@@ -55,7 +55,8 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
     *   The browser sends more slowly when the network loses packets, and queues the rest. While more than 4000 bytes wait
         in the queue of `unreliable` (`WebRTCDriver.MAX_UNRELIABLE_BACKLOG`), the driver drops unreliable messages instead of
         adding to it: without that the world a client sees is seconds old in a big scene on a bad connection. For the engine a
-        dropped message is a lost one.
+        dropped message is a lost one. What counts is the queue before the current task sent anything: several datagrams the
+        host carries at once, after a slow frame, are sent together or not at all.
     *   What the engine sends on them, on this driver as on every other:
         *   Each datagram of the server to a client opens with `svc.datagram`, its sequence (`uint16`, counted per
             connection, never reset while it lasts). The reliable messages have none. `svc.serverdata` tells the client
@@ -84,6 +85,15 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
         *   The format is in `source/engine/network/DatagramAcks.ts`.
 *   **Protocol**:
     *   Encapsulates the standard Quake network protocol (3-byte header) over the DataChannel.
+*   **Closing**:
+    *   A side that closes a connection closes the reliable channel first, which delivers what was sent on it, and the
+        `RTCPeerConnection` after that (at the latest after `CLOSE_TIMEOUT_MS`): closing the connection right away
+        throws away the reason of a disconnect.
+    *   When the host ends the game, `PeerRelay` tells the guests ("Server shutting down"), because the page closes their
+        connections before the worker's own goodbye arrives (`docs/server-worker.md`, "Hosting for other players").
+    *   The master server's `session-closed` can be faster than that goodbye, so a guest whose reliable channel is still
+        open waits `SESSION_CLOSED_GRACE_MS` for it.
+    *   Messages that arrived before the connection ended are still read (`NET.GetMessage`).
 *   **Signaling socket lifetime**: the driver's own signaling WebSocket is open only while something
     needs it: a hosted session (or one being created), or a joined client's socket that is not
     disconnected yet (a joined client learns through it that its host left, by `peer-left`). When the

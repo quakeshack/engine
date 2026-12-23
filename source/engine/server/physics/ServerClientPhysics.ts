@@ -4,7 +4,7 @@ import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import PhysicsMath from '../../common/PhysicsMath.ts';
 import { ServerClient } from '../Client.ts';
-import { PmovePlayer } from '../../common/Pmove.ts';
+import { Pmove, PmovePlayer } from '../../common/Pmove.ts';
 import { BrushModel } from '../../common/model/BSP.ts';
 import { HostError } from '../../common/Errors.ts';
 import type Server from '../Server.ts';
@@ -61,7 +61,7 @@ export class ServerClientPhysics {
 
       const solidType = entity.solid;
 
-      if (solidType !== Defs.solid.SOLID_BSP && solidType !== Defs.solid.SOLID_BBOX && solidType !== Defs.solid.SOLID_SLIDEBOX) {
+      if (!Pmove.canBlock(entity)) {
         continue;
       }
 
@@ -69,7 +69,9 @@ export class ServerClientPhysics {
         ? this.sv.server.models[entity.modelindex]
         : null;
 
-      activePmove.addEntity(entity, model instanceof BrushModel ? model : null);
+      const mesh = solidType === Defs.solid.SOLID_MESH ? this.sv.collision.createMoveBlocker(edict) : null;
+
+      activePmove.addEntity(entity, model instanceof BrushModel ? model : null, mesh);
     }
   }
 

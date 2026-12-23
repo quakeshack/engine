@@ -217,7 +217,7 @@ stays open for the rest of G1):
   quakeshack/engine#20, quakeshack/game#3 (id1, merged first and not squashed: the engine's pointer names its head) and
   quakeshack/hellwave-game#2 (merged together with the engine; it also carries two game-entity-contract commits that had
   sat unpushed on Hellwave's local `main`). The browser checks still open are listed in the engine PR. Next: G2, broken
-  out plan by plan. Still open: the cleanup's Q3 under "Open questions".
+  out plan by plan. The cleanup's Q3 was decided in its Phase 3.
 - 2026-12-21: G2 began with "More than 1k NPCs" (decision 20): [many-npcs.md](many-npcs.md) written, its Q1 to Q3
   decided (a Hellwave horde, an engine `spawn` cheat, the sound limit above edict 4095 fixed as its Phase 1). No code
   changed.
@@ -265,6 +265,17 @@ stays open for the rest of G1):
 - 2026-12-23: **"Acknowledged entity deltas" is done**, all six phases, on `entity-delta-acks` in the engine and both games.
   Merged into `dev/2.0` the same day: quakeshack/engine#24 squashed (`1d7e2f54`), quakeshack/game#4 (`2408c91`) and
   quakeshack/hellwave-game#3 (`77abbe1`) with merge commits. Next: "Before 2.0.0" below; in G2, not decided.
+- 2026-12-23: "Before 2.0.0" continued: the open browser checks are one list now, and the headless half is done
+  ("Browser checks before 2.0.0"). Eight findings, F15 to F22, one of them new in 2.0 (F22).
+  F22 (engine) and F17 (id1) fixed the same day at the developer's request, on a branch `release-checks` in both, from
+  `dev/2.0`, not pushed; `npm run test:engine` 3705 of 3705, `npm run test:game`
+  548 of 548, `npm run typecheck` 0 errors, ESLint clean on the changed files. Next: the
+  developer decides on the other findings and goes through list B; then the rebase onto `main` and the version.
+- 2026-12-23: the developer decided to fix all findings before 2.0.0. F15, F16 and F18 to F21 fixed in the engine, on
+  `release-checks`, committed there; no game repo touched. Every fix has tests, and the tests of F15, F16, F18, F19, F20 and
+  F21 were seen to fail without it. Last run: engine tests 3743 of 3743, `npm run test:game` 548 of 548, `npm run typecheck` 0
+  errors, ESLint clean on the changed files, both production builds succeed. Checked in headless Chromium in two runs (results with
+  each finding below). Next: list B, then the rebase onto `main` and the version.
 
 ### Before 2.0.0
 
@@ -275,14 +286,164 @@ release; everything else can come at any time.
       2026-12-23.*
 - [x] The deprecated `ServerEngineAPI.Navigate` removed (contract). Nothing called it, in the engine or either game. *Done
       2026-12-23.*
-- [ ] The browser checks quakeshack/engine#20 lists as not done, and the ones [many-npcs.md](many-npcs.md) leaves open.
+- [x] F22 below: the backlog limit of the data channel dropped datagrams without congestion (new in 2.0). *Fixed 2026-12-23,
+      `22d65415` on the branch `release-checks`.* The other findings below are fixed too, at the developer's request.
+- [ ] The browser checks quakeshack/engine#20, [many-npcs.md](many-npcs.md) and [entity-delta-acks.md](entity-delta-acks.md)
+      leave open: one list, "Browser checks before 2.0.0" below. *Headless ones done 2026-12-23; the developer's (list B) are open.*
+- [ ] The engine's `dev/2.0` rebased onto `main` first: `main` has `61d45dbd` (the fix for vanishing game fields, on its own there),
+      which `dev/2.0` has only inside the squash `1d7e2f54`, so a fast-forward is not possible as it stands. Tried on 2026-12-23 in a
+      throwaway worktree, nothing pushed: the one conflict is `test/client/client-server-command-handlers.test.ts` at `1d7e2f54`;
+      with that commit's version of the file the result is the same tree as `dev/2.0` at `a2ea7abc`, so what was checked before
+      the rebase holds after it. It rewrites `dev/2.0` (a force push, and new hashes for the commits these plans name). Both games'
+      `dev/2.0` already contain their `main`.
 - [ ] `2.0.0-dev` becomes `2.0.0` (`package.json`, `package-lock.json`, `Def.productVersion`), then `dev/2.0` reaches `main` as
-  a fast-forward in the engine and both games.
+      a fast-forward in the engine and both games.
 
 Not gating: [reflections-structure.md](reflections-structure.md) (moves code only), splitting `NetworkDrivers.ts`, renaming
 `moveTypes` (in `source/shared/`, but no game uses it), the runtime fog API (only adds to the contract), area portals,
 printing without a notify line as a print option (G2, "Features named by TODOs"; decided 2026-12-23: an optional argument of
 `ConsolePrint` only adds to the contract, and `\x03` keeps working until then).
+
+### Browser checks before 2.0.0
+
+Collected 2026-12-23 from quakeshack/engine#20 ("Not checked in a browser yet"), [many-npcs.md](many-npcs.md) (every phase's
+"Not checked" and "Left open") and [entity-delta-acks.md](entity-delta-acks.md) (Phase 5's "Not checked", and what Phases 3 and 4 had
+not checked and Phase 5 neither checked nor listed again). The source is in brackets: E20, N and A with the phase. A result stands
+behind its entry; a tick means it was checked, not that it was good.
+
+**List A is done** (2026-12-23, six runs, development builds of `a2ea7abc`, `browser-ui-verification` subagents; the causes
+given for F15 and F17 to F20 and F22 were confirmed in the source). Sounds were checked as started, never by ear. List B is the developer's and open.
+
+**A. Headless Chromium** (software GL, one run at a time; [docs/browser-verification.md](../docs/browser-verification.md)):
+
+- [x] A1. id1: a demo loop goes on to the next demo; no ambient or static sound channel is left when a demo has ended (E20).
+      *The loop fails: F15. After a demo or `stopdemo` no static or dynamic channel plays, the ambient ones are at gain 0, the
+      menu is back. Checked with demos recorded for it: the pak's own are protocol 15, which no longer plays.*
+- [x] A2. id1: a model and a sound precached during play reach the client, `ent_create` of a monster the map does not have (E20).
+      *Good: a shambler on e1m1, its model and nine sounds precached during play, drawn, its sounds started (server in the
+      worker).*
+- [x] A3. id1: attack and use, and an impulse given during a pause (A4).
+      *Good. The weapon asked for during a pause comes once, when the game goes on.*
+- [x] A4. id1: riding lifts and other moving brushes (N7); a door with `net_fakeloss` on (A5).
+      *Good: a lift and doors on e1m1, also with 0.2 (`status` 27), the same position on both sides at rest. No train.*
+- [x] A5. id1: the finale at the end of an episode with registered data (A3), and the sell screen on shareware data (E20).
+      *Good, both, up to the next map. The level was ended by its exit, Chthon not killed. For shareware data the loose 3 byte
+      `gfx/pop.lmp` in `data/id1` has to go as well as `pak1.pak`, it alone makes the game registered.*
+- [x] A6. id1's options sliders and Hellwave's new-game number fields by mouse click and drag (E20). Synthetic mouse events, no
+      hovering: B2 has the real mouse.
+      *Clicks good on five sliders and the number fields, up to the values the game starts with. Sliders have no dragging: a held
+      button does nothing (`Slider` only knows a click). A number typed above the maximum stays on screen while the field has the
+      focus, the value is clamped.*
+- [x] A7. A dedicated server: `+sv_rcon_password` on its command line holds (F12), and `sv_cheats` switched during one
+      connection is followed by the client (E20).
+      *Good, both: the command line wins over `config.cfg`; `r_fullbright` is refused, accepted, and reset with the switch.*
+- [x] A8. Hellwave: `quit` with the session list open, and `quit` while a map loads (E20).
+      *Good with the session list open (12 s watched). While a map loads: good early, F16 late.*
+- [x] A9. Hellwave: `hw_debug_spawnpoints 1` and an `INACTIVE` spawn zone used during play (E20).
+      *Good on `hw_e1m2` (zone `t73`): 12 markers on both sides, no error.*
+- [x] A10. Hellwave: buying, `NAV_HINT`, the second round (A5).
+      *Good, the second round also with `net_fakeloss 0.2`. A weapon can be bought again for its ammo, as the game is written.*
+- [x] A11. Skeletal models: another player (shirt and pants colors, spine bend), view weapons, translucent ones (N6).
+      *Good: colors in both games and changed during play, gun and axe, spine bend, all eight view weapons, a translucent hell
+      knight. Found F17. B9 came out of it.*
+- [x] A12. Entities numbered 4096 and up: seen, moving and heard (N1, N3); 1000 monsters around the client (N3, whether it is
+      right, not how fast).
+      *Good, both: 20 soldiers numbered 4200 to 4219, 204 sounds with their real numbers; 1010 monsters in view, all on the client
+      within 0.15 units. Found F18.*
+- [x] A13. A full datagram: what does not fit waits, nothing is dropped, the near and the moving come first (E20).
+      *Good: 1433 items new at once, 897 in a full datagram of 65535 bytes, the rest in the next, nothing lost. New entities all have
+      the top priority and go by number, so near ones can wait a frame. The order by distance was not reached.*
+- [x] A14. A crowd that chases and pushes the player: no stuck player, client and server agree at rest (N7).
+      *Partly: agreement at rest, no overlap, nobody thrown about, with and without loss; but the player stood boxed in for most of
+      it, so walking through a crowd stays with B3. Found F19 (mesh models).*
+- [x] A15. Two pages: `say_team` with `teamplay 1` and with `0` (E20).
+      *Good between clients. The host of a listen server reads the other team's chat: F20.*
+- [x] A16. Two pages, Hellwave: joining a running round (A3).
+      *Good: the late joiner spectates, has the right values and monsters, plays and buys from the next round on, and can leave and
+      come back. Found F21.*
+- [x] A17. The backlog limit in the game itself: a horde over a data channel with real loss (A5).
+      *Failed: F22, fixed and run again there. The limit does bound the channel, nobody was dropped, and everything agreed 4 s after the loss ended. Its benefit in
+      the game was not seen: at up to 45 kB per second the channel did not fall behind without it either.*
+
+**B. The developer** (a real GPU, a real mouse and ears, a second machine):
+
+- [ ] B1. Mouse look: turning while walking, after a teleporter and a respawn, on a remote server too (A2, A4, A5, N7); pointer
+      lock after a demo ends (E20).
+- [ ] B2. A real mouse on the sliders and number fields of A6 (E20).
+- [ ] B3. A chasing horde in motion on the real GPU: how it moves (N5), its shadows (N6), walking through it (A14 could not), jitter
+      at 60 frames per second (N7).
+- [ ] B4. The client with 1000 monsters on the real GPU: the frame time (N3). The budget was only ever measured with 200 drawn.
+- [ ] B5. A game at the real GPU's frame rates since the acknowledged deltas (A1 to A5): anything that stutters or snaps.
+- [ ] B6. Two machines over WebRTC, on a real network and on a bad one (wifi at its edge, a phone's hotspot) (A5).
+- [ ] B7. Listening: music, ambient sounds gone after a demo (E20), monsters' sounds in a horde (N1, A3, A5).
+- [ ] B8. Firefox and Safari (A5).
+- [ ] B9. A look at the thunderbolt's view model in Hellwave: is the red-edged band at its right meant to be there (from A11)?
+
+**Found by these runs** (numbers go on from section F; all are fixed). F22 is new in 2.0. The code
+behind F15 and F17 to F20 is the same in `main`; F16 and F21 were not compared:
+
+- **F22. The backlog limit drops datagrams on a perfect network.** `PeerRelay.pump` forwards all the worker has sent in one task, and
+  `bufferedAmount` does not go down within a task, so the check in `WebRTCDriver` counts what the same burst has just queued:
+  past 4000 bytes the rest is dropped, and that is the newest. Without any loss, 233 to 242 monsters: 23 % of the datagrams dropped
+  with a host at about 12 frames per second, 36 % at `sys_ticrate 0.014` (in both the buffer was empty at the first send of every
+  task), 86 % on a slower page. A host that keeps up rarely has two datagrams in a task at 20 server frames; a hitch
+  has, and so should a tab in the background (timers slowed to one a second; from reading, not tried). *Fixed 2026-12-23,
+  engine only: what counts is what waited before the current task sent anything (`WebRTCDriver.#backlogBeforeTask`), so a burst goes out
+  whole or not at all. Test: `network-drivers.test.ts`, "sends a burst whole ..." (fails without the fix). The two pages again, 236
+  monsters, about 12 frames per second, 15 to 20 s each:*
+
+  | Link | dropped before | dropped now | the guest's state behind the host's (median, 95 %) |
+  |---|--:|--:|---|
+  | perfect | 115 of 508 | 0 of 397 | none |
+  | 5 % loss, 30 ms each way | 324 of 1294 | 23 of 514 | 0.05, 0.20 s |
+  | 160 kbit/s, 30 ms, too slow for the scene | not taken | 313 of 532 | 0.89, 1.37 s |
+  | the same with the limit off | not taken | 0 of 532 | 5.6, 10.2 s, and growing |
+
+  *The last two rows are the limit's benefit in the game, which A17 had not seen. With it the age still crept up over the 20 s (medians per
+  5 s from 0.66 to 1.12 s) while the channel's own queue stayed under 12.1 kB; whether it levels off was not measured. Nothing was missing
+  or different 4 s after the link was good again.*
+- **F15. A demo loop repeats one demo.** `client.signon` calls `M.CloseMenu()`, and `M.ReturnToGame()` then always writes back the
+  `demonum` saved when a menu was last opened, also when none is open, over the one `playNext()` has just advanced. After a loop,
+  a plain `playdemo` goes on into the loop as well. *Fixed 2026-12-23: the menu gives back only a place it took from a demo that was
+  playing, and forgets it when the client disconnects; `demos` sets its place after disconnecting. That uncovered a second bug: every demo
+  after the first played in about 1.3 s instead of 7, because the signon of the last demo tied the new one's clock to the old
+  time (`ClientDemos.startPlayback` starts the signon over). Tests: `menu.test.ts`, "the menu and a demo loop"; `client-demos.test.ts`, "every demo of a
+  loop plays by its own clock". Browser: b, c, a, b, c, a, each as long as with `playdemo`. A menu left open when a demo ends still
+  ends the loop, as before.*
+- **F16. `quit` late in a map load throws.** The world model's load goes on after `GL` is shut down (`GLTexture.upload` reads
+  `createTexture` of null). The page is ending anyway: an error in the console, nothing else. *Fixed 2026-12-23: the precache chain in
+  `ClientServerCommandHandlers.ts` stops once the host is down. Test: `client-server-command-handlers.test.ts`, "quitting while the map
+  loads". Browser: `quit` at delays from 1 to 2100 ms after `map e1m1`, no error.*
+- **F17. A player who runs along a world axis stands.** id1's `PlayerEntity._stateAssertStanding` asks for a velocity in x *and* y
+  where it means *or*. Other players see it, in Hellwave too. *Fixed 2026-12-23 in id1, `72a22bd` on its branch
+  `release-checks`. Test: `player-weapons.test.ts`, "standing turns into
+  running ..." (fails without the fix); not looked at in a browser again.*
+- **F18. A client dropped for an overflow is not told why.** `Server.dropClient` appends its reason to the overflowed buffer, which starts in
+  the middle of a message: the client stops at `Unknown server message 227`. Reached with 1000 monsters spawned in one frame
+  (Hellwave sends `monsters_total` reliably for each, about 21 bytes; 700 fit): entity-delta-acks.md, "Found on the way" 7, with
+  spawns instead of kills. *Fixed 2026-12-23: the buffer is cleared before the reason when it overflowed or has no room for it. The
+  overflow itself is as it was. Test: `server-drop-client.test.ts`, "the reason it sends". Browser: 1000 monsters in one frame, the client reads
+  "Connectivity issues, too many messages".*
+- **F19. Players walk through `SOLID_MESH` entities.** The physents of server and client take `SOLID_BSP`, `SOLID_BBOX` and
+  `SOLID_SLIDEBOX` only. Tried with a `misc_model`; Chthon and Shub-Niggurath are `SOLID_MESH` too (not tried). Traces do hit them.
+  *Fixed 2026-12-23: players run into the triangles, not the box, on the server and in prediction (`collision/TriangleMoveBlocker.ts`, an exact
+  sweep; docs/skeletal-models.md, "Collision"). An entity without a size does not block (Chthon before he rises). Tests:
+  `player-mesh-movement.test.ts`, among them 5000 random moves against a cube as a mesh and as a box, which end in the same place. Browser: walking into,
+  sliding along, jumping and dropping onto a box, server and client at the same place, also with the server in its worker. Only looked at
+  lightly: the risen Chthon, who moves (client and server up to 9 units apart while he pushes the player). Not tried: Shub-Niggurath, and the
+  cost of large animated meshes.*
+- **F20. The host of a listen server reads every team's chat**, and every line twice: `ServerHost.say` prints each line to the server's
+  console, which on a listen server is the host's. *Fixed 2026-12-23: only a dedicated server prints chat to its console. Test:
+  `server-host.test.ts`, "the console of the server". Browser: the other team's `say_team` does not show, `say` shows once.*
+- **F21. A guest is not told that the host quit**: "lost server connection" instead of "Server shutting down". *Fixed 2026-12-23. The page
+  closed its guests before the worker's goodbye came, closing a peer connection threw away what was on its way, the master server's
+  `session-closed` could overtake it, and messages waiting on a closed socket were not read. Now the relay says goodbye itself and the
+  connection closes after delivery (docs/webrtc.md, "Closing"). Tests: `peer-relay.test.ts`, `network-drivers.test.ts`. Browser: the
+  guest reads it 0.6 s after `quit` and after `disconnect`, stays through a `changelevel`, and is dropped by `map`, with the same message.*
+
+Not a browser check, but from the same lists: `hw_doom.nav` is out of date (version 3, N3; the command `nav` on the running map
+rebuilds it). And one that none of the three lists has: game-entity-contract.md Phase 3 parked its run for the developer (on e1m1 a
+monster landing, a splash, picking up items from the usual distance, walking onto a plat).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -867,9 +1028,8 @@ sessions after that commit work from it, and the last of them deletes it.
 
 ## Open questions
 
-1. **The cleanup**, one question left at the end of
-   [engine-structure-cleanup.md](engine-structure-cleanup.md): Q3 (Phase 3) where the character code
-   names live. Q1 and Q2 were answered in Phases 1 and 2.
+None. The cleanup's Q1 to Q3 were answered in its Phases 1 to 3 (the character code names live in
+`source/shared/CharacterCodes.ts`).
 
 Answered 2026-12-21: F14 (decision 15). Answered 2026-12-19: `cl_areaportals` (decision 12), more than 1k NPCs (13), the contract's Q6 (10),
 F12 and F13 (11).

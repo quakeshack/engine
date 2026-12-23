@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import { SzBuffer } from '../../source/engine/network/MSG.ts';
+import * as Protocol from '../../source/engine/network/Protocol.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 
 import { createTestServer } from '../support/fixtures.ts';
@@ -38,14 +40,14 @@ function createDropServer({ gameAPI, clients }: { gameAPI: Server['server']['gam
  * @param options client shape
  * @returns a mock ServerClient-shaped object
  */
-function createDroppableClient({ state, edict = { num: 1 } as unknown as ServerEdict }: { state: number; edict?: ServerEdict }): ServerClient {
+function createDroppableClient({ state, edict = { num: 1 } as unknown as ServerEdict, message = new SzBuffer(64, 'reliable') }: { state: number; edict?: ServerEdict; message?: SzBuffer }): ServerClient {
   return {
     num: 0,
     name: 'Player',
     state,
     edict,
     netconnection: {},
-    message: { writeByte() {}, writeShort() {}, writeString() {} },
+    message,
     clear(this: { state: number }) {
       this.state = ServerClient.STATE.FREE;
     },
@@ -109,5 +111,56 @@ void describe('Server.dropClient', () => {
 
     assert.deepEqual(printed, ['Client Player dropped\n']);
     assert.deepEqual(disconnected, []);
+  });
+
+  void describe('the reason it sends', () => {
+    /**
+     * Drops a client whose reliable message holds something already.
+     * @param fill Writes what waits in the message.
+     * @returns The bytes the client gets.
+     */
+    function dropWithPending(fill: (message: SzBuffer) => void): number[] {
+      const message = new SzBuffer(16, 'reliable');
+      const client = createDroppableClient({ state: ServerClient.STATE.CONNECTED, message });
+      const { sv } = createDropServer({ gameAPI: null, clients: [client] });
+      const sent: number[][] = [];
+
+      message.allowoverflow = true;
+      fill(message);
+      sv.net.CanSendMessage = () => true;
+      sv.net.SendMessage = (_socket, data) => {
+        sent.push([...new Uint8Array(data.data, 0, data.cursize)]);
+        return 1;
+      };
+
+      sv.dropClient(client, true, 'full');
+
+      assert.equal(sent.length, 1);
+
+      return sent[0];
+    }
+
+    const reason = [Protocol.svc.disconnect, ...Buffer.from('full'), 0];
+
+    void test('follows what waited already', () => {
+      assert.deepEqual(dropWithPending((message) => { message.writeByte(Protocol.svc.nop); }), [Protocol.svc.nop, ...reason]);
+    });
+
+    // An overflow starts the buffer again wherever the writer is: the client stopped at "Unknown server message 227".
+    void test('goes out alone after an overflow', () => {
+      assert.deepEqual(dropWithPending((message) => {
+        for (let count = 0; count < 9; count++) {
+          message.writeShort(227);
+        }
+      }), reason);
+    });
+
+    void test('goes out alone when it has no room behind what waits', () => {
+      assert.deepEqual(dropWithPending((message) => {
+        for (let count = 0; count < 14; count++) {
+          message.writeByte(Protocol.svc.nop);
+        }
+      }), reason);
+    });
   });
 });

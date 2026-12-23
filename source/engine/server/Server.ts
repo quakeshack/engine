@@ -404,11 +404,18 @@ export default class Server {
   }
 
   /**
-   * Removes a client from the server, tells it why, and tells the others that it is gone.
+   * Removes a client from the server, tells it why, and tells the others that it is gone. When its reliable message has
+   * overflowed, or has no room for the reason, the reason goes out alone: an overflow starts the buffer again in the
+   * middle of a message, which the client cannot read.
    * @param crash True when the client is dropped because of a failure, the game is not told it left.
    */
   dropClient(client: ServerClient, crash: boolean, reason: string): void {
     if (this.net.CanSendMessage(client.netconnection)) {
+      // the command, the text and its terminator
+      if (client.message.overflowed || !client.message.hasRoom(reason.length + 2)) {
+        client.message.clear();
+      }
+
       client.message.writeByte(Protocol.svc.disconnect);
       client.message.writeString(reason);
       this.net.SendMessage(client.netconnection, client.message);

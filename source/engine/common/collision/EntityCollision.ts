@@ -20,10 +20,11 @@ import {
   TriangleTraceContext,
 } from './CollisionStates.ts';
 import { CollisionTrace } from './CollisionTrace.ts';
+import { TriangleMoveBlocker } from './TriangleMoveBlocker.ts';
 import { pointContents as legacyPointContents } from './LegacyHullCollision.ts';
 import { EntityHulls } from './EntityHulls.ts';
 import type { ConsoleOutput } from '../Services.ts';
-import type { CollisionEdict } from './CollisionContracts.ts';
+import type { CollisionEdict, PlayerMoveBlocker } from './CollisionContracts.ts';
 
 type CollisionModel = BrushModel | MeshModel | AliasModel | SkeletalModel | object | null;
 
@@ -623,6 +624,16 @@ export class EntityCollision<TEdict extends CollisionEdict> {
     }
 
     return this.#clipMoveToTriangleState(state, start, mins, maxs, end);
+  }
+
+  /**
+   * Makes what player movement needs to run into a `SOLID_MESH` entity (`Pmove.addEntity`).
+   * @returns The entity's mesh, `null` for an entity that is a box to a player, as a model without collision geometry is.
+   */
+  createMoveBlocker(ent: TEdict): PlayerMoveBlocker | null {
+    const state = this._getEntityCollisionState(ent);
+
+    return state instanceof TriangleCollisionState ? new TriangleMoveBlocker(state, this.#host.time) : null;
   }
 
   /**
