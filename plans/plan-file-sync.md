@@ -263,23 +263,26 @@ stays open for the rest of G1):
 - 2026-12-23: the developer picked "Acknowledged entity deltas" as the next item (decision 21). Plan written:
   [entity-delta-acks.md](entity-delta-acks.md), its Q1 to Q3 decided. No code changed.
 - 2026-12-23: **"Acknowledged entity deltas" is done**, all six phases, on `entity-delta-acks` in the engine and both games.
-  Not merged. Next in G2: not decided.
+  Merged into `dev/2.0` the same day: quakeshack/engine#24 squashed (`1d7e2f54`), quakeshack/game#4 (`2408c91`) and
+  quakeshack/hellwave-game#3 (`77abbe1`) with merge commits. Next: "Before 2.0.0" below; in G2, not decided.
 
 ### Before 2.0.0
 
 A proposal of 2026-12-23, for the developer to correct. What changes the protocol or the game contract has to land before the
 release; everything else can come at any time.
 
-- [ ] [entity-delta-acks.md](entity-delta-acks.md): protocol 49, and the delivery of client events (contract). *Done on
-      its branch, waits for its PRs.*
-- [ ] The deprecated `ServerEngineAPI.Navigate` removed (contract). Nothing calls it, in the engine or either game.
-- [ ] Decide whether printing without a notify line becomes a print option now (contract; G2, "Features named by TODOs").
+- [x] [entity-delta-acks.md](entity-delta-acks.md): protocol 49, and the delivery of client events (contract). *Merged
+      2026-12-23.*
+- [x] The deprecated `ServerEngineAPI.Navigate` removed (contract). Nothing called it, in the engine or either game. *Done
+      2026-12-23.*
 - [ ] The browser checks quakeshack/engine#20 lists as not done, and the ones [many-npcs.md](many-npcs.md) leaves open.
 - [ ] `2.0.0-dev` becomes `2.0.0` (`package.json`, `package-lock.json`, `Def.productVersion`), then `dev/2.0` reaches `main` as
   a fast-forward in the engine and both games.
 
 Not gating: [reflections-structure.md](reflections-structure.md) (moves code only), splitting `NetworkDrivers.ts`, renaming
-`moveTypes` (in `source/shared/`, but no game uses it), the runtime fog API (only adds to the contract), area portals.
+`moveTypes` (in `source/shared/`, but no game uses it), the runtime fog API (only adds to the contract), area portals,
+printing without a notify line as a print option (G2, "Features named by TODOs"; decided 2026-12-23: an optional argument of
+`ConsolePrint` only adds to the contract, and `\x03` keeps working until then).
 
 Line references are as of `c831cc70`; the commits above moved none of those in G1 (checked), and
 F1 and F7 describe the code as it was before their fixes. The ones in sections C, F and G1 were
@@ -782,7 +785,7 @@ A proposal to discuss, not decisions.
   that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's
   snapshots), a protocol change. Fits with "More than 1k NPCs" (the overflow order is done).
   *Planned 2026-12-23: [entity-delta-acks.md](entity-delta-acks.md). A late datagram does the same damage as a lost one, and takes only one lost packet.*
-  *Done 2026-12-23 in six phases on the branch `entity-delta-acks` (protocol 49), not merged yet (engine#24): sequences and
+  *Done 2026-12-23 in six phases on the branch `entity-delta-acks` (protocol 49), merged as engine#24: sequences and
   acknowledgements, FTE's resend bits, client events with a delivery, redundant moves, `net_fakeloss`. The data channel
   repeats nothing any more, and the driver drops what the browser cannot send in time.*
 - **Every client is sent every player** (found 2026-12-23 by entity-delta-acks.md, from reading):
