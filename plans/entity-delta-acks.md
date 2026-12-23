@@ -6,22 +6,22 @@ Plan written 2026-12-23 on the branch `entity-delta-acks`, created from `dev/2.0
 
 - **All phases are done** (0 to 5, 2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
   `61d45dbd` on `main` (pushed), Phase 1 is `0f5391ee`, Phase 2 `e90172fc`, Phase 3 `6d6dce5a`,
-  with `6fd6dfe` in id1 and `d0d43e4` in Hellwave, Phase 4 `8c273c6e`, Phase 5 the commit after it. Nothing from
-  Phase 1 on is pushed, in none of the three.
+  with `6fd6dfe` in id1 and `d0d43e4` in Hellwave, Phase 4 `8c273c6e`, Phase 5 `7b0c6837`. All three
+  branches are pushed (2026-12-23).
+- **PRs, open, into `dev/2.0`**: quakeshack/game#4, quakeshack/hellwave-game#3, quakeshack/engine#24.
 
 Comes from G2 of [plan-file-sync.md](plan-file-sync.md) ("Acknowledged entity deltas") and is a non-goal of
 [entity-update-overflow.md](entity-update-overflow.md). It changes the protocol, so it belongs in 2.0.0.
 
 Q1 to Q3 decided the same day (see "Decisions").
 
-- **Next:** the PRs, into `dev/2.0` of each repository, the two games first. id1's has to keep `6fd6dfe` (a merge commit, not
+- **Next:** review and merge the PRs, the two games first. id1's has to keep `6fd6dfe` (a merge commit, not
   squashed): the engine's pointer names it. What nobody has checked yet is under "Verification" and "Left open" of Phase 5.
 - The protocol is 49 on this branch: a client and a server from before it refuse each other, so a dedicated server that
   still runs from an older build has to be rebuilt.
 - Phases 0, 1, 2 and 4 are engine only. Phase 3 touches both games, which have a branch `entity-delta-acks` too, from
   their `dev/2.0` (id1 `9e8a9dd`, Hellwave `a88d897`), checked out in `source/game/`. The three belong together: an engine
-  with `EventDelivery` does not type-check with a game that passes the boolean, nor the other way round. Push
-  the games before the engine, whose pointer names id1's commit.
+  with `EventDelivery` does not type-check with a game that passes the boolean, nor the other way round.
 
 ## Context
 

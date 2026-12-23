@@ -782,7 +782,7 @@ A proposal to discuss, not decisions.
   that client behind until the field changes again. Needs sequence numbers and acks (FTE's resend bits, Quake 3's
   snapshots), a protocol change. Fits with "More than 1k NPCs" (the overflow order is done).
   *Planned 2026-12-23: [entity-delta-acks.md](entity-delta-acks.md). A late datagram does the same damage as a lost one, and takes only one lost packet.*
-  *Done 2026-12-23 in six phases on the branch `entity-delta-acks` (protocol 49), not merged yet: sequences and
+  *Done 2026-12-23 in six phases on the branch `entity-delta-acks` (protocol 49), not merged yet (engine#24): sequences and
   acknowledgements, FTE's resend bits, client events with a delivery, redundant moves, `net_fakeloss`. The data channel
   repeats nothing any more, and the driver drops what the browser cannot send in time.*
 - **Every client is sent every player** (found 2026-12-23 by entity-delta-acks.md, from reading):
