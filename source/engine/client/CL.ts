@@ -2,7 +2,7 @@ import Q from '../../shared/Q.ts';
 import * as Def from '../common/Def.ts';
 import * as Protocol from '../network/Protocol.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
-import type { PmovePlayer } from '../common/Pmove.ts';
+import { Pmove, type PmovePlayer } from '../common/Pmove.ts';
 import type { ClientEdict } from './ClientEntities.ts';
 import { eventBus } from '../common/EventBus.ts';
 import { intermissionMode, solid } from '../../shared/Defs.ts';
@@ -16,7 +16,7 @@ import { BrushModel } from '../common/model/BSP.ts';
 import type { ServerController } from '../common/ServerController.ts';
 import Con from '../common/Console.ts';
 import clientCvars from './ClientCvars.ts';
-import { clientPmove } from './ClientPhysics.ts';
+import { clientCollision, clientPmove } from './ClientPhysics.ts';
 import Host from '../common/Host.ts';
 import Draw from './Draw.ts';
 
@@ -196,12 +196,12 @@ export default class CL {
 
   static Demos_f = class NextDemoCommand extends ConsoleCommand {
     run(): void {
-      if (CL.#clientDemos.demonum === -1) {
-        CL.#clientDemos.demonum = 1;
-      }
+      const demonum = clientStaticState.demonum === -1 ? 1 : clientStaticState.demonum;
 
+      // Disconnecting opens the menu, which stops the loop, so the place in it is set afterwards.
       CL.Disconnect();
-      CL.#clientDemos.playNext();
+      clientStaticState.demonum = demonum;
+      CL.NextDemo();
     }
   };
 
@@ -511,15 +511,15 @@ export default class CL {
         continue;
       }
 
-      const s = ent.solid;
-      if (s !== solid.SOLID_BSP && s !== solid.SOLID_BBOX && s !== solid.SOLID_SLIDEBOX) {
+      if (!Pmove.canBlock(ent)) {
         continue;
       }
 
-      const model = (s === solid.SOLID_BSP && ent.model instanceof BrushModel)
+      const model = (ent.solid === solid.SOLID_BSP && ent.model instanceof BrushModel)
         ? ent.model : null;
+      const mesh = ent.solid === solid.SOLID_MESH ? clientCollision.createMoveBlocker({ entity: ent }) : null;
 
-      pm.addEntity(ent, model);
+      pm.addEntity(ent, model, mesh);
     }
   }
 

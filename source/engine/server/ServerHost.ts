@@ -565,6 +565,9 @@ export default class ServerHost {
    * @param teamonly `say_team`: while the game is played in teams (`ServerGameInterface.usesTeams`), only the sender
    * and the clients the game calls the sender's teammates (`ServerGameInterface.areTeammates`) get it; a game without
    * teams, or with its teams off, sends it to everybody.
+   *
+   * A dedicated server prints every line to its console. The console of a listen server is its host's, a player who gets
+   * the lines meant for them like everyone else and must not read the other team's.
    */
   say(command: ConsoleCommand, teamonly: boolean, message?: string): void {
     if (command.forward() || !message || command.client === null) {
@@ -591,7 +594,9 @@ export default class ServerHost {
       this.sv.sendChatMessageToClient(client, sender.name, formattedMessage, false);
     }
 
-    this.sv.con.Print(`${sender.name}: ${formattedMessage}\n`);
+    if (this.#dedicated) {
+      this.sv.con.Print(`${sender.name}: ${formattedMessage}\n`);
+    }
   }
 
   sayTeam(command: ConsoleCommand, message?: string): void {

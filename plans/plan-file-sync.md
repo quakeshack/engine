@@ -217,7 +217,7 @@ stays open for the rest of G1):
   quakeshack/engine#20, quakeshack/game#3 (id1, merged first and not squashed: the engine's pointer names its head) and
   quakeshack/hellwave-game#2 (merged together with the engine; it also carries two game-entity-contract commits that had
   sat unpushed on Hellwave's local `main`). The browser checks still open are listed in the engine PR. Next: G2, broken
-  out plan by plan. Still open: the cleanup's Q3 under "Open questions".
+  out plan by plan. The cleanup's Q3 was decided in its Phase 3.
 - 2026-12-21: G2 began with "More than 1k NPCs" (decision 20): [many-npcs.md](many-npcs.md) written, its Q1 to Q3
   decided (a Hellwave horde, an engine `spawn` cheat, the sound limit above edict 4095 fixed as its Phase 1). No code
   changed.
@@ -271,6 +271,11 @@ stays open for the rest of G1):
   `dev/2.0`, not pushed; `npm run test:engine` 3705 of 3705, `npm run test:game`
   548 of 548, `npm run typecheck` 0 errors, ESLint clean on the changed files. Next: the
   developer decides on the other findings and goes through list B; then the rebase onto `main` and the version.
+- 2026-12-23: the developer decided to fix all findings before 2.0.0. F15, F16 and F18 to F21 fixed in the engine, on
+  `release-checks`, committed there; no game repo touched. Every fix has tests, and the tests of F15, F16, F18, F19, F20 and
+  F21 were seen to fail without it. Last run: engine tests 3743 of 3743, `npm run test:game` 548 of 548, `npm run typecheck` 0
+  errors, ESLint clean on the changed files, both production builds succeed. Checked in headless Chromium in two runs (results with
+  each finding below). Next: list B, then the rebase onto `main` and the version.
 
 ### Before 2.0.0
 
@@ -282,7 +287,7 @@ release; everything else can come at any time.
 - [x] The deprecated `ServerEngineAPI.Navigate` removed (contract). Nothing called it, in the engine or either game. *Done
       2026-12-23.*
 - [x] F22 below: the backlog limit of the data channel dropped datagrams without congestion (new in 2.0). *Fixed 2026-12-23,
-      `22d65415` on the branch `release-checks`.* The other findings below are older and need not gate (a proposal).
+      `22d65415` on the branch `release-checks`.* The other findings below are fixed too, at the developer's request.
 - [ ] The browser checks quakeshack/engine#20, [many-npcs.md](many-npcs.md) and [entity-delta-acks.md](entity-delta-acks.md)
       leave open: one list, "Browser checks before 2.0.0" below. *Headless ones done 2026-12-23; the developer's (list B) are open.*
 - [ ] The engine's `dev/2.0` rebased onto `main` first: `main` has `61d45dbd` (the fix for vanishing game fields, on its own there),
@@ -374,7 +379,7 @@ given for F15 and F17 to F20 and F22 were confirmed in the source). Sounds were 
 - [ ] B8. Firefox and Safari (A5).
 - [ ] B9. A look at the thunderbolt's view model in Hellwave: is the red-edged band at its right meant to be there (from A11)?
 
-**Found by these runs** (numbers go on from section F; F22 and F17 are fixed, the others are not). F22 is new in 2.0. The code
+**Found by these runs** (numbers go on from section F; all are fixed). F22 is new in 2.0. The code
 behind F15 and F17 to F20 is the same in `main`; F16 and F21 were not compared:
 
 - **F22. The backlog limit drops datagrams on a perfect network.** `PeerRelay.pump` forwards all the worker has sent in one task, and
@@ -399,9 +404,16 @@ behind F15 and F17 to F20 is the same in `main`; F16 and F21 were not compared:
   or different 4 s after the link was good again.*
 - **F15. A demo loop repeats one demo.** `client.signon` calls `M.CloseMenu()`, and `M.ReturnToGame()` then always writes back the
   `demonum` saved when a menu was last opened, also when none is open, over the one `playNext()` has just advanced. After a loop,
-  a plain `playdemo` goes on into the loop as well. *Suggestion: restore it only when the menu was open.*
+  a plain `playdemo` goes on into the loop as well. *Fixed 2026-12-23: the menu gives back only a place it took from a demo that was
+  playing, and forgets it when the client disconnects; `demos` sets its place after disconnecting. That uncovered a second bug: every demo
+  after the first played in about 1.3 s instead of 7, because the signon of the last demo tied the new one's clock to the old
+  time (`ClientDemos.startPlayback` starts the signon over). Tests: `menu.test.ts`, "the menu and a demo loop"; `client-demos.test.ts`, "every demo of a
+  loop plays by its own clock". Browser: b, c, a, b, c, a, each as long as with `playdemo`. A menu left open when a demo ends still
+  ends the loop, as before.*
 - **F16. `quit` late in a map load throws.** The world model's load goes on after `GL` is shut down (`GLTexture.upload` reads
-  `createTexture` of null). The page is ending anyway: an error in the console, nothing else.
+  `createTexture` of null). The page is ending anyway: an error in the console, nothing else. *Fixed 2026-12-23: the precache chain in
+  `ClientServerCommandHandlers.ts` stops once the host is down. Test: `client-server-command-handlers.test.ts`, "quitting while the map
+  loads". Browser: `quit` at delays from 1 to 2100 ms after `map e1m1`, no error.*
 - **F17. A player who runs along a world axis stands.** id1's `PlayerEntity._stateAssertStanding` asks for a velocity in x *and* y
   where it means *or*. Other players see it, in Hellwave too. *Fixed 2026-12-23 in id1, `72a22bd` on its branch
   `release-checks`. Test: `player-weapons.test.ts`, "standing turns into
@@ -409,12 +421,25 @@ behind F15 and F17 to F20 is the same in `main`; F16 and F21 were not compared:
 - **F18. A client dropped for an overflow is not told why.** `Server.dropClient` appends its reason to the overflowed buffer, which starts in
   the middle of a message: the client stops at `Unknown server message 227`. Reached with 1000 monsters spawned in one frame
   (Hellwave sends `monsters_total` reliably for each, about 21 bytes; 700 fit): entity-delta-acks.md, "Found on the way" 7, with
-  spawns instead of kills.
+  spawns instead of kills. *Fixed 2026-12-23: the buffer is cleared before the reason when it overflowed or has no room for it. The
+  overflow itself is as it was. Test: `server-drop-client.test.ts`, "the reason it sends". Browser: 1000 monsters in one frame, the client reads
+  "Connectivity issues, too many messages".*
 - **F19. Players walk through `SOLID_MESH` entities.** The physents of server and client take `SOLID_BSP`, `SOLID_BBOX` and
   `SOLID_SLIDEBOX` only. Tried with a `misc_model`; Chthon and Shub-Niggurath are `SOLID_MESH` too (not tried). Traces do hit them.
+  *Fixed 2026-12-23: players run into the triangles, not the box, on the server and in prediction (`collision/TriangleMoveBlocker.ts`, an exact
+  sweep; docs/skeletal-models.md, "Collision"). An entity without a size does not block (Chthon before he rises). Tests:
+  `player-mesh-movement.test.ts`, among them 5000 random moves against a cube as a mesh and as a box, which end in the same place. Browser: walking into,
+  sliding along, jumping and dropping onto a box, server and client at the same place, also with the server in its worker. Only looked at
+  lightly: the risen Chthon, who moves (client and server up to 9 units apart while he pushes the player). Not tried: Shub-Niggurath, and the
+  cost of large animated meshes.*
 - **F20. The host of a listen server reads every team's chat**, and every line twice: `ServerHost.say` prints each line to the server's
-  console, which on a listen server is the host's.
-- **F21. A guest is not told that the host quit**: "lost server connection" instead of "Server shutting down". Not looked into.
+  console, which on a listen server is the host's. *Fixed 2026-12-23: only a dedicated server prints chat to its console. Test:
+  `server-host.test.ts`, "the console of the server". Browser: the other team's `say_team` does not show, `say` shows once.*
+- **F21. A guest is not told that the host quit**: "lost server connection" instead of "Server shutting down". *Fixed 2026-12-23. The page
+  closed its guests before the worker's goodbye came, closing a peer connection threw away what was on its way, the master server's
+  `session-closed` could overtake it, and messages waiting on a closed socket were not read. Now the relay says goodbye itself and the
+  connection closes after delivery (docs/webrtc.md, "Closing"). Tests: `peer-relay.test.ts`, `network-drivers.test.ts`. Browser: the
+  guest reads it 0.6 s after `quit` and after `disconnect`, stays through a `changelevel`, and is dropped by `map`, with the same message.*
 
 Not a browser check, but from the same lists: `hw_doom.nav` is out of date (version 3, N3; the command `nav` on the running map
 rebuilds it). And one that none of the three lists has: game-entity-contract.md Phase 3 parked its run for the developer (on e1m1 a
@@ -1003,9 +1028,8 @@ sessions after that commit work from it, and the last of them deletes it.
 
 ## Open questions
 
-1. **The cleanup**, one question left at the end of
-   [engine-structure-cleanup.md](engine-structure-cleanup.md): Q3 (Phase 3) where the character code
-   names live. Q1 and Q2 were answered in Phases 1 and 2.
+None. The cleanup's Q1 to Q3 were answered in its Phases 1 to 3 (the character code names live in
+`source/shared/CharacterCodes.ts`).
 
 Answered 2026-12-21: F14 (decision 15). Answered 2026-12-19: `cl_areaportals` (decision 12), more than 1k NPCs (13), the contract's Q6 (10),
 F12 and F13 (11).

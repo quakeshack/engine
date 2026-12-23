@@ -157,7 +157,9 @@ a game for several players are accepted on the page, by the same `WebRTCDriver` 
 gives each of them a socket on the channel to the worker and carries the packets in both directions every 8 ms,
 reliable and unreliable kept apart; to the server a relayed player is a client like any other, with the address of
 the peer. A player who leaves is dropped on the server, and one the server drops (a kick, a level change that
-fails, the server shutting down) is disconnected on the page. The relay also does what the server does for its own
+fails, the server shutting down) is disconnected on the page. When the game ends on the page (`quit`, `disconnect`, the
+worker gone) the relay carries what the server still had to say and then says goodbye itself, "Server shutting down": the
+worker's own goodbye would come after the connections are closed. The relay also does what the server does for its own
 network layer in the page's thread: it starts listening when a game for more than one player begins and stops when
 it ends, following the server's state; a `listen` typed by hand stays until the server changes.
 

@@ -580,7 +580,7 @@ export class CollisionState<TEdict extends CollisionEdict> {
   }
 }
 
-interface TriangleCollisionAdapter {
+export interface TriangleCollisionAdapter {
   readonly triangleCount: number;
 
   getTriangleVertexIndices(triangleIndex: number): readonly [number, number, number] | null;

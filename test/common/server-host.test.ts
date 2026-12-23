@@ -536,6 +536,37 @@ void describe('ServerHost', () => {
     });
   });
 
+  void describe('the console of the server', () => {
+    /**
+     * A player says something to their team.
+     * @param dedicated Whether the server is a dedicated one, or a listen server whose console is its host's.
+     * @returns What the server printed to its console.
+     */
+    function consoleAfterChat(dedicated: boolean): string[] {
+      const printed: string[] = [];
+      const sv = createTestServer({ con: { Print: (text: string) => { printed.push(text); }, DPrint() {}, PrintWarning() {}, PrintError() {}, PrintSuccess() {}, StartCapturing() {}, StopCapturing: () => '' } });
+      const { serverHost } = createTestServerHost({ server: sv, host: { dedicated } });
+      const sender = asClient({ name: 'red', state: ServerClient.STATE.SPAWNED, edict: {} });
+
+      sv.svs.maxclients = 1;
+      sv.svs.clients = [sender];
+      sv.server.gameAPI = {} as Server['server']['gameAPI'];
+      sv.sendChatMessageToClient = () => {};
+      serverHost.sayTeam(asCommand({ client: sender, forward: () => false }), 'regroup');
+
+      return printed;
+    }
+
+    // It is the console of the player who hosts: they read the other team's chat there, and their own lines twice.
+    void test('shows no chat on a listen server', () => {
+      assert.deepEqual(consoleAfterChat(false), []);
+    });
+
+    void test('shows the chat on a dedicated server', () => {
+      assert.deepEqual(consoleAfterChat(true), ['red: regroup\n']);
+    });
+  });
+
   void describe('InitIdentityCommands', () => {
     void test('registers name and color for a server that has no client sharing its command table', () => {
       const { serverHost } = createFrameHost();

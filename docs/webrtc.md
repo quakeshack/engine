@@ -85,6 +85,15 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
         *   The format is in `source/engine/network/DatagramAcks.ts`.
 *   **Protocol**:
     *   Encapsulates the standard Quake network protocol (3-byte header) over the DataChannel.
+*   **Closing**:
+    *   A side that closes a connection closes the reliable channel first, which delivers what was sent on it, and the
+        `RTCPeerConnection` after that (at the latest after `CLOSE_TIMEOUT_MS`): closing the connection right away
+        throws away the reason of a disconnect.
+    *   When the host ends the game, `PeerRelay` tells the guests ("Server shutting down"), because the page closes their
+        connections before the worker's own goodbye arrives (`docs/server-worker.md`, "Hosting for other players").
+    *   The master server's `session-closed` can be faster than that goodbye, so a guest whose reliable channel is still
+        open waits `SESSION_CLOSED_GRACE_MS` for it.
+    *   Messages that arrived before the connection ended are still read (`NET.GetMessage`).
 *   **Signaling socket lifetime**: the driver's own signaling WebSocket is open only while something
     needs it: a hosted session (or one being created), or a joined client's socket that is not
     disconnected yet (a joined client learns through it that its host left, by `peer-left`). When the

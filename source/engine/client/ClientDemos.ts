@@ -153,6 +153,10 @@ export default class ClientDemos {
     this.demoplayback = true;
     // eslint-disable-next-line require-atomic-updates
     clientStaticState.state = clientConnectionState.connected;
+    // A demo loop does not disconnect between two demos. The signon of the last one would tie the clock of this one to
+    // the last one's time, and it would play as fast as it can to catch up.
+    // eslint-disable-next-line require-atomic-updates
+    clientStaticState.signon = 0;
     this.forcetrack = 0;
 
     let index: number;

@@ -2,8 +2,6 @@ import type { ClientEventValue, SerializedData } from '../../shared/GameInterfac
 import type { GameTrace } from '../common/GameApiSupport.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
 import type { JointAdjustments } from '../common/model/JointAdjustments.ts';
-import type { BrushModel } from '../common/model/BSP.ts';
-import type { Pmove } from '../common/Pmove.ts';
 
 import Vector, { Quaternion } from '../../shared/Vector.ts';
 import * as Def from '../common/Def.ts';
@@ -954,26 +952,6 @@ export default class ClientEntities {
 
     for (let i = 0; i < Def.limits.beams; i++) {
       this.beams[i] = new ClientBeam();
-    }
-  }
-
-  setSolidEntities(pmove: Pmove): void {
-    pmove.clearEntities();
-
-    for (const clent of this.iterateEntities()) {
-      if (clent.num === 0 || clent.model === null) {
-        continue;
-      }
-
-      // Only solid entities participate in player movement collision.
-      // SOLID_TRIGGER and SOLID_NOT entities must not block the player.
-      const s = clent.solid;
-      if (s !== solid.SOLID_BSP && s !== solid.SOLID_BBOX && s !== solid.SOLID_SLIDEBOX) {
-        continue;
-      }
-
-      const brushModel = s === solid.SOLID_BSP ? clent.model as BrushModel : null;
-      pmove.addEntity(clent, brushModel);
     }
   }
 

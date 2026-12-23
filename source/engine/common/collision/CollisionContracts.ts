@@ -34,6 +34,22 @@ export interface CollisionEdict {
 }
 
 /**
+ * The geometry of an entity that player movement cannot trace as a box or a brush model, i.e. a mesh (`SOLID_MESH`).
+ * `EntityCollision.createMoveBlocker` makes one.
+ */
+export interface PlayerMoveBlocker {
+  /**
+   * Trace a player's box, `mins` to `maxs` around its origin, through the world against this geometry.
+   */
+  tracePlayerMove(start: Vector, end: Vector, mins: Vector, maxs: Vector): Trace;
+
+  /**
+   * Check whether a player's box can occupy the given position.
+   */
+  testPlayerPosition(position: Vector, mins: Vector, maxs: Vector): boolean;
+}
+
+/**
  * Collision entity contract used by movement code.
  */
 export interface PlayerCollisionEntity {

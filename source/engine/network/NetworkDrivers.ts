@@ -155,6 +155,8 @@ type WebSocketSocketState = ClientWebSocketSocketState | ServerWebSocketSocketSt
 type WebRTCSocketState = {
   kind: 'webrtc';
   dataChannels: Map<string, DataChannelPair>;
+  /** Ends the socket of a guest whose session was closed, unless the data channel does so before. */
+  hostGoodbyeTimer: ReturnType<typeof setTimeout> | null;
   isHost: boolean;
   onSignalingReady?: () => void;
   peerConnections: Map<string, RTCPeerConnection>;
@@ -237,6 +239,7 @@ function createWebRTCSocketState(options: {
   return {
     kind: 'webrtc',
     dataChannels: new Map(),
+    hostGoodbyeTimer: null,
     isHost,
     peerConnections: new Map(),
     peerId,
@@ -872,6 +875,7 @@ export class WebSocketDriver extends BaseDriver {
 
     if (socketState !== null) {
       WebSocketDriver.#ClearDelays(socketState);
+      socketState.receiveQueue.length = 0;
     }
 
     qsocket.state = QSocket.STATE_DISCONNECTED;
@@ -1072,6 +1076,15 @@ export class WebRTCDriver extends BaseDriver {
    * not count (`#backlogBeforeTask`), so a burst goes out whole or not at all.
    */
   static readonly MAX_UNRELIABLE_BACKLOG = 4000;
+
+  /** What a browser reports as an error when the other side has closed the connection on purpose (RFC 4960, 3.3.10.12). */
+  static readonly SCTP_USER_INITIATED_ABORT = 12;
+
+  /** How long a closed connection may take to deliver its last reliable messages before it is cut off. */
+  static readonly CLOSE_TIMEOUT_MS = 2000;
+
+  /** How long a guest whose session was closed waits for the host's last words on the data channel. */
+  static readonly SESSION_CLOSED_GRACE_MS = 1000;
 
   /**
    * Host-side caps for out-of-band connections, enforced locally regardless of what the master
@@ -1647,6 +1660,12 @@ export class WebRTCDriver extends BaseDriver {
    * @param qsocket The socket that ended.
    */
   #MarkDisconnected(qsocket: QSocket): void {
+    const socketData = getWebRTCSocketState(qsocket);
+
+    if (socketData !== null) {
+      WebRTCDriver.#StopWaitingForHost(socketData);
+    }
+
     qsocket.state = QSocket.STATE_DISCONNECTED;
     this.#ReleaseUnneededSignaling();
   }
@@ -2089,8 +2108,27 @@ export class WebRTCDriver extends BaseDriver {
     this.peerId = null;
     this.isHost = false;
 
-    if (sock !== null) {
-      this.#MarkDisconnected(sock);
+    if (sock === null) {
+      return;
+    }
+
+    const socketData = getWebRTCSocketState(sock);
+
+    // The master server can be faster than the host's own goodbye, which is on its way on the data channel. The channel
+    // closes after it, and ends the socket then.
+    if (socketData !== null && this.CanSendMessage(sock)) {
+      WebRTCDriver.#StopWaitingForHost(socketData);
+      socketData.hostGoodbyeTimer = setTimeout(() => { this.#MarkDisconnected(sock); }, WebRTCDriver.SESSION_CLOSED_GRACE_MS);
+      return;
+    }
+
+    this.#MarkDisconnected(sock);
+  }
+
+  static #StopWaitingForHost(socketData: WebRTCSocketState): void {
+    if (socketData.hostGoodbyeTimer !== null) {
+      clearTimeout(socketData.hostGoodbyeTimer);
+      socketData.hostGoodbyeTimer = null;
     }
   }
 
@@ -2228,7 +2266,14 @@ export class WebRTCDriver extends BaseDriver {
     };
 
     channel.onerror = (event) => {
-      this.net.con.PrintError(`WebRTCDriver: Data channel error with ${peerId}: ${event.error.message} (${event.error.errorDetail})\n`);
+      const message = `WebRTCDriver: Data channel error with ${peerId}: ${event.error.message} (${event.error.errorDetail})\n`;
+
+      if (event.error.sctpCauseCode === WebRTCDriver.SCTP_USER_INITIATED_ABORT) {
+        this.net.con.DPrint(message);
+      } else {
+        this.net.con.PrintError(message);
+      }
+
       this.#MarkDisconnected(sock);
     };
 
@@ -2717,6 +2762,60 @@ export class WebRTCDriver extends BaseDriver {
     this.#ForceClose(qsocket);
   }
 
+  /**
+   * Lets go of every peer connection of a socket this side closes. The connections end on their own, see
+   * `#CloseAfterDelivery`; the socket is free for another connection at once.
+   */
+  static #ReleasePeerConnections(socketData: WebRTCSocketState): void {
+    WebRTCDriver.#StopWaitingForHost(socketData);
+
+    for (const [peerId, peerConnection] of socketData.peerConnections) {
+      WebRTCDriver.#CloseAfterDelivery(peerConnection, socketData.dataChannels.get(peerId));
+    }
+
+    socketData.peerConnections.clear();
+    socketData.dataChannels.clear();
+    socketData.receiveQueue.length = 0;
+  }
+
+  /**
+   * Closes a connection once the other side has the reliable messages sent so far. `RTCPeerConnection.close()` throws
+   * away what is still on its way, the reason of a disconnect for one; a data channel delivers it before it closes.
+   *
+   * It outlives the driver's `Shutdown` on purpose, by `CLOSE_TIMEOUT_MS` at most: the player who quits is the one whose
+   * guests have to hear of it.
+   */
+  static #CloseAfterDelivery(peerConnection: RTCPeerConnection, channels: DataChannelPair | undefined): void {
+    // The socket may belong to another connection by the time one of these would fire.
+    peerConnection.onconnectionstatechange = null;
+    peerConnection.ondatachannel = null;
+    peerConnection.onicecandidate = null;
+
+    for (const channel of [channels?.reliable, channels?.unreliable]) {
+      if (channel !== undefined) {
+        channel.onopen = null;
+        channel.onclose = null;
+        channel.onerror = null;
+        channel.onmessage = null;
+      }
+    }
+
+    const reliable = channels?.reliable;
+
+    if (reliable === undefined || reliable.readyState !== 'open') {
+      peerConnection.close();
+      return;
+    }
+
+    const timeout = setTimeout(() => { peerConnection.close(); }, WebRTCDriver.CLOSE_TIMEOUT_MS);
+
+    reliable.onclose = () => {
+      clearTimeout(timeout);
+      peerConnection.close();
+    };
+    reliable.close();
+  }
+
   #ForceClose(qsocket: QSocket): void {
     const socketData = getWebRTCSocketState(qsocket);
 
@@ -2725,12 +2824,7 @@ export class WebRTCDriver extends BaseDriver {
       return;
     }
 
-    for (const peerConnection of socketData.peerConnections.values()) {
-      peerConnection.close();
-    }
-
-    socketData.peerConnections.clear();
-    socketData.dataChannels.clear();
+    WebRTCDriver.#ReleasePeerConnections(socketData);
 
     const isSessionSocket = socketData.isHost || (!this.isHost && socketData.sessionId === this.sessionId);
 
@@ -2819,12 +2913,7 @@ export class WebRTCDriver extends BaseDriver {
       const socketData = sock === undefined ? null : getWebRTCSocketState(sock);
 
       if (sock !== undefined && sock.driver === this && socketData !== null) {
-        for (const peerConnection of socketData.peerConnections.values()) {
-          peerConnection.close();
-        }
-
-        socketData.peerConnections.clear();
-        socketData.dataChannels.clear();
+        WebRTCDriver.#ReleasePeerConnections(socketData);
         sock.state = QSocket.STATE_DISCONNECTED;
       }
     }

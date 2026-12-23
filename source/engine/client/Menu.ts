@@ -23,6 +23,8 @@ import { com } from './PageServices.ts';
 // all -- e.g. mid-gameplay. There's nothing to show without a game running, so bring the main
 // menu back up rather than leaving the player at a blank/console-backdrop screen.
 eventBus.subscribe('client.disconnected', () => {
+  M.ForgetPausedDemoLoop();
+
   if (M.menuStack.isEmpty()) {
     M.Menu_Main_f();
   }
@@ -105,7 +107,8 @@ export default class M {
   static overlayNoticeId: string | null = null;
   static overlayNoticeLines: string[] = [];
 
-  static #saveDemonum = 0; // THIS IS THE REASON WHY I HATE UNINITIALIZED PROPERTIES, this line was missing and it quietly caused some NaNs deep in the demo code…
+  /** Where the demo loop goes on once the menu that was opened over its demo closes, `null` while no menu pauses a loop. */
+  static #pausedDemonum: number | null = null;
 
   /**
    * The virtual drawing-space the current page draws in -- the current page's own `viewport`
@@ -459,7 +462,16 @@ export default class M {
     Key.destination = KeyDestination.game;
     // Restore the demo-loop cursor paused (set to -1 in Menu_Main_f) when the menu was opened
     // over a playing demo, so ClientDemos can naturally advance to the next one when it ends.
-    clientStaticState.demonum = M.#saveDemonum;
+    // Without such a menu the cursor is the loop's own: this also runs at every signon of every demo.
+    if (M.#pausedDemonum !== null) {
+      clientStaticState.demonum = M.#pausedDemonum;
+      M.#pausedDemonum = null;
+    }
+  }
+
+  /** Drops the demo loop a menu had paused, because the demo it was opened over is gone. */
+  static ForgetPausedDemoLoop(): void {
+    M.#pausedDemonum = null;
   }
 
   /**
@@ -549,7 +561,7 @@ export default class M {
     }
 
     if (Key.destination !== KeyDestination.menu) {
-      M.#saveDemonum = clientStaticState.demonum;
+      M.#pausedDemonum = clientStaticState.demoplayback ? clientStaticState.demonum : null;
       clientStaticState.demonum = -1;
     }
     Key.destination = KeyDestination.menu;

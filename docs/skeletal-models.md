@@ -330,6 +330,10 @@ An entity with a skeletal model is a box for traces, like any other, unless it i
 posed triangles, as an MDL is. Its model has to be precached with `ServerEngineAPI.PrecacheModel(name, { meshCollision: true })`,
 or the server keeps no mesh, traces the bounding box and warns once (`docs/game-module-contract.md`).
 
+- **Players run into the same triangles**, on the server and in the client's prediction
+  (`source/engine/common/collision/TriangleMoveBlocker.ts`): their box is swept against each one exactly, so edges and corners stop
+  it too, and an opening in a mesh is open. Monsters are stopped by the entity's bounding box. An entity whose `mins` and `maxs` are
+  the same does not stop players. This holds for every kind of model that is `SOLID_MESH`.
 - **The pose is the entity's `frame`**, clamped to the model. The server skins every frame of the model once, the first time it is
   traced (as an MDL keeps every frame's vertices), and indexes the triangles over all frames, so a trace only looks its frame up. A
   sequence the entity plays (`sequence`, `animtime`) and joint rotations a client game adds are not seen, as for tags on the server.
