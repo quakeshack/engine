@@ -239,6 +239,10 @@ function parseServerData() {
 
     return { models, sounds };
   })().then(({ models, sounds }) => {
+    if (Host.isdown) {
+      return;
+    }
+
     clientRuntimeState.model_precache.length = 0;
     clientRuntimeState.sound_precache.length = 0;
 
@@ -281,6 +285,13 @@ function parseServerData() {
       clientRuntimeState.clientEntities.deserialize(clientRuntimeState.loadClientData[2]);
     }
     clientRuntimeState.loadClientData = null;
+  }).catch((error: unknown) => {
+    // The player quit while the map was loading: the load went on without the renderer and failed for that alone.
+    if (Host.isdown) {
+      return;
+    }
+
+    throw error;
   });
 }
 
@@ -1164,8 +1175,6 @@ export function parseServerMessage() {
       CL.SignonReply();
     }
   }
-
-  // clientRuntimeState.clientEntities.setSolidEntities(clientPmove);
 
   if (clientCvars.shownet.value === 2) {
     Con.Print(`net: (${net.message.cursize}) ${messages.join(', ')}\n`);

@@ -131,18 +131,25 @@ export default class NET {
     sock.Close();
   }
 
+  /**
+   * Reads the next message of a connection into `message`. What arrived before the other side closed the connection is
+   * still read: its last message says why.
+   * @param sock The connection.
+   * @returns 1 for a reliable message, 2 for an unreliable one, 0 when none waits, -1 when the connection is gone.
+   */
   GetMessage(sock: QSocket | null): number {
     if (sock === null) {
       return -1;
     }
 
-    if (sock.state === QSocket.STATE_DISCONNECTED) {
+    this.time = this.sys.FloatTime();
+    const wasDisconnected = sock.state === QSocket.STATE_DISCONNECTED;
+    const result = sock.GetMessage();
+
+    if (result === 0 && wasDisconnected) {
       this.con.DPrint('this.GetMessage: disconnected socket\n');
       return -1;
     }
-
-    this.time = this.sys.FloatTime();
-    const result = sock.GetMessage();
 
     if (sock.driver instanceof LoopDriver) {
       if (result === 0) {

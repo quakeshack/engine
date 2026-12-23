@@ -9,32 +9,39 @@ import ClientConnection from '../../source/engine/client/ClientConnection.ts';
 import ClientDemos from '../../source/engine/client/ClientDemos.ts';
 import { clientRuntimeState, clientStaticState } from '../../source/engine/client/ClientState.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
+import Host from '../../source/engine/common/Host.ts';
 import '../support/consoleBridge.ts';
 import { runConsoleCommand } from '../support/consoleCommands.ts';
 import { engineMocks } from '../support/engineMocks.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 
 /**
- * Builds a synthetic current-format demo file with a single message.
+ * Builds a synthetic current-format demo file.
  * @param payload Demo message payload.
+ * @param count How many times the file has the message.
  * @returns Encoded demo file bytes.
  */
-function createDemoFile(payload: Uint8Array): ArrayBuffer {
+function createDemoFile(payload: Uint8Array, count = 1): ArrayBuffer {
   const trackString = '0\n';
-  const demoFile = new ArrayBuffer(trackString.length + 16 + payload.length);
+  const messageLength = 16 + payload.length;
+  const demoFile = new ArrayBuffer(trackString.length + messageLength * count);
   const bytes = new Uint8Array(demoFile);
 
   for (let index = 0; index < trackString.length; index++) {
     bytes[index] = trackString.charCodeAt(index);
   }
 
-  const view = new DataView(demoFile, trackString.length, 16);
-  view.setUint32(0, payload.length, true);
-  view.setFloat32(4, 1.0, true);
-  view.setFloat32(8, 2.0, true);
-  view.setFloat32(12, 3.0, true);
+  for (let message = 0; message < count; message++) {
+    const offset = trackString.length + messageLength * message;
+    const view = new DataView(demoFile, offset, 16);
 
-  bytes.set(payload, trackString.length + 16);
+    view.setUint32(0, payload.length, true);
+    view.setFloat32(4, 1.0, true);
+    view.setFloat32(8, 2.0, true);
+    view.setFloat32(12, 3.0, true);
+
+    bytes.set(payload, offset + 16);
+  }
 
   return demoFile;
 }
@@ -241,6 +248,52 @@ void describe('ClientDemos', () => {
 
       resetClientDemoState();
     });
+  });
+
+  // Regression: the signon of the first demo was still there when the second began, so its clock started at the time the
+  // first had reached, and everything in it was overdue: a demo of 8 seconds was over in one.
+  void test('every demo of a loop plays by its own clock', async () => {
+    resetClientDemoState();
+
+    const clientDemos = new ClientDemos();
+    clientStaticState.bindClientDemos(clientDemos);
+    const { mtime } = clientRuntimeState.clientMessages;
+
+    /** Reads a message with the server time in it, as the parser does. */
+    const readMessage = (time: number): void => {
+      assert.equal(clientDemos.getMessage(), 1);
+      mtime[0] = time;
+    };
+
+    await withMockClientRegistry(createMockClientRegistry(clientDemos, createDemoFile(new Uint8Array([Protocol.svc.nop]), 4)), async () => {
+      clientDemos.startDemos(['first', 'second']);
+      await nextTurn();
+
+      readMessage(1.0);
+      clientStaticState.signon = 4;
+      Host.realtime = 100;
+      assert.equal(clientDemos.getMessage(), 0, 'the clock starts with the first demo');
+      Host.realtime = 200;
+
+      for (const time of [50.0, 51.0, 52.0]) {
+        readMessage(time);
+      }
+
+      assert.equal(clientDemos.getMessage(), 0, 'the file has ended');
+      await nextTurn();
+      assert.equal(clientDemos.demoplayback, true);
+
+      readMessage(1.0);
+      clientStaticState.signon = 4;
+      assert.equal(clientDemos.getMessage(), 0, 'the clock starts again with the second demo');
+      Host.realtime = 200.1;
+      readMessage(1.2);
+      assert.equal(clientDemos.getMessage(), 0, 'the next message is not due yet');
+      Host.realtime = 200.3;
+      readMessage(1.4);
+    });
+
+    resetClientDemoState();
   });
 
   void describe('stopdemo', () => {

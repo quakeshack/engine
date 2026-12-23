@@ -609,7 +609,7 @@ class MockRTCDataChannel {
   onerror: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
   sentMessages: ArrayBuffer[] = [];
-  /** Bytes the network has not taken yet; a test sets it. */
+  /** Bytes the network has not taken yet: grows with every send, as in a browser, and a test sets it to let them go. */
   bufferedAmount = 0;
 
   constructor(label: string, options: object = {}) {
@@ -623,6 +623,7 @@ class MockRTCDataChannel {
     }
 
     this.sentMessages.push(data);
+    this.bufferedAmount += data.byteLength;
   }
 
   close() {
@@ -987,7 +988,7 @@ void describe('WebRTCDriver out-of-band (probe) connections', () => {
  * established: the master server only ever relays the host's offer, so that is all it takes.
  * @param callback
  */
-async function withJoinedClientScenario(callback: (scenario: { driver: WebRTCDriver, ws: MockSignalingWebSocket, sock: QSocket, hostConnection: MockRTCPeerConnection, createdWebSockets: MockSignalingWebSocket[] }) => Promise<void> | void) {
+async function withJoinedClientScenario(callback: (scenario: { net: NET, driver: WebRTCDriver, ws: MockSignalingWebSocket, sock: QSocket, hostConnection: MockRTCPeerConnection, createdWebSockets: MockSignalingWebSocket[] }) => Promise<void> | void) {
   const net = createTestNetwork();
   const createdWebSockets: MockSignalingWebSocket[] = [];
   const createdPeerConnections: MockRTCPeerConnection[] = [];
@@ -1006,7 +1007,7 @@ async function withJoinedClientScenario(callback: (scenario: { driver: WebRTCDri
     await deliverSignalingMessage(ws, { type: 'offer', fromPeerId: 'hostpeer', offer: { type: 'offer', sdp: 'mock-offer-sdp' } });
     await flushMicrotasks();
 
-    await callback({ driver, ws, sock, hostConnection: createdPeerConnections.at(-1)!, createdWebSockets });
+    await callback({ net, driver, ws, sock, hostConnection: createdPeerConnections.at(-1)!, createdWebSockets });
   } finally {
     driver?.Shutdown();
     restoreGlobals();
@@ -1039,38 +1040,193 @@ void describe('WebRTCDriver joined client and peer-left', () => {
   });
 });
 
-void describe('WebRTCDriver backlog', () => {
-  /**
-   * Opens the two data channels the host would, on the joined client's side.
-   * @param hostConnection The client's connection to the host.
-   * @returns Both channels.
-   */
-  function openDataChannels(hostConnection: MockRTCPeerConnection): { reliable: MockRTCDataChannel; unreliable: MockRTCDataChannel } {
-    const reliable = new MockRTCDataChannel('reliable');
-    const unreliable = new MockRTCDataChannel('unreliable');
+/**
+ * Opens the two data channels the host would, on the joined client's side.
+ * @param hostConnection The client's connection to the host.
+ * @returns Both channels.
+ */
+function openDataChannels(hostConnection: MockRTCPeerConnection): { reliable: MockRTCDataChannel; unreliable: MockRTCDataChannel } {
+  const reliable = new MockRTCDataChannel('reliable');
+  const unreliable = new MockRTCDataChannel('unreliable');
 
-    for (const channel of [reliable, unreliable]) {
-      hostConnection.ondatachannel!({ channel });
-      channel.onopen!();
-    }
-
-    return { reliable, unreliable };
+  for (const channel of [reliable, unreliable]) {
+    hostConnection.ondatachannel!({ channel });
+    channel.onopen!();
   }
 
+  return { reliable, unreliable };
+}
+
+// `RTCPeerConnection.close()` throws away what is still on its way: the reason of a disconnect did not arrive.
+void describe('WebRTCDriver closing a connection', () => {
+  /**
+   * Has the channel close as in a browser: not before what was sent on it has arrived, which the test decides.
+   * @param channel The channel.
+   * @returns What to call once everything has arrived.
+   */
+  function closeLate(channel: MockRTCDataChannel): { delivered: () => void } {
+    channel.close = () => { channel.readyState = 'closing'; };
+
+    return {
+      delivered: () => {
+        channel.readyState = 'closed';
+        channel.onclose!();
+      },
+    };
+  }
+
+  void test('delivers the last reliable message before the connection goes', async () => {
+    await withJoinedClientScenario(({ driver, sock, hostConnection }) => {
+      const { reliable } = openDataChannels(hostConnection);
+      const closing = closeLate(reliable);
+
+      driver.SendMessage(sock, filledMessage(10, 1));
+      driver.Close(sock);
+
+      assert.equal(sock.state, QSocket.STATE_DISCONNECTED);
+      assert.equal(reliable.readyState, 'closing');
+      assert.equal(hostConnection.closed, false);
+
+      closing.delivered();
+      assert.equal(hostConnection.closed, true);
+    });
+  });
+
+  void test('cuts a connection off that does not get rid of its messages', async () => {
+    await withJoinedClientScenario(async ({ driver, sock, hostConnection }) => {
+      const { reliable } = openDataChannels(hostConnection);
+
+      closeLate(reliable);
+
+      await withMockedTimers(() => {
+        driver.Close(sock);
+        mock.timers.tick(WebRTCDriver.CLOSE_TIMEOUT_MS - 1);
+        assert.equal(hostConnection.closed, false);
+
+        mock.timers.tick(1);
+        assert.equal(hostConnection.closed, true);
+      });
+    });
+  });
+
+  void test('is no error for the other side, a connection that breaks is', async () => {
+    await withJoinedClientScenario(({ net, hostConnection }) => {
+      const { unreliable } = openDataChannels(hostConnection);
+      const errors: string[] = [];
+
+      net.con.PrintError = (message: string) => { errors.push(message); };
+
+      unreliable.onerror!({ error: { message: 'User-Initiated Abort, reason=Close called', errorDetail: 'sctp-failure', sctpCauseCode: 12 } });
+      assert.deepEqual(errors, []);
+
+      unreliable.onerror!({ error: { message: 'Transport channel closed', errorDetail: 'data-channel-failure', sctpCauseCode: null } });
+      assert.equal(errors.length, 1);
+      assert.match(errors[0], /Transport channel closed/);
+    });
+  });
+
+  void test('leaves a new connection of the same socket alone when the old one ends', async () => {
+    await withJoinedClientScenario(({ driver, sock, hostConnection }) => {
+      const { reliable } = openDataChannels(hostConnection);
+      const closing = closeLate(reliable);
+
+      driver.Close(sock);
+      sock.state = QSocket.STATE_CONNECTED; // `NewQSocket` hands a disconnected socket out again
+      closing.delivered();
+
+      assert.equal(sock.state, QSocket.STATE_CONNECTED);
+    });
+  });
+});
+
+void describe('WebRTCDriver joined client and session-closed', () => {
+  /** Puts a reliable message into the channel, as the host's driver frames it. */
+  function receive(channel: MockRTCDataChannel, payload: number): void {
+    channel.onmessage!({ data: new Uint8Array([1, 1, 0, payload]).buffer });
+  }
+
+  // The master server tells a guest that the host left on a connection of its own, often before the host's goodbye arrives.
+  void test('still reads the goodbye of the host that arrives after it', async () => {
+    await withJoinedClientScenario(async ({ net, ws, sock, hostConnection }) => {
+      const { reliable } = openDataChannels(hostConnection);
+
+      await deliverSignalingMessage(ws, { type: 'session-closed', reason: 'Host left' });
+      assert.equal(net.GetMessage(sock), 0);
+
+      receive(reliable, 42);
+      reliable.close();
+
+      assert.equal(net.GetMessage(sock), 1);
+      assert.equal(new Uint8Array(net.message.data)[0], 42);
+      assert.equal(net.GetMessage(sock), -1);
+    });
+  });
+
+  void test('ends the connection when the host says nothing more', async () => {
+    await withJoinedClientScenario(async ({ ws, sock, hostConnection }) => {
+      openDataChannels(hostConnection);
+
+      await withMockedTimers(async () => {
+        await deliverSignalingMessage(ws, { type: 'session-closed', reason: 'Session expired' });
+        mock.timers.tick(WebRTCDriver.SESSION_CLOSED_GRACE_MS);
+
+        assert.equal(sock.state, QSocket.STATE_DISCONNECTED);
+      });
+    });
+  });
+
+  void test('ends a connection without an open data channel at once', async () => {
+    await withJoinedClientScenario(async ({ ws, sock }) => {
+      await deliverSignalingMessage(ws, { type: 'session-closed', reason: 'Host left' });
+
+      assert.equal(sock.state, QSocket.STATE_DISCONNECTED);
+    });
+  });
+});
+
+void describe('WebRTCDriver backlog', () => {
   // The browser keeps what a lossy network does not take: without a limit the picture of the other side got seconds old.
   void test('drops unreliable messages while the network is behind, and sends again once it has caught up', async () => {
-    await withJoinedClientScenario(({ driver, sock, hostConnection }) => {
+    await withJoinedClientScenario(async ({ driver, sock, hostConnection }) => {
       const { unreliable } = openDataChannels(hostConnection);
 
       unreliable.bufferedAmount = WebRTCDriver.MAX_UNRELIABLE_BACKLOG + 1;
       assert.equal(driver.SendUnreliableMessage(sock, filledMessage(10, 1)), 1); // -1 would drop the client
       assert.equal(unreliable.sentMessages.length, 0);
 
+      await flushMicrotasks();
       unreliable.bufferedAmount = 0;
       driver.SendUnreliableMessage(sock, filledMessage(10, 2));
 
       // Its marker sits behind the 3 bytes of header: the first message is gone, not held back.
       assert.deepEqual(unreliable.sentMessages.map((message) => new Uint8Array(message)[3]), [2]);
+    });
+  });
+
+  // `PeerRelay.pump` carries all that waits in one task, and `bufferedAmount` does not go down before the task ends: the
+  // driver took the burst itself for a slow network and dropped the newest datagrams on a perfect one.
+  void test('sends a burst whole when nothing waited before it, and none of the next one while it still waits', async () => {
+    await withJoinedClientScenario(async ({ driver, sock, hostConnection }) => {
+      const { unreliable } = openDataChannels(hostConnection);
+      const markers = (): number[] => unreliable.sentMessages.map((message) => new Uint8Array(message)[3]);
+      const sendBurst = (...burst: number[]): void => {
+        for (const marker of burst) {
+          driver.SendUnreliableMessage(sock, filledMessage(WebRTCDriver.MAX_UNRELIABLE_BACKLOG - 100, marker));
+        }
+      };
+
+      sendBurst(1, 2, 3, 4);
+      assert.deepEqual(markers(), [1, 2, 3, 4]);
+
+      // The next task finds the first burst still waiting.
+      await flushMicrotasks();
+      sendBurst(5, 6);
+      assert.deepEqual(markers(), [1, 2, 3, 4]);
+
+      await flushMicrotasks();
+      unreliable.bufferedAmount = 0;
+      sendBurst(7, 8);
+      assert.deepEqual(markers(), [1, 2, 3, 4, 7, 8]);
     });
   });
 

@@ -11,7 +11,7 @@
 
 import Vector, { DirectionalVectors } from '../../shared/Vector.ts';
 import * as Protocol from '../network/Protocol.ts';
-import { content, moveType } from '../../shared/Defs.ts';
+import { content, moveType, solid } from '../../shared/Defs.ts';
 import { BrushModel } from './model/BSP.ts';
 import Cvar from './Cvar.ts';
 import Q from '../../shared/Q.ts';
@@ -22,7 +22,7 @@ import { BoxHull, DIST_EPSILON, Hull } from './collision/Hull.ts';
 import { BrushTrace } from './collision/BrushTrace.ts';
 import { shouldUseHullTangentFallback } from './collision/BrushHullCompatibility.ts';
 import { debugLogPositionMismatch, debugLogTraceMismatch, isAxialNormal } from './collision/BrushHullDiagnostics.ts';
-import type { PlayerCollisionEntity, PlayerCollisionWorld } from './collision/CollisionContracts.ts';
+import type { PlayerCollisionEntity, PlayerCollisionWorld, PlayerMoveBlocker } from './collision/CollisionContracts.ts';
 
 export { BrushTrace, DIST_EPSILON };
 
@@ -284,6 +284,8 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
   brushHeadNode: number;
   /** Submodel brush range used for brute-force submodel tracing. */
   brushModel: BrushModel | null;
+  /** The mesh of a `SOLID_MESH` entity, traced instead of its box. */
+  mesh: PlayerMoveBlocker | null = null;
   /** Lowest corner of where a player's origin can touch this entity, see `setTouchBounds`. Unbounded for the world. */
   readonly touchMins = new Vector(-Infinity, -Infinity, -Infinity);
   /** Highest corner of where a player's origin can touch this entity. */
@@ -439,6 +441,10 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
    * @returns trace result for this physent
    */
   tracePlayerMove(start: Vector, end: Vector): Trace {
+    if (this.mesh !== null) {
+      return this.mesh.tracePlayerMove(start, end, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS);
+    }
+
     const traceStart = this.toCollisionSpace(start);
     const traceEnd = this.toCollisionSpace(end);
 
@@ -504,6 +510,10 @@ export class PhysEnt implements PlayerCollisionEntity { // physent_t
    * @returns true when the position is valid and not in solid
    */
   testPlayerPosition(position: Vector): boolean {
+    if (this.mesh !== null) {
+      return this.mesh.testPlayerPosition(position, Pmove.PLAYER_MINS, Pmove.PLAYER_MAXS);
+    }
+
     if (this.usesBrushTracing) {
       console.assert(this.brushCollisionModel !== null, 'brush tracing expected a valid collision model');
 
@@ -2360,20 +2370,40 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
   }
 
   /**
+   * Whether an entity stops a player at all, asked by both realms before `addEntity`. Triggers and what is not solid do
+   * not. A mesh without a size has no model yet: Quake's Chthon is solid from the start, but rises later.
+   * @param entity - entity on the server or its picture on a client
+   * @returns true when a player runs into it
+   */
+  static canBlock(entity: { readonly solid: solid; readonly mins: Vector; readonly maxs: Vector }): boolean {
+    switch (entity.solid) {
+      case solid.SOLID_BSP:
+      case solid.SOLID_BBOX:
+      case solid.SOLID_SLIDEBOX:
+        return true;
+      case solid.SOLID_MESH:
+        return !entity.mins.equals(entity.maxs);
+      default:
+        return false;
+    }
+  }
+
+  /**
    * Adds an entity (client or server) to physents, unless it is out of the reach set by `limitReach`.
    * @param entity - entity state to mirror into the physent list
    * @param model - brush model to use for SOLID_BSP-style entities
+   * @param mesh - mesh of a `SOLID_MESH` entity (`EntityCollision.createMoveBlocker`), a box without one
    * @returns this pmove instance
    */
-  addEntity(entity: ServerEntity | ClientEdict, model: BrushModel | null = null): this {
+  addEntity(entity: ServerEntity | ClientEdict, model: BrushModel | null = null, mesh: PlayerMoveBlocker | null = null): this {
     const origin = entity.origin;
     const angles = 'angles' in entity && entity.angles instanceof Vector ? entity.angles : null;
 
     console.assert(model === null || model instanceof BrushModel, 'no model or brush model required');
     console.assert(origin instanceof Vector, 'valid entity origin', origin);
 
-    // a box never turns with its entity
-    this.#computeEntityBounds(origin, model !== null ? angles : null, (model ?? entity).mins, (model ?? entity).maxs);
+    // a box never turns with its entity, a mesh does
+    this.#computeEntityBounds(origin, model !== null || mesh !== null ? angles : null, (model ?? entity).mins, (model ?? entity).maxs);
 
     if (!this.#entityMins.lte(this.#reachMaxs) || !this.#entityMaxs.gte(this.#reachMins)) {
       this.#leftOutEntities = true;
@@ -2383,6 +2413,7 @@ export class Pmove implements PlayerCollisionWorld { // pmove_t
     const pe = new PhysEnt(this);
 
     pe.origin.set(origin);
+    pe.mesh = mesh;
     pe.setTouchBounds(this.#entityMins, this.#entityMaxs);
 
     if (angles !== null) {

@@ -26,6 +26,7 @@ import { DatagramAcks } from '../../source/engine/network/DatagramAcks.ts';
 import { SoundMessage } from '../../source/engine/network/SoundMessage.ts';
 import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
+import Host from '../../source/engine/common/Host.ts';
 import Mod from '../../source/engine/common/Mod.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
@@ -884,9 +885,9 @@ function withActiveGameModule(clientGameAPI: object, callback: () => void): void
 /**
  * Writes a serverdata message up to and including maxclients into the mocked network buffer.
  * @param message The mocked NET.message buffer.
- * @param [options] Game identification and the sequence of the next datagram the server announces.
+ * @param [options] Game identification, the sequence of the next datagram the server announces and its player limit.
  */
-function writeServerData(message: SzBuffer, { name = 'Test Game', author = 'test', nextSequence = 0 } = {}) {
+function writeServerData(message: SzBuffer, { name = 'Test Game', author = 'test', nextSequence = 0, maxclients = 0 } = {}) {
   message.writeByte(Protocol.svc.serverdata);
   message.writeByte(Protocol.version);
   message.writeUint16(nextSequence);
@@ -895,7 +896,7 @@ function writeServerData(message: SzBuffer, { name = 'Test Game', author = 'test
   message.writeByte(1); // server game version 1.0.0
   message.writeByte(0);
   message.writeByte(0);
-  message.writeByte(0); // maxclients: invalid on purpose, it aborts parsing right after the game was constructed
+  message.writeByte(maxclients); // 0 is invalid, it aborts parsing right after the game was constructed
 }
 
 void describe('parseServerMessage serverdata game construction', () => {
@@ -1017,5 +1018,62 @@ void describe('parseServerMessage serverdata game construction', () => {
 
     assert.deepEqual(compatibilityChecks, []);
     assert.equal(constructedWith.length, 0);
+  });
+});
+
+void describe('quitting while the map loads', () => {
+  /**
+   * Has the client start to load a map and quits before the load has ended.
+   * @param finish Ends the load of the world model.
+   */
+  async function quitDuringLoad(finish: (load: { resolve: (model: BaseModel) => void, reject: (error: Error) => void }) => void): Promise<void> {
+    const mockedRegistry = createMockClientRegistry({
+      CL: { ClearState() {}, SetConnectingStep() {}, SendCmd() {}, state: { onground: true, gameAPI: null, maxclients: 0, scores: [], model_precache: [], sound_precache: [] } },
+      R: { NewMap() { throw new TypeError('the renderer is gone'); } },
+    });
+    const { message } = mockedRegistry.NET;
+    const { ClientGameAPI } = createRecordingClientGame();
+    const load = Promise.withResolvers<BaseModel | null>();
+    const restoreMod = patchMembers(Mod, { ForNameAsync: () => load.promise });
+    const restorePageServices = installPageServices({ engineApi: createClientEngineApi() });
+    const wasDown = Host.isdown;
+
+    writeServerData(message, { maxclients: 1 });
+    message.writeString('A level');
+    message.writeString('maps/test.bsp');
+    message.writeByte(0); // its precache flags
+
+    // the ends of the models, the sounds, the client data fields and the entity classes
+    for (let list = 0; list < 4; list++) {
+      message.writeByte(0);
+    }
+
+    try {
+      await withMockClientRegistry(mockedRegistry, async () => {
+        withActiveGameModule(ClientGameAPI, () => { parseServerMessage(); });
+        Host.isdown = true;
+        finish(load);
+        await new Promise((resolve) => { setImmediate(resolve); });
+      });
+    } finally {
+      // the tests of a file run one after the other
+      // eslint-disable-next-line require-atomic-updates
+      Host.isdown = wasDown;
+      restoreMod();
+      restorePageServices();
+    }
+  }
+
+  // The test runner fails a test that leaves a rejected promise behind.
+  void test('leaves no error behind when the load fails for the renderer that is gone', async () => {
+    await quitDuringLoad(({ reject }) => { reject(new TypeError('Cannot read properties of null (reading \'createTexture\')')); });
+  });
+
+  void test('sets no map up when the load still succeeds', async () => {
+    const world = createBoundsModel(new Vector(-16, -16, -16), new Vector(16, 16, 16));
+
+    await quitDuringLoad(({ resolve }) => { resolve(world); });
+
+    assert.notEqual(clientRuntimeState.model_precache[1], world);
   });
 });
