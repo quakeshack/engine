@@ -40,6 +40,8 @@ type ServerClientSpawnParameters = ServerClient['spawn_parms'];
 type ServerModel = BaseModel | null | Promise<BaseModel | null>;
 
 interface ClientEntityFieldConfig {
+  /** The place of the class in the list `svc.serverdata` carries, which names it in an entity update. */
+  index: number;
   fields: string[];
   bitsWriter: BitsWriter | null;
 }
@@ -949,8 +951,11 @@ export default class Server {
       delete this.server.clientEntityFields[key];
     }
 
-    for (const [classname, extendedFields] of Object.entries(fields)) {
+    console.assert(Object.keys(fields).length <= 256, 'an entity update names the class of its fields with a byte');
+
+    for (const [index, [classname, extendedFields]] of Object.entries(fields).entries()) {
       const clientEntityField: ClientEntityFieldConfig = {
+        index,
         fields: [],
         bitsWriter: null,
       };

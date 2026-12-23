@@ -192,9 +192,7 @@ function parseServerData() {
       bitsReader = 'readLong';
     }
 
-    if (fields.length > 0) {
-      clientRuntimeState.clientEntityFields[classname] = { fields, bitsReader };
-    }
+    clientRuntimeState.clientEntityFields.push({ classname, fields, bitsReader });
   }
 
   CL.connection.processingServerDataState = 1;
@@ -398,6 +396,38 @@ function readSequenceBlock(entity: ClientEdict): void {
 }
 
 /**
+ * Reads the game's own fields of an entity update. They are left out when the entity is not of the class they belong to:
+ * the update that made it one was lost, and the server sends it again with all of them.
+ * @param entity The entity the update is for.
+ */
+function readGameFields(entity: ClientEdict): void {
+  const classIndex = net.message.readByte();
+  const definition = clientRuntimeState.clientEntityFields[classIndex];
+
+  if (definition === undefined) {
+    throw new HostError(`CL.ParseServerMessage: game fields of an unknown class ${classIndex}`);
+  }
+
+  // TODO: allocates an array for every update of an entity with game fields; measure before changing it
+  // (docs/frame-profiling.md)
+  const { classname, fields, bitsReader } = definition;
+  const fieldbits = net.message[bitsReader]();
+  const values = net.message.readSerializablesOnClient();
+
+  if (entity.classname !== classname) {
+    return;
+  }
+
+  let counter = 0;
+
+  for (let i = 0; i < fields.length; i++) {
+    if ((fieldbits & (1 << i)) !== 0) {
+      entity.extended[fields[i]] = values[counter++];
+    }
+  }
+}
+
+/**
  * Applies entity deltas for the current frame.
  */
 function parsePacketEntities() {
@@ -413,6 +443,8 @@ function parsePacketEntities() {
     const bits = net.message.readUint32();
 
     if (bits & Protocol.u.classname) {
+      // Whatever had the number before is gone, also when the update that said so was lost.
+      clent.freeEdict();
       clent.classname = net.message.readString();
       clent.loadHandler();
       clent.spawn();
@@ -502,35 +534,8 @@ function parsePacketEntities() {
       clent.lerpEndTime = clientRuntimeState.clientMessages.mtime[0] + net.message.readByte() / 255.0;
     }
 
-    const classname = clent.classname;
-    const clientEntityFields = classname !== null ? clientRuntimeState.clientEntityFields[classname] : undefined;
-    if (clientEntityFields) {
-      // TODO: allocates two arrays for every update of an entity with game fields; measure before changing it
-      // (docs/frame-profiling.md)
-      const fieldbits = clientEntityFields.bitsReader === 'readByte'
-        ? net.message.readByte()
-        : clientEntityFields.bitsReader === 'readShort'
-          ? net.message.readShort()
-          : net.message.readLong();
-
-      if (fieldbits > 0) {
-        const fields = [];
-
-        for (let i = 0; i < clientEntityFields.fields.length; i++) {
-          const field = clientEntityFields.fields[i];
-          if ((fieldbits & (1 << i)) !== 0) {
-            fields.push(field);
-          }
-        }
-
-        let counter = 0;
-
-        const values = net.message.readSerializablesOnClient();
-
-        for (const value of values) {
-          clent.extended[fields[counter++]] = value;
-        }
-      }
+    if (bits & Protocol.u.gameFields) {
+      readGameFields(clent);
     }
 
     const time = clientRuntimeState.clientMessages.mtime[0];
@@ -574,10 +579,9 @@ function parsePacketEntities() {
 function handleNop() { }
 
 /**
- * Notes the sequence of the datagram this message is.
+ * Notes the sequence of the datagram this message is, for the next acknowledgement. `parseServerMessage` refused a late one.
  */
 function handleDatagram() {
-  // TODO: refuse a late datagram once the server resends what it carried (plans/entity-delta-acks.md, Phase 2)
   CL.connection.datagrams.take(DatagramAcks.readHeader(net.message));
 }
 
@@ -680,7 +684,16 @@ function handleChangeLevel() {
  * Updates the authoritative view angles of the local player.
  */
 function handleSetAngle() {
-  clientRuntimeState.viewangles.set(net.message.readAngleVector());
+  const serial = net.message.readByte();
+  const angles = net.message.readAngleVector();
+
+  // The server repeats it until it knows that it arrived; the player may have looked elsewhere since.
+  if (serial === clientRuntimeState.turnSerial) {
+    return;
+  }
+
+  clientRuntimeState.turnSerial = serial;
+  clientRuntimeState.viewangles.set(angles);
 }
 
 /**
@@ -1058,14 +1071,26 @@ function nameServerMessages(): (string | undefined)[] {
 }
 
 /**
- * Dispatches one in-flight server message through dedicated opcode handlers.
+ * Looks whether a message is a datagram that a newer one overtook, or one of the last map. The message is read from its
+ * start afterwards.
+ * @returns True when nothing of it may be applied.
+ */
+function isLateDatagram(): boolean {
+  const isLate = net.message.readByte() === Protocol.svc.datagram
+    && CL.connection.datagrams.isLate(DatagramAcks.readHeader(net.message));
+
+  net.message.beginReading();
+
+  return isLate;
+}
+
+/**
+ * Dispatches one in-flight server message through dedicated opcode handlers. A datagram that comes late is dropped whole.
  */
 export function parseServerMessage() {
   if (clientCvars.shownet.value === 1) {
     Con.Print('NET: ' + net.message.cursize + ' bytes\n');
   }
-
-  clientRuntimeState.onground = false;
 
   if (CL.connection.processingServerDataState === 1) {
     return;
@@ -1076,9 +1101,16 @@ export function parseServerMessage() {
   if (CL.connection.processingServerDataState === 3) {
     CL.connection.processingServerDataState = 0;
   } else {
-    CL.connection.lastServerMessages.length = 0;
     net.message.beginReading();
+
+    if (isLateDatagram()) {
+      return;
+    }
+
+    CL.connection.lastServerMessages.length = 0;
   }
+
+  clientRuntimeState.onground = false;
 
   const messages: string[] = [];
 

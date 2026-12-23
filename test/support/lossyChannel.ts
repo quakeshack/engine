@@ -23,18 +23,25 @@ import { withEngineMocks } from './withEngineMocks.ts';
 /** Seconds between two datagrams. */
 const FRAME_TIME = 0.05;
 
+/** The game's own fields of the classes that have some: `test` with a byte of field bits, `wide` with a signed short. */
+const GAME_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  test: ['items', 'money'],
+  wide: Array.from({ length: 16 }, (_unused, index) => `wide${index}`),
+};
+
 /**
  * Builds an edict with the members the messages read of it: free or not, attachment, visibility and the entity fields.
  * @param num The edict number.
  * @param classname The class of its entity.
+ * @param hidden The numbers of the edicts out of the player's view, read whenever the view is.
  * @returns The edict, at the origin.
  */
-function createEdict(num: number, classname: string): ServerEdict {
+function createEdict(num: number, classname: string, hidden: ReadonlySet<number>): ServerEdict {
   const edict = {
     num,
     attachmentParent: null,
     isFree: () => false,
-    isInPXS: () => true,
+    isInPXS: () => !hidden.has(num),
     attachmentTagIndex: () => -1,
     equals: (other: ServerEdict) => other.num === num,
     entity: {
@@ -49,6 +56,10 @@ function createEdict(num: number, classname: string): ServerEdict {
       alpha: 1,
       nextthink: 0,
       health: 100,
+      ammo: 0,
+      items: 0,
+      money: 0,
+      ...Object.fromEntries(GAME_FIELDS.wide.map((field) => [field, 0])),
       flags: 0,
       deadflag: 0,
       movetype: moveType.MOVETYPE_WALK,
@@ -69,12 +80,12 @@ function createEdict(num: number, classname: string): ServerEdict {
 }
 
 /**
- * A server with one player and one more entity, and its client, over a connection that delivers only what the test says,
+ * A server with one player and one more entity (or several), and its client, over a connection that delivers only what the test says,
  * in the order it says: the real `ServerMessages` and `Server.ReadClientMessage` against the real message parser and
  * `ClientDatagrams`. Built by {@link withLossyChannel}.
  */
 export class LossyChannel {
-  /** The number of the entity that is not the player. */
+  /** The number of the first entity that is not the player. */
   static readonly ENTITY_NUMBER = 2;
 
   readonly server: Server;
@@ -83,6 +94,8 @@ export class LossyChannel {
   /** Wall-clock seconds of both sides, advanced by {@link LossyChannel.send} and by the test. */
   realtime = 100.0;
 
+  /** The edicts out of the player's view. */
+  readonly #hidden = new Set<number>();
   readonly #clientDatagrams: ClientDatagrams;
   readonly #clientMessage: SzBuffer;
   readonly #serverMessage = new SzBuffer(256, 'LossyChannel, to the server');
@@ -94,8 +107,9 @@ export class LossyChannel {
   /**
    * @param clientDatagrams The client's record of the datagrams.
    * @param clientMessage The buffer the client parses messages from.
+   * @param entityCount How many entities there are besides the player.
    */
-  constructor(clientDatagrams: ClientDatagrams, clientMessage: SzBuffer) {
+  constructor(clientDatagrams: ClientDatagrams, clientMessage: SzBuffer, entityCount: number) {
     this.#clientDatagrams = clientDatagrams;
     this.#clientMessage = clientMessage;
     this.server = createTestServer({ net: this.#createServerNetwork() });
@@ -103,9 +117,17 @@ export class LossyChannel {
     const { server, svs } = this.server;
 
     server.time = 1.0;
-    server.clientdataFields = ['health'];
+    server.clientdataFields = ['health', 'ammo'];
     server.clientdataFieldsBitsWriter = 'writeByte';
-    server.edicts = [createEdict(0, 'worldspawn'), createEdict(1, 'player'), createEdict(LossyChannel.ENTITY_NUMBER, 'test')];
+    server.clientEntityFields = {
+      test: { index: 0, fields: [...GAME_FIELDS.test], bitsWriter: 'writeByte' },
+      wide: { index: 1, fields: [...GAME_FIELDS.wide], bitsWriter: 'writeShort' },
+    };
+    server.edicts = [
+      createEdict(0, 'worldspawn', this.#hidden),
+      createEdict(1, 'player', this.#hidden),
+      ...Array.from({ length: entityCount }, (_unused, index) => createEdict(LossyChannel.ENTITY_NUMBER + index, 'test', this.#hidden)),
+    ];
     server.num_edicts = server.edicts.length;
     // Only the fat PVS lookup of the world model is called; the edicts say they are in it.
     server.worldmodel = { getFatPvsByPoint: () => ({}) } as unknown as BrushModel;
@@ -119,11 +141,41 @@ export class LossyChannel {
   }
 
   /**
-   * Finds the server's entity that is not the player, for the test to change.
+   * Finds the server's first entity that is not the player, for the test to change.
    * @returns The entity.
    */
   get serverEntity(): ServerEntity {
     return this.server.server.edicts[LossyChannel.ENTITY_NUMBER].entity!;
+  }
+
+  /**
+   * Finds the server's player entity.
+   * @returns The entity.
+   */
+  get player(): ServerEntity {
+    return this.server.server.edicts[1].entity!;
+  }
+
+  /**
+   * Lets an entity leave or enter the player's view: out of it, the client is told that it is gone.
+   * @param visible Whether the player sees it.
+   * @param edictNumber The entity.
+   */
+  setVisible(visible: boolean, edictNumber = LossyChannel.ENTITY_NUMBER): void {
+    if (visible) {
+      this.#hidden.delete(edictNumber);
+    } else {
+      this.#hidden.add(edictNumber);
+    }
+  }
+
+  /**
+   * Whether an entity is in the player's view.
+   * @param edictNumber The entity.
+   * @returns True when the client is sent it.
+   */
+  isVisible(edictNumber: number): boolean {
+    return !this.#hidden.has(edictNumber);
   }
 
   /**
@@ -150,6 +202,30 @@ export class LossyChannel {
     }
 
     return first;
+  }
+
+  /**
+   * The size of a datagram the server sent.
+   * @param number Its number, as {@link LossyChannel.send} returns it.
+   * @returns Bytes.
+   */
+  sizeOf(number: number): number {
+    return this.#sent[number].length;
+  }
+
+  /** Lets the client start over empty, as `svc.serverdata` does on a new map. */
+  restartClient(): void {
+    this.#clientDatagrams.restart(this.client.datagrams.nextSequence);
+    clientRuntimeState.clientEntities = new ClientEntities();
+    clientRuntimeState.turnSerial = null;
+  }
+
+  /**
+   * Sends a datagram that arrives, and lets its acknowledgement arrive.
+   */
+  exchange(): void {
+    this.deliver(this.send());
+    this.deliverAcks(this.writeAcks());
   }
 
   /**
@@ -231,8 +307,9 @@ export class LossyChannel {
 /**
  * Runs a test with a {@link LossyChannel}, and puts the client state the parser writes into back afterwards.
  * @param callback The test body.
+ * @param entityCount How many entities there are besides the player.
  */
-export function withLossyChannel(callback: (channel: LossyChannel) => void): void {
+export function withLossyChannel(callback: (channel: LossyChannel) => void, entityCount = 1): void {
   const datagrams = new ClientDatagrams();
   const message = new SzBuffer(0xffff, 'LossyChannel, to the client');
   const previousGameModule = GameModule.active;
@@ -242,7 +319,12 @@ export function withLossyChannel(callback: (channel: LossyChannel) => void): voi
       shownet: { value: 0 },
       state: {
         maxclients: 1,
-        clientEntityFields: {},
+        clientEntityFields: [
+          { classname: 'test', fields: [...GAME_FIELDS.test], bitsReader: 'readByte' },
+          { classname: 'wide', fields: [...GAME_FIELDS.wide], bitsReader: 'readShort' },
+        ],
+        viewangles: new Vector(),
+        turnSerial: null,
         clientEntities: new ClientEntities(),
         clientMessages: new ClientMessages(),
         gameAPI: { clientdata: {} },
@@ -260,8 +342,8 @@ export function withLossyChannel(callback: (channel: LossyChannel) => void): voi
     GameModule.active = createGameModuleStub({ ClientGameAPI: { GetClientEdictHandler: () => null } });
 
     try {
-      clientRuntimeState.clientMessages.clientdataFields = ['health'];
-      callback(new LossyChannel(datagrams, message));
+      clientRuntimeState.clientMessages.clientdataFields = ['health', 'ammo'];
+      callback(new LossyChannel(datagrams, message, entityCount));
     } finally {
       GameModule.active = previousGameModule;
     }

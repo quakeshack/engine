@@ -825,8 +825,7 @@ export default class ServerHost {
       return;
     }
 
-    message.writeByte(Protocol.svc.setangle);
-    message.writeAngleVector(playerEntity.angles);
+    client.resends.turn(playerEntity.angles);
     this.sv.messages.writeClientdataToMessage(client, message);
     message.writeByte(Protocol.svc.signonnum);
     message.writeByte(3);

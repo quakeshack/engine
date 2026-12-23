@@ -131,7 +131,8 @@ export default class FirstPersonView {
 
     const input = FirstPersonView.#input;
     input.origin.set(ent.origin);
-    input.angles.set(ent.angles);
+    // The player's entity has no angles before its first update, which a lossy connection can bring late.
+    input.angles.setTo(finiteOrZero(ent.angles[0]), finiteOrZero(ent.angles[1]), finiteOrZero(ent.angles[2]));
     input.velocity.set(clientRuntimeState.velocity);
     input.viewangles.set(clientRuntimeState.viewangles);
     input.punchangle.set(clientRuntimeState.punchangle);

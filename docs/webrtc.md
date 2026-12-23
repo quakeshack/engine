@@ -56,14 +56,18 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
             the sequence the next datagram will have.
         *   The client acknowledges them with `clc.ack`, in front of its next `clc.move` and in the same unreliable
             message: the newest sequence it took and a bit for each of the 32 before it. A datagram is named in many
-            acknowledgements, so a lost one costs nothing. One that arrives after a newer one is not named: it counts
-            as lost.
+            acknowledgements, so a lost one costs nothing. One that arrives after a newer one, or from the last map, is
+            refused whole and not named: it counts as lost.
         *   The server (`DatagramLog`) remembers the last 64 datagrams of each client. `status` shows the share of the
             last 64 settled ones that were lost, and the ping, the time from sending a datagram to its acknowledgement.
         *   The client's `clc.move` has its own 8-bit sequence, for the prediction. The two channels are not ordered with
             each other.
-        *   The format is in `source/engine/network/DatagramAcks.ts`. A lost datagram is not made up for yet
-            (`plans/entity-delta-acks.md`).
+        *   What a lost datagram carried of the entities, the game's `clientdata` fields and the view angles goes out
+            again, with the values of that moment (`PendingResends`): right again after a round trip and the next
+            datagram. Sounds, particles, damage and unreliable client events in it are gone.
+        *   A client that acknowledges nothing for 64 datagrams (a page in the background) is not sent anything again
+            until it is heard; then it gets everything it may have missed.
+        *   The format is in `source/engine/network/DatagramAcks.ts`.
 *   **Protocol**:
     *   Encapsulates the standard Quake network protocol (3-byte header) over the DataChannel.
 *   **Signaling socket lifetime**: the driver's own signaling WebSocket is open only while something

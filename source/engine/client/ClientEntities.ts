@@ -610,6 +610,8 @@ export class ClientEdict {
     this.msg_origins[1].clear();
     this.msg_angles[0].clear();
     this.msg_angles[1].clear();
+    this.msg_velocity[0].clear();
+    this.msg_velocity[1].clear();
     this.leafs.length = 0;
     this.updatecount = 0;
     this.free = false;

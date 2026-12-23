@@ -40,15 +40,25 @@ export default class ClientDatagrams {
   }
 
   /**
-   * Notes that a datagram arrived. One that is not newer than the newest one is late and is never acknowledged.
+   * Whether a datagram is not newer than the newest one taken, or from before the last start. It must not be applied:
+   * what it says is older than what the client holds, and the server sends it again.
+   * @param sequence The sequence of the datagram.
+   * @returns True when it is late.
+   */
+  isLate(sequence: number): boolean {
+    return DatagramAcks.distance(sequence, this.#newest) <= 0;
+  }
+
+  /**
+   * Notes that a datagram is applied. A late one never is, and is never acknowledged.
    * @param sequence The sequence of the datagram.
    */
   take(sequence: number): void {
-    const ahead = DatagramAcks.distance(sequence, this.#newest);
-
-    if (ahead <= 0) {
+    if (this.isLate(sequence)) {
       return;
     }
+
+    const ahead = DatagramAcks.distance(sequence, this.#newest);
 
     if (this.#oldestUnnamed !== null && DatagramAcks.distance(sequence, this.#oldestUnnamed) > DatagramAcks.ARRIVED_BITS) {
       this.#complete.push({ newest: this.#newest, arrived: this.#arrived });

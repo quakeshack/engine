@@ -12,6 +12,7 @@ import { areSerializableValuesEqual } from '../../shared/SerializableValues.ts';
 import Cvar from '../common/Cvar.ts';
 import { requireActiveGameModule } from '../common/GameModule.ts';
 import { ServerClient } from './Client.ts';
+import { type DatagramContents, EntityDeltaFields } from './DatagramContents.ts';
 import { ServerEntityState } from './ServerEntityState.ts';
 import { PmovePlayer } from '../common/Pmove.ts';
 import type Server from './Server.ts';
@@ -124,6 +125,19 @@ export class ServerMessages {
   /** Units of distance from the viewer that cost an entity one priority level, down to level 1. */
   static readonly #PRIORITY_DISTANCE_STEP = 128;
 
+  /**
+   * The fields of an entity that are sent again as they are when a datagram that carried them was lost. A lost class
+   * starts the entity over, a lost removal removes it again, and the sequence block and the game's fields are selected
+   * field by field (`EntityDeltaFields`).
+   */
+  static readonly #RESENDABLE = Protocol.u.origin1 | Protocol.u.origin2 | Protocol.u.origin3
+    | Protocol.u.angle1 | Protocol.u.angle2 | Protocol.u.angle3
+    | Protocol.u.frame | Protocol.u.model | Protocol.u.colormap | Protocol.u.skin | Protocol.u.effects | Protocol.u.solid
+    | Protocol.u.size | Protocol.u.attachment;
+
+  /** What a client holds of an entity right after it started it over. */
+  static readonly #EMPTY_STATE = new ServerEntityState();
+
   readonly nullcmd: Protocol.UserCmd;
   private readonly sv: Server;
   /**
@@ -133,6 +147,8 @@ export class ServerMessages {
   readonly #visibleEdictNumbers = new Set<number>();
   /** Where one entity delta is written before it is known to fit into the datagram. */
   readonly #deltaScratch = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'ServerMessages entity delta');
+  /** What the entity delta written last carried. */
+  readonly #delta = new EntityDeltaFields();
   /** The edict numbers of one datagram's entity updates by priority level, reused for every client and frame. */
   readonly #priorityBuckets: number[][] = Array.from({ length: ServerMessages.ENTITY_PRIORITY_LEVELS }, (): number[] => []);
 
@@ -496,18 +512,27 @@ export class ServerMessages {
   }
 
   /**
-   * Which fields of the sequence block differ between two states. A start time the game never set is never sent, so
-   * the client's own stamp stays: a game that does not know `animtime` keeps what it had.
-   * @returns A combination of `Protocol.sequenceField` bits, 0 when nothing differs.
+   * Finds which fields of the sequence block an update carries. A start time the game never set is never sent, so the
+   * client's own stamp stays: a game that does not know `animtime` keeps what it had.
+   * @param from What the client is taken to hold.
+   * @param to The state to send.
+   * @param bits The `Protocol.u` bits of the update so far.
+   * @param lost The fields to send again, `null` for none.
+   * @returns A combination of `Protocol.sequenceField` bits, 0 for no sequence block.
    */
-  static #changedSequenceFields(from: ServerEntityState, to: ServerEntityState): number {
-    let fields = 0;
+  static #selectSequenceFields(from: ServerEntityState, to: ServerEntityState, bits: number, lost: Readonly<EntityDeltaFields> | null): number {
+    let fields = lost?.sequenceFields ?? 0;
+
+    // The client stamps its own start time when it takes a new model or sequence. Late, that would replace the one it holds.
+    if (lost !== null && ((bits & lost.bits & Protocol.u.model) !== 0 || (fields & Protocol.sequenceField.sequence) !== 0)) {
+      fields |= Protocol.sequenceField.animtime;
+    }
 
     if (from.sequence !== to.sequence) {
       fields |= Protocol.sequenceField.sequence;
     }
 
-    if (to.animtime !== null && from.animtime !== to.animtime) {
+    if (from.animtime !== to.animtime) {
       fields |= Protocol.sequenceField.animtime;
     }
 
@@ -515,18 +540,47 @@ export class ServerMessages {
       fields |= Protocol.sequenceField.framerate;
     }
 
-    return fields;
+    return to.animtime === null ? fields & ~Protocol.sequenceField.animtime : fields;
   }
 
   /**
-   * Writes the delta between two entity states to the message. Changes neither state: taking `to` as what the client
-   * holds is the caller's step, once the delta is sent.
-   * @returns True when any entity state data was written.
+   * Finds which of the game's own fields an update carries.
+   * @param from What the client is taken to hold.
+   * @param to The state to send.
+   * @param lost The fields to send again, `null` for none.
+   * @returns A bit for each field of the entity's class, 0 when there is none to send.
    */
-  writeDeltaEntity(msg: SzBuffer, from: ServerEntityState, to: ServerEntityState): boolean {
+  #selectGameFields(from: ServerEntityState, to: ServerEntityState, lost: Readonly<EntityDeltaFields> | null): number {
+    const entityFields = to.classname === null ? undefined : this.sv.server.clientEntityFields[to.classname];
+
+    if (entityFields === undefined) {
+      return 0;
+    }
+
+    const lostFields = lost?.gameFields ?? 0;
+    const { fields } = entityFields;
+    let selected = 0;
+
+    for (let i = 0; i < fields.length; i++) {
+      if ((lostFields & (1 << i)) !== 0 || from.extended[fields[i]] !== to.extended[fields[i]]) {
+        selected |= 1 << i;
+      }
+    }
+
+    return selected;
+  }
+
+  /**
+   * Finds what an update carries: what differs between the two states, and what has to be sent again.
+   * @param delta Where the result goes.
+   * @param from What the client is taken to hold.
+   * @param to The state to send, in use.
+   * @param lost The fields to send again, `null` for none.
+   */
+  #selectFields(delta: EntityDeltaFields, from: ServerEntityState, to: ServerEntityState, lost: Readonly<EntityDeltaFields> | null): void {
     const EPSILON = 0.01;
 
-    let bits = 0;
+    let bits = (lost?.bits ?? 0) & ServerMessages.#RESENDABLE;
 
     if (from.classname !== to.classname) {
       bits |= Protocol.u.classname;
@@ -565,7 +619,9 @@ export class ServerMessages {
     }
 
     for (let i = 0; i < 3; i++) {
-      if (isFinite(to.origin[i]) && Math.abs(from.origin[i] - to.origin[i]) > EPSILON) {
+      if (!isFinite(to.origin[i])) {
+        bits &= ~(Protocol.u.origin1 << i);
+      } else if (Math.abs(from.origin[i] - to.origin[i]) > EPSILON) {
         bits |= Protocol.u.origin1 << i;
       }
 
@@ -586,19 +642,92 @@ export class ServerMessages {
       bits |= Protocol.u.size;
     }
 
-    const sequenceFields = ServerMessages.#changedSequenceFields(from, to);
-
-    if (sequenceFields !== 0) {
-      bits |= Protocol.u.sequence;
-    }
-
     if (from.attachmentParent !== to.attachmentParent || from.attachmentTag !== to.attachmentTag) {
       bits |= Protocol.u.attachment;
     }
 
-    if (bits === 0) {
+    delta.sequenceFields = ServerMessages.#selectSequenceFields(from, to, bits, lost);
+
+    if (delta.sequenceFields !== 0) {
+      bits |= Protocol.u.sequence;
+    }
+
+    delta.gameFields = this.#selectGameFields(from, to, lost);
+
+    if (delta.gameFields !== 0) {
+      bits |= Protocol.u.gameFields;
+    }
+
+    delta.bits = bits;
+  }
+
+  /**
+   * Finds what the removal of an entity carries: nothing but that it is gone, since the client frees all it holds of it.
+   * @param delta Where the result goes.
+   * @param from What the client is taken to hold.
+   * @param lost The fields to send again, `null` for none. An entity that is gone needs none of them but the removal.
+   */
+  static #selectRemoval(delta: EntityDeltaFields, from: ServerEntityState, lost: Readonly<EntityDeltaFields> | null): void {
+    const isLost = lost !== null && (lost.bits & Protocol.u.free) !== 0;
+
+    delta.clear();
+
+    if (from.free && !isLost) {
+      return;
+    }
+
+    delta.bits = Protocol.u.free;
+
+    // The empty name also takes the handler of the entity off the client's record. One it never had has none.
+    if (from.classname !== null || isLost) {
+      delta.bits |= Protocol.u.classname;
+    }
+  }
+
+  /**
+   * Writes the delta between two entity states to the message. Changes neither state: taking `to` as what the client
+   * holds is the caller's step, once the delta is sent.
+   *
+   * An entity whose class differs from the one the client is taken to hold is new to it, and so is one whose class was
+   * lost: the client starts it over empty, and the delta is the whole difference to an empty state.
+   * @param msg Where to write.
+   * @param from What the client is taken to hold.
+   * @param to The state to send.
+   * @param lost Fields to write whether they changed or not, with their value in `to`, because a datagram that carried
+   * them was lost. `u.nextthink` is left out: it is an interval from the moment it was sent.
+   * @returns True when any entity state data was written.
+   */
+  writeDeltaEntity(msg: SzBuffer, from: ServerEntityState, to: ServerEntityState, lost: Readonly<EntityDeltaFields> | null = null): boolean {
+    const delta = this.#delta;
+    let base = from;
+
+    if (to.free) {
+      ServerMessages.#selectRemoval(delta, from, lost);
+    } else {
+      const isNew = from.classname !== to.classname || (lost !== null && (lost.bits & Protocol.u.classname) !== 0);
+
+      base = isNew ? ServerMessages.#EMPTY_STATE : from;
+      this.#selectFields(delta, base, to, isNew ? null : lost);
+    }
+
+    if (delta.bits === 0) {
       return false;
     }
+
+    this.#writeEntityFields(msg, delta, base, to);
+
+    return true;
+  }
+
+  /**
+   * Writes an entity update.
+   * @param msg Where to write.
+   * @param delta What the update carries.
+   * @param from What it is the difference to; only the think time is written as one.
+   * @param to The state to send.
+   */
+  #writeEntityFields(msg: SzBuffer, delta: Readonly<EntityDeltaFields>, from: ServerEntityState, to: ServerEntityState): void {
+    const { bits, sequenceFields } = delta;
 
     console.assert(to.num !== null && to.num > 0, 'valid entity num', to.num);
 
@@ -606,7 +735,7 @@ export class ServerMessages {
     msg.writeUint32(bits >>> 0);
 
     if (bits & Protocol.u.classname) {
-      msg.writeString(to.classname!);
+      msg.writeString(to.classname ?? '');
     }
 
     if (bits & Protocol.u.free) {
@@ -681,31 +810,32 @@ export class ServerMessages {
       msg.writeByte(thinkInterval < 0.250 ? Math.min(255, thinkInterval * 255.0) : 0);
     }
 
-    if (this.sv.server.clientEntityFields[to.classname!]) {
-      const entityFields = this.sv.server.clientEntityFields[to.classname!];
-      const fields = entityFields.fields;
-      const bitsWriter = entityFields.bitsWriter as BitsWriter | null;
+    if (bits & Protocol.u.gameFields) {
+      this.#writeGameFields(msg, delta.gameFields, to);
+    }
+  }
 
-      let fieldbits = 0;
-      const values = [];
+  /**
+   * Writes the game's own fields of an entity, behind the class they belong to.
+   * @param msg Where to write.
+   * @param selected A bit for each field of the class to write, at least one.
+   * @param to The state to send.
+   */
+  #writeGameFields(msg: SzBuffer, selected: number, to: ServerEntityState): void {
+    const { index, fields, bitsWriter } = this.sv.server.clientEntityFields[to.classname!];
+    const values: SerializableType[] = [];
 
-      for (const field of fields) {
-        if (from.extended[field] !== to.extended[field]) {
-          fieldbits |= 1 << fields.indexOf(field);
-          values.push(to.extended[field]);
-        }
-      }
+    console.assert(bitsWriter !== null, 'an entity must not have more than 32 game fields', to.classname);
 
-      if (bitsWriter) {
-        msg[bitsWriter](fieldbits);
-      }
-
-      if (bitsWriter && fieldbits > 0) {
-        msg.writeSerializables(values);
+    for (let i = 0; i < fields.length; i++) {
+      if ((selected & (1 << i)) !== 0) {
+        values.push(to.extended[fields[i]] ?? null);
       }
     }
 
-    return true;
+    msg.writeByte(index);
+    msg[bitsWriter!](selected);
+    msg.writeSerializables(values);
   }
 
   /**
@@ -713,13 +843,15 @@ export class ServerMessages {
    * own edict, with what hangs on it) as they are, every other edict as free. A delta that does not fit leaves what
    * the server believes the client holds as it was, so the change waits for a later datagram, and the entity stays on
    * the client as it was until then. The deltas go by priority (`#updatePriority`), so what does not fit is what
-   * matters least, and an update that waits rises a level with every datagram it misses.
+   * matters least, and an update that waits rises a level with every datagram it misses. What a lost datagram carried
+   * (`ServerClient.resends`) goes out again with the entity's update, and waits like any other change.
    * @param clientEdict The edict of the client the message goes to.
    * @param msg The message to write into.
    * @param reservedBytes Bytes of `msg` the entities leave free for what is written after them.
+   * @param contents Where to note what was written, `null` for a message that cannot be lost.
    * @returns Whether anything the client holds changed.
    */
-  writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer, reservedBytes: number): boolean {
+  writeEntitiesToClient(clientEdict: ServerEdict, msg: SzBuffer, reservedBytes: number, contents: DatagramContents | null = null): boolean {
     const clientEntity = requireEntity(clientEdict);
     const viewOrigin = clientEntity.origin.copy().add(clientEntity.view_ofs);
     const pvs = this.sv.server.worldmodel!.getFatPvsByPoint(viewOrigin);
@@ -748,13 +880,17 @@ export class ServerMessages {
     // Every edict out of view is free on the client: the removal of one it shows goes first, telling it about one it
     // never had goes last.
     for (let edictNumber = 1; edictNumber < this.sv.server.num_edicts; edictNumber++) {
-      const fromState = client.getEntityState(edictNumber);
-
-      if (visibleEdictNumbers.has(edictNumber) || fromState.free) {
+      if (visibleEdictNumbers.has(edictNumber)) {
         continue;
       }
 
-      buckets[fromState.classname === null ? 0 : top].push(edictNumber);
+      const fromState = client.getEntityState(edictNumber);
+
+      if (client.resends.getEntity(edictNumber) !== null) {
+        buckets[top].push(edictNumber);
+      } else if (!fromState.free) {
+        buckets[fromState.classname === null ? 0 : top].push(edictNumber);
+      }
     }
 
     // The entities end with a short 0, which always has to fit.
@@ -768,7 +904,7 @@ export class ServerMessages {
           ? this.#captureEntityState(this.sv.server.edicts[edictNumber])
           : ServerMessages.#freeState(edictNumber);
 
-        switch (this.#writeDeltaWithin(msg, limit, client.getEntityState(edictNumber), toState)) {
+        switch (this.#writeDeltaWithin(msg, limit, client, toState, contents)) {
           case DeltaOutcome.written:
             changes = true;
             waits[edictNumber] = 0;
@@ -793,7 +929,7 @@ export class ServerMessages {
 
   /**
    * The priority level of an entity's update to a client, after DarkPlaces' protocol 5. The top level goes to what the
-   * client must not miss: its own edict and what hangs on it, an entity new to it, and a muzzle flash, which is shown
+   * client must not miss: its own edict and what hangs on it, an entity new to it (or whose first update was lost), and a muzzle flash, which is shown
    * for this frame only. Every other entity gets a level from its distance to the viewer (the middle of its absolute
    * box, so a brush entity counts where it is), from {@link ServerMessages.#NEAREST_PRIORITY} at the viewer down to 1,
    * plus one for every datagram its update waited, short of the top. This is the order of sending, not a visibility
@@ -813,7 +949,7 @@ export class ServerMessages {
 
     const fromState = client.getEntityState(edict.num);
 
-    if (fromState.free || fromState.classname === null) {
+    if (fromState.free || fromState.classname === null || ((client.resends.getEntity(edict.num)?.bits ?? 0) & Protocol.u.classname) !== 0) {
       return top;
     }
 
@@ -897,21 +1033,25 @@ export class ServerMessages {
   }
 
   /**
-   * Writes the delta between what the client holds and an entity's state into `msg` when it fits below `limit`, and
-   * only then takes the state as what the client holds.
+   * Writes the delta between what a client holds and an entity's state into `msg` when it fits below `limit`, and
+   * only then takes the state as what the client holds and what was lost of it as sent again.
    * @param msg The datagram.
    * @param limit The size `msg` may grow to.
-   * @param from What the client holds, advanced when the delta is written or empty.
+   * @param client The client; its state of the entity advances when the delta is written or empty.
    * @param to The state to send.
+   * @param contents Where to note what was written, `null` for a message that cannot be lost.
    * @returns What became of the delta.
    */
-  #writeDeltaWithin(msg: SzBuffer, limit: number, from: ServerEntityState, to: ServerEntityState): DeltaOutcome {
+  #writeDeltaWithin(msg: SzBuffer, limit: number, client: ServerClient, to: ServerEntityState, contents: DatagramContents | null): DeltaOutcome {
     const scratch = this.#deltaScratch;
+    const edictNumber = to.num!;
+    const from = client.getEntityState(edictNumber);
 
     scratch.clear();
 
-    if (!this.writeDeltaEntity(scratch, from, to)) {
+    if (!this.writeDeltaEntity(scratch, from, to, client.resends.getEntity(edictNumber))) {
       from.set(to);
+      client.resends.settleEntity(edictNumber);
       return DeltaOutcome.unchanged;
     }
 
@@ -921,6 +1061,8 @@ export class ServerMessages {
 
     msg.write(new Uint8Array(scratch.data, 0, scratch.cursize), scratch.cursize);
     from.set(to);
+    client.resends.settleEntity(edictNumber);
+    contents?.addEntity(edictNumber, this.#delta);
 
     return DeltaOutcome.written;
   }
@@ -940,7 +1082,15 @@ export class ServerMessages {
     client.entityUpdatesPending = pending;
   }
 
-  writeClientdataToMessage(client: ServerClient, msg: SzBuffer): boolean {
+  /**
+   * Writes what is the client's own: damage taken, a turn of the view, the movement state and those of the game's
+   * `clientdata` fields that changed or were lost.
+   * @param client The client.
+   * @param msg Where to write.
+   * @param contents Where to note what was written, `null` for a message that cannot be lost.
+   * @returns True, there is always something.
+   */
+  writeClientdataToMessage(client: ServerClient, msg: SzBuffer, contents: DatagramContents | null = null): boolean {
     const clientEdict = client.edict;
     const clientEntity = requireEntity(clientEdict);
 
@@ -959,10 +1109,11 @@ export class ServerMessages {
     }
 
     if (clientEntity.fixangle) {
-      msg.writeByte(Protocol.svc.setangle);
-      msg.writeAngleVector(clientEntity.angles);
+      client.resends.turn(clientEntity.angles);
       clientEntity.fixangle = false;
     }
+
+    ServerMessages.#writeTurn(client, msg, contents);
 
     let bits = Protocol.su.moveack;
     if (clientEntity.view_ofs[2] !== Protocol.default_viewheight) {
@@ -1028,6 +1179,7 @@ export class ServerMessages {
 
     let fieldbits = 0;
     const values = [];
+    const lostFields = client.resends.takeClientdataFields();
     const clientdataSnapshot = client.clientdataSnapshot;
     const serializableEntity = clientEntity as ServerEntity & Record<string, DynamicEntityFieldValue>;
 
@@ -1039,9 +1191,9 @@ export class ServerMessages {
         continue;
       }
 
-      const hasSnapshot = Object.hasOwn(clientdataSnapshot, field);
+      const isHeld = Object.hasOwn(clientdataSnapshot, field) && (lostFields & (1 << i)) === 0;
 
-      if (hasSnapshot && areSerializableValuesEqual(clientdataSnapshot[field]!, value)) {
+      if (isHeld && areSerializableValuesEqual(clientdataSnapshot[field]!, value)) {
         continue;
       }
 
@@ -1057,16 +1209,48 @@ export class ServerMessages {
       destination.writeSerializables(values);
     }
 
+    if (contents !== null) {
+      contents.clientdataFields = fieldbits;
+    }
+
     return true;
   }
 
   /**
-   * Sends a datagram to a specific client, numbered (`svc.datagram`) and noted in the client's log.
-   * @returns True when the datagram contained any replicated changes.
+   * Writes where the client has to look, until a datagram that said so arrived.
+   * @param client The client.
+   * @param msg Where to write.
+   * @param contents Where to note it, `null` for a message that cannot be lost, which settles it.
+   */
+  static #writeTurn(client: ServerClient, msg: SzBuffer, contents: DatagramContents | null): void {
+    const { turnAngles, turnSerial } = client.resends;
+
+    if (turnAngles === null) {
+      return;
+    }
+
+    msg.writeByte(Protocol.svc.setangle);
+    msg.writeByte(turnSerial);
+    msg.writeAngleVector(turnAngles);
+
+    if (contents === null) {
+      client.resends.settleTurn();
+      return;
+    }
+
+    contents.turnSerial = turnSerial;
+  }
+
+  /**
+   * Sends a datagram to a spawned client, numbered (`svc.datagram`) and noted in the client's log with what it carried.
+   * @returns False when the client was dropped because it cannot be sent to.
    */
   sendClientDatagram(client: ServerClient): boolean {
+    console.assert(client.state === ServerClient.STATE.SPAWNED, 'ServerMessages.sendClientDatagram: the client has not spawned', client.num);
+
     client.last_datagram_realtime = this.sv.svs.realtime;
 
+    const contents = client.datagrams.open();
     const msg = new SzBuffer(ServerMessages.MAX_DATAGRAM, 'SV.SendClientDatagram');
     DatagramAcks.writeHeader(msg, client.datagrams.nextSequence);
     msg.writeByte(Protocol.svc.time);
@@ -1103,14 +1287,9 @@ export class ServerMessages {
       changes |= 1;
     }
 
-    changes |= this.writeClientdataToMessage(client, msg) ? 1 : 0;
+    changes |= this.writeClientdataToMessage(client, msg, contents) ? 1 : 0;
     // The entities leave room for the frame's sounds and events: an entity's change can wait, they cannot.
-    changes |= this.writeEntitiesToClient(client.edict, msg, this.sv.server.datagram.cursize) ? 1 : 0;
-
-    if (client.state !== ServerClient.STATE.SPAWNED) {
-      this.sv.con.DPrint('SV.SendClientDatagram: not spawned\n');
-      return true;
-    }
+    changes |= this.writeEntitiesToClient(client.edict, msg, this.sv.server.datagram.cursize, contents) ? 1 : 0;
 
     if (!changes) {
       this.sv.con.DPrint('SV.SendClientDatagram: no changes for client ' + client.num + '\n');

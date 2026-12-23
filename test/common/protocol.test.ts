@@ -16,7 +16,7 @@ void describe('Protocol', () => {
 
     assert.ok(bits.every((bit) => bit > 0) && Math.max(...bits) > 0xffff);
     assert.equal(new Set(bits).size, bits.length);
-    assert.equal(bits.reduce((all, bit) => all | bit, 0) >>> 0, 0x3ffff);
+    assert.equal(bits.reduce((all, bit) => all | bit, 0) >>> 0, 0x7ffff);
   });
 
   // Until 2026-12 four unused QuakeWorld names shared their numbers with real messages (`updateentertime` was `time`),

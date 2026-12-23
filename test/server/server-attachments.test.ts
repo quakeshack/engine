@@ -6,6 +6,7 @@ import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import { ED, ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
+import { PendingResends } from '../../source/engine/server/PendingResends.ts';
 import { ServerEntityState } from '../../source/engine/server/ServerEntityState.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import Vector from '../../source/shared/Vector.ts';
@@ -415,6 +416,7 @@ void describe('ServerMessages.writeEntitiesToClient with attachments', () => {
       state: 0,
       entityUpdatesPending: 0,
       entityUpdateWaits: [],
+      resends: new PendingResends(),
       getEntityState(num: number): ServerEntityState {
         if (!states.has(num)) {
           states.set(num, new ServerEntityState(num));

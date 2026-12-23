@@ -7,6 +7,7 @@ import Vector from '../../shared/Vector.ts';
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { DatagramLog } from './DatagramLog.ts';
+import { PendingResends } from './PendingResends.ts';
 import { ServerEntityState } from './ServerEntityState.ts';
 
 export enum ServerClientState {
@@ -48,8 +49,10 @@ export class ServerClient {
 
   /** Wall-clock seconds at which the last datagram was built for this client, `-Infinity` before the first. */
   last_datagram_realtime: number;
+  /** What lost datagrams carried and later ones have to carry again. */
+  readonly resends = new PendingResends();
   /** The datagrams the client was sent and which of them arrived. */
-  readonly datagrams = new DatagramLog();
+  readonly datagrams = new DatagramLog(this.resends);
   netconnection: QSocket | null;
   local_time: number;
   spawn_parms: ServerClientSpawnParameters;
@@ -132,6 +135,7 @@ export class ServerClient {
     this.last_ping_update = 0.0;
     this.last_datagram_realtime = Number.NEGATIVE_INFINITY;
     this.datagrams.clear();
+    this.resends.clear();
     this.cmd.reset();
     this.lastcmd.reset();
     this.pendingCmds.length = 0;
@@ -159,6 +163,7 @@ export class ServerClient {
     this.netconnection?.SendMessage(reconnect);
 
     this.datagrams.forgetOutstanding();
+    this.resends.clear();
     this._entityStates.clear();
     this.entityUpdatesPending = 0;
     this.entityUpdateWaits.length = 0;

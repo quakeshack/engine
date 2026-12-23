@@ -4,16 +4,17 @@
 
 Plan written 2026-12-23 on the branch `entity-delta-acks`, created from `dev/2.0` at `0ba6ad29`.
 
-- **Phases 0 and 1 are done** (2026-12-23, one session at the developer's request). Results at the end of this file.
-  Phase 0 is `44b2aa41` here and `61d45dbd` on `main` (pushed).
+- **Phases 0, 1 and 2 are done** (2026-12-23). Results at the end of this file. Phase 0 is `44b2aa41` here and
+  `61d45dbd` on `main` (pushed), Phase 1 is `0f5391ee`, Phase 2 the commit after it (neither pushed).
 
 Comes from G2 of [plan-file-sync.md](plan-file-sync.md) ("Acknowledged entity deltas") and is a non-goal of
 [entity-update-overflow.md](entity-update-overflow.md). It changes the protocol, so it belongs in 2.0.0.
 
 Q1 to Q3 decided the same day (see "Decisions").
 
-- **Next:** Phase 2 (resending), in a fresh session. Read "Left open" of Phase 1 first: found on the way, 3 is part of it,
-  and the horde benchmark's stub clients have to acknowledge from then on.
+- **Next:** Phase 3 (events that must arrive), in a fresh session. It touches both games: read "Left open" of Phase 2 and the
+  note on their branches below. The branch does not merge before it, because a late event is lost now where it used
+  to come late.
 - The protocol is 49 on this branch: a client and a server from before it refuse each other, so a dedicated server that
   still runs from an older build has to be rebuilt.
 - Phases 0, 1, 2 and 4 are engine only. Phase 3 touches both games; they then get a branch of the same name from their
@@ -128,12 +129,15 @@ writes deltas straight into its `ClientEdict`s all speak against snapshots.
    changed" when no `u` bit is set, before it compares the game fields, and `#writeDeltaWithin` then takes the new state as
    what the client holds: the field is not sent later either, unless it changes again together with something else.
    Reproduced: `items` 5 to 6 on an otherwise unchanged player writes nothing. A player who stands still while their
-   items or money change can be hit; a changed frame or think time hides it. `main` (1.4.0) has it too. Not fixed yet.
-   Phase 2 has to, because a forced game field needs the same path; the wire format allows it (an update with no `u`
-   bit still has the field bits).
+   items or money change can be hit; a changed frame or think time hides it. `main` (1.4.0) has it too. *Fixed in
+   Phase 2: the game fields have a `u` bit of their own. `main` still has it.*
 4. **`status` shows too long a play time on a dedicated server** (seen in Phase 1's browser run: 1:47 for a client that had
    been there for 20 s). Not looked into and not fixed: `connecttime` is `NET.time` when the socket is made, which may be
    old if no server frame ran for a while.
+5. **An entity that moves less than 0.01 units per frame never moves on the client** (from reading, in Phase 2).
+   `#writeDeltaWithin` takes the new state as held also when the difference was too small to send, so slow movement
+   never adds up to a change. Under 0.2 units per second at 20 frames, so hardly visible. Not fixed: skipping the copy also
+   changes from when the next think interval counts. `main` has it too.
 
 ## Goals
 
@@ -207,9 +211,11 @@ A lost record is turned into work for the next datagram:
 - **A muzzle flash** is not repeated: what is resent is the current `effects`, without the flash. That also takes back a flash
   whose end was lost.
 
-The wire format of an entity delta does not change, but for one bit (E).
+The wire format of an entity delta changes only for the game fields (E).
 
 ### E. An entity new to the client starts empty
+
+*Shipped without `u.reset`: `u.classname` says it, and bit 18 is `u.gameFields` (deviations of Phase 2).*
 
 `u.reset` (bit 18): the client frees what it holds under that number (`ClientEdict.freeEdict`) before it reads the rest. The
 server sets it whenever its record of the entity is free or was never sent, so a first delta is complete by itself, whether
@@ -275,11 +281,11 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
 0. (done) **The `extended` bug** (found on the way, 1): one commit with a test that fails without it.
 1. (done) **Sequences and acknowledgements** (A without refusing, B, C without the entity logs, G, the test channel): the server
    knows what arrived, `status` shows it, `clc.sync` is gone. Late datagrams are still applied, as before.
-2. **Resending** (A's refusal, C, D, E, F, and found on the way, 3): state heals.
+2. (done) **Resending** (A's refusal, C, D, E, F, and found on the way, 3): state heals.
 3. **Events that must arrive** (H), engine and both games. Until then a late event is lost where it used to
    come late, so the branch does not merge between Phases 2 and 3.
 4. **Moves** (I).
-5. **Measure and tune** (`net_fakeloss`, `maxRetransmits`, the horde benchmark, two players over WebRTC).
+5. **Measure and tune** (`net_fakeloss`, `maxRetransmits`, the horde benchmark in full, two players over WebRTC).
 
 ## Documentation
 
@@ -305,7 +311,7 @@ One branch, one protocol number (49, taken in Phase 1): nothing between the phas
   client holds what the server has.
 - Phase 3: each state event of both games goes out reliably.
 - Phase 4: a late move runs nothing twice; a lost move's `impulse` arrives; the wrap.
-- Phase 5: `scripts/measure-horde.mts`, whose stub clients have to acknowledge, or every datagram counts as lost. In a browser: a
+- Phase 5: `scripts/measure-horde.mts` (its stub clients acknowledge since Phase 2). In a browser: a
   game with `net_fakeloss 0.2`, then two pages over WebRTC (needs the signaling server; ask before a GPU run).
 
 ## Decisions
@@ -367,3 +373,55 @@ None.
   - The stub clients of `scripts/measure-horde.mts` never acknowledge. Harmless now, but once a lost datagram is sent
     again the benchmark measures nothing but resending. Phase 5 has this listed, Phase 2 needs it if it measures.
   - Found on the way, 3.
+
+### What actually shipped in Phase 2 (2026-12-23)
+
+- **Shipped**: a lost or late datagram heals. Committed on `entity-delta-acks`, not pushed. Still
+  protocol 49, but not compatible with a build of Phase 1.
+  - `client/ClientDatagrams.isLate`, asked by `parseServerMessage` before anything of the message is applied.
+  - `server/DatagramContents.ts` (new): what a datagram carried, kept by each record of `DatagramLog` (`open()` before
+    writing, `record()` after sending). The log tells a `DatagramOutcome` what became of it.
+  - `server/PendingResends.ts` (new), `ServerClient.resends`: the lost fields of entities and `clientdata`, and the turn of
+    the view that is repeated until it arrived.
+  - `ServerMessages.writeDeltaEntity` takes the lost fields; `writeEntitiesToClient` and `writeClientdataToMessage` note what
+    they write. `svc.setangle` has its serial byte.
+  - Found on the way, 3 is fixed.
+- **Deviations**:
+  - **No `u.reset`.** It would have been set exactly when `u.classname` is, so the class name is the mark: the client frees
+    what it holds before it reads the rest. That also covers a slot that another class takes over between two datagrams, whose
+    old game fields stayed on the client before.
+  - **`u.gameFields` (bit 18), and a byte that names the class.** Not in the plan, and needed: the reader decided by the
+    entity's class whether game fields follow and how wide their bits are. With the first update lost and the second one
+    there, it did not know the class and read the rest of the datagram wrongly. It now leaves out fields of a class the
+    entity is not (yet) of. This also ended a mismatch for a class with exactly 16 fields (the sign bit of the short).
+  - **A removal carries only the empty class name and `free`**, not every field back at its default.
+  - **A client that acknowledges nothing for 64 datagrams is not sent anything again until it is heard.** Otherwise a page in
+    the background, which loses nothing, would get every field again every 3.2 s, and those again.
+  - Lost `clientdata` fields are bits in `PendingResends`, not entries deleted from `clientdataSnapshot`.
+  - A sequence or model that is sent again takes the game's `animtime` along: the client stamps its own when either changes.
+  - `sendClientDatagram` asserts that the client has spawned, where it built a datagram and did not send it. Nothing
+    called it that way.
+  - Outside the plan: `FirstPersonView.CalcRefdef` made the view NaN until the player's own entity had its first
+    update. From reading older than this branch, but a lost first datagram makes it easy to hit.
+- **Tests**: new `test/client/datagram-resending.test.ts` over the test channel: the four rows of the table, lost removals, first
+  updates, game fields, flashes, turns, a silent client, and 3000 random steps with a fifth lost and a fifth late (three
+  seeds; 60 were run once). Additions to `server-messages`, `client-server-command-handlers`, `view-refdef` and
+  `protocol`. Breaking twelve parts of the implementation one at a time made a test fail each time but one, the class check
+  of the game fields, which then got a test. Last run: 4210 tests passing (3666 engine, 544 games), typecheck at zero, ESLint clean on `source/engine`, `test` and `measure-horde.mts`.
+- **Measured**:
+  - Bytes, the old writer against the new one on the same 2000 frames of 30 entities, nothing lost: 361.7 to 345.7 bytes per
+    datagram with all of them moving, 121.8 to 117.4 with most standing still.
+  - Horde, `monsters=1000 clients=4 frames=300 pace=fast`, two runs each: sends 1.32 and 1.31 ms before, 1.33 and 1.49 ms
+    after; the whole frame 12.3 and 11.0 before, 11.9 and 13.2 after. Too few runs to tell a small cost from the spread, and
+    only about 650 of the 1000 monsters found room, so this is not the budget's measurement, which is Phase 5's.
+- **Verification**: in a browser with software GL. Single player (`e1m1`, `changelevel e1m2`): no protocol error, loss 0, the
+  view turned once by each spawn. A scratch dedicated server behind a proxy that dropped 20 % of the unreliable messages
+  and held back another 20 % in both directions: stayed connected over 29000 messages, `status` showed 31 to 59 % loss
+  (43 on average, 40 expected; not looked into), and health, ammo, items and monster origins agreed with the server once things
+  stood still; respawn and `changelevel` turned the view once. The NaN view above came out of this run; its fix is only covered
+  by the unit test. **Not checked**: WebRTC, a second player, a door, mouse look, a real GPU.
+- **Docs**: `docs/webrtc.md`, `docs/client-entities.md` (when a handler is spawned), JSDoc.
+- **Left open**:
+  - For Phase 3: events are still lost with their datagram, and a late one is now refused with it, state events included.
+  - Found on the way, 5. Whether 3 and the NaN view are worth a fix on `main` is the developer's call.
+  - The proxy was a throwaway script. `net_fakeloss` (Phase 5) replaces it.

@@ -684,12 +684,12 @@ void describe('svc.deltapacketentities game fields', () => {
     const clientEntities = new ClientEntities();
     // Only the time and the game fields of the server are read by the writer.
     const messages = new ServerMessages({
-      server: { time: 1, clientEntityFields: { player: { fields: ['items', 'money'], bitsWriter: 'writeByte' } } },
+      server: { time: 1, clientEntityFields: { player: { index: 0, fields: ['items', 'money'], bitsWriter: 'writeByte' } } },
     } as unknown as Server);
     const held = new ServerEntityState(7);
 
     clientRuntimeState.clientEntities = clientEntities;
-    clientRuntimeState.clientEntityFields = { player: { fields: ['items', 'money'], bitsReader: 'readByte' } };
+    clientRuntimeState.clientEntityFields = [{ classname: 'player', fields: ['items', 'money'], bitsReader: 'readByte' }];
     message.writeByte(Protocol.svc.deltapacketentities);
 
     for (const state of states) {
@@ -736,6 +736,14 @@ void describe('svc.deltapacketentities game fields', () => {
 
     assert.equal(entity.classname, 'player');
     assert.deepEqual(entity.extended, { items: 5, money: 800 });
+  });
+
+  void test('arrive when nothing else of the entity changed', () => {
+    // The writer took an update without a single `Protocol.u` bit as "nothing changed", and the field as held.
+    const richer = createPlayerState();
+    richer.extended.money = 900;
+
+    assert.deepEqual(roundTrip([createPlayerState(), richer]).extended, { items: 5, money: 900 });
   });
 });
 
