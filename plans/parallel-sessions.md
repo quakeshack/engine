@@ -2,12 +2,14 @@
 
 ## Status
 
-Written 2026-12-25 from a look at the repository that day. Nothing is built and nothing is decided: the rules below are
-proposals until the developer answers the [open questions](#open-questions).
+Written 2026-12-25 from a look at the repository that day. The developer answered the open questions the same day
+(see [Decisions](#decisions)), and the worktree setup of section A was tried once
+([results](#trial-of-the-worktree-setup-2026-12-25)). Nothing is built yet.
 
 - **Branch:** none yet. This file is on `dev/2.0`. Phase 1 changes only docs, a skill and a script, so it can go on a
   branch `parallel-sessions` from `dev/2.0`.
-- **Next:** the developer answers the open questions, then Phase 1.
+- **Next:** Phase 1, in a fresh session.
+- **Open:** Q5 (a lock for the browser run), which does not block Phase 1.
 
 ## Context
 
@@ -25,11 +27,13 @@ The state on 2026-12-25:
 - `source/game/hellwave` is its own repository that the engine does not track. `git worktree add` on the engine
   therefore creates a checkout without it. `source/game/id1` is a submodule and comes with `git submodule update --init`.
   `data/hellwave` is a third repository (Hellwave's assets).
+- `data/` is ignored by the engine's `.gitignore`, but 44 files in it are tracked all the same (test maps, `.nav`
+  files, configs). A new worktree therefore has a `data/` directory with those files and nothing else.
 
 What limits parallel work, apart from the checkout:
 
-- **The notebook's GPU.** Browser verification runs one at a time; several overheat the machine.
-- **The notebook's CPU.** Several full `npm test` or `npm run typecheck` runs at once are the same problem.
+- **The notebook's GPU.** Browser verification runs one at a time: with several, the desktop environment stops
+  responding. (Heat is not the problem, and CPU work such as `npm test` is not limited.)
 - **The watch build.** `npm run dev` and `dedicated:dev` rebuild on every edit in their checkout, including another
   session's half-finished edits.
 - **The protocol version.** One number in the engine. Two branches that each raise it conflict, and the second has to
@@ -40,48 +44,59 @@ What limits parallel work, apart from the checkout:
 
 ## Goals
 
-- Two sessions can implement two plans at the same time without seeing each other's edits.
+- Any number of sessions can implement different plans at the same time without seeing each other's edits.
 - A session knows from its plan file alone which checkout it works in.
 - The shared resources above each have a rule that says who may use them and when.
 
 ## Non-goals (this pass)
 
 - Running sessions on another machine or in the cloud.
-- More than two implementing sessions at a time. The browser queue and the notebook's heat are the limit, not git.
 - Sessions that coordinate with each other while they run. The plan files stay the only handoff.
 
 ## Design
 
 ### A. One worktree per plan
 
-A plan that is implemented while another one is in flight gets its own engine worktree next to the main checkout:
+A plan that is implemented while another one is in flight gets its own engine worktree next to the main checkout,
+branched from `dev/2.0` (decision 1). `MAIN` is the main checkout, `engine/`:
 
 ```bash
-git worktree add ../engine-<topic> -b <topic> dev/2.0
+git -C "$MAIN" worktree add ../engine-<topic> -b <topic> dev/2.0
 cd ../engine-<topic>
-git submodule update --init          # source/game/id1
-npm install
 ```
 
-A plan that touches Hellwave adds a worktree of the Hellwave repository inside it:
+**The games** are worktrees of their own repositories, placed inside the new engine worktree:
 
 ```bash
-git -C ../engine/source/game/hellwave worktree add "$PWD/source/game/hellwave" -b <topic> <base>
+# id1: at the commit the engine points to, or on the plan's branch if the plan changes id1
+git -C "$MAIN/source/game/id1" worktree add --detach "$PWD/source/game/id1" "$(git rev-parse HEAD:source/game/id1)"
+# Hellwave: only if the plan touches it or its tests have to run
+git -C "$MAIN/source/game/hellwave" worktree add "$PWD/source/game/hellwave" -b <topic> <base>
 ```
 
-`data/` is not tracked either. A worktree whose plan only reads game data can link to the main checkout's `data/`; a
-plan that changes `data/hellwave` (new sounds, for example) needs a worktree of that repository as well. How `data/`
-gets into a worktree is an open question (Q3).
+`git submodule update --init` does not work for id1 here: the main checkout's configuration points the submodule at
+a local path, and git refuses the `file` transport for submodules.
+
+**`node_modules`** is a symlink to the main checkout's (decision 4): `ln -s "$MAIN/node_modules" node_modules`. A plan
+that changes `package.json` or `package-lock.json` is the exception: it runs its own `npm install`, so that it does
+not change the modules under every other session.
+
+**`data/`** is filled with symlinks (decision 3). Because part of `data/` is tracked, it cannot be one link: every
+entry of the main checkout's `data/` that the worktree lacks is linked, going down into the directories that exist on
+both sides (`data/id1`, `data/id1/maps`, ...). The script of Phase 1 does this. The links are ignored by git, like the
+files they point to. The data is shared: a plan that changes assets (`data/hellwave` is its own repository) changes
+them for every session, so only one such plan is in flight, or it gets a worktree of that repository in place of
+the link.
 
 The plan's `## Status` names the worktree path next to the branch, so that the next phase's session starts in the right
-place. The worktree is removed when the plan's PR is merged.
+place. When the plan's PR is merged, the game worktrees are removed first (`git worktree remove` in each game
+repository), then the engine's.
 
-The main checkout `engine/` stays the place for the plan the developer plays and tests by hand, since it has the data
-and the running watch build.
+The main checkout `engine/` stays the place for the plan the developer plays and tests by hand.
 
 ### B. What may run in parallel
 
-Two plans can be implemented side by side when all of these hold:
+Any two plans can be implemented side by side when all of these hold for the pair:
 
 1. They do not edit the same files. Check each plan's design for the files it names; the list of files many plans touch
    (see "Context") counts.
@@ -97,7 +112,6 @@ reading for a question, checklists before a merge.
 | Resource | Rule |
 |---|---|
 | Browser verification | One run at a time. A session that finds the browser in use does not start a second one: it logs "not verified in a browser" in its phase entry and tells the developer, who batches the open runs. |
-| `npm test`, `npm run typecheck` | The narrow script (`test:renderer`, `test:game`, ...) during a phase, the full run once at its end. |
 | Watch builds | One per worktree, each into its own `dist/`. Never a watch build in a checkout another session edits. |
 | Dedicated server | A second one is started with `-port`. |
 | Protocol version | One protocol-changing plan in flight. |
@@ -118,11 +132,23 @@ Not a candidate yet: the Hellwave kill streaks plan (`plans/hellwave-kill-streak
 committed anywhere when this was written). Its Phase 1 changes rules and money in `entity/Player.ts`, which the turret
 session had modified and uncommitted. It starts after the turrets' Phase 3 is committed.
 
+## Decisions
+
+Made by the developer on 2026-12-25.
+
+1. **Base branch:** `dev/2.0`. Plans started now are part of QuakeShack 2.0. (The `plan-first-workflow` skill still
+   says `main`; Phase 1 corrects it.)
+2. **No cap** on the number of sessions, and none on `npm test` or `npm run typecheck` runs. The only limit of the
+   machine is the browser run on the real GPU, because several make the desktop environment unresponsive.
+3. **`data/` by symlinks.**
+4. **`node_modules` by symlink**, unless a plan has a reason for its own (changing the dependencies is one).
+
 ## Phasing
 
 1. **Write it down where sessions look.** A section "Several plans at once" in the `plan-first-workflow` skill (A to
    C, short), the worktree path in the `## Status` shape it describes, and `docs/parallel-sessions.md` for the commands.
-   A script `scripts/new-plan-worktree.sh <topic> [--hellwave]` that does the steps of A.
+   A script `scripts/new-plan-worktree.sh <topic> [--hellwave]` that does the steps of A, and its counterpart that
+   removes a plan's worktrees. The skill's base branch becomes `dev/2.0` (decision 1).
 2. **Try it on one real pair of plans** and correct the rules from what went wrong. Log it here.
 
 ## Documentation
@@ -138,12 +164,27 @@ No engine code changes. The script of Phase 1 is tried by creating and removing 
 
 ## Open questions
 
-- **Q1. Base branch.** The skill says a plan's branch is created from `main`, but the last pull requests went into
-  `dev/2.0`. This plan assumes `dev/2.0` until 2.0.0 is released. Correct?
-- **Q2. How many at once.** Proposed: two implementing sessions and any number of read-only ones. More, or fewer?
-- **Q3. `data/` in a worktree.** A symlink to the main checkout's `data/` (cheap, but shared, so a plan that changes
-  assets edits them for everyone), or a worktree of the data repositories per plan that needs one?
-- **Q4. `node_modules`.** An `npm install` per worktree (clean, costs disk and a few minutes), or a symlink to the main
-  checkout's? Not checked whether the build and `tsx` follow such a link correctly.
 - **Q5. Who notices that the browser is in use.** Rule C leaves it to the session to look for a running Chromium. A
-  lock file the `browser-ui-verification` skill takes and releases would be firmer. Worth building?
+  lock file that the `browser-ui-verification` skill takes and releases would be firmer. The developer is unsure
+  (2026-12-25). Recommendation: decide after Phase 2. With no cap on sessions, two of them reaching their browser pass
+  at the same moment is likely, and the trial will show how often it happens and whether looking for a running browser
+  is enough.
+
+## Trial of the worktree setup (2026-12-25)
+
+Section A was tried by hand in a temporary worktree of `dev/2.0` at `d6849a52`, with id1 as a worktree, `node_modules`
+as a symlink and `data/` filled with 249 links. The worktree was removed afterwards.
+
+- `npm run typecheck`: zero errors.
+- `npm run test:common`: 1106 of 1106 pass.
+- `npm run build:production` and the development build of the dedicated server: both build.
+- Not tried: Hellwave as a worktree, the full `npm test`, the watch builds, a browser run from a worktree.
+
+Found on the way:
+
+- With `data/` as a single symlink, the link ends up inside the existing `data/` directory and does nothing. Hence
+  the per-entry links.
+- `test/common/bsp29-loader.test.ts` reads `data/id1/maps/test_rotate.bsp`, which is tracked on no branch (`main`,
+  `dev/2.0`, `hellwave-turrets`). The test passes only where that file happens to exist, so it fails in a worktree
+  without the links, and in any fresh clone. Not fixed here: the map has to be committed (and copied in the Dockerfile,
+  see the `dockerfile-fixture-sync` skill) or the test changed.
