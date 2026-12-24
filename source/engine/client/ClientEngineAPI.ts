@@ -47,6 +47,7 @@ import FirstPersonView from './view/FirstPersonView.ts';
 import viewCvars from './view/ViewCvars.ts';
 import Viewport from './view/Viewport.ts';
 import Camera from './renderer/scene/Camera.ts';
+import ModelPreview, { type DrawModelOptions } from './renderer/scene/ModelPreview.ts';
 import Visibility from './renderer/scene/Visibility.ts';
 
 interface ClientTraceOptions {
@@ -326,6 +327,24 @@ export class ClientEngineAPI extends CommonEngineAPI {
    */
   DrawSprite(x: number, y: number, playback: SpritePlayback, options: DrawSpriteOptions = {}): void {
     Draw.Sprite(x, y, playback, options);
+  }
+
+  /**
+   * Draws a model into a rectangle of the screen (a menu, the HUD), at screen coordinates like
+   * {@link ClientEngineAPI.DrawPic}. It is centered and as large as fits the rectangle, at a size that stays the same
+   * while `options.angles` turns its yaw. It is lit by a light of its own, whatever the map looks like, and what was
+   * drawn before shows around it. Only its opaque surfaces are drawn; for a sprite use
+   * {@link ClientEngineAPI.DrawSprite}.
+   * @param x The x position of the top left corner.
+   * @param y The y position of the top left corner.
+   * @param width The width of the rectangle.
+   * @param height The height of the rectangle.
+   * @param model A model the server precached, from {@link ClientEngineAPI.FindModel}.
+   * @param options `skin`, `frame`, `angles` (how it is turned toward the viewer, see {@link DrawModelOptions}) and
+   * `brightness` (from 0 to 1).
+   */
+  DrawModel(x: number, y: number, width: number, height: number, model: BaseModel, options: DrawModelOptions = {}): void {
+    ModelPreview.Draw(x, y, width, height, model, options);
   }
 
   /**

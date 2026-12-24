@@ -74,7 +74,14 @@ All implement `MenuLayout.draw(items, focusedIndex)`:
 | `VerticalLayout` | The default: one item per row, optional blinking cursor character. Two label modes — a fixed `labelX` column, or (when `valueX` is set) each label is right-justified against `valueX` so values/sliders always line up in the same column regardless of label length (used by the Options page). |
 | `ImageBasedLayout` | A background picture plus an animated dot-cursor at fixed row positions (main menu, single-player menu). |
 | `ListLayout` | Save/load slot lists — no per-row value column, tighter spacing. |
-| `GridLayout` | Multi-column layouts. |
+| `GridLayout` | Multi-column layouts. The arrow keys move in both directions (see below). |
+
+A layout may also implement `navigate(items, focusedIndex, key)`, which says where an arrow key moves the
+cursor. `MenuPage` asks it after the focused item had its chance (a `Slider` keeps Left/Right) and before its
+own default, which goes through the items in order with Up/Down and ignores Left/Right. It returns the index to
+move to, `focusedIndex` to stay, or `null` to leave the key to the default. `GridLayout` moves within the row
+with Left/Right and within the column with Up/Down, wraps at their ends, and skips items that cannot be focused
+and the empty cells of a last row that is not full. The other layouts do not implement it.
 
 `VerticalLayout`'s `valueX` mode exists specifically so labels of different lengths (e.g. "Sound
 Volume" vs. "CD Music Volume") can share one aligned value column — see
@@ -120,7 +127,7 @@ A page owns `items`, a `layout`, optional `title`/`titlePic`/`logoPic`, and life
 - `onEnter`/`onExit` — called from `activate()`/`deactivate()`, in addition to forwarding
   `activate()`/`deactivate()` to every item (so `Textbox` can load/commit its cvar, for example).
 - `onEscape`/`onConfirm` — fallback handlers used only when nothing else (a focused item first,
-  then generic Up/Down navigation) consumed the key.
+  then the arrow keys, through the layout's `navigate` or the generic Up/Down) consumed the key.
 - `customDraw` — replaces the item/layout draw step entirely (logo/title still draw first). Used
   for screens that don't fit the item/layout model at all, e.g. the full-screen help picture
   viewer, or a page that wants to draw its items *and* something extra (call
@@ -400,6 +407,34 @@ See `source/game/id1/client/Menu.ts` for real examples of every hook (`#buildHel
 `customHandleInput` + `customDraw`, `#buildQuitPage` for all four hooks together on a
 `DialogPage`).
 
+### Models in a page
+
+`ClientEngineAPI.DrawModel(x, y, width, height, model, options?)` draws a model into a rectangle of the screen, e.g. an
+item in a shop. Like `ClientEngineAPI.DrawPic` it takes screen pixels, so a page converts its own coordinates:
+
+```typescript
+const position = Menu.ToScreenPosition(40, 60);
+const scale = Menu.viewportScale;
+
+this.engine.DrawModel(position.x, position.y, 80 * scale, 60 * scale, model, {
+  angles: [20, turn, 0],              // seen from slightly above, turned by `turn`
+  brightness: affordable ? 1 : 0.4,
+});
+```
+
+- The model has to be precached by the server (`ClientEngineAPI.FindModel`).
+- It is centered and as large as fits the rectangle, and keeps its size while the yaw changes, so a turning model
+  does not pulse. `angles` are those of a turntable: the yaw turns the model (0 faces the viewer), the pitch then
+  tips it toward the viewer, the roll leans the picture.
+- What has to fit is the box around all frames of the model (`BaseModel.getVisualBounds`), so it does not jump while it is
+  animated either, and a figure with a frame that lies on the floor is drawn smaller than it would have to be.
+- It is drawn over what is there, and later 2D drawing goes over it. Text and frames can go before or after it.
+- It has a light of its own. The map's light, fog, shadows and reflection probes do not reach it. `brightness` scales the
+  finished picture, glowing parts included.
+- Only opaque surfaces are drawn. For a sprite use `DrawSprite`.
+- The first model of a frame costs an upload of the frame's uniforms to every shader program, every further one only its
+  draw calls. `r_speeds 2` shows them as `model previews`.
+
 ### Extending a built-in page
 
 `AddItem`/`RemoveItem` let a mod add a row to an existing registered page (e.g. an extra entry on
@@ -444,42 +479,36 @@ own `draw()` hook, with no `Push`/`Open`/stack involvement at all. Because gamep
 never redirected to `Key.destination = menu`, this is non-modal — the player keeps moving/looking
 while the panel is visible.
 
-This is exactly how Hellwave's buy-menu works
-(`source/game/hellwave/client/HUD.ts`, `#getBuyMenuPage()`/`#drawBuyMenu()`):
+For example, a list of what the player can pick from, drawn by a game's HUD:
 
 ```typescript
-#getBuyMenuPage(): MenuPage {
-  if (this.#buyMenuPage) {
-    return this.#buyMenuPage;
+#getOfferPage(): MenuPage {
+  if (this.#offerPage) {
+    return this.#offerPage;
   }
 
   const { Label, MenuPage, VerticalLayout } = this.engine.Menu;
-  const items: MenuItem[] = [new Label({ label: 'Available for purchase:' })];
 
-  for (const impulse of Object.keys(buyMenuItems)) {
-    const label = new Label({ label: '', visible: false });
-    this.#buyMenuLabels.set(Number(impulse), label);
-    items.push(label);
+  for (const offer of offers) {
+    this.#offerLabels.set(offer.id, new Label({ label: '', visible: false }));
   }
 
-  this.#buyMenuPage = new MenuPage({
+  this.#offerPage = new MenuPage({
     layout: new VerticalLayout({ startY: 40, spacing: 4, labelX: 40, showCursor: false }),
-    items,
+    items: [new Label({ label: 'On offer:' }), ...this.#offerLabels.values()],
   });
 
-  return this.#buyMenuPage;
+  return this.#offerPage;
 }
 
-#drawBuyMenu(): void {
-  // ... early-out checks on buyzone state ...
+#drawOffers(): void {
+  const page = this.#getOfferPage(); // build/memoize the page (and its label map) first
 
-  const page = this.#getBuyMenuPage(); // build/memoize the page (and its label map) first
-  const currentMoney = this.inventory.money[0] ?? 0;
+  for (const offer of offers) {
+    const label = this.#offerLabels.get(offer.id)!;
 
-  for (const [impulse, item] of Object.entries(buyMenuItems)) {
-    const label = this.#buyMenuLabels.get(Number(impulse))!;
-    label.visible = item.cost <= currentMoney;
-    label.label = `[${impulse}] ${formatMoney(item.cost).padStart(5)} - ${item.label}`;
+    label.visible = offer.cost <= this.#credits;
+    label.label = `[${offer.id}] ${offer.cost} - ${offer.name}`;
   }
 
   page.draw();
@@ -535,8 +564,10 @@ how) a game module chooses to present them (see [`events.md`](events.md#host) fo
 - `test/client/menu-item.test.ts` — widget behaviors (cvar round-trip, focus-skipping, input
   handling per widget type).
 - `test/client/menu-page.test.ts` — `MenuPage`/`DialogPage`/`ListPage` navigation and dialog
-  backdrop drawing, `VerticalLayout`'s `valueX` right-justification behavior, and the
+  backdrop drawing, the arrow keys in a `GridLayout`, `VerticalLayout`'s `valueX` right-justification behavior, and the
   `customDraw`/`customHandleInput`/`customGetBackButtonAnchor` composition hooks.
+- `test/renderer/model-preview.test.ts` — `ClientEngineAPI.DrawModel`: the model fits its rectangle at every angle, the camera
+  and the 2D state come back, one uniform upload per frame.
 - `test/client/menu.test.ts` — `M`'s remaining machinery: mouse/back-button mechanics, root-page
   aware `CloseMenu`/`PopMenu`, involuntary-disconnect reopen.
 - `test/client/session-discovery.test.ts`, `test/client/save-slots.test.ts` — the

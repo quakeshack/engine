@@ -205,6 +205,7 @@ two places and the engine carries both to the client:
   - Reliable broadcasts reach a player from `PutClientInServer` on, so before they are in the game (`IterateClients` lists them later): send how things stand from there, and every change after it arrives behind it. `DispatchClientEvent` to a player who has not come that far does nothing.
   - A client's reliable message holds 16000 bytes per frame, and a client whose message overflows is dropped: send a sum, not an event for each of hundreds of things.
 - **`ClientEngineAPI.LoadSprite(filename, options?)` and `DrawSprite(x, y, playback, options?)`** draw a sprite file on the screen (a HUD element, a screen effect). `LoadSprite` returns a `SpritePlayback`, one handle per element over images that are loaded once per file and kept for the page; the game never constructs one (`SpritePlayback` is re-exported from `GameInterfaces.ts` as a type). `DrawSprite` takes `scale`, `region` (a name from the sprite's settings file or Aseprite slices), `tint` and `alpha`. See [Sprites](sprites.md#on-the-screen-hud-elements-and-screen-effects).
+- **`ClientEngineAPI.DrawModel(x, y, width, height, model, options?)`** draws a precached model into a rectangle of the screen, for a menu or the HUD, in screen pixels like `DrawPic`. It takes `skin`, `frame`, `angles` and `brightness` (`DrawModelOptions`, re-exported from `GameInterfaces.ts` as a type), fits the model to the rectangle and lights it independently of the map. See [Menu system](menu-system.md#models-in-a-page).
 
 ## Naming
 
