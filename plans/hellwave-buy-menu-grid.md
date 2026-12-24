@@ -5,12 +5,12 @@
 All three phases are done: the engine (models in menus, arrow keys in grids, 2026-12-23), the purchase rules and the queue (2026-12-24) and the
 grid (2026-12-24). See "What actually shipped" for each.
 
-- **Next:** the pull requests, one per repo, once the developer says so. Before that a live test with a real mouse and a real GPU (see "Left
-  open" of Phase 3).
-- **Branch:** `hellwave-buy-menu-grid`, in the engine and in `source/game/hellwave` (from `dev/2.0`). In the engine it
-  starts from `release-checks` (79c7b38c), not from `dev/2.0`: the developer had the pending fixes of the browser checks committed there
-  first. `release-checks` was three commits ahead of `dev/2.0`, so it has to land there before this branch, or with it.
-- All phases are committed, not pushed: Phase 1 on the engine's branch, Phases 2 and 3 on Hellwave's (this plan on the engine's).
+- **Next:** merge the pull requests, both into `dev/2.0`: quakeshack/engine#26 first, then quakeshack/hellwave-game#4, which needs the
+  engine's `DrawModel` and grid navigation. The engine's works with the Hellwave from before.
+- **Branch:** `hellwave-buy-menu-grid`, in the engine and in `source/game/hellwave`, pushed. The engine's started from `release-checks` and
+  was rebased onto `dev/2.0` once that had landed there (quakeshack/engine#25, 2026-12-24).
+- **Live test by the developer** (2026-12-24, real GPU): feels good, the visual feedback is clear, nothing to fix. `r_speeds 2`, `model previews`: 0.4 ms CPU
+  (worst 0.5), 0.04 ms GPU, 9 calls.
 - **Open:** everything under "Left open" of Phase 3, which repeats what is still open from the earlier phases.
 
 ## Context
@@ -363,8 +363,7 @@ hit tests on cards and gaps, arrow keys, time left, the answer in place of the d
 
 **Left open:**
 
-- **Time on a real GPU** (`r_speeds 2`, `model previews`): needs the developer's go-ahead.
-- **Live test with a real mouse:** hover, and clicks with pointer lock. Also whether the 0.6 seconds of the flash feel right at a normal frame rate.
+- *Done 2026-12-24:* the time on a real GPU and the live test, see "Status".
 - **Keys typed before the menu has opened are lost.** `hw_buymenu` runs with the next frame, so a digit in the same frame as `b` still goes to the game and selects a
   weapon. Seen at 1 frame per second (`b 1 2 2 5 9` without a pause lost the first two); at 60 it takes less than 17 ms between `b` and the first digit.
 - **Letters stand close together at some window sizes** (1024x768: 16 pixels wide, 12 apart) or are small and far apart (900x1000). `Draw.Char` rounds the size of a
