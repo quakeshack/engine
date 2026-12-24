@@ -7,6 +7,7 @@ import { clientRuntimeState } from '../../ClientState.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import LightSampler from './LightSampler.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
+import ModelPreview from '../scene/ModelPreview.ts';
 
 /** Ambient light, shade light, nearest light origin, dynamic shade light and dynamic light origin of an entity. */
 export type EntityLightValues = [Vector, Vector, Vector, Vector, Vector];
@@ -27,10 +28,15 @@ export class EntityLighting {
   }
 
   /**
-   * Calculates static and dynamic lighting terms for a rendered entity.
+   * Calculates static and dynamic lighting terms for a rendered entity. A model drawn on the screen
+   * (`ModelPreview`) is in no world, it gets the fixed light of the previews.
    * @returns Ambient light, shade light, nearest light origin, dynamic shade light, and dynamic light origin.
    */
   static CalculateLightValues(e: ClientEdict): EntityLightValues {
+    if (ModelPreview.drawing) {
+      return ModelPreview.lightValues;
+    }
+
     const [ambientlight, lightOrigin] = LightSampler.LightPoint(EntityLighting.GetEntityLightSamplePoint(e));
     const shadelight = ambientlight.copy();
 

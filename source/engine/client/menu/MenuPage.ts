@@ -79,6 +79,17 @@ export interface MenuLayout {
    * @returns The index of the focusable item under the point, or null if none.
    */
   hitTest(items: MenuItem[], px: number, py: number): number | null;
+
+  /**
+   * Resolve where an arrow key moves the cursor, for a layout whose items are not one below the other. `MenuPage` asks
+   * it when the focused item did not use the key itself. A layout without this method gets the default: Up and Down
+   * go through the items in order, Left and Right do nothing.
+   * @param items The page's items.
+   * @param focusedIndex Index of the item the cursor is on.
+   * @param key One of the four arrow keys.
+   * @returns The index to move to, `focusedIndex` when there is nowhere to go, or null to leave the key to the default.
+   */
+  navigate?(items: MenuItem[], focusedIndex: number, key: K): number | null;
 }
 
 /** Where M should draw/hit-test the page-agnostic Back/Close button, in virtual menu-space. */
@@ -202,6 +213,10 @@ export class MenuPage {
       return true;
     }
 
+    if (this._navigateLayout(key)) {
+      return true;
+    }
+
     // Generic navigation
     if (key === K.DOWNARROW) {
       this._moveCursor(1);
@@ -285,6 +300,29 @@ export class MenuPage {
     }
 
     this.onExit();
+  }
+
+  /**
+   * Let the layout move the cursor with an arrow key, see {@link MenuLayout.navigate}.
+   * @returns True if the layout knew what to do with the key.
+   */
+  protected _navigateLayout(key: K): boolean {
+    if (key !== K.UPARROW && key !== K.DOWNARROW && key !== K.LEFTARROW && key !== K.RIGHTARROW) {
+      return false;
+    }
+
+    const index = this.layout?.navigate?.(this.items, this.cursor, key) ?? null;
+
+    if (index === null) {
+      return false;
+    }
+
+    if (index !== this.cursor) {
+      this.cursor = index;
+      S.LocalSound(M.sfx_menu1);
+    }
+
+    return true;
   }
 
   /**
@@ -534,7 +572,8 @@ export class ListLayout implements MenuLayout {
 }
 
 /**
- * Grid layout - for multi-column layouts.
+ * Grid layout - for multi-column layouts. The items fill the rows from left to right, and the arrow keys move in both
+ * directions.
  */
 export class GridLayout implements MenuLayout {
   columns: number;
@@ -586,6 +625,49 @@ export class GridLayout implements MenuLayout {
     }
 
     return null;
+  }
+
+  /**
+   * Moves within the row (Left, Right) or the column (Up, Down), wrapping at its ends and skipping what cannot be
+   * focused and the empty cells of a last row that is not full.
+   * @returns The index to move to, `focusedIndex` when nothing else in the row or column can be focused, or null for
+   * any other key.
+   */
+  navigate(items: MenuItem[], focusedIndex: number, key: K): number | null {
+    const rows = Math.ceil(items.length / this.columns);
+    const row = Math.floor(focusedIndex / this.columns);
+    const column = focusedIndex % this.columns;
+
+    switch (key) {
+      case K.LEFTARROW:
+        return this.#findFocusable(items, focusedIndex, this.columns, (step) => row * this.columns + (column - step + this.columns) % this.columns);
+      case K.RIGHTARROW:
+        return this.#findFocusable(items, focusedIndex, this.columns, (step) => row * this.columns + (column + step) % this.columns);
+      case K.UPARROW:
+        return this.#findFocusable(items, focusedIndex, rows, (step) => ((row - step + rows) % rows) * this.columns + column);
+      case K.DOWNARROW:
+        return this.#findFocusable(items, focusedIndex, rows, (step) => ((row + step) % rows) * this.columns + column);
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * @param cells How many cells the row or column has.
+   * @param cellAt The index of the cell a number of steps away from the focused one.
+   * @returns The index of the first item on the way that can be focused, `focusedIndex` when there is none.
+   */
+  #findFocusable(items: MenuItem[], focusedIndex: number, cells: number, cellAt: (step: number) => number): number {
+    for (let step = 1; step < cells; step++) {
+      const index = cellAt(step);
+      const item = items[index] as MenuItem | undefined;
+
+      if (item !== undefined && item.visible && item.focusable) {
+        return index;
+      }
+    }
+
+    return focusedIndex;
   }
 }
 

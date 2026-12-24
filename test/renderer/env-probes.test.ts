@@ -12,6 +12,7 @@ import { OPEN_COLLISION, createProbeWorldModel } from '../support/probeWorldMode
 import GL, { type GLProgramInfo, type GLRenderTexture, type GLTextureArray } from '../../source/engine/client/GL.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
+import ModelPreview from '../../source/engine/client/renderer/scene/ModelPreview.ts';
 import { MAX_PROBE_LAYERS } from '../../source/engine/client/renderer/lighting/EnvProbeAtlas.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import { publishGlReady } from '../support/glEvents.ts';
@@ -290,6 +291,14 @@ void describe('EnvProbes.bind', () => {
 
   void test('gives no probe while a probe is baked, so that no probe reflects another', () => {
     restores.push(patchMembers(EnvProbeBaker, { baking: true }));
+
+    EnvProbes.bind(program, [0, 1], 0);
+
+    assert.deepEqual(probesWritten(), [NONE, 'fallback -1']);
+  });
+
+  void test('gives no probe to a model drawn on the screen, which is in no world', () => {
+    restores.push(patchMembers(ModelPreview, { drawing: true }));
 
     EnvProbes.bind(program, [0, 1], 0);
 

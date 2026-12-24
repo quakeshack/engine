@@ -16,6 +16,8 @@ import Frame from '../renderer/frame/Frame.ts';
 import PostProcess from '../renderer/postprocess/PostProcess.ts';
 import rendererCvars from '../renderer/resources/RendererCvars.ts';
 import Camera from '../renderer/scene/Camera.ts';
+import ModelPreview from '../renderer/scene/ModelPreview.ts';
+import { SkeletalPoses } from '../renderer/models/SkeletalPoses.ts';
 import FrameBenchmark from '../FrameBenchmark.ts';
 import FrameProfiler from '../FrameProfiler.ts';
 import RenderStats from '../renderer/scene/RenderStats.ts';
@@ -168,6 +170,9 @@ export default class ScreenFrame {
     Frame.beginFrame();
     FrameBenchmark.Frame();
     FrameProfiler.beginFrame();
+    // also in a frame without a 3D view: a menu may draw models then
+    SkeletalPoses.beginFrame();
+    ModelPreview.beginFrame();
 
     const clean = Screenshots.BeginClean();
 
