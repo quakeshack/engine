@@ -2,19 +2,19 @@
 
 ## Status
 
-**All four phases are done.** They were built in one session, at the developer's request, and are committed phase by phase. The
-developer reviews them together.
+**Done and merged into `dev/2.0`** (2026-12-25). All four phases were built in one session, at the developer's request. The developer
+reviewed the PRs and tried voice chat in real browsers, Chrome and Firefox: it works very well.
 
-- **PRs** (opened 2026-12-25), to be merged in this order: id1 https://github.com/quakeshack/game/pull/7 (with a merge commit, the engine's pointer names its
-  commit), engine https://github.com/quakeshack/engine/pull/34, Hellwave https://github.com/quakeshack/hellwave-game/pull/8, its data https://github.com/quakeshack/hellwave-data/pull/2.
-- **Branch:** `voice-chat`, from `origin/dev/2.0` (`a11137e2`), in the engine, `source/game/id1` and `source/game/hellwave`; in
-  `data/hellwave` from `main`. It goes back into `dev/2.0` (decision 4), the four together: Hellwave and id1 need this engine.
-- **Open:** how Firefox and Safari take the Opus options. The developer runs the test page on their devices
-  ([Phase 1](#what-actually-shipped-in-phase-1-2026-12-25)). And whether the browser's question for the microphone may come up in
-  the middle of a game: asked, built as "yes" for now ([Phase 2](#what-actually-shipped-in-phase-2-2026-12-25)).
-  And whether Firefox lets a microphone into a 48 kHz `AudioContext` when the sound hardware runs at 44.1 kHz. It used to refuse that; if it
-  still does, `VoiceCapture` needs a context at the hardware's rate and has to convert ([Review](#review-of-the-whole-branch-2026-12-25)).
-- **Protocol:** this takes 50. Whichever branch raises the number second has to renumber
+- **PRs**, all merged: id1 https://github.com/quakeshack/game/pull/7, engine https://github.com/quakeshack/engine/pull/34,
+  Hellwave https://github.com/quakeshack/hellwave-game/pull/8, its data https://github.com/quakeshack/hellwave-data/pull/2 (into `main`).
+- **Settled by the developer's test:** Firefox takes the Opus options. The browser's question for the microphone may come up in the
+  middle of a game: it stays as built, the developer had no objection after trying it.
+- **Not tried yet:**
+  - Safari.
+  - Firefox with sound hardware at 44.1 kHz (the developer's runs at 48 kHz). Firefox used to refuse a microphone in an `AudioContext`
+    with another rate; if it still does, `VoiceCapture` needs a context at the hardware's rate and has to convert
+    ([Review](#review-of-the-whole-branch-2026-12-25)).
+- **Protocol:** 50, in `dev/2.0` now. A branch that raises the number takes the next one
   ([parallel-sessions.md](parallel-sessions.md)).
 
 ## Context
@@ -306,9 +306,8 @@ captured (headless Chromium never captures it), Safari and iOS, and a game over 
 
 ## Open questions
 
-Whether the permission question may come up in the middle of a game. Built in Phase 2 as "yes, and the mouse is let go of for it";
-the other way is that the talk key only points to the options, and the question comes from there. It is one method,
-`VoiceChat.#openMicrophone`. The developer has been asked.
+None. Whether the permission question may come up in the middle of a game was the last one: yes, and the mouse is let go of for it
+(`VoiceChat.#openMicrophone`), see [Status](#status).
 
 ## Results
 
