@@ -412,7 +412,7 @@ the other way is that the talk key only points to the options, and the question 
 
 - **Shipped:**
   - **Hellwave:** `ServerGameAPI.getVoiceReach` with the table of design F, `HellwavePlayer.isPlaying`; "Only spectators can hear you" on
-    the HUD for whoever is out and talks; a "Talk" card on the loading screen, a "talk (hold)" row on the keys page; `g` bound to
+    the HUD for whoever is out and talks; the key next to the ones to move, jump and attack on the loading screen, a "talk (hold)" row on the keys page; `g` bound to
     `+voip` in `client.cfg` (`data/hellwave`).
   - **id1, and Hellwave through it:** the list of who is talking at the right edge of the screen (`Q1HUD._drawSpeakers`), also
     during an intermission; the row on the keys page, bound to nothing by default; the page "Voice chat" in the options
@@ -423,8 +423,8 @@ the other way is that the talk key only points to the options, and the question 
     has no list to pick from.
   - Leaving that page ends `cl_voip_test`, or the player would go on being heard by nobody without noticing.
   - The line on the HUD also shows for a dead player who does not spectate yet, as the rule is the same.
-- **Deviations:** the cards of the loading screen are lower (44 units instead of 64), because a seventh needs a third row. Hellwave's
-  rule is described in its `README.md` only; a page in its `docs/` would have said the same again.
+- **Deviations:** the talk key has no card on the loading screen but is in the line above the cards (the developer's choice: a seventh card
+  needed a third row and lower cards). Hellwave's rule is described in its `README.md` only; a page in its `docs/` would have said the same again.
 - **Tests:** Hellwave's rule in every phase, the HUD's line, the list, `voice-menu.test.ts`. All 4629 tests pass, `npm run typecheck`
   zero errors, ESLint clean.
 - **Verification** in Chromium 151, software GL:
