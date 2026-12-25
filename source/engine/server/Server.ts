@@ -104,7 +104,8 @@ interface ServerStaticState {
   iterateJoinedClients(): Generator<ServerClient, void, void>;
 }
 
-const ALLOWED_CLIENT_COMMANDS = Object.freeze([
+/** The console commands of the engine a client may run on the server. Everything else a client sends is offered to the game. */
+const ALLOWED_CLIENT_COMMANDS: ReadonlySet<string> = new Set([
   'status',
   'god',
   'notarget',
@@ -125,7 +126,7 @@ const ALLOWED_CLIENT_COMMANDS = Object.freeze([
   'give',
   'ent_create',
   'ban',
-] as const);
+]);
 
 /**
  * A running server: its state, the parts that simulate and serve it, and the services it depends on.
@@ -1087,14 +1088,37 @@ export default class Server {
   }
 
   #handleClientStringCommand(client: ServerClient, input: string): void {
-    const matchedCommand = ALLOWED_CLIENT_COMMANDS.find((command) => input.toLowerCase().startsWith(command));
+    const [name = '', ...args] = Cmd.TokenizeString(input);
 
-    if (matchedCommand) {
+    if (ALLOWED_CLIENT_COMMANDS.has(name.toLowerCase())) {
       void Cmd.ExecuteString(input, client);
       return;
     }
 
+    if (this.#offerCommandToGame(client, name, args)) {
+      return;
+    }
+
     this.con.Print(`${client.name} tried to ${input}!\n`);
+  }
+
+  /**
+   * Hands the game a command that is none of the engine's (`ServerGameInterface.ClientCommand`).
+   * @param client The client it is from.
+   * @param name The name of the command.
+   * @param args What followed it.
+   * @returns False when the game does not know it, or the client has no player on the map.
+   */
+  #offerCommandToGame(client: ServerClient, name: string, args: readonly string[]): boolean {
+    const { gameAPI, time } = this.server;
+
+    if (client.state !== ServerClient.STATE.SPAWNED || gameAPI?.ClientCommand === undefined) {
+      return false;
+    }
+
+    gameAPI.time = time;
+
+    return gameAPI.ClientCommand(client.edict, name, args);
   }
 
   #processClientCommand(client: ServerClient, cmd: Protocol.clc): boolean {

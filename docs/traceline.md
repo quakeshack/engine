@@ -44,6 +44,10 @@ Behavior:
 
 When game logic needs a true gameplay collision query on the server, this is usually the right entry point.
 
+### What the client sees: `TraceStaticWorldLine`
+
+`ServerEngineAPI.TraceStaticWorldLine(start, end)` traces a line through the map alone, without doors, lifts, monsters or players. It gives the server the answer a client gets from its `Traceline`. Use it when both sides have to come to the same result, for example when a client shows where the server is going to put something. Check for everything else with `Traceline` afterward.
+
 ## Client API
 
 Client-side game code currently gets a narrower implementation:

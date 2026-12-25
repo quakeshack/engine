@@ -605,6 +605,14 @@ export interface ServerGameInterface {
   ClientKill(clientEdict: ServerEdict): void;
 
   /**
+   * Optional. Called when a player's client sends a command that is none of the engine's, which a game does with
+   * `ClientEngineAPI.SendCommand`. It arrives when the server reads its messages, before the player moves in this frame,
+   * and also while the game is paused. A player can send anything: check the arguments.
+   * @returns False when the game does not know the command; the engine notes that in the console then.
+   */
+  ClientCommand?(clientEdict: ServerEdict, name: string, args: readonly string[]): boolean;
+
+  /**
    * Called right after `ClientConnect` to place the player into the world. Not called while a
    * savegame is being restored.
    */
