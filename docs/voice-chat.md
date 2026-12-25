@@ -19,6 +19,9 @@ at the left edge of the screen. The engine draws it over everything else, and a 
 
 When a window loses the keyboard, the key counts as released.
 
+With voice activation the microphone opens as soon as the player joins a multiplayer game, and the 40 ms before a voice was loud enough
+are sent with it, since many words begin quietly. With the key, nothing from before it was pressed is ever sent.
+
 | Setting | Default | Meaning |
 | :-- | :-- | :-- |
 | `+voip`, `-voip` | | Talk while held |
@@ -26,9 +29,28 @@ When a window loses the keyboard, the key counts as released.
 | `cl_voip_micamp` | `1` | Amplification of the microphone, 0 to 10 |
 | `cl_voip_bitrate` | `24000` | Bits a second of your own voice, 6000 to 48000. Taken over with the next sentence |
 | `cl_voip_test` | `0` | Hear your own microphone, also in the menu. Nobody else hears you meanwhile |
+| `cl_voip_send` | `0` | `0` talk with the key, `1` also when your voice is loud enough (voice activation) |
+| `cl_voip_vad_threshold` | `35` | How loud that is, 0 to 100: 0 is 60 dB below the loudest there is |
+| `cl_voip_vad_delay` | `0.3` | Seconds voice activation goes on sending after you went quiet |
+| `cl_voip_ducking` | `0.5` | Volume of the game and its music while somebody talks. 1 leaves it alone |
+| `cl_voip_capturedevice` | empty | The `deviceId` of the microphone, empty for the browser's choice, which also stands in for one that is gone |
+| `cl_voip_mute <player>`, `cl_voip_unmute <player>` | | Do not hear a player, by name or as `#` and the number `status` shows, until they leave. Without a player: who is muted |
 
 The host's settings are the `sv_voip*` variables in [dedicated.md](dedicated.md). In single player nothing is sent, unless
 `sv_voip_echo` is on, which sends your voice through the server and back to you.
+
+## By proximity
+
+The server says for each packet whether it is heard everywhere or comes from somewhere (`sv_voip_proximity`, or the game). A voice from
+somewhere gets quieter with the distance and is gone at `sv_voip_range`, comes from its side, and does not get through a closed
+area portal (`cl_areaportals`): `Sound.Place`, which the game's sounds use as well. It follows the position in the packet, as the
+speaker may be out of view and unknown to the client. The game is turned down for it by as much as it is heard.
+
+## For a game
+
+`ClientEngineAPI.Voice` has what a HUD and a menu need: `IterateSpeakers()` for a list of who can be heard, `status` (a
+`voiceStatus` of `source/shared/Defs.ts`), `unavailableReason`, `inputLevel`, `IsMuted`/`SetMuted`, `OpenMicrophone()` and
+`GetMicrophones()`. See [game-module-contract.md](game-module-contract.md).
 
 ## What it needs
 
@@ -59,7 +81,9 @@ loudspeakers ← VoiceSpeaker ← AudioDecoder ← VoiceJitterBuffer ← svc.voi
 | `client/voice/VoiceCapture.ts` | The microphone and the encoder |
 | `client/voice/VoiceCaptureWorklet.ts` | Runs in the audio thread and cuts the sound into frames |
 | `client/voice/VoiceJitterBuffer.ts` | Puts one player's packets in order and says when each is heard |
-| `client/voice/VoiceSpeaker.ts` | Decodes and plays one player, and fades around gaps |
+| `client/voice/VoiceSpeaker.ts` | Decodes and plays one player, places them, and fades around gaps |
+| `client/voice/VoiceOutput.ts` | All voices the player hears |
+| `client/voice/VoiceMutes.ts` | Who is muted, over renaming and map changes |
 
 - **It has an `AudioContext` of its own.** The one of the game's sounds runs at 22050 Hz and stands still while the game is paused. It
   is created when the player joins a multiplayer game, because it takes a moment to start, and closed when they leave.

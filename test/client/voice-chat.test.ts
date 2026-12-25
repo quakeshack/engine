@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, mock, test } from 'node:test';
 
+import { voiceStatus } from '../../source/shared/Defs.ts';
+import { ScoreSlot } from '../../source/engine/client/ClientState.ts';
+import Sound from '../../source/engine/client/Sound.ts';
 import { clientConnectionState } from '../../source/engine/common/Def.ts';
 import Cmd from '../../source/engine/common/Cmd.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
@@ -11,7 +14,9 @@ import type { SzBuffer } from '../../source/engine/network/MSG.ts';
 import * as Protocol from '../../source/engine/network/Protocol.ts';
 import { VoiceCodec, VoiceMessage, type VoicePacket } from '../../source/engine/network/VoiceMessage.ts';
 import '../support/consoleBridge.ts';
+import Vector from '../../source/shared/Vector.ts';
 import { eventually } from '../support/assertions.ts';
+import { createCvarStub } from '../support/cvarStub.ts';
 import { ABSENT, installGlobals } from '../support/globals.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
 import { FakeAudioContext, FakeAudioEncoder, FakeMicrophone, FakeWorkletNode, installWebAudio } from '../support/webAudio.ts';
@@ -26,6 +31,7 @@ void describe('VoiceChat', () => {
   let sent: VoicePacket[][] = [];
   let serverInfo: Record<string, string>;
   let restoreWindow: () => void;
+  let scores: ScoreSlot[] = [];
 
   before(() => {
     restoreWindow = installGlobals({ window: page });
@@ -41,6 +47,7 @@ void describe('VoiceChat', () => {
     microphone = new FakeMicrophone();
     printed = [];
     sent = [];
+    scores = ['me', 'Loud One', 'other', ''].map((name, index) => Object.assign(new ScoreSlot(index), { name }));
     serverInfo = { sv_voip: '1', sv_voip_echo: '0' };
     restores = [installWebAudio(microphone)];
     // the menu opens when a player leaves a game, and here is none
@@ -50,9 +57,11 @@ void describe('VoiceChat', () => {
 
   afterEach(() => {
     eventBus.publish('client.disconnected');
-    VoiceChat.test.set('0');
-    VoiceChat.play.set('1');
-    VoiceChat.bitrate.set('24000');
+
+    for (const cvar of [VoiceChat.test, VoiceChat.play, VoiceChat.bitrate, VoiceChat.send, VoiceChat.captureDevice]) {
+      cvar.reset();
+    }
+
     mock.restoreAll();
 
     for (const restore of restores.reverse()) {
@@ -69,7 +78,7 @@ void describe('VoiceChat', () => {
 
     restores.push(installEngineMocks({
       CL: {
-        state: { maxclients },
+        state: { maxclients, scores },
         cls: { state: clientConnectionState.connected, signon: 4, demoplayback: false, serverInfo, netcon: null },
       },
       Con: { Print: print, PrintWarning: print, DPrint() {} },
@@ -386,7 +395,193 @@ void describe('VoiceChat', () => {
     });
   });
 
+  void describe('voice activation', () => {
+    /**
+     * Joins the game with voice activation on and waits for the microphone.
+     * @returns The microphone's end of it.
+     */
+    async function listenForVoice(): Promise<FakeWorkletNode> {
+      VoiceChat.send.set('1');
+      VoiceChat.Update();
+      await eventually(() => { assert.equal(VoiceChat.status, voiceStatus.ready); });
+
+      return FakeWorkletNode.latest!;
+    }
+
+    void test('sends a voice with the moment before it, and nothing of the silence', async () => {
+      const heard = await listenForVoice();
+
+      for (let count = 0; count < 10; count++) {
+        heard.hear(0);
+      }
+
+      assert.equal(VoiceChat.isSending, false);
+      heard.hear(0.5);
+      assert.equal(VoiceChat.isSending, true);
+      VoiceChat.Send();
+
+      // the loud frame and the two before it
+      assert.deepEqual(sent.map((packets) => packets.map(({ sequence }) => sequence)), [[0, 1, 2]]);
+    });
+
+    void test('does not send what was said before a key was pressed', async () => {
+      const heard = await openMicrophone();
+
+      await Cmd.ExecuteString('-voip 103');
+      heard.hear();
+      heard.hear();
+      await Cmd.ExecuteString('+voip 103');
+      heard.hear();
+      VoiceChat.Send();
+
+      assert.equal(sent.flat().length, 1);
+    });
+
+    void test('asks once when the browser refuses the microphone, not in every frame', async () => {
+      const ask = mock.method(microphone, 'getUserMedia', () => Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' })));
+
+      VoiceChat.send.set('1');
+      VoiceChat.Update();
+      await eventually(() => { assert.match(printed.join(''), /not allowed/); });
+      VoiceChat.Update();
+      VoiceChat.Update();
+      await new Promise((resolve) => { setImmediate(resolve); });
+
+      assert.equal(ask.mock.callCount(), 1);
+    });
+
+    void test('leaves the microphone closed in single player', async () => {
+      joinGame(1);
+      VoiceChat.send.set('1');
+      VoiceChat.Update();
+      await new Promise((resolve) => { setImmediate(resolve); });
+
+      assert.equal(microphone.tracks.length, 0);
+    });
+  });
+
+  void describe('muting', () => {
+    /**
+     * Lets the player in slot 1 say something.
+     * @returns The slots that can be heard then.
+     */
+    function hearLoudOne(): number[] {
+      VoiceChat.Update();
+      VoiceChat.Receive({ codec: VoiceCodec.opus, generation: 1, sequence: 0, payload: new Uint8Array([1]), speaker: 1, origin: null });
+      VoiceChat.Update();
+
+      return [...VoiceChat.IterateSpeakers()];
+    }
+
+    void test('silences a player by name, whatever the case, and hears them again', async () => {
+      assert.deepEqual(hearLoudOne(), [1]);
+
+      await Cmd.ExecuteString('cl_voip_mute loud one');
+      assert.deepEqual([...VoiceChat.IterateSpeakers()], [], 'in the middle of the sentence');
+      assert.deepEqual(hearLoudOne(), []);
+
+      await Cmd.ExecuteString('cl_voip_unmute Loud One');
+      assert.deepEqual(hearLoudOne(), [1]);
+    });
+
+    void test('takes the number that status shows', async () => {
+      await Cmd.ExecuteString('cl_voip_mute # 2');
+
+      assert.equal(VoiceChat.IsMuted(1), true);
+    });
+
+    void test('says so when there is no such player', async () => {
+      await Cmd.ExecuteString('cl_voip_mute nobody');
+
+      assert.match(printed.join(''), /no player nobody/);
+    });
+
+    void test('ends with the game', async () => {
+      await Cmd.ExecuteString('cl_voip_mute loud one');
+      eventBus.publish('client.disconnected');
+
+      assert.equal(VoiceChat.IsMuted(1), false);
+    });
+  });
+
+  void describe('ducking', () => {
+    void test('turns the game down by as much as the voice is heard', () => {
+      const duck = mock.method(Sound, 'SetDucking', () => {});
+
+      restores.push(installEngineMocks({ S: { _listenerOrigin: new Vector() }, CL: { state: { worldmodel: null, maxclients: 4, scores }, areaportals: createCvarStub(0) } }));
+      VoiceChat.Update();
+      assert.deepEqual(duck.mock.calls.at(-1)!.arguments, [1]);
+
+      // three quarters of the range away
+      VoiceChat.Receive({ codec: VoiceCodec.opus, generation: 1, sequence: 0, payload: new Uint8Array([1]), speaker: 1, origin: new Vector(750, 0, 0) });
+      VoiceChat.Update();
+      VoiceChat.Update();
+
+      assert.deepEqual(duck.mock.calls.at(-1)!.arguments, [1 - 0.5 * 0.25]);
+    });
+  });
+
+  void describe('for menus', () => {
+    void test('tells what can be done with the microphone', async () => {
+      assert.equal(VoiceChat.status, voiceStatus.closed);
+
+      const heard = await openMicrophone();
+
+      assert.equal(VoiceChat.status, voiceStatus.talking);
+      heard.hear();
+      assert.ok(VoiceChat.inputLevel > 50);
+
+      await Cmd.ExecuteString('-voip 103');
+      assert.equal(VoiceChat.status, voiceStatus.ready);
+
+      serverInfo.sv_voip = '0';
+      assert.equal(VoiceChat.status, voiceStatus.unavailable);
+      assert.match(VoiceChat.unavailableReason!, /switched off/);
+    });
+
+    void test('asks for the microphone outside of a game without keeping it', async () => {
+      restores.push(installEngineMocks({ CL: { cls: { state: clientConnectionState.disconnected, signon: 0 } } }));
+
+      assert.equal(await VoiceChat.OpenMicrophone(), true);
+      assert.equal(microphone.tracks[0].isStopped, true);
+    });
+
+    void test('lists microphones, and not the loudspeakers', async () => {
+      assert.deepEqual(await VoiceChat.GetMicrophones(), [{ id: 'a', name: 'Headset' }]);
+    });
+
+    void test('goes on with another microphone when the player chooses one while talking', async () => {
+      await openMicrophone();
+      VoiceChat.captureDevice.set('a');
+      await eventually(() => { assert.equal(microphone.tracks.length, 2); });
+      await eventually(() => { assert.equal(VoiceChat.isSending, true); });
+
+      assert.equal(microphone.tracks[0].isStopped, true);
+      // `ideal` is not enough: Chromium opens the default microphone then
+      assert.deepEqual(microphone.requested.deviceId, { exact: 'a' });
+    });
+
+    void test('takes the browser\'s choice when the chosen microphone is not there any more', async () => {
+      VoiceChat.captureDevice.set('unplugged');
+      await openMicrophone();
+
+      assert.equal(microphone.requested.deviceId, undefined);
+    });
+  });
+
   void describe('cl_voip_test', () => {
+    void test('lets go of the microphone when it ends in the menu', async () => {
+      restores.push(installEngineMocks({ CL: { cls: { state: clientConnectionState.disconnected, signon: 0 } } }));
+      VoiceChat.test.set('1');
+      VoiceChat.Update();
+      await eventually(() => { assert.equal(VoiceChat.status, voiceStatus.ready); });
+
+      VoiceChat.test.set('0');
+      VoiceChat.Update();
+
+      assert.equal(microphone.tracks[0].isStopped, true);
+    });
+
     void test('plays the own voice without a key and sends it to nobody', async () => {
       VoiceChat.test.set('1');
       VoiceChat.Update();

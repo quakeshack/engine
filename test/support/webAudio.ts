@@ -2,15 +2,18 @@ import { installGlobals } from './globals.ts';
 
 /** One entry of an audio parameter's automation. */
 interface AutomationEvent {
-  readonly type: 'set' | 'ramp';
+  readonly type: 'set' | 'ramp' | 'target';
   readonly value: number;
   readonly time: number;
+  /** Of a `target`: seconds until about two thirds of the way are done. */
+  readonly constant?: number;
 }
 
 /** An `AudioParam` that knows what its automation makes of it at any time. */
 export class FakeAudioParam {
-  value = 1;
   #events: AutomationEvent[] = [];
+
+  constructor(public value = 1) {}
 
   setValueAtTime(value: number, time: number): void {
     this.#add({ type: 'set', value, time });
@@ -18,6 +21,10 @@ export class FakeAudioParam {
 
   linearRampToValueAtTime(value: number, time: number): void {
     this.#add({ type: 'ramp', value, time });
+  }
+
+  setTargetAtTime(value: number, time: number, constant: number): void {
+    this.#add({ type: 'target', value, time, constant });
   }
 
   cancelScheduledValues(time: number): void {
@@ -32,16 +39,22 @@ export class FakeAudioParam {
   valueAt(time: number): number {
     let value = this.value;
     let since = 0;
+    let approach: AutomationEvent | null = null;
+    const valueUntil = (end: number): number => (approach === null
+      ? value
+      : approach.value + (value - approach.value) * Math.exp(-(end - since) / approach.constant!));
 
     for (const event of this.#events) {
       if (event.time > time) {
-        return event.type === 'ramp' ? value + (event.value - value) * (time - since) / (event.time - since) : value;
+        return event.type === 'ramp' ? value + (event.value - value) * (time - since) / (event.time - since) : valueUntil(time);
       }
 
-      ({ value, time: since } = event);
+      value = event.type === 'target' ? valueUntil(event.time) : event.value;
+      approach = event.type === 'target' ? event : null;
+      since = event.time;
     }
 
-    return value;
+    return valueUntil(time);
   }
 
   #add(event: AutomationEvent): void {
@@ -54,6 +67,7 @@ export class FakeAudioParam {
 class FakeAudioNode {
   isConnected = false;
   readonly gain = new FakeAudioParam();
+  readonly pan = new FakeAudioParam(0);
 
   connect(): void {
     this.isConnected = true;
@@ -91,6 +105,7 @@ export class FakeAudioContext {
   currentTime = 0;
   readonly destination = new FakeAudioNode();
   readonly gains: FakeAudioNode[] = [];
+  readonly panners: FakeAudioNode[] = [];
   readonly sources: FakeBufferSource[] = [];
   readonly audioWorklet = { addModule: (): Promise<void> => Promise.resolve() };
 
@@ -104,6 +119,14 @@ export class FakeAudioContext {
     this.gains.push(gain);
 
     return gain;
+  }
+
+  createStereoPanner(): FakeAudioNode {
+    const panner = new FakeAudioNode();
+
+    this.panners.push(panner);
+
+    return panner;
   }
 
   createMediaStreamSource(): FakeAudioNode {
@@ -244,11 +267,27 @@ export class FakeMicrophone {
   permission: 'granted' | 'prompt' = 'granted';
   /** Set to have the browser refuse. */
   error: Error | null = null;
+  /** The constraints of the last request. There is one device, `a`. */
+  requested: MediaTrackConstraints = {};
   /** Set to keep the browser asking until it settles. */
   answer: Promise<void> = Promise.resolve();
 
-  async getUserMedia(): Promise<{ readonly getTracks: () => FakeTrack[] }> {
+  enumerateDevices(): Promise<Array<{ readonly kind: string; readonly deviceId: string; readonly label: string }>> {
+    return Promise.resolve([
+      { kind: 'audioinput', deviceId: 'a', label: 'Headset' },
+      { kind: 'audiooutput', deviceId: 'b', label: 'Loudspeakers' },
+    ]);
+  }
+
+  async getUserMedia({ audio }: { readonly audio: MediaTrackConstraints }): Promise<{ readonly getTracks: () => FakeTrack[] }> {
+    this.requested = audio;
     await this.answer;
+
+    const { exact } = (audio.deviceId ?? {}) as ConstrainDOMStringParameters;
+
+    if (exact !== undefined && exact !== 'a') {
+      throw Object.assign(new Error('no such device'), { name: 'OverconstrainedError' });
+    }
 
     if (this.error !== null) {
       throw this.error;

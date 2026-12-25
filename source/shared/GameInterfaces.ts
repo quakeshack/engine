@@ -41,6 +41,7 @@ export type SpritePlayback = SpritePlaybackValue;
 export type { DrawSpriteOptions } from '../engine/client/Draw.ts';
 export type { DrawModelOptions } from '../engine/client/renderer/scene/ModelPreview.ts';
 export type { LoadSpriteOptions } from '../engine/client/renderer/sprite/SpriteAssets.ts';
+export type { VoiceMicrophone } from '../engine/client/voice/VoiceChat.ts';
 export type BitmapFont = BitmapFontValue;
 export type Cvar = Readonly<CvarValue>;
 export type { CvarOptions } from '../engine/common/Cvar.ts';

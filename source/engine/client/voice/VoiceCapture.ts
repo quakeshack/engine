@@ -75,10 +75,12 @@ export default class VoiceCapture {
    * Asks the browser for the microphone, which may ask the player, and starts listening. A failure goes to
    * {@link VoiceCaptureListener.onFailure}.
    * @param bitrate Bits a second.
+   * @param device The `deviceId` of the microphone, empty for the browser's choice. One that is not there any more is
+   * replaced by the browser's choice as well.
    */
-  async open(bitrate: number): Promise<void> {
+  async open(bitrate: number, device: string): Promise<void> {
     try {
-      await this.#open(bitrate);
+      await this.#open(bitrate, device);
     } catch (error) {
       this.#fail(VoiceCapture.#describe(error as Error));
     }
@@ -159,7 +161,7 @@ export default class VoiceCapture {
     this.#encoder = null;
   }
 
-  async #open(bitrate: number): Promise<void> {
+  async #open(bitrate: number, device: string): Promise<void> {
     if (this.#isClosed) {
       return;
     }
@@ -171,9 +173,7 @@ export default class VoiceCapture {
       return;
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    const stream = await VoiceCapture.#request(device);
 
     // the player may have left the game while the browser asked
     if (this.#isClosed) {
@@ -282,6 +282,28 @@ export default class VoiceCapture {
     }
 
     return null;
+  }
+
+  /**
+   * Asks the browser for a microphone.
+   * @param device The one the player chose, empty for none.
+   * @returns What it hears.
+   */
+  static async #request(device: string): Promise<MediaStream> {
+    const audio: MediaTrackConstraints = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+
+    if (device !== '') {
+      try {
+        // not `ideal`: Chromium opens the default one then, whatever is asked for
+        return await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: device } } });
+      } catch (error) {
+        if ((error as Error).name !== 'OverconstrainedError') {
+          throw error;
+        }
+      }
+    }
+
+    return navigator.mediaDevices.getUserMedia({ audio });
   }
 
   static #describe(error: Error): string {

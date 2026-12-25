@@ -2,7 +2,7 @@
 
 ## Status
 
-**Phases 1 and 2 are done, Phase 3 is next.** The four phases are built in one session, at the developer's request; they are committed
+**Phases 1 to 3 are done, Phase 4 is next.** The four phases are built in one session, at the developer's request; they are committed
 phase by phase and reviewed together at the end.
 
 - **Branch:** `voice-chat`, from `origin/dev/2.0` (`a11137e2`), in the engine, `source/game/id1` and `source/game/hellwave`; in
@@ -199,7 +199,7 @@ voice by proximity follows the position in the packet, since the speaker may be 
 | `cl_voip_send` | `0` | `0` with the key, `1` by voice activation |
 | `cl_voip_play` | `1` | Volume of the others, 0 to 2; at 0 nothing is decoded |
 | `cl_voip_micamp` | `1` | Gain of the microphone |
-| `cl_voip_vad_threshold`, `cl_voip_vad_delay` | tuned in Phase 3, `0.3` | Level that opens voice activation, and seconds it stays open |
+| `cl_voip_vad_threshold`, `cl_voip_vad_delay` | `35`, `0.3` | Level that opens voice activation, and seconds it stays open |
 | `cl_voip_ducking` | `0.5` | Volume of the game while somebody talks |
 | `cl_voip_bitrate` | `24000` | 6000 to 48000 |
 | `cl_voip_capturedevice` | empty | The microphone, empty for the browser's default |
@@ -370,3 +370,38 @@ the other way is that the talk key only points to the options, and the question 
   other browsers.
 - **Docs:** new `docs/voice-chat.md`, `docs/README.md`, `README.md`.
 - **Left open:** a voice by proximity is still heard everywhere at full volume (Phase 3).
+
+### What actually shipped in Phase 3 (2026-12-25)
+
+- **Shipped:**
+  - `Sound.Place` holds the panning, fading and area portals that were in `Channel.spatialize`; sounds and voices both use it.
+    `VoiceSpeaker` has a panner and a gain and follows the position of the packets.
+  - Voice activation (`cl_voip_send`, `cl_voip_vad_threshold`, `cl_voip_vad_delay`) in `VoiceActivation`; `cl_voip_capturedevice`;
+    `cl_voip_mute` and `cl_voip_unmute` (`VoiceMutes`); `cl_voip_ducking` (`Sound.SetDucking`, which the music in `CDAudio` follows).
+  - `ClientEngineAPI.Voice` and `voiceStatus` in `Defs.ts`. The voices moved from `VoiceChat` into `VoiceOutput`.
+- **Decided along the way:**
+  - The level is 0 to 100 over 60 dB, as the meter shows it. **The threshold of 35 is a guess** (39 dB below full scale): Chromium's
+    fake microphone says nothing about a real room. It wants a try with a real one.
+  - Voice activation opens the microphone when the player joins a multiplayer game: whoever switched it on has asked for it. When the
+    browser refuses, it does not ask again until the next game, the key or the setting.
+  - Voice activation sends two frames from before the voice was loud enough. With the key nothing earlier is sent.
+  - The game is turned down by as much as the voice is heard, so a faint voice does not give away that somebody is around.
+  - A player counts as talking for 0.3 s after the last sound, so that lists and the volume of the game do not flicker.
+  - A mute follows the player over a new name and a map change, and ends when they leave, or somebody else has their slot after a map
+    change.
+  - `ClientEngineAPI.Voice` got `unavailableReason` as a member of its own, and `GetMicrophones()` for "the list of microphones".
+  - `OpenMicrophone()` outside of a game closes the microphone again after the question.
+- **Found in the browser:** Chromium opens the default microphone for `deviceId: { ideal: … }`, so choosing one did nothing.
+  `VoiceCapture` asks for it with `exact` and falls back when it is gone.
+- **Tests:** `voice-activation.test.ts`, `voice-mutes.test.ts`, additions to `voice-speaker`, `voice-chat` and `sound`.
+  All 4619 tests pass, `npm run typecheck` zero errors, ESLint clean. (`network-drivers.test.ts`, "smooths RTT", compares wall-clock times within 10 ms and
+  failed once while everything ran at the same time; it is older than this branch.)
+- **Verification** in Chromium 151, software GL:
+  - Two players on a listen server, the host moving the guest around (range 200): at 100 units only the left or the right channel, ahead
+    both alike, nothing at 250 units, everything again with `sv_voip_proximity 0`. Mute, unmute, ducking (0.5 for a global voice, 0.6 at 40
+    units, 1 when nobody is heard) and voice activation work.
+  - Through the `browser-ui-verification` skill: threshold, delay, ducking times, a paused game, `changelevel` with the
+    microphone open. The choice of the microphone failed there and was checked again after the fix.
+- **Not verified:** a real microphone and room, the music's part in ducking (the test data has none).
+- **Docs:** `docs/voice-chat.md`, `docs/game-module-contract.md`.
+- **Left open:** nothing for Phase 4.

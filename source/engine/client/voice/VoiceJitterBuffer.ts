@@ -64,6 +64,11 @@ export default class VoiceJitterBuffer {
   /** The packets that wait for a missing one before them or for {@link VoiceJitterBuffer.release}, by index. */
   readonly #waiting = new Map<number, Uint8Array>();
 
+  /** @returns Whether there are packets that were not handed out yet. */
+  get isWaiting(): boolean {
+    return this.#waiting.size > 0;
+  }
+
   /**
    * Takes a packet from the network. One that comes twice, too late to be heard or from a sentence that is over is dropped.
    * @param packet The packet.

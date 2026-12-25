@@ -7,6 +7,7 @@ import Cvar from '../../source/engine/common/Cvar.ts';
 import Host from '../../source/engine/common/Host.ts';
 import Sound, { SFX } from '../../source/engine/client/Sound.ts';
 import Vector from '../../source/shared/Vector.ts';
+import { assertNear } from '../support/assertions.ts';
 import { createTreeModel } from '../support/bspTree.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
@@ -142,6 +143,36 @@ void describe('Sound.IsPositionAudible', () => {
       assert.equal(Sound.IsPositionAudible(new Vector(0, 0, 0)), true);
     } finally {
       context.restore();
+    }
+  });
+});
+
+void describe('Sound.Place', () => {
+  void test('lets nothing through a closed area portal, however near', () => {
+    // two rooms side by side, the listener in the one at +x
+    const model = createTreeModel(
+      [{ normal: [1, 0, 0], dist: 0, type: 0 }],
+      [{ planeNum: 0, children: [~0, ~1] }],
+      [{ contents: -1, cluster: 0 }, { contents: -1, cluster: 1 }],
+    );
+    let isOpen = false;
+    const restoreEngineMocks = installEngineMocks({ CL: { state: { worldmodel: model }, areaportals: createCvarStub(1) } });
+    const restoreModel = patchMembers(model, { leafsConnected: (one: number, other: number) => isOpen || one === other });
+    const restoreSound = patchMembers(Sound, { _listenerOrigin: new Vector(10, 0, 0), _listenerRight: new Vector(1, 0, 0), _listenerLeaf: model.getLeafIndexForPoint(new Vector(10, 0, 0)) });
+    const placement = { pan: 0, volume: 0 };
+
+    try {
+      Sound.Place(new Vector(-10, 0, 0), 0.001, placement);
+      assert.equal(placement.volume, 0);
+
+      isOpen = true;
+      Sound.Place(new Vector(-10, 0, 0), 0.001, placement);
+      assertNear(placement.volume, 0.98);
+      assertNear(placement.pan, -1);
+    } finally {
+      restoreSound();
+      restoreModel();
+      restoreEngineMocks();
     }
   });
 });
@@ -385,6 +416,43 @@ void describe('Sound playback', () => {
 
       assert.deepEqual(sources.map((source) => source.loop), [true, false]);
       assert.equal(sfx.cache!.loopstart, null);
+    });
+  });
+
+  void describe('ducking', () => {
+    /**
+     * Runs frames of a tenth of a second.
+     * @param count How many.
+     * @returns What the volume of the game is multiplied with afterwards.
+     */
+    function runFrames(count: number): number {
+      Host.frametime = 0.1;
+
+      for (let frame = 0; frame < count; frame++) {
+        update();
+      }
+
+      return Sound.ducking;
+    }
+
+    void test('turns the game down gently and brings it back all the way', () => {
+      const gain = { value: 1 };
+      const restoreGain = patchMembers(Sound, { _masterGain: { gain } });
+      const restoreTime = patchMembers(Host, { frametime: 0.1 });
+
+      try {
+        Sound.SetDucking(0.25);
+        assertNear(runFrames(1), 0.5);
+        assertNear(runFrames(3), 0.25);
+        assertNear(gain.value, 0.25);
+
+        Sound.SetDucking(1);
+        assert.equal(runFrames(4), 1);
+        assert.equal(gain.value, 1);
+      } finally {
+        restoreTime();
+        restoreGain();
+      }
     });
   });
 
