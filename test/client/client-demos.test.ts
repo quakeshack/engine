@@ -169,6 +169,30 @@ function resetClientDemoState() {
 }
 
 void describe('ClientDemos', () => {
+  // Regression: the buffer grew by one step of 16384 bytes, whatever the message needed.
+  void test('records a message that needs more than one growth step of the buffer', () => {
+    resetClientDemoState();
+
+    const clientDemos = new ClientDemos();
+    clientStaticState.bindClientDemos(clientDemos);
+    const mockedRegistry = createMockClientRegistry(clientDemos, new ArrayBuffer(0));
+    const payload = new Uint8Array(50000).fill(0xab);
+    mockedRegistry.NET.message = new SzBuffer(65536, 'NET.message');
+
+    void withMockClientRegistry(mockedRegistry, () => {
+      clientDemos.startRecording('big', 0);
+      const start = clientDemos.demoofs;
+
+      mockedRegistry.NET.message.write(payload, payload.length);
+      clientDemos.writeDemoMessage();
+
+      assert.equal(clientDemos.demoofs, start + 16 + payload.length);
+      assert.deepEqual(new Uint8Array(clientDemos.demofile!, start + 16, payload.length), payload);
+    });
+
+    resetClientDemoState();
+  });
+
   void test('plays back a current-format demo message and stops at EOF', async () => {
     resetClientDemoState();
 

@@ -3,6 +3,8 @@ import { describe, test } from 'node:test';
 import { createCvarStub } from '../support/cvarStub.ts';
 
 import CL from '../../source/engine/client/CL.ts';
+import Cmd from '../../source/engine/common/Cmd.ts';
+import * as Def from '../../source/engine/common/Def.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { solid } from '../../source/shared/Defs.ts';
 import Vector from '../../source/shared/Vector.ts';
@@ -256,5 +258,30 @@ void describe('CL.SetUpPlayerPrediction', () => {
 
   void test('collects nothing when there is no command to predict', () => {
     assert.deepEqual(collect({ distance: 100, pending: 0 }), []);
+  });
+});
+
+void describe('CL.Record_f', () => {
+  // Regression: `record <demoname>` without a map arms the recording before connecting. It ran the command "map undefined".
+  void test('starts recording without running a map command when no map is given', (t) => {
+    const recordings: [string, number][] = [];
+    const executedCommands: string[] = [];
+    const previousState = CL.cls.state;
+
+    t.mock.method(Cmd, 'ExecuteString', (text: string) => { executedCommands.push(text); });
+    t.mock.method(CL, 'StartRecording', (demoname: string, track: number) => { recordings.push([demoname, track]); });
+    CL.cls.state = Def.clientConnectionState.disconnected;
+
+    try {
+      new CL.Record_f().run('armed');
+      assert.deepEqual(executedCommands, []);
+
+      new CL.Record_f().run('on-a-map', 'e1m1', '4');
+      assert.deepEqual(executedCommands, ['map e1m1']);
+
+      assert.deepEqual(recordings, [['armed', 0], ['on-a-map', 4]]);
+    } finally {
+      CL.cls.state = previousState;
+    }
   });
 });

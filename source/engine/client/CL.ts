@@ -169,7 +169,9 @@ export default class CL {
         return;
       }
 
-      void Cmd.ExecuteString('map ' + map);
+      if (map !== undefined) {
+        void Cmd.ExecuteString('map ' + map);
+      }
 
       CL.StartRecording(demoname, Q.atoi(track || '0'));
     }
