@@ -11,9 +11,12 @@ import { createClientEngineApi } from '../support/clientEngineApi.ts';
 import '../support/consoleBridge.ts';
 import { clientPmove } from '../../source/engine/client/ClientPhysics.ts';
 import { MoveVars } from '../../source/engine/common/Pmove.ts';
-import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
+import { clientRuntimeState, clientStaticState } from '../../source/engine/client/ClientState.ts';
 import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts';
+import ClientConnection from '../../source/engine/client/ClientConnection.ts';
 import ClientDatagrams from '../../source/engine/client/ClientDatagrams.ts';
+import type ClientDemos from '../../source/engine/client/ClientDemos.ts';
+import PeerRelay, { type PeerRelayDependencies } from '../../source/engine/client/PeerRelay.ts';
 import ClientEntities, { type ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import Vector from '../../source/shared/Vector.ts';
 import { effect, intermissionMode } from '../../source/shared/Defs.ts';
@@ -23,6 +26,7 @@ import type Server from '../../source/engine/server/Server.ts';
 import { engineMocks } from '../support/engineMocks.ts';
 import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/PrecacheMessage.ts';
 import { DatagramAcks } from '../../source/engine/network/DatagramAcks.ts';
+import { QSocket } from '../../source/engine/network/NetworkDrivers.ts';
 import { SoundMessage } from '../../source/engine/network/SoundMessage.ts';
 import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
@@ -33,7 +37,7 @@ import { withEngineMocks } from '../support/withEngineMocks.ts';
 
 /** The engine parts the server message handlers read, as the tests mock them. */
 interface MockClientRegistry {
-  CL: { connection: { processingServerDataState: number; lastServerMessages: string[]; datagrams: ClientDatagrams }; [member: string]: unknown };
+  CL: { connection: Pick<ClientConnection, 'processingServerDataState' | 'lastServerMessages' | 'datagrams' | 'pauseMessage'>; [member: string]: unknown };
   Con: object;
   Host: object;
   Mod: object;
@@ -62,6 +66,7 @@ function createMockClientRegistry(overrides: { [Part in keyof MockClientRegistry
         processingServerDataState: 0,
         lastServerMessages: [],
         datagrams: new ClientDatagrams(),
+        pauseMessage() {},
       },
       cls: {
         state: Def.clientConnectionState.connected,
@@ -1075,5 +1080,136 @@ void describe('quitting while the map loads', () => {
     await quitDuringLoad(({ resolve }) => { resolve(world); });
 
     assert.notEqual(clientRuntimeState.model_precache[1], world);
+  });
+});
+
+void describe('a server message that is paused while the map loads', () => {
+  /** What the server sends behind the lists of its serverdata message. */
+  const viewEntity = 1;
+
+  /** Reads a command as a server in the page's thread does, up to the end of the message. */
+  function readCommandAsServer(message: SzBuffer): void {
+    message.clear();
+    message.writeByte(Protocol.clc.stringcmd);
+    message.writeString('god');
+    message.beginReading();
+
+    while (message.readChar() !== -1) {
+      // the server stops when a read fails, which marks the message as badly read
+    }
+
+    assert.equal(message.badread, true);
+  }
+
+  /** Carries a packet of a remote player to the server in the worker, as the page of a host does. */
+  function relayGuestPacket(message: SzBuffer): void {
+    const guest = { address: 'guest' } as QSocket;
+    const link = { address: 'link' } as QSocket;
+    const newConnections = [guest];
+    const carried: string[] = [];
+    let isWaiting = true;
+
+    const relay = new PeerRelay({
+      net: {
+        message,
+        listening: true,
+        CheckNewConnections: () => newConnections.shift() ?? null,
+        GetMessage(sock) {
+          if (sock !== guest || !isWaiting) {
+            return 0;
+          }
+
+          isWaiting = false;
+          message.clear();
+          message.writeByte(Protocol.clc.stringcmd);
+          message.writeString('prespawn');
+          return 1;
+        },
+        SendMessage(sock) {
+          carried.push(sock!.address!);
+          return 1;
+        },
+        RelayUnreliableMessage: () => 1,
+        Close() {},
+      },
+      channel: { open: () => link },
+      state: { active: true, maxclients: 2 } as PeerRelayDependencies['state'],
+      setListening() {},
+    });
+
+    relay.pump();
+    assert.deepEqual(carried, ['link']);
+  }
+
+  /**
+   * Has a client pause in a serverdata message, lets someone else use the network buffer, and ends the load.
+   * @param useBuffer What happens to the buffer during the load.
+   * @param isTruncated Whether the message ends in the middle of its lists.
+   * @returns The signon number and view entity the client read after the load.
+   */
+  function loadMap(useBuffer: (message: SzBuffer) => void, isTruncated = false): { signon: number, viewentity: number } {
+    const connection = new ClientConnection({ clientDemos: { demoplayback: true, getMessage: () => 0 } as unknown as ClientDemos });
+    const mockedRegistry = createMockClientRegistry({
+      CL: {
+        ClearState() {},
+        SetConnectingStep() {},
+        SendCmd() {},
+        connection,
+        state: { onground: true, gameAPI: null, maxclients: 0, scores: [], viewentity: 0, clientEntityFields: [] },
+      },
+    });
+    const { message } = mockedRegistry.NET;
+    const { ClientGameAPI } = createRecordingClientGame();
+    const restoreMod = patchMembers(Mod, { ForNameAsync: () => new Promise<BaseModel | null>(() => {}) });
+    const restorePageServices = installPageServices({ engineApi: createClientEngineApi() });
+    let result = { signon: 0, viewentity: 0 };
+
+    writeServerData(message, { maxclients: 1 });
+    message.writeString('A level');
+    message.writeString('maps/test.bsp');
+    message.writeByte(0); // its precache flags
+
+    if (!isTruncated) {
+      // the ends of the models, the sounds, the client data fields and the entity classes
+      for (let list = 0; list < 4; list++) {
+        message.writeByte(0);
+      }
+
+      message.writeByte(Protocol.svc.setview);
+      message.writeShort(viewEntity);
+      message.writeByte(Protocol.svc.signonnum);
+      message.writeByte(1);
+    }
+
+    try {
+      void withMockClientRegistry(mockedRegistry, () => {
+        withActiveGameModule(ClientGameAPI, () => { parseServerMessage(); });
+        assert.equal(connection.processingServerDataState, 1);
+
+        useBuffer(message);
+
+        connection.processingServerDataState = 2; // the load is done
+        connection.readFromServer();
+        result = { signon: clientStaticState.signon, viewentity: clientRuntimeState.viewentity };
+      });
+    } finally {
+      restoreMod();
+      restorePageServices();
+    }
+
+    return result;
+  }
+
+  // With `?serverthread` a command typed during the load ended the game with "Bad server message".
+  void test('is read to its end after a server in the same thread read a command', () => {
+    assert.deepEqual(loadMap(readCommandAsServer), { signon: 1, viewentity: viewEntity });
+  });
+
+  void test('is read to its end after the page of a host relayed a packet of a guest', () => {
+    assert.deepEqual(loadMap(relayGuestPacket), { signon: 1, viewentity: viewEntity });
+  });
+
+  void test('is still refused when the server sent less than its lists promise', () => {
+    assert.throws(() => { loadMap((message) => { message.badread = false; }, true); }, /Bad server message/);
   });
 });

@@ -1097,6 +1097,7 @@ function isLateDatagram(): boolean {
 
 /**
  * Dispatches one in-flight server message through dedicated opcode handlers. A datagram that comes late is dropped whole.
+ * A message that starts a map load is paused after its lists, and the rest is read when the load is done.
  */
 export function parseServerMessage() {
   if (clientCvars.shownet.value === 1) {
@@ -1111,6 +1112,7 @@ export function parseServerMessage() {
 
   if (CL.connection.processingServerDataState === 3) {
     CL.connection.processingServerDataState = 0;
+    CL.connection.resumeMessage();
   } else {
     net.message.beginReading();
 
@@ -1127,6 +1129,7 @@ export function parseServerMessage() {
 
   while (clientStaticState.state > Def.clientConnectionState.disconnected) {
     if (CL.connection.processingServerDataState > 0) {
+      CL.connection.pauseMessage();
       break;
     }
 
