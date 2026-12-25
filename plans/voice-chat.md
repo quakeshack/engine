@@ -2,11 +2,11 @@
 
 ## Status
 
-**Phases 1 to 3 are done, Phase 4 is next.** The four phases are built in one session, at the developer's request; they are committed
-phase by phase and reviewed together at the end.
+**All four phases are done.** They were built in one session, at the developer's request, and are committed phase by phase. The
+developer reviews them together. Nothing is pushed and there is no PR yet.
 
 - **Branch:** `voice-chat`, from `origin/dev/2.0` (`a11137e2`), in the engine, `source/game/id1` and `source/game/hellwave`; in
-  `data/hellwave` from `main`, created in Phase 4. Nothing is pushed. It goes back into `dev/2.0` (decision 4).
+  `data/hellwave` from `main`. It goes back into `dev/2.0` (decision 4), the four together: Hellwave and id1 need this engine.
 - **Open:** how Firefox and Safari take the Opus options. The developer runs the test page on their devices
   ([Phase 1](#what-actually-shipped-in-phase-1-2026-12-25)). And whether the browser's question for the microphone may come up in
   the middle of a game: asked, built as "yes" for now ([Phase 2](#what-actually-shipped-in-phase-2-2026-12-25)).
@@ -405,3 +405,32 @@ the other way is that the talk key only points to the options, and the question 
 - **Not verified:** a real microphone and room, the music's part in ducking (the test data has none).
 - **Docs:** `docs/voice-chat.md`, `docs/game-module-contract.md`.
 - **Left open:** nothing for Phase 4.
+
+### What actually shipped in Phase 4 (2026-12-25)
+
+- **Shipped:**
+  - **Hellwave:** `ServerGameAPI.getVoiceReach` with the table of design F, `HellwavePlayer.isPlaying`; "Only spectators can hear you" on
+    the HUD for whoever is out and talks; a "Talk" card on the loading screen, a "talk (hold)" row on the keys page; `g` bound to
+    `+voip` in `client.cfg` (`data/hellwave`).
+  - **id1, and Hellwave through it:** the list of who is talking at the right edge of the screen (`Q1HUD._drawSpeakers`), also
+    during an intermission; the row on the keys page, bound to nothing by default; the page "Voice chat" in the options
+    (`client/VoiceMenu.ts`).
+- **Decided along the way:**
+  - The voice settings got a page of their own, since the options would have doubled. Below the threshold it shows the level of the
+    microphone on the same scale, so that it can be set by looking. "Next microphone" goes through them one by one, as the menu
+    has no list to pick from.
+  - Leaving that page ends `cl_voip_test`, or the player would go on being heard by nobody without noticing.
+  - The line on the HUD also shows for a dead player who does not spectate yet, as the rule is the same.
+- **Deviations:** the cards of the loading screen are lower (44 units instead of 64), because a seventh needs a third row. Hellwave's
+  rule is described in its `README.md` only; a page in its `docs/` would have said the same again.
+- **Tests:** Hellwave's rule in every phase, the HUD's line, the list, `voice-menu.test.ts`. All 4629 tests pass, `npm run typecheck`
+  zero errors, ESLint clean.
+- **Verification** in Chromium 151, software GL:
+  - Hellwave with two players on a listen server, with the state of both recorded during each sentence: both playing, one dead, one
+    spectating. The living never heard the other one, the other one always heard them.
+  - Through the `browser-ui-verification` skill: loading screen (1280x720 and 800x600), options, keys and voice page, the test of the
+    microphone, going through the microphones. In id1 the list and the keys page.
+- **Not verified:** the end phases (with two players, "game over" means that both are dead, who hear each other anyway; the unit test
+  has them), the voice page during a game, and what needs a person (see [Testing](#testing)).
+- **Docs:** the `README.md` of both games, `docs/menu-system.md`.
+- **Left open:** nothing.
