@@ -2,17 +2,16 @@
 
 ## Status
 
-**Phase 1 (rules and money) is done and committed** ([results](#what-actually-shipped-in-phase-1-2026-12-25)). Nobody has played it yet.
+**Both phases are done and committed** ([Phase 1](#what-actually-shipped-in-phase-1-2026-12-25), [Phase 2](#what-actually-shipped-in-phase-2-2026-12-25)).
+The PRs are open since 2026-12-25: [hellwave-data#1](https://github.com/quakeshack/hellwave-data/pull/1),
+[hellwave-game#5](https://github.com/quakeshack/hellwave-game/pull/5), and one in the engine for this file.
 
-- **Next:** Phase 2 (display and sound), in a fresh session.
+- **Next:** merge, the data first, then the game. The developer tried it on 2026-12-25 and liked it; what is still unchecked is under "Left open" of Phase 2.
+- **Branch:** `hellwave-kill-streaks`, from `dev/2.0` in the engine (only this file) and in `source/game/hellwave`, and from `main` in `data/hellwave`
+  (which has no `dev/2.0`). The turrets are merged in. The PRs go to `dev/2.0`, and to `main` for the data.
 - **Worktree:** `/home/cr/Work/quakeshack/engine-hellwave-kill-streaks`, next to the main checkout, set up as in section A of
-  [parallel-sessions.md](parallel-sessions.md): `source/game/hellwave` is a worktree of the Hellwave repo, `source/game/id1` one of id1 (detached,
-  at the engine's pointer), `node_modules` and the untracked parts of `data/` are symlinks to the main checkout.
-- **Branch:** `hellwave-kill-streaks`, from `dev/2.0`, in the engine (only this file) and in `source/game/hellwave`. Not pushed, no PRs.
-- **Before Phase 2:** `data/hellwave` is a link to the main checkout's, where the turrets work has uncommitted changes. Replace the link with a worktree of
-  the `hellwave-data` repo on a branch `hellwave-kill-streaks`, from `main`, before adding the sounds.
-- **Runs in parallel with** [hellwave-turrets.md](hellwave-turrets.md), on the developer's word (decision 5). Whichever is merged second has to
-  follow the first, see "Left open" of Phase 1.
+  [parallel-sessions.md](parallel-sessions.md). `source/game/hellwave` and `data/hellwave` are worktrees of their repos, `source/game/id1` is one of id1 (detached, at
+  the engine's pointer), `node_modules` and the untracked parts of `data/` are symlinks to the main checkout.
 
 ## Context
 
@@ -135,7 +134,7 @@ event for the end: the client sees the time run out.
 - Centered at about 60% of the screen's height: below the crosshair, above the messages and the status bar. Center prints sit at
   35%.
 - The name is drawn larger and pops for a moment when a new step is reached. The color goes from white at 2 kills to red at 11.
-- The bar shrinks with `streak_ending_time - Time.game`. When it is empty, the text fades out within half a second.
+- The bar shrinks with `streak_ending_time - Time.game`. When it is empty, the text gets dark and disappears within half a second.
 - Not drawn while dead, spectating, or in an intermission.
 - A class of its own, so that `HUD.ts` only creates, feeds and draws it.
 - **One call per blast.** The server sends one event for all kills of a frame (B). If several events still arrive within one client frame, for example
@@ -259,3 +258,42 @@ running game: that the money arrives is only covered by the tests. No browser ru
 - Merging with the turrets: a trial merge of the changed files with the turrets' working tree of 2026-12-25 had no conflict. The turrets' own kills go through
   another branch of the kill listener, so they start no streak, as that plan wants. After the merge `hellwave-game-api.test.ts` has to list both new
   variables.
+
+## What actually shipped in Phase 2 (2026-12-25)
+
+Made in the same session as Phase 1, on the word of the developer, after the turrets had been merged into `dev/2.0`.
+
+**Shipped:**
+
+- `client/KillStreakDisplay.ts`, new: the name, `x4  +Q60` and the bar, and which step the announcer has to call. `client/HUD.ts` feeds it with event 205, draws it,
+  and plays the clip.
+- `helper/KillStreaks.ts`: `getCall()`, the rule for the announcer (every step to 11, then at 21, 31 and so on).
+- `client/ClientAPI.ts`: loads the ten clips into `sfx.streak`.
+- `data/hellwave/sound/streak/kill-2.mp3` to `kill-11.mp3`, 216 KB together (mono, 96 kbit/s).
+
+**Deviations** from the design:
+
+- The text gets dark instead of fading: the engine cannot draw see-through text.
+- The second line is white and does not take the color of the step. Small and red it was hard to read against red light.
+- The text has a black shadow.
+- It is hidden behind the scoreboard and any menu, too.
+
+**Tests:** new `test/client/kill-streak-display.test.ts`; `hellwave-kill-streaks.test.ts` also says that a turret's kill is not part of a streak. Engine 3768
+of 3768, games 724 of 724, `npm run typecheck` at zero, ESLint clean on Hellwave, all on the tree with the turrets merged in.
+
+**Verification**, in Chromium with software GL, on `hw_test`, at 1280x720 and 1920x1080: real kills on the server showed the right names, counts, bonuses and money;
+five kills at once were one step; the bar, the pop and the end work; no overlap with the caption of the turret key, 10 pixels at 720p (computed: about 2 while the name pops);
+nothing is drawn behind the scoreboard or a menu; the clips load.
+The white second line was seen in one more run at 1280x720.
+
+**Not verified:** anything that has to be heard, a second player (the line to the teammates), being dead, spectating or in an intermission (unit tests only),
+and message lines at the lower left while a streak is shown.
+
+**Docs:** Hellwave's `README.md` (a section with the table) and `docs/events.md`, the credits in `data/hellwave/README.md`.
+
+**Left open:**
+
+- The developer tried it and it "looks quite good" (2026-12-25). Not said, so still open: how the calls sound when they cut each other off, whether 3 seconds
+  and the bonuses feel right, and everything under "Not verified", above all a co-op game.
+- **A crash seen once, cause unknown:** `Host Error: CL.ParseServerMessage: Bad server message`, on `hw_test` with `?serverthread`, before any kill had been made, so before any
+  event of this plan was sent. One of three loads had it, three more loads of 28 seconds each did not. Not looked at on `dev/2.0` without this branch.
