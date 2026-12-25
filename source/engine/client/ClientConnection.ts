@@ -8,6 +8,7 @@ import type ClientDemos from './ClientDemos.ts';
 import { clientRuntimeState, clientStaticState, type ClientRuntimeState, type ClientStaticState } from './ClientState.ts';
 import { eventBus } from '../common/EventBus.ts';
 import { HostError } from '../common/Errors.ts';
+import { SzBuffer } from '../network/MSG.ts';
 import { QSocket } from '../network/NetworkDrivers.ts';
 import { parseServerMessage as parseServerCommandMessage } from './ClientServerCommandHandlers.ts';
 import { ModelScope } from '../common/Mod.ts';
@@ -35,6 +36,8 @@ export default class ClientConnection {
   lastServerMessages: string[];
   /** The datagrams of the server this client took, for the acknowledgements `ClientInput.SendMove` sends. */
   readonly datagrams = new ClientDatagrams();
+  /** What is left to read of the message that started a map load, `null` when none is paused. */
+  #pausedMessage: SzBuffer | null = null;
 
   constructor({ clientDemos }: { clientDemos: ClientDemos }) {
     this.cls = clientStaticState;
@@ -169,6 +172,7 @@ export default class ClientConnection {
     this.state.clear();
     this.cls.clear();
     this.processingServerDataState = 0;
+    this.#pausedMessage = null;
     this.lastServerMessages.length = 0;
   }
 
@@ -345,6 +349,37 @@ export default class ClientConnection {
         break;
       }
     }
+  }
+
+  /**
+   * Keeps what is left to read of the current message until `resumeMessage()`. `net.message` belongs to whoever reads
+   * next: while a map loads, that is a server in this thread, or the `PeerRelay` of a host.
+   */
+  pauseMessage(): void {
+    const { data, readcount, cursize, badread } = net.message;
+    const unread = new Uint8Array(data, readcount, cursize - readcount);
+
+    this.#pausedMessage = new SzBuffer(unread.length, 'paused server message');
+    this.#pausedMessage.write(unread, unread.length);
+    this.#pausedMessage.badread = badread;
+  }
+
+  /**
+   * Puts what `pauseMessage()` kept back into `net.message`, to be read from there on.
+   */
+  resumeMessage(): void {
+    const paused = this.#pausedMessage;
+    console.assert(paused !== null, 'resumeMessage requires a paused message');
+
+    if (paused === null) {
+      return;
+    }
+
+    net.message.clear();
+    net.message.write(new Uint8Array(paused.data), paused.cursize);
+    net.message.beginReading();
+    net.message.badread = paused.badread;
+    this.#pausedMessage = null;
   }
 
   parseServerMessage(): void {
