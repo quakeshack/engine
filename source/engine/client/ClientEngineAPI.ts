@@ -13,6 +13,7 @@ import { CommonEngineAPI } from '../common/CommonEngineAPI.ts';
 import { PmoveConfiguration } from '../../shared/Pmove.ts';
 import Vector from '../../shared/Vector.ts';
 import { content, intermissionMode, solid } from '../../shared/Defs.ts';
+import * as Protocol from '../network/Protocol.ts';
 import { clientConnectionState } from '../common/Def.ts';
 import Key, { KeyDestination } from './Key.ts';
 import { Action, ColorPicker, Image, KeyBindItem, Label, MenuItem, NumberInput, SaveSlotItem, Slider, Spacer, Textbox, Toggle } from './menu/MenuItem.ts';
@@ -226,6 +227,24 @@ export class ClientEngineAPI extends CommonEngineAPI {
 
   UnregisterCommand(name: string): void {
     Cmd.RemoveCommand(name);
+  }
+
+  /**
+   * Sends a command to the game's server code, which gets it as `ServerGameInterface.ClientCommand`. It arrives for
+   * certain and in order, on its own: neither with the player's movement nor in the place of an impulse. Nothing is sent
+   * while not connected and during a demo.
+   * @param name The name, which must not be one of the engine's own commands.
+   * @param args Numbers arrive without a loss of precision. Texts must not have quotes or line breaks in them.
+   */
+  SendCommand(name: string, ...args: ReadonlyArray<string | number>): void {
+    if (clientStaticState.state !== clientConnectionState.connected || clientStaticState.demoplayback) {
+      return;
+    }
+
+    console.assert(args.every((arg) => !/["\n]/.test(String(arg))), 'a command cannot carry quotes or line breaks', name);
+
+    clientStaticState.message.writeByte(Protocol.clc.stringcmd);
+    clientStaticState.message.writeString([name, ...args.map((arg) => `"${arg}"`)].join(' '));
   }
 
   /**

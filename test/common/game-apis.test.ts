@@ -198,6 +198,28 @@ void describe('ServerEngineAPI.Traceline', () => {
   });
 });
 
+void describe('ServerEngineAPI.TraceStaticWorldLine', () => {
+  void test('asks the map alone, as the trace of a client does, and never what stands on it', () => {
+    const point = new Vector(3, 0, 0);
+    const answer = CollisionTrace.empty<ServerEdict>(point);
+    answer.fraction = 0.5;
+
+    withMockEngine(defaultMockEngine({
+      collision: {
+        move() {
+          assert.fail('this one hits doors and lifts');
+        },
+        traceStaticWorldLine: () => answer,
+      },
+    }), () => {
+      const trace = serverEngineAPI.TraceStaticWorldLine(new Vector(), new Vector(6, 0, 0));
+
+      assert.equal(trace.fraction, 0.5);
+      assert.deepEqual([...trace.point], [3, 0, 0]);
+    });
+  });
+});
+
 void describe('ServerEngineAPI.SpawnEntity', () => {
   void test('unwraps edict-backed initial entity references before prepareEntity', () => {
     const worldEdict = new ServerEdict(0, mockedSV());
