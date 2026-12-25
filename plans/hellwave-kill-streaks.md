@@ -295,5 +295,6 @@ and message lines at the lower left while a streak is shown.
 
 - The developer tried it and it "looks quite good" (2026-12-25). Not said, so still open: how the calls sound when they cut each other off, whether 3 seconds
   and the bonuses feel right, and everything under "Not verified", above all a co-op game.
-- **A crash seen once, cause unknown:** `Host Error: CL.ParseServerMessage: Bad server message`, on `hw_test` with `?serverthread`, before any kill had been made, so before any
-  event of this plan was sent. One of three loads had it, three more loads of 28 seconds each did not. Not looked at on `dev/2.0` without this branch.
+- **A crash seen once is not of this plan:** `CL.ParseServerMessage: Bad server message`, on `hw_test` with `?serverthread`, before any kill had been made. A command that is
+  typed while the map loads triggers it on `dev/2.0` too (3 of 3). [engine#28](https://github.com/quakeshack/engine/pull/28) fixes it. That the first crash was this one is
+  very likely, but its log was not kept.
