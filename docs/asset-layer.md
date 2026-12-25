@@ -40,6 +40,10 @@ generated files.
   then finds the file in the cache. Where Web Locks do not exist the only cost is a duplicate download.
 - **Failures never fail a load.** Unavailable Cache Storage means every read downloads; a full quota
   means the file is returned but not kept; a missing file is `null` and is not cached.
+- **A download never trusts the HTTP cache of the browser.** It is made with `cache: 'no-cache'`: the browser
+  asks the server whether the copy it has is still current (one `304` when it is). Without that, a new build
+  would find the previous build's file still fresh (`max-age`) and keep it in its own cache until the next
+  deploy. A CDN in front of the content can still answer with an old file, purge it when content changes.
 - **Development builds revalidate.** With `buildConfig.mode === 'development'` a cached file is checked
   with a conditional request (`If-None-Match`/`If-Modified-Since`) first, so a map you changed on disk is
   picked up without clearing site data; an unchanged file costs one `304`. Production never asks.

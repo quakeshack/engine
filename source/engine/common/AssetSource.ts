@@ -13,7 +13,7 @@ export interface AssetSource {
 /** Everything {@link CachedFetchAssetSource} needs from its environment, so tests can provide fakes. */
 export interface CachedFetchEnvironment {
   /** The `fetch` function that downloads a file. */
-  readonly fetch: (url: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<Response>;
+  readonly fetch: (url: string, init?: { signal?: AbortSignal; headers?: Record<string, string>; cache?: RequestCache }) => Promise<Response>;
   /** Cache Storage, shared by every realm of the origin. */
   readonly caches: CacheStorage;
   /** Web Locks, `null` where unavailable, then only duplicate downloads are possible. */
@@ -66,12 +66,17 @@ export class CachedFetchAssetSource implements AssetSource {
       return await cached.arrayBuffer();
     }
 
+    const validators = cached === null ? undefined : CachedFetchAssetSource.#validators(cached);
     let response: Response;
 
     try {
       response = await this.#environment.fetch(url, {
         signal: this.#environment.signal?.(),
-        headers: cached === null ? undefined : CachedFetchAssetSource.#validators(cached),
+        headers: validators,
+        // What is stored now stays until the next build. The HTTP cache of the browser may still hold the
+        // file of the previous build as fresh, so it has to ask the server first. With our own validators
+        // the browser leaves its HTTP cache out by itself.
+        cache: validators === undefined ? 'no-cache' : undefined,
       });
     } catch (error) {
       if (cached !== null) {

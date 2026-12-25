@@ -145,6 +145,25 @@ void describe('CachedFetchAssetSource', () => {
     assert.ok(caches.caches.get('quakeshack/test/id1/boot')!.entries.has('https://cdn.test/id1/gfx/pop.lmp'));
   });
 
+  void test('does not take a download from the HTTP cache without asking the server', async () => {
+    const modes: Array<RequestCache | undefined> = [];
+    const source = new CachedFetchAssetSource({
+      fetch: (_url: string, init?: { cache?: RequestCache }) => {
+        modes.push(init?.cache);
+
+        // A browser that still holds the file of the previous build as fresh.
+        return Promise.resolve(new Response(new Uint8Array(init?.cache === 'no-cache' ? [2] : [1])));
+      },
+      caches: asCacheStorage(new FakeCacheStorage()),
+      locks: null,
+      resolveUrl: (path: string) => `https://cdn.test/${path}`,
+      cacheName: () => 'quakeshack/new-build/id1/boot',
+    });
+
+    assert.deepEqual(bytes(await source.read('id1/client.cfg')), [2]);
+    assert.deepEqual(modes, ['no-cache']);
+  });
+
   void test('never touches the network for a file that is cached', async () => {
     const { source, downloads } = createSource({ files: { 'https://cdn.test/id1/a.lmp': [9] } });
 
@@ -237,12 +256,12 @@ void describe('CachedFetchAssetSource', () => {
      * @param server the server state, changed by tests
      * @returns the source and its fakes
      */
-    function createRevalidatingSource(server: ServerState): { source: CachedFetchAssetSource, requests: Array<{ url: string; headers: Record<string, string> | undefined }>, caches: FakeCacheStorage } {
+    function createRevalidatingSource(server: ServerState): { source: CachedFetchAssetSource, requests: Array<{ url: string; headers: Record<string, string> | undefined; cache: RequestCache | undefined }>, caches: FakeCacheStorage } {
       const caches = new FakeCacheStorage();
-      const requests: Array<{ url: string; headers: Record<string, string> | undefined }> = [];
+      const requests: Array<{ url: string; headers: Record<string, string> | undefined; cache: RequestCache | undefined }> = [];
       const source = new CachedFetchAssetSource({
-        fetch: (url: string, init?: { headers?: Record<string, string> }) => {
-          requests.push({ url, headers: init?.headers });
+        fetch: (url: string, init?: { headers?: Record<string, string>; cache?: RequestCache }) => {
+          requests.push({ url, headers: init?.headers, cache: init?.cache });
 
           if (server.reachable === false) {
             return Promise.reject(new TypeError('network down'));
@@ -277,6 +296,7 @@ void describe('CachedFetchAssetSource', () => {
       assert.deepEqual(bytes(await source.read('id1/a.lmp')), [1, 2]);
       assert.equal(requests.length, 2);
       assert.deepEqual(requests[1].headers, { 'If-None-Match': '"v1"' });
+      assert.equal(requests[1].cache, undefined, 'a cache mode would let the browser answer our 304 itself');
     });
 
     void test('downloads the file again when it changed, and caches the new version', async () => {
@@ -323,6 +343,7 @@ void describe('CachedFetchAssetSource', () => {
 
       assert.deepEqual(bytes(await source.read('id1/a.lmp')), [1, 2]);
       assert.equal(requests[0].headers, undefined);
+      assert.equal(requests[0].cache, 'no-cache');
     });
   });
 
