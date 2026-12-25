@@ -173,6 +173,15 @@ export class ServerEngineAPI extends CommonEngineAPI {
   }
 
   /**
+   * Traces a line through the map alone: no doors, lifts, monsters or players. A client gets the same answer from its
+   * `ClientEngineAPI.Traceline`, so this is for what both sides have to agree on.
+   * @returns The trace result.
+   */
+  TraceStaticWorldLine(start: Vector, end: Vector): GameTrace {
+    return internalTraceToGameTrace(this.#sv.collision.traceStaticWorldLine(start, end) as InternalTraceLike);
+  }
+
+  /**
    * Define a lightstyle (e.g. aazzaa).
    * It will also send an update to all connected clients.
    */
