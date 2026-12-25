@@ -19,6 +19,8 @@ import clientCvars from './ClientCvars.ts';
 import { clientCollision, clientPmove } from './ClientPhysics.ts';
 import Host from '../common/Host.ts';
 import Draw from './Draw.ts';
+import GameModule from '../common/GameModule.ts';
+import { engineApi } from './PageServices.ts';
 
 export default class CL {
   static set serverController(serverController: ServerController) {
@@ -272,13 +274,18 @@ export default class CL {
     }
   };
 
+  /**
+   * Draws the loading screen while connecting or changing level: the game's, or a plain one when it has none.
+   */
   static Draw(): void { // public, called by ScreenFrame
-    if (CL.cls.changelevel || CL.cls.connecting) {
-      Draw.BlackScreen();
+    if (!CL.cls.changelevel && !CL.cls.connecting) {
+      return;
+    }
 
-      if (CL.state.gameAPI) {
-        CL.state.gameAPI.drawLoading();
-      }
+    Draw.BlackScreen();
+
+    if (GameModule.active?.ClientGameAPI.DrawLoading?.(engineApi, CL.cls.connecting)) {
+      return;
     }
 
     if (CL.cls.changelevel) {

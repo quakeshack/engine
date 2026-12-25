@@ -8,7 +8,7 @@ import type { BaseModel } from '../common/model/BaseModel.ts';
 import type { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import type { BrushModel } from '../common/model/BSP.ts';
 import type { SerializedParticle } from './renderer/effects/Particles.ts';
-import type { ClientGameInterface, ClientSerializableType, SFX } from '../../shared/GameInterfaces.ts';
+import type { ClientGameInterface, ClientSerializableType, LoadingProgress, SFX } from '../../shared/GameInterfaces.ts';
 import type ClientDemos from './ClientDemos.ts';
 import type { ServerController } from '../common/ServerController.ts';
 import { type ClientGameEventMap, type GameEventBus, eventBus } from '../common/EventBus.ts';
@@ -16,11 +16,6 @@ import { Scope } from '../common/Scope.ts';
 import { clientGameEventFamilies, clientGameEventNames } from '../../shared/EngineEvents.ts';
 import ClientEntities, { ClientEdict, type SerializedClientEntity } from './ClientEntities.ts';
 import { ClientMessages } from './ClientMessages.ts';
-
-type ClientConnectionProgress = {
-  message: string;
-  percentage: number;
-};
 
 type ClientEntityFieldDefinition = {
   classname: string;
@@ -63,7 +58,7 @@ class ClientStaticState {
   changelevel = false;
   message = new SzBuffer(8192, 'CL.cls.message');
   netcon: QSocket | null = null;
-  connecting: ClientConnectionProgress | null = null;
+  connecting: LoadingProgress | null = null;
   serverInfo: Record<string, string> = {};
   lastcmdsent = 0;
   /** Bytes of the server messages the last `CL.ReadFromServer` read, shown by `r_speeds 2`. */

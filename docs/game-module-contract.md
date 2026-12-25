@@ -64,6 +64,8 @@ export class ClientGameAPI implements ClientGameInterface { /* ... */ }
 2. `ServerGameAPI.Init(ServerEngineAPI)` runs. It is static, and the place to register cvars.
 3. On a client, `ClientGameAPI.Init(ClientEngineAPI)` runs next (for example to register menu pages), followed by `ClientGameAPI.GetStartGameInterface(ClientEngineAPI)`. Return `null` to keep the engine's default way of starting a game.
 
+From then on the optional static `ClientGameAPI.DrawLoading(ClientEngineAPI, progress)` draws the loading screen, every frame while the client is connecting or changing level. It is static because most of that time there is no game instance: the server is still being started or has not answered. It returns whether it showed the progress; if not, the engine draws its own bar.
+
 ### Server, per map
 
 `SV.SpawnServer` runs for `map`, `restart`, `changelevel` and loading a savegame:
@@ -108,7 +110,7 @@ Every `serverdata` message starts this sequence, on connect and after every `cha
 2. `new ClientGameAPI(ClientEngineAPI)` creates a new instance. The previous one is replaced without `shutdown()`.
 3. The client loads the map's models and sounds, then calls `init()`, followed by `loadGame(data)` when a savegame is being restored.
 4. While connected, the engine writes the server's `clientdata` updates into `clientdata` and forwards client events to `handleClientEvent(code, ...args)`.
-5. Every frame: `startFrame()`; the view is calculated (by the game's `calcView(input, result)` when it has one, by the engine otherwise), then `updateRefDef(refdef)`; `draw()` for the HUD (not with `nohud`), then the optional `drawOverlay()` (also with `nohud`, for what must stay visible such as a pause sign); `drawLoading()` while connecting or changing level. The engine reads `viewmodel` to draw the first-person weapon.
+5. Every frame: `startFrame()`; the view is calculated (by the game's `calcView(input, result)` when it has one, by the engine otherwise), then `updateRefDef(refdef)`; `draw()` for the HUD (not with `nohud`), then the optional `drawOverlay()` (also with `nohud`, for what must stay visible such as a pause sign). The engine reads `viewmodel` to draw the first-person weapon.
 6. `GetClientEdictHandler(classname)` is asked when a client entity is assigned a classname. That covers both entities mirrored from the server and client-only ones a game spawns itself with `ClientEngineAPI.SpawnClientEntity(classname, { persistent })`: a client-only classname has no server entity class, so the game resolves it from its own table (for example a registry of handler classes keyed by classname). A persistent client-only entity is captured by savegames, including its model name and whatever its handler's `serialize()` returns. See [Client Entities](client-entities.md).
 7. When the client disconnects, `shutdown()` runs, if `init()` ran: a client that leaves (or quits) while the map is still loading drops the instance without either, so `shutdown()` may rely on what `init()` set up.
 

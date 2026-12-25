@@ -911,6 +911,15 @@ export class ClientEngineAPI extends CommonEngineAPI {
     GetKeyForBinding(binding: string): string | null {
       return Key.BindingToString(binding);
     },
+
+    /**
+     * Get every key a command is bound to, e.g. "impulse 10" -> ["/", "e"]. For a text that names a key: the first one
+     * is only the one with the lowest key code, not the one the player knows.
+     * @returns The bound key strings, empty when there is none.
+     */
+    GetKeysForBinding(binding: string): string[] {
+      return Key.BindingToStrings(binding);
+    },
   };
 
   /**

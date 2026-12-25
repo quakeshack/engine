@@ -364,6 +364,22 @@ export default class Key {
   }
 
   /**
+   * Looks up every key bound to the given command string.
+   * @returns The key name strings in the order of their key codes, empty when not bound.
+   */
+  static BindingToStrings(binding: string): string[] {
+    const names: string[] = [];
+
+    for (let keynum = 0; keynum < Key.bindings.length; keynum++) {
+      if (Key.bindings[keynum] === binding) {
+        names.push(Key.KeynumToString(keynum));
+      }
+    }
+
+    return names;
+  }
+
+  /**
    * Converts a key name string to a key code.
    * @returns The numeric key code, or null for unknown names.
    */

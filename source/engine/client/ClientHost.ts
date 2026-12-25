@@ -824,7 +824,7 @@ export default class ClientHost {
 
       Key.destination = KeyDestination.game;
       ScreenFrame.BeginLoadingPlaque();
-      CL.SetConnectingStep(5, 'Spawning server');
+      CL.SetConnectingStep(1, 'Spawning server');
       clientStaticState.spawnparms = spawnparms.join(' ');
 
       Host.ScheduleForNextFrame(async () => {
