@@ -52,7 +52,13 @@ export default class ClientDemos {
 
     if (currentFile.byteLength < len) {
       const src = new Uint8Array(currentFile, 0, this.demoofs);
-      this.demofile = new ArrayBuffer(currentFile.byteLength + 16384);
+      let newSize = currentFile.byteLength;
+
+      while (newSize < len) {
+        newSize += 16384;
+      }
+
+      this.demofile = new ArrayBuffer(newSize);
       new Uint8Array(this.demofile).set(src);
     }
 

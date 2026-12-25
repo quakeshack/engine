@@ -195,7 +195,7 @@ export default class ClientConnection {
       this.cls.message.clear();
     } else if (this.cls.state === Def.clientConnectionState.connected) {
       if (this.cls.demorecording) {
-        void Cmd.ExecuteString('stopdemo\n');
+        void Cmd.ExecuteString('stop\n');
       }
       Con.DPrint('Sending clc_disconnect\n');
       this.cls.message.clear();
