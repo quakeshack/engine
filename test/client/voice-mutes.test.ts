@@ -49,6 +49,23 @@ void describe('VoiceMutes', () => {
     assert.equal(mutes.has(1), false);
   });
 
+  void test('keeps a player muted who loads the new map more slowly, and has no name until then', () => {
+    changeMap('client #1');
+    assert.equal(mutes.has(1), true);
+
+    scores[1].name = 'loud';
+    mutes.update(scores);
+    assert.equal(mutes.has(1), true);
+  });
+
+  void test('forgets a player when it was somebody else who loaded the map more slowly', () => {
+    changeMap('client #1');
+    scores[1].name = 'newcomer';
+    mutes.update(scores);
+
+    assert.equal(mutes.has(1), false);
+  });
+
   void test('does not mute an empty slot, and with it whoever joins next', () => {
     mutes.set(scores[2], true);
 

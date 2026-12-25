@@ -386,6 +386,19 @@ void describe('VoiceChat', () => {
       assert.equal(hear(1), 0);
     });
 
+    void test('drops packets of another length, which would lie on top of each other', () => {
+      VoiceChat.Update();
+
+      // one frame of 60 ms, and three of 20 ms
+      for (const payload of [[3 << 3], [(1 << 3) | 3, 3]]) {
+        VoiceChat.Receive({ codec: VoiceCodec.opus, generation: 1, sequence: 0, payload: new Uint8Array(payload), speaker: 1, origin: null });
+      }
+
+      VoiceChat.Update();
+
+      assert.equal(FakeAudioContext.created[0].sources.length, 0);
+    });
+
     void test('tells a player once when their browser cannot play voice', () => {
       restores.push(installGlobals({ AudioDecoder: ABSENT }));
       VoiceChat.Update();

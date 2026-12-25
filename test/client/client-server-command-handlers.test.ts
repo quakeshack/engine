@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import Cmd from '../../source/engine/common/Cmd.ts';
 import * as Def from '../../source/engine/common/Def.ts';
 import * as Protocol from '../../source/engine/network/Protocol.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
@@ -163,6 +164,53 @@ void describe('svc.voicechat', () => {
     void withMockClientRegistry(mockedRegistry, () => {
       assert.throws(() => { parseServerMessage(); }, /malformed voice message/);
     });
+  });
+});
+
+void describe('svc.stufftext', () => {
+  /**
+   * Has a server put text into the console.
+   * @param texts The texts, each in a message of its own.
+   * @returns What is left in the buffer, and how often the player was warned.
+   */
+  function stuff(...texts: string[]): { text: string; warnings: number } {
+    let warnings = 0;
+    const mockedRegistry = createMockClientRegistry({ Con: { PrintWarning() { warnings++; } } });
+
+    for (const text of texts) {
+      mockedRegistry.NET.message.writeByte(Protocol.svc.stufftext);
+      mockedRegistry.NET.message.writeString(text);
+    }
+
+    try {
+      void withMockClientRegistry(mockedRegistry, () => { parseServerMessage(); });
+
+      return { text: Cmd.text, warnings };
+    } finally {
+      Cmd.ClearBuffer();
+    }
+  }
+
+  void test('runs behind what waits already', () => {
+    Cmd.text = 'first\n';
+
+    assert.deepEqual(stuff('bf\n', 'reco', 'nnect\n'), { text: 'first\nbf\nreconnect\n', warnings: 0 });
+  });
+
+  // With the permission given once, the browser does not ask again: nothing but the engine stands between a server and the microphone.
+  void test('cannot open the player\'s microphone, not even through a key or an alias, or in pieces', () => {
+    for (const texts of [['+voip\n'], ['cl_voip_send 1;cl_voip_vad_threshold 0\n'], ['bind mouse1 "+attack;+VOIP"\n'], ['alias god "+voip"\n'], ['+vo', 'ip\n']]) {
+      const { text, warnings } = stuff(...texts);
+
+      assert.equal(text.trim(), '', texts.join('|'));
+      assert.equal(warnings, 1);
+    }
+  });
+
+  void test('goes on with the other lines', () => {
+    Cmd.text = '+voip g\n'; // the player's own key
+
+    assert.equal(stuff('bf\n+voip\nreconnect\n').text, '+voip g\nbf\n\nreconnect\n');
   });
 });
 

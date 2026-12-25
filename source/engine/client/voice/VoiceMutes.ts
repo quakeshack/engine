@@ -7,8 +7,8 @@ export default class VoiceMutes {
   /** The slot of each muted player and the name they had when they were last seen in it. */
   readonly #names = new Map<number, string>();
 
-  /** Whether the player was in the game at the last {@link VoiceMutes.update}, so that nobody can have taken over a slot unseen. */
-  #hasWatched = false;
+  /** The slots somebody else may have taken over unseen, while a map was loaded. */
+  readonly #unsure = new Set<number>();
 
   /**
    * Whether a player is muted.
@@ -27,8 +27,9 @@ export default class VoiceMutes {
   set(player: ScoreSlot, muted: boolean): void {
     if (muted && player.isActive) {
       this.#names.set(player.index, player.name);
+      this.#unsure.delete(player.index);
     } else {
-      this.#names.delete(player.index);
+      this.#forget(player.index);
     }
   }
 
@@ -38,28 +39,49 @@ export default class VoiceMutes {
    */
   update(scores: readonly ScoreSlot[] | null): void {
     if (scores === null) {
-      this.#hasWatched = false;
+      for (const slot of this.#names.keys()) {
+        this.#unsure.add(slot);
+      }
+
       return;
     }
 
     for (const [slot, name] of this.#names) {
       const player = scores[slot];
 
-      // Somebody else in the slot after a map change is not the one who was muted. While the game runs a new name is the
-      // same player's: one who leaves empties the slot first.
-      if (player === undefined || !player.isActive || (!this.#hasWatched && player.name !== name)) {
-        this.#names.delete(slot);
-      } else {
-        this.#names.set(slot, player.name);
+      if (player === undefined || !player.isActive) {
+        this.#forget(slot);
+        continue;
       }
-    }
 
-    this.#hasWatched = true;
+      if (this.#unsure.has(slot)) {
+        // on a new map a player has the server's name for the slot (`ServerClient.name`) until they have loaded it as well
+        if (player.name === `client #${slot}`) {
+          continue;
+        }
+
+        this.#unsure.delete(slot);
+
+        // somebody else in the slot is not the one who was muted
+        if (player.name !== name) {
+          this.#forget(slot);
+          continue;
+        }
+      }
+
+      // while the game runs a new name is the same player's: one who leaves empties the slot first
+      this.#names.set(slot, player.name);
+    }
   }
 
   /** Forgets everybody. */
   clear(): void {
     this.#names.clear();
-    this.#hasWatched = false;
+    this.#unsure.clear();
+  }
+
+  #forget(slot: number): void {
+    this.#names.delete(slot);
+    this.#unsure.delete(slot);
   }
 }

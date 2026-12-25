@@ -654,10 +654,20 @@ function handleChatMessage() {
 }
 
 /**
- * Concatenates svc_stufftext into the pending console buffer.
+ * Concatenates svc_stufftext into the pending console buffer, except for lines about the voice chat: whether the microphone
+ * is open is the player's to say. Any mention counts, since `bind` and `alias` can hide a command until the player presses a key.
  */
 function handleStuffText() {
-  Cmd.text += net.message.readString();
+  // a line may have begun in an earlier message
+  const lineStart = Cmd.text.lastIndexOf('\n') + 1;
+  const lines = `${Cmd.text.substring(lineStart)}${net.message.readString()}`.split('\n');
+  const allowed = lines.map((line) => (line.toLowerCase().includes('voip') ? '' : line));
+
+  if (lines.some((line, index) => line !== allowed[index])) {
+    Con.PrintWarning('The server tried to change your voice chat, which only you can.\n');
+  }
+
+  Cmd.text = `${Cmd.text.substring(0, lineStart)}${allowed.join('\n')}`;
 }
 
 /**

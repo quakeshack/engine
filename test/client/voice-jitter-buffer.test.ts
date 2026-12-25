@@ -161,6 +161,14 @@ void describe('VoiceJitterBuffer', () => {
     assert.ok(heard.length <= VoiceJitterBuffer.MAX_DELAY / PACKET + 1, `${heard.length} packets`);
   });
 
+  void test('goes on after a gap so long that the numbers seem to run backwards', () => {
+    // 150 packets are lost although the others keep coming: 151 ahead reads as 105 behind
+    const heard = listen([...createSentence(20), ...createSentence(150, 20 + 150).map((arrival) => ({ ...arrival, at: arrival.at + 20 * PACKET }))]);
+
+    assert.equal(heard[heard.length - 1].packet, 169);
+    assert.ok(heard.length >= 170 - 1.1 / PACKET, `silent for no more than about a second, ${heard.length} packets were heard`);
+  });
+
   void test('goes on when the speaker\'s microphone falls behind for good', () => {
     // the speaker's page lost 0.4 s of sound without counting it: everything after is late by that, forever
     const heard = listen(createSentence(100).map((arrival) => (arrival.sequence < 30 ? arrival : { ...arrival, at: arrival.at + 0.4 })));

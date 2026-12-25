@@ -55,7 +55,7 @@ export default class VoiceJitterBuffer {
   /** The sequence number of the newest packet. */
   #newestSequence = 0;
 
-  /** When the last packet was taken. */
+  /** When the last packet was kept. */
   #lastTaken = -Infinity;
 
   /** Until when there is sound already. */
@@ -81,8 +81,6 @@ export default class VoiceJitterBuffer {
       return;
     }
 
-    this.#lastTaken = now;
-
     // the nearest index with that sequence number: 255 is followed by 0
     const ahead = ((sequence - this.#newestSequence + 128) & 255) - 128;
     const index = this.#newest + ahead;
@@ -91,6 +89,8 @@ export default class VoiceJitterBuffer {
       return;
     }
 
+    // not for a dropped one: when the numbers have run away from ours, the silence has to end the sentence
+    this.#lastTaken = now;
     this.#waiting.set(index, payload);
 
     if (ahead > 0) {

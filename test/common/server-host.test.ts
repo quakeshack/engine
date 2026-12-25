@@ -852,6 +852,7 @@ void describe('ServerHost', () => {
 
       const columns = printed.find((line) => line.includes('Ranger'))!.split('|').map((column) => column.trim());
       assert.deepEqual(columns.slice(4, 6), ['45', '25']);
+      assert.equal(columns[0], '1', 'the number that `kick #` takes');
 
       serverHost.ping(asCommand({ client, forward: () => false }));
       assert.ok(client.message.cursize > 0);

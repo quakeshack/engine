@@ -258,6 +258,15 @@ void describe('ServerVoice', () => {
     assert.equal(scene.pass().filter((pair) => pair === '0>1').length, ServerVoice.PACKET_BURST);
   });
 
+  void test('passes on the end of what piled up in a stall, not the beginning', () => {
+    scene.talk(0, ServerVoice.PACKET_BURST + 30, 4);
+    scene.pass();
+
+    const sequences = scene.sent.filter(({ listener }) => listener === 1).flatMap(({ packets }) => packets.map(({ sequence }) => sequence));
+
+    assert.deepEqual(sequences, Array.from({ length: ServerVoice.PACKET_BURST }, (_, index) => index + 30));
+  });
+
   void test('packets share messages that stay below the size a network splits up, in order', () => {
     scene.talk(0, 30, 100);
     scene.talk(1, 3, VoiceMessage.MAX_PAYLOAD);

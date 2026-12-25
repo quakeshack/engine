@@ -13,9 +13,10 @@ import { clientRuntimeState, clientStaticState, type ScoreSlot } from '../Client
 import IN from '../IN.ts';
 import { net } from '../PageServices.ts';
 import Sound from '../Sound.ts';
+import OpusPacket from './OpusPacket.ts';
 import VoiceActivation from './VoiceActivation.ts';
 import VoiceCapture from './VoiceCapture.ts';
-import { VOICE_SAMPLE_RATE } from './VoiceFormat.ts';
+import { VOICE_FRAME_SECONDS, VOICE_SAMPLE_RATE } from './VoiceFormat.ts';
 import VoiceMutes from './VoiceMutes.ts';
 import VoiceOutput from './VoiceOutput.ts';
 
@@ -293,6 +294,11 @@ export default class VoiceChat {
     }
 
     if (VoiceChat.play.value === 0 || packet.codec !== VoiceCodec.opus as number || packet.speaker >= clientRuntimeState.maxclients) {
+      return;
+    }
+
+    // Nobody but a modified client sends another length. It would lie on top of the next packets and be louder than any voice.
+    if (OpusPacket.duration(packet.payload) !== VOICE_FRAME_SECONDS * 1000) {
       return;
     }
 

@@ -83,7 +83,8 @@ export default class ServerVoice {
 
     const speaker = this.#speakerOf(client);
 
-    if (this.#takeFromBudget(speaker)) {
+    // after a stall the end is what the others are waiting for, so it takes the place of the beginning
+    if (this.#takeFromBudget(speaker) || speaker.packets.shift() !== undefined) {
       speaker.packets.push(packet);
     }
 

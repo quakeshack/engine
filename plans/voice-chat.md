@@ -10,6 +10,8 @@ developer reviews them together. Nothing is pushed and there is no PR yet.
 - **Open:** how Firefox and Safari take the Opus options. The developer runs the test page on their devices
   ([Phase 1](#what-actually-shipped-in-phase-1-2026-12-25)). And whether the browser's question for the microphone may come up in
   the middle of a game: asked, built as "yes" for now ([Phase 2](#what-actually-shipped-in-phase-2-2026-12-25)).
+  And whether Firefox lets a microphone into a 48 kHz `AudioContext` when the sound hardware runs at 44.1 kHz. It used to refuse that; if it
+  still does, `VoiceCapture` needs a context at the hardware's rate and has to convert ([Review](#review-of-the-whole-branch-2026-12-25)).
 - **Protocol:** this takes 50. Whichever branch raises the number second has to renumber
   ([parallel-sessions.md](parallel-sessions.md)).
 
@@ -434,3 +436,22 @@ the other way is that the talk key only points to the options, and the question 
   has them), the voice page during a game, and what needs a person (see [Testing](#testing)).
 - **Docs:** the `README.md` of both games, `docs/menu-system.md`.
 - **Left open:** nothing.
+
+### Review of the whole branch (2026-12-25)
+
+The `code-review` skill went over all three repositories. Fixed, each with a test that fails without the fix:
+
+- **A server could open the microphone** of a player who had allowed it once, by putting `+voip` or `cl_voip_send 1` into their console
+  (`svc.stufftext`). FTE's guard on the command alone (`Cmd_IsInsecure`) leaves `bind` and `alias` open, so every line that mentions
+  `voip` is left out, with a warning.
+- **A modified client could be many times as loud as anybody else** with packets longer than 20 ms, which overlap. The listener drops them.
+- **A muted player was heard again after a map change** when they loaded it more slowly than the one who muted them, because the server calls
+  them "client #1" until then.
+- **After a long stall** the server passed on the beginning of what had piled up instead of the end, and the listener could drop what came
+  next for two seconds, as the numbers had gone once around.
+- **`cl_voip_mute # n` took the player before** the one `status` shows as `n`. `status` counts from 1 now, as in Quake, which puts `kick #` right too.
+
+Not fixed because it cannot be tried here: Firefox with sound hardware at 44.1 kHz, see [Status](#status).
+
+After it: all 4637 tests pass, `npm run typecheck` zero errors, ESLint clean, and two players over WebRTC hear each other as before
+(107 to 128 ms).

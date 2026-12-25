@@ -19,6 +19,9 @@ at the left edge of the screen. The engine draws it over everything else, and a 
 
 When a window loses the keyboard, the key counts as released.
 
+A server cannot open the microphone: lines about `voip` that it puts into the player's console (`svc.stufftext`) are left out, with a
+warning, also when they only bind a key or make an alias.
+
 With voice activation the microphone opens as soon as the player joins a multiplayer game, and the 40 ms before a voice was loud enough
 are sent with it, since many words begin quietly. With the key, nothing from before it was pressed is ever sent.
 
@@ -92,7 +95,7 @@ loudspeakers ← VoiceSpeaker ← AudioDecoder ← VoiceJitterBuffer ← svc.voi
   packet comes too late, the rest of the sentence moves back, up to 200 ms. The next sentence starts with what the last one ended
   with, and forgets half of it.
 - **After a stall only the end is heard.** Packets that come in a pile (a map loaded, a page hung) are dropped for all but the last
-  200 ms. The microphone's side does the same with what waits to be sent.
+  200 ms. The microphone's side does the same with what waits to be sent, and the server with what is more than a microphone makes.
 - **A page sends and plays once per frame.** Below about 20 frames a second voices start to break up, and a page in a hidden tab, which
   gets a frame a second at most, neither talks nor plays properly.
 - **The generation of a packet** goes up each time the player starts to talk, so that the listener starts afresh and drops what
