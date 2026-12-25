@@ -23,6 +23,7 @@ import { ServerPhysics } from './physics/ServerPhysics.ts';
 import { ServerClientPhysics } from './physics/ServerClientPhysics.ts';
 import { ServerMessages } from './ServerMessages.ts';
 import ServerSpeeds from './ServerSpeeds.ts';
+import ServerVoice from './ServerVoice.ts';
 import { ServerMovement } from './physics/ServerMovement.ts';
 import { ServerArea } from './physics/ServerArea.ts';
 import { ServerCollisionModelSource } from './physics/ServerCollisionModelSource.ts';
@@ -234,6 +235,8 @@ export default class Server {
   readonly messages: ServerMessages;
   /** The frame timers of `sv_speeds`. */
   readonly speeds: ServerSpeeds;
+  /** Voice chat: who hears whom. */
+  readonly voice: ServerVoice;
   readonly movement: ServerMovement;
   readonly area: ServerArea;
   readonly collision: ServerCollision;
@@ -281,6 +284,7 @@ export default class Server {
     this.clientPhysics = new ServerClientPhysics(this);
     this.messages = new ServerMessages(this);
     this.speeds = new ServerSpeeds(this);
+    this.voice = new ServerVoice(this);
     this.movement = new ServerMovement(this);
     const modelSource = new ServerCollisionModelSource(this);
 
@@ -318,6 +322,7 @@ export default class Server {
 
     this.pausable = new Cvar('pausable', '1', Cvar.FLAG.SERVER);
     this.speeds.register();
+    this.voice.register();
 
     this.ed.Init();
     Navigation.Init(this, this.dedicated);
@@ -873,6 +878,7 @@ export default class Server {
     this.server.datagram.clear();
     this.server.reliable_datagram.clear();
     this.server.signon.clear();
+    this.voice.clear();
     this.server.num_edicts = this.svs.maxclients + 1;
     this.server.loading = true;
     this.server.paused = false;
@@ -1146,6 +1152,9 @@ export default class Server {
 
       case Protocol.clc.move:
         return this.ReadClientMove(client);
+
+      case Protocol.clc.voicechat:
+        return this.voice.receive(client);
 
       default:
         this.con.DPrint(`SV.ReadClientMessage: unknown command ${cmd} from ${client.netconnection?.address ?? 'unknown'}\n`);

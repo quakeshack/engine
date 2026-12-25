@@ -237,6 +237,18 @@ export enum intermissionMode {
 }
 
 /**
+ * How a player's voice reaches another player (`ServerGameInterface.getVoiceReach`).
+ */
+export enum voiceReach {
+  /** The listener does not get it. */
+  none = 0,
+  /** From where the speaker is, quieter with distance, and only within hearing. */
+  proximity = 1,
+  /** At full volume wherever the two are. */
+  global = 2,
+}
+
+/**
  * Optional engine behaviors a game module opts into through `identification.capabilities` (both server and client).
  * None at the moment: the last one, `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK`, became `ServerEntity.linkPadding`.
  */

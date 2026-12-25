@@ -1,6 +1,6 @@
 import Vector from '../../shared/Vector.ts';
 
-export const version = 49;
+export const version = 50;
 
 /** How many datagrams to a client the server remembers until they are acknowledged (`DatagramLog`), a power of two. */
 export const update_backup = 64;
@@ -113,6 +113,8 @@ export const svc = Object.freeze({
   cutscene: 34,
   playerinfo: 42,
   deltapacketentities: 48,
+  /** Somebody talks (`VoiceMessage`), in an unreliable message without `datagram`. FTE's number. Added in protocol 50. */
+  voicechat: 84,
   updatepings: 101,
   // 102 was loadsound until protocol 46: a model or sound precached during play is `precache` now.
   chatmsg: 103,
@@ -122,7 +124,10 @@ export const svc = Object.freeze({
   setportalstate: 111,
   /** A model or sound the server precached while its map runs (`PrecacheMessage`). */
   precache: 112,
-  /** The sequence of a datagram, its first message (`DatagramAcks`). A message without it came reliably. Added in protocol 49. */
+  /**
+   * The sequence of a datagram, its first message (`DatagramAcks`). A message without it came reliably, or carries voice
+   * only (`voicechat`). Added in protocol 49.
+   */
   datagram: 113,
 } as const);
 
@@ -136,6 +141,8 @@ export enum clc {
   // 8 was sync until protocol 49: the server takes the ping from the acknowledged datagrams.
   /** Which datagrams the client took (`DatagramAcks`). Added in protocol 49. */
   ack = 9,
+  /** The player talks (`VoiceMessage`). FTE's number. Added in protocol 50. */
+  voicechat = 83,
 }
 
 export const serializableTypes = Object.freeze({

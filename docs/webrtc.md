@@ -59,8 +59,9 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
         host carries at once, after a slow frame, are sent together or not at all.
     *   What the engine sends on them, on this driver as on every other:
         *   Each datagram of the server to a client opens with `svc.datagram`, its sequence (`uint16`, counted per
-            connection, never reset while it lasts). The reliable messages have none. `svc.serverdata` tells the client
-            the sequence the next datagram will have.
+            connection, never reset while it lasts). The reliable messages have none, and neither do those with voice
+            (below), so a message without a number is not always a reliable one. `svc.serverdata` tells the client the
+            sequence the next datagram will have.
         *   The client acknowledges them with `clc.ack`, in front of its next `clc.move` and in the same unreliable
             message: the newest sequence it took and a bit for each of the 32 before it. A datagram is named in many
             acknowledgements, so a lost one costs nothing. One that arrives after a newer one, or from the last map, is
@@ -74,6 +75,11 @@ The driver acts as both a client (connecting to signaling) and a peer manager.
             runs again; that takes an outage of seconds and a display of 144 Hz or more, and was measured at up to a third
             of a second more standing still. The server takes no moves from a client that has not spawned: they are left
             over from the last map. The format is in `source/engine/network/MoveMessage.ts`.
+        *   Voice chat travels in unreliable messages of its own in both directions, `clc.voicechat` and
+            `svc.voicechat`, up to 1100 bytes with several packets of 20 ms in one, so that no network splits them up. They
+            are not in the datagrams because a late datagram is refused whole, while a late voice packet may still be in
+            time. The format is in `source/engine/network/VoiceMessage.ts`; the server decides who gets them
+            (`source/engine/server/ServerVoice.ts`). A demo leaves them out.
         *   The two channels are not ordered with each other.
         *   What a lost datagram carried of the entities, the game's `clientdata` fields and the view angles goes out
             again, with the values of that moment (`PendingResends`): right again after a round trip and the next

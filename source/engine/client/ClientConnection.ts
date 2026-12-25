@@ -106,11 +106,21 @@ export default class ClientConnection {
       }
     }
 
-    if (this.clientDemos.demorecording) {
+    // What the others say is left out of demos: it would be most of the file, and nobody asked them.
+    if (this.clientDemos.demorecording && !ClientConnection.#isVoice(net.message)) {
       this.clientDemos.writeDemoMessage();
     }
 
     return result;
+  }
+
+  /**
+   * Whether a message carries voice: the server sends that in messages with nothing else in them.
+   * @param message The message.
+   * @returns True when it is all voice.
+   */
+  static #isVoice(message: SzBuffer): boolean {
+    return message.cursize > 0 && new Uint8Array(message.data, 0, 1)[0] === Protocol.svc.voicechat;
   }
 
   sendCmd(): void {

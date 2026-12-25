@@ -16,7 +16,7 @@ import type { SFX as SFXValue } from '../engine/client/Sound.ts';
 import type CvarValue from '../engine/common/Cvar.ts';
 import type Vector from './Vector.ts';
 import type { ServerEntity } from './ServerEntity.ts';
-import type { gameCapabilities } from './Defs.ts';
+import type { gameCapabilities, voiceReach } from './Defs.ts';
 import type { PmoveConfiguration as PmoveConfigurationValue, PmoveQuake2Configuration as PmoveQuake2ConfigurationValue } from '../shared/Pmove.ts';
 import type { BaseModel } from '../engine/common/model/BaseModel.ts';
 import type { StartGameInterface } from '../engine/client/ClientLifecycle.ts';
@@ -662,6 +662,18 @@ export interface ServerGameInterface {
    * a teammate, so `aim` takes every target and `say_team` reaches everybody.
    */
   areTeammates?(first: ServerEdict, second: ServerEdict): boolean;
+
+  /**
+   * Optional. How a player's voice reaches another player, asked for every pair of spawned players in each server frame
+   * in which the first one talks, so a change in the middle of a sentence takes effect there. The server sends nothing
+   * to a listener it answers `voiceReach.none` for. Without it `hostReach` applies. It is not asked about a player and
+   * themselves (`sv_voip_echo`), nor while the host has switched voice chat off (`sv_voip 0`).
+   * @param speaker The player who talks.
+   * @param listener Another player.
+   * @param hostReach What the host has set (`sv_voip_proximity`), `voiceReach.proximity` or `voiceReach.global`. A game
+   * that leaves the choice to the host returns it, one that forces its own ignores it.
+   */
+  getVoiceReach?(speaker: ServerEdict, listener: ServerEdict, hostReach: voiceReach): voiceReach;
 
   /**
    * Maps an entity classname to the field names the engine replicates to clients for that class.

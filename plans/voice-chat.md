@@ -2,15 +2,13 @@
 
 ## Status
 
-Plan written 2026-12-25. **Nothing is built yet.**
+**Phase 1 is done, Phase 2 is next.** The four phases are built in one session, at the developer's request; they are committed
+phase by phase and reviewed together at the end.
 
-- **Branch:** none yet. `voice-chat`, to be created from `dev/2.0` when Phase 1 starts, in the engine, `source/game/id1`,
-  `source/game/hellwave` and `data/hellwave` (that one from `main`, it has no `dev/2.0`). It goes back into `dev/2.0`
-  (decision 4).
-- **Next:** Phase 1, in a fresh session.
-- **Checked against `origin/dev/2.0` (`a11137e2`) on 2026-12-25**, after the loading screen, the demo fixes and Hellwave's
-  kill streaks were merged: the numbers 83 and 84, protocol 50 and Hellwave's `g` key are still free. The merges added the
-  map load case under Risks.
+- **Branch:** `voice-chat`, from `origin/dev/2.0` (`a11137e2`), in the engine, `source/game/id1` and `source/game/hellwave`; in
+  `data/hellwave` from `main`, created in Phase 4. Nothing is pushed. It goes back into `dev/2.0` (decision 4).
+- **Open:** how Firefox and Safari take the Opus options. The developer runs the test page on their devices
+  ([Phase 1](#what-actually-shipped-in-phase-1-2026-12-25)).
 - **Protocol:** this takes 50. Whichever branch raises the number second has to renumber
   ([parallel-sessions.md](parallel-sessions.md)).
 
@@ -305,3 +303,30 @@ captured (headless Chromium never captures it), Safari and iOS, and a game over 
 
 None that block Phase 1. Whether the permission question may come up in the middle of a game is decided in Phase 2, once it can be
 tried.
+
+## Results
+
+### What actually shipped in Phase 1 (2026-12-25)
+
+- **Shipped**, as designed in A, B and C:
+  - `source/engine/network/VoiceMessage.ts`: both messages; `null` for a malformed one, which drops the client on the
+    server and ends the game on the client. `SzBuffer.read(length)` returns a copy. Protocol 50, `clc.voicechat` 83,
+    `svc.voicechat` 84.
+  - `source/engine/server/ServerVoice.ts` (`Server.voice`), the four `sv_voip*` variables, `voiceReach` in `Defs.ts` and
+    `ServerGameInterface.getVoiceReach`.
+  - `parseServerMessage` does not touch `onground` any more.
+  - The client reads `svc.voicechat` and throws it away until Phase 2.
+- **Decided along the way:**
+  - The lookup of where something can be heard moved out of `startSound` into `ServerMessages.getHearableSet`, which both use.
+  - A voice by proximity comes from the speaker's eyes (`origin + view_ofs`).
+  - `sv_voip_echo` is always global, and the game is not asked about a player and themselves.
+  - `ServerVoice.send()` runs after the datagrams, so a client that could not be sent one is gone already.
+  - Demos leave voice out from this phase on (decision 8 did not name one): `ClientConnection.getMessage` does not record a
+    message that starts with `svc.voicechat`, which holds nothing else.
+- **Tests:** `test/common/voice-message.test.ts`, `test/server/server-voice.test.ts`, and one each for `onground`, a malformed
+  message and the demo. `npm test` 4540 of 4540 (4518 before), `npm run typecheck` zero errors, ESLint clean.
+- **Verification:** none in a browser, there is nothing to see or hear yet.
+- **Docs:** `docs/game-module-contract.md`, `docs/dedicated.md`, `docs/webrtc.md`.
+- **Left open:** the results of the test page in Firefox and Safari. The page runs the codec with three configurations and the
+  microphone through an `AudioWorklet`, and reads the length of each packet from its first byte (RFC 6716, 3.1), which is also
+  how `VoiceCapture` recognizes packets that are not 20 ms long. It works in Chromium 151 with the fake microphone.

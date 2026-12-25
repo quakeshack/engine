@@ -11,6 +11,7 @@ import type { BrushModel } from '../common/model/BSP.ts';
 import { registerClientDeserializer } from '../network/MSG.ts';
 import { SoundMessage } from '../network/SoundMessage.ts';
 import { DatagramAcks } from '../network/DatagramAcks.ts';
+import { VoiceMessage } from '../network/VoiceMessage.ts';
 import { ServerEdict } from '../server/Edict.ts';
 import { eventBus } from '../common/EventBus.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
@@ -1010,6 +1011,16 @@ function handleClientEvent() {
 }
 
 /**
+ * Takes a packet of somebody's voice.
+ */
+function handleVoiceChat() {
+  // TODO: Phase 2 of plans/voice-chat.md plays it
+  if (VoiceMessage.readFromServer(net.message) === null) {
+    throw new HostError('CL.ParseServerMessage: malformed voice message');
+  }
+}
+
+/**
  * Updates portal state.
  */
 function handleSetPortalState() {
@@ -1062,6 +1073,7 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.cvar]: handleCvar,
   [Protocol.svc.clientevent]: handleClientEvent,
   [Protocol.svc.setportalstate]: handleSetPortalState,
+  [Protocol.svc.voicechat]: handleVoiceChat,
 };
 
 /** The name of each server message by its number, for `cl_shownet 2` and the last messages printed after an error. */
@@ -1122,8 +1134,6 @@ export function parseServerMessage() {
 
     CL.connection.lastServerMessages.length = 0;
   }
-
-  clientRuntimeState.onground = false;
 
   const messages: string[] = [];
 

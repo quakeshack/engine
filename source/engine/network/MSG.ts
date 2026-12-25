@@ -289,6 +289,24 @@ export class SzBuffer {
     this.writeByte(Math.round(alpha * 255));
   }
 
+  /**
+   * Reads raw bytes.
+   * @param length How many.
+   * @returns A copy of them, which stays valid when the buffer is reused; empty when fewer are left (`badread`).
+   */
+  read(length: number): Uint8Array {
+    if (this.readcount + length > this.cursize) {
+      this.badread = true;
+      return new Uint8Array(0);
+    }
+
+    const bytes = new Uint8Array(this.data, this.readcount, length).slice();
+
+    this.readcount += length;
+
+    return bytes;
+  }
+
   beginReading(): void {
     this.readcount = 0;
     this.badread = false;

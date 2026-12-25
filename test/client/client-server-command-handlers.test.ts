@@ -28,6 +28,7 @@ import { PrecacheKind, PrecacheMessage } from '../../source/engine/network/Preca
 import { DatagramAcks } from '../../source/engine/network/DatagramAcks.ts';
 import { QSocket } from '../../source/engine/network/NetworkDrivers.ts';
 import { SoundMessage } from '../../source/engine/network/SoundMessage.ts';
+import { VoiceCodec, VoiceMessage } from '../../source/engine/network/VoiceMessage.ts';
 import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
 import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import Host from '../../source/engine/common/Host.ts';
@@ -135,6 +136,32 @@ void describe('parseServerMessage', () => {
 
       assert.equal((engineMocks.SCR as { recalc_refdef: boolean }).recalc_refdef, true);
       assert.deepEqual(mockedRegistry.CL.connection.lastServerMessages, ['serverdata']);
+    });
+  });
+});
+
+void describe('svc.voicechat', () => {
+  // Every message used to start with the player in the air until `svc.clientdata` said otherwise. A voice message that
+  // arrives after the datagram has no clientdata, so the view and the prediction took the player to be falling.
+  void test('leaves the player standing on the ground', () => {
+    const mockedRegistry = createMockClientRegistry();
+
+    VoiceMessage.writeToClient(mockedRegistry.NET.message, { codec: VoiceCodec.opus, generation: 0, sequence: 0, payload: new Uint8Array(4), speaker: 1, origin: null });
+
+    void withMockClientRegistry(mockedRegistry, () => {
+      parseServerMessage();
+      assert.equal(clientRuntimeState.onground, true);
+    });
+  });
+
+  void test('stops the game when it is malformed', () => {
+    const mockedRegistry = createMockClientRegistry();
+
+    mockedRegistry.NET.message.writeByte(Protocol.svc.voicechat);
+    mockedRegistry.NET.message.writeByte(0);
+
+    void withMockClientRegistry(mockedRegistry, () => {
+      assert.throws(() => { parseServerMessage(); }, /malformed voice message/);
     });
   });
 });
