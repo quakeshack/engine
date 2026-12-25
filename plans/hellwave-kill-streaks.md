@@ -291,6 +291,10 @@ and message lines at the lower left while a streak is shown.
 
 **Docs:** Hellwave's `README.md` (a section with the table) and `docs/events.md`, the credits in `data/hellwave/README.md`.
 
+**Added afterwards** (2026-12-25, the developer asked for it): "Streak Seconds" on the New Game page (`client/menu/NewGameSettingsMenu.ts`), 0 to 10, which sets
+`hw_streak_time` for the game it starts. Tests in `test/client/menu/new-game-settings-menu.test.ts`; seen in Chromium with the server in a worker and in the page. The
+value is not saved between sessions, like Rounds and unlike Quiet Seconds.
+
 **Left open:**
 
 - The developer tried it and it "looks quite good" (2026-12-25). Not said, so still open: how the calls sound when they cut each other off, whether 3 seconds
