@@ -2,13 +2,14 @@
 
 ## Status
 
-**Phase 1 is done, Phase 2 is next.** The four phases are built in one session, at the developer's request; they are committed
+**Phases 1 and 2 are done, Phase 3 is next.** The four phases are built in one session, at the developer's request; they are committed
 phase by phase and reviewed together at the end.
 
 - **Branch:** `voice-chat`, from `origin/dev/2.0` (`a11137e2`), in the engine, `source/game/id1` and `source/game/hellwave`; in
   `data/hellwave` from `main`, created in Phase 4. Nothing is pushed. It goes back into `dev/2.0` (decision 4).
 - **Open:** how Firefox and Safari take the Opus options. The developer runs the test page on their devices
-  ([Phase 1](#what-actually-shipped-in-phase-1-2026-12-25)).
+  ([Phase 1](#what-actually-shipped-in-phase-1-2026-12-25)). And whether the browser's question for the microphone may come up in
+  the middle of a game: asked, built as "yes" for now ([Phase 2](#what-actually-shipped-in-phase-2-2026-12-25)).
 - **Protocol:** this takes 50. Whichever branch raises the number second has to renumber
   ([parallel-sessions.md](parallel-sessions.md)).
 
@@ -301,8 +302,9 @@ captured (headless Chromium never captures it), Safari and iOS, and a game over 
 
 ## Open questions
 
-None that block Phase 1. Whether the permission question may come up in the middle of a game is decided in Phase 2, once it can be
-tried.
+Whether the permission question may come up in the middle of a game. Built in Phase 2 as "yes, and the mouse is let go of for it";
+the other way is that the talk key only points to the options, and the question comes from there. It is one method,
+`VoiceChat.#openMicrophone`. The developer has been asked.
 
 ## Results
 
@@ -330,3 +332,41 @@ tried.
 - **Left open:** the results of the test page in Firefox and Safari. The page runs the codec with three configurations and the
   microphone through an `AudioWorklet`, and reads the length of each packet from its first byte (RFC 6716, 3.1), which is also
   how `VoiceCapture` recognizes packets that are not 20 ms long. It works in Chromium 151 with the fake microphone.
+
+### What actually shipped in Phase 2 (2026-12-25)
+
+- **Shipped**, `source/engine/client/voice/` as designed in D: `VoiceCapture` with `VoiceCaptureWorklet`, `VoiceActivation` (the
+  key only, the level comes in Phase 3), `VoiceJitterBuffer`, `VoiceSpeaker` (without the panner, which comes in Phase 3),
+  `VoiceChat`; and `OpusPacket` and `VoiceFormat`, which the design did not name. `+voip`, `cl_voip_play`, `cl_voip_micamp`,
+  `cl_voip_bitrate`, `cl_voip_test`. `ScreenIndicators.DrawMicrophone`.
+- **Decided along the way:**
+  - **The permission question:** the first press of the key lets go of the mouse (without opening the menu), the browser asks, and
+    nothing is sent until the key is pressed again. Open for the developer to object.
+  - Packets that are not 20 ms long close the microphone with a message; none of them is sent.
+  - The jitter buffer hands a packet to the decoder as soon as those before it are there, and waits for a missing one until 40 ms
+    before its turn. It moves a sentence back when a packet is late, keeps at most 200 ms, and starts the next sentence with the
+    delay of the last, of which half is forgotten each time.
+  - The context is created when the player joins a multiplayer game, not with the first packet: it takes a moment to start, which
+    would cost the first word.
+  - A window that loses the keyboard releases the key. The engine otherwise only does that when the window gets it back.
+  - While `cl_voip_test` is on, the microphone is heard without a key and nothing is sent.
+  - The sign is drawn after everything else, so also over the menu, the console and the intermission, where
+    `ScreenIndicators.Draw` is not called.
+  - Discontinuous transmission of Opus (`usedtx`) stays off: an encoder that leaves packets out would break the counting. So does
+    its forward error correction, which the browser's decoder has no way to use.
+- **Tests:** `test/client/voice-jitter-buffer.test.ts`, `voice-speaker.test.ts`, `voice-chat.test.ts`, `opus-packet.test.ts`, one in
+  `screen-indicators.test.ts`, and stand-ins for Web Audio and WebCodecs in `test/support/webAudio.ts`. The buffer's tests simulate
+  their own network instead of `lossyChannel.ts`, which is about datagrams.
+  All 4588 tests pass (4540 before), `npm run typecheck` zero errors, ESLint clean.
+- **Verification** in Chromium 151, software GL, a tone file per player as the microphone:
+  - Dedicated server, and listen server over WebRTC with the server in the worker: each player hears the other's tone without a gap
+    and never their own. From microphone to loudspeaker 107 to 128 ms (median per run), against the calculated 105.
+  - `net_fakeloss 0.1` on both sides: a fifth of the sound is missing, as expected of two lossy ways; the delay stays the same.
+  - Through the `browser-ui-verification` skill: refusal in single player, the echo, `cl_voip_test`, the sign (also over the menu,
+    gone after a `blur`), the microphone let go of on `disconnect`, no new errors.
+  - The delays were measured with the draw calls switched off (60 frames a second instead of 7). At 7 frames a second half of the
+    sound is missing.
+- **Not verified:** the real permission question (headless Chromium grants it by itself) and the pointer lock, a real microphone,
+  other browsers.
+- **Docs:** new `docs/voice-chat.md`, `docs/README.md`, `README.md`.
+- **Left open:** a voice by proximity is still heard everywhere at full volume (Phase 3).

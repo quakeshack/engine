@@ -260,6 +260,9 @@ export default class ScreenFrame {
     }
 
     M.DrawOverlayNotice();
+
+    // Whatever else is on the screen, the player has to see that they are on the air.
+    ScreenIndicators.DrawMicrophone();
   }
 
   /**

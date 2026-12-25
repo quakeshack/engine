@@ -8,6 +8,7 @@ import { clientRuntimeState, clientStaticState } from '../../source/engine/clien
 import Draw from '../../source/engine/client/Draw.ts';
 import VID from '../../source/engine/client/VID.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
+import VoiceChat from '../../source/engine/client/voice/VoiceChat.ts';
 import ScreenIndicators from '../../source/engine/client/screen/ScreenIndicators.ts';
 import { patchMembers } from '../support/clientState.ts';
 
@@ -140,6 +141,22 @@ void describe('ScreenIndicators', () => {
       }
 
       assert.deepEqual(pics, []);
+    });
+  });
+
+  void describe('DrawMicrophone', () => {
+    void test('shows inside the screen while the voice is sent, and only then', () => {
+      const fills: Array<{ readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }> = [];
+
+      mock.method(Draw, 'Fill', (x: number, y: number, width: number, height: number) => { fills.push({ left: x, top: y, right: x + width, bottom: y + height }); });
+
+      ScreenIndicators.DrawMicrophone();
+      assert.deepEqual(fills, []);
+
+      mock.getter(VoiceChat, 'isSending', () => true);
+      ScreenIndicators.DrawMicrophone();
+      assert.ok(fills.length > 0);
+      assert.ok(fills.every(({ left, top, right, bottom }) => left >= 0 && top >= 0 && right <= VID.width && bottom <= VID.height));
     });
   });
 

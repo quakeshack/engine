@@ -52,6 +52,15 @@ export class VoiceMessage {
   static readonly #HAS_ORIGIN = 0x80;
 
   /**
+   * The bytes {@link VoiceMessage.writeToServer} writes, its `clc` byte included.
+   * @param packet The packet.
+   * @returns The size.
+   */
+  static sizeToServer(packet: VoicePacket): number {
+    return 5 + packet.payload.length;
+  }
+
+  /**
    * The bytes {@link VoiceMessage.writeToClient} writes, its `svc` byte included.
    * @param packet The packet.
    * @returns The size.

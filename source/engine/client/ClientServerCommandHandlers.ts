@@ -32,6 +32,7 @@ import S from './Sound.ts';
 import Viewport from './view/Viewport.ts';
 import FirstPersonView from './view/FirstPersonView.ts';
 import { net } from './PageServices.ts';
+import VoiceChat from './voice/VoiceChat.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
 import { PrecacheKind, PrecacheMessage } from '../network/PrecacheMessage.ts';
@@ -1014,10 +1015,13 @@ function handleClientEvent() {
  * Takes a packet of somebody's voice.
  */
 function handleVoiceChat() {
-  // TODO: Phase 2 of plans/voice-chat.md plays it
-  if (VoiceMessage.readFromServer(net.message) === null) {
+  const packet = VoiceMessage.readFromServer(net.message);
+
+  if (packet === null) {
     throw new HostError('CL.ParseServerMessage: malformed voice message');
   }
+
+  VoiceChat.Receive(packet);
 }
 
 /**
