@@ -363,7 +363,8 @@ export default class ServerHost {
       }
 
       const parts = [
-        client.num.toString().padStart(3),
+        // counted from 1, as `kick #` and `cl_voip_mute #` take it
+        (client.num + 1).toString().padStart(3),
         client.name.substring(0, 19).padEnd(19),
         client.uniqueId.substring(0, 19).padEnd(19),
         Q.secsToTime(this.sv.net.time - client.netconnection.connecttime).padEnd(9),

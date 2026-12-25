@@ -20,6 +20,7 @@ import IN from './IN.ts';
 import S from './Sound.ts';
 import ScreenFrame from './screen/ScreenFrame.ts';
 import { net } from './PageServices.ts';
+import VoiceChat from './voice/VoiceChat.ts';
 
 export type IdentityCvars = {
   name: Cvar | null;
@@ -106,11 +107,21 @@ export default class ClientConnection {
       }
     }
 
-    if (this.clientDemos.demorecording) {
+    // What the others say is left out of demos: it would be most of the file, and nobody asked them.
+    if (this.clientDemos.demorecording && !ClientConnection.#isVoice(net.message)) {
       this.clientDemos.writeDemoMessage();
     }
 
     return result;
+  }
+
+  /**
+   * Whether a message carries voice: the server sends that in messages with nothing else in them.
+   * @param message The message.
+   * @returns True when it is all voice.
+   */
+  static #isVoice(message: SzBuffer): boolean {
+    return message.cursize > 0 && new Uint8Array(message.data, 0, 1)[0] === Protocol.svc.voicechat;
   }
 
   sendCmd(): void {
@@ -122,6 +133,7 @@ export default class ClientConnection {
       ClientInput.BaseMove();
       IN.Move();
       ClientInput.SendMove();
+      VoiceChat.Send();
     } else if (!this.cls.isLocalGame && Host.realtime - this.cls.lastcmdsent > 10.0) {
       Con.DPrint('<-- client to server keepalive\n');
     }

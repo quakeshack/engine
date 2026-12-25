@@ -8,6 +8,7 @@ import ClientConnection from '../../source/engine/client/ClientConnection.ts';
 import { clientRuntimeState, clientStaticState } from '../../source/engine/client/ClientState.ts';
 import type ClientDemos from '../../source/engine/client/ClientDemos.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
+import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { QSocket } from '../../source/engine/network/NetworkDrivers.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import '../support/consoleBridge.ts';
@@ -389,5 +390,41 @@ void describe('ClientConnection', () => {
       clientStaticState.serverController = serverController;
       resetClientConnectionState();
     }
+  });
+
+  void test('records everything but what the others say', () => {
+    resetClientConnectionState();
+
+    const recorded: number[] = [];
+    const incoming = [Protocol.svc.datagram, Protocol.svc.voicechat, Protocol.svc.print];
+    const message = new SzBuffer(16, 'NET.message');
+    const clientDemos = createMockClientDemos();
+
+    clientDemos.demorecording = true;
+    clientDemos.writeDemoMessage = (): void => { recorded.push(new Uint8Array(message.data)[0]); };
+    // The network below ignores which connection it is asked about.
+    clientStaticState.netcon = {} as unknown as QSocket;
+
+    void withMockClientRegistry(createMockClientRegistry({
+      NET: {
+        message,
+        GetMessage() {
+          message.clear();
+          message.writeByte(incoming.shift()!);
+          message.writeByte(0);
+
+          return 2;
+        },
+      },
+    }), () => {
+      const connection = new ClientConnection({ clientDemos });
+
+      for (let count = incoming.length; count > 0; count--) {
+        assert.equal(connection.getMessage(), 2);
+      }
+    });
+
+    assert.deepEqual(recorded, [Protocol.svc.datagram, Protocol.svc.print]);
+    resetClientConnectionState();
   });
 });

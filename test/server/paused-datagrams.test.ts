@@ -66,6 +66,7 @@ function createScene(clientCount = 1): Scene {
         return 1;
       },
     },
+    voice: { send: () => {} },
     dropClient: () => {
       assert.fail('no client is dropped');
     },

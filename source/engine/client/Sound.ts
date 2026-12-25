@@ -21,6 +21,17 @@ type SFXCache = {
   loopstart: number | null;
 };
 
+/** How the player hears a sound that comes from somewhere. */
+export interface SoundPlacement {
+  /** From -1, left, to 1, right. */
+  pan: number;
+  /** From 0 to 1. */
+  volume: number;
+}
+
+/** Seconds the game takes to turn quiet while somebody talks, and to come back. */
+const DUCKING_SECONDS = 0.2;
+
 export enum SfxState {
   NEW = 'new',
   LOADING = 'loading',
@@ -94,6 +105,8 @@ class Channel {
   _panner: StereoPannerNode;
   _gain: GainNode;
   _source: AudioBufferSourceNode | null = null;
+
+  readonly #placement: SoundPlacement = { pan: 0, volume: 0 };
 
   /** The pan last written to the panner, so an unchanged one is not written again. */
   #writtenPan = NaN;
@@ -224,33 +237,9 @@ class Channel {
       return;
     }
 
-    // Area portal occlusion
-    if (clientCvars.areaportals.value > 0 && clientRuntimeState.worldmodel && Sound._listenerLeaf !== null) {
-      const leaf = clientRuntimeState.worldmodel.getLeafIndexForPoint(this.origin);
-      if (!clientRuntimeState.worldmodel.leafsConnected(Sound._listenerLeaf, leaf)) {
-        this.channel_vol = 0;
-        this.updateVol();
-        return;
-      }
-    }
-
-    // Distance attenuation and stereo panning
-    const dx = this.origin[0] - Sound._listenerOrigin[0];
-    const dy = this.origin[1] - Sound._listenerOrigin[1];
-    const dz = this.origin[2] - Sound._listenerOrigin[2];
-    let dist = Math.hypot(dx, dy, dz);
-
-    if (dist > 0) {
-      const inv = 1 / dist;
-      this.pan = (dx * inv) * Sound._listenerRight[0]
-               + (dy * inv) * Sound._listenerRight[1]
-               + (dz * inv) * Sound._listenerRight[2];
-    } else {
-      this.pan = 0;
-    }
-
-    dist *= this.dist_mult;
-    this.channel_vol = Math.max(0, (1 - dist) * this.master_vol);
+    Sound.Place(this.origin, this.dist_mult, this.#placement);
+    this.pan = this.#placement.pan;
+    this.channel_vol = this.#placement.volume * this.master_vol;
     this.updateVol();
   }
 
@@ -290,6 +279,10 @@ export default class Sound {
   static bgmvolume: Cvar = null!;
 
   static _eventListeners: Array<() => void> = [];
+
+  /** What the volume of the game is multiplied with, on its way to {@link Sound.#duckingTarget}. */
+  static #ducking = 1;
+  static #duckingTarget = 1;
 
   /** Counts {@link Sound.StopAllSounds}, so a sound that was asked for before it and loads after it is not started. */
   static #generation = 0;
@@ -708,6 +701,64 @@ export default class Sound {
 
   // ─── Per-frame update ───────────────────────────────────────────────────────
 
+  /** @returns What the volume of the game's sounds and its music is multiplied with right now, 0 to 1. */
+  static get ducking(): number {
+    return Sound.#ducking;
+  }
+
+  /**
+   * Turns the game down while something else has to be heard, such as another player's voice. It takes a moment to get
+   * there.
+   * @param factor What the volume is multiplied with, 1 for as loud as ever.
+   */
+  static SetDucking(factor: number): void {
+    Sound.#duckingTarget = factor;
+  }
+
+  /** Moves the volume of the game toward where {@link Sound.SetDucking} wants it. */
+  static #updateDucking(): void {
+    const step = Host.frametime / DUCKING_SECONDS;
+    const missing = Sound.#duckingTarget - Sound.#ducking;
+
+    Sound.#ducking += Math.max(-step, Math.min(step, missing));
+
+    const gain = Sound._masterGain?.gain;
+
+    // written only when it changes, see Channel.updateVol
+    if (gain !== undefined && Sound._context?.state === 'running' && gain.value !== Math.fround(Sound.#ducking)) {
+      gain.value = Sound.#ducking;
+    }
+  }
+
+  /**
+   * Finds how the player hears a sound from where they are: quieter with the distance, from its side, and not at all
+   * through a closed area portal.
+   * @param origin Where the sound is.
+   * @param falloff How much of the volume each unit of distance takes away.
+   * @param placement Filled with the result.
+   */
+  static Place(origin: Vector, falloff: number, placement: SoundPlacement): void {
+    const { worldmodel } = clientRuntimeState;
+
+    if (clientCvars.areaportals.value > 0 && worldmodel && Sound._listenerLeaf !== null) {
+      const leaf = worldmodel.getLeafIndexForPoint(origin);
+
+      if (!worldmodel.leafsConnected(Sound._listenerLeaf, leaf)) {
+        placement.volume = 0;
+        return;
+      }
+    }
+
+    const dx = origin[0] - Sound._listenerOrigin[0];
+    const dy = origin[1] - Sound._listenerOrigin[1];
+    const dz = origin[2] - Sound._listenerOrigin[2];
+    const distance = Math.hypot(dx, dy, dz);
+    const right = Sound._listenerRight;
+
+    placement.pan = distance > 0 ? (dx * right[0] + dy * right[1] + dz * right[2]) / distance : 0;
+    placement.volume = Math.max(0, 1 - distance * falloff);
+  }
+
   /**
    * @param origin listener position
    * @param _forward unused (kept for API compat)
@@ -716,10 +767,7 @@ export default class Sound {
    * @param underwater whether the listener is submerged
    */
   static Update(origin: Vector, _forward: Vector, right: Vector, _up: Vector, underwater: boolean): void {
-    if (!Sound._started || Sound._nosound.value !== 0) {
-      return;
-    }
-
+    // also without sound: the other players' voices are placed with it
     Sound._listenerOrigin[0] = origin[0];
     Sound._listenerOrigin[1] = origin[1];
     Sound._listenerOrigin[2] = origin[2];
@@ -731,6 +779,12 @@ export default class Sound {
     Sound._listenerLeaf = clientRuntimeState.worldmodel
       ? clientRuntimeState.worldmodel.getLeafIndexForPoint(origin)
       : null;
+
+    Sound.#updateDucking();
+
+    if (!Sound._started || Sound._nosound.value !== 0) {
+      return;
+    }
 
     // Underwater muffling via single lowpass toggle, written only when it changes, see Channel.updateVol
     const frequency = underwater ? 800 : 11025;
