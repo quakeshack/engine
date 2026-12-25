@@ -2,17 +2,17 @@
 
 ## Status
 
-**All phases are done, and squash merged into `dev/2.0` on the word of the developer (2026-12-25).** In `data/hellwave`, which has no `dev/2.0`, the work is committed on the branch `hellwave-turrets` and still has to go to `main`.
+**All phases are done, and squash merged into `dev/2.0` on the word of the developer (2026-12-25).** In `data/hellwave`, which has no `dev/2.0`, it is squash merged into `main`. All four are pushed.
 The developer played Phase 1: price, health, damage and sounds feel right. They tried the preview of Phase 2 too: the turret did not stand where the ghost was, above all at walls. That is fixed ([The exact place](#the-exact-place)), and they find it pretty good. On their word turrets may stand where players arrive now (decision 19).
 
 - **Phases done:** 1, the turret plays ([results](#what-actually-shipped-in-phase-1-2026-12-24)); 2, the preview ([results](#what-actually-shipped-in-phase-2-2026-12-24));
   3, the turret looks right ([results](#what-actually-shipped-in-phase-3-2026-12-24));
   4, repairs, smoke and the label ([results](#what-actually-shipped-in-phase-4-2026-12-24)), made in the same session as Phase 3 on the word of the developer.
 - **Polish after a test run (2026-12-25):** players damage turrets, the gun turns smoothly, and `prop_smoke` for maps ([results](#polish-after-the-test-run-2026-12-25)).
-- **Next:** `data/hellwave` to `main`, then pushing. The developer played Phases 3 and 4 and read the code ("looks nice, works", "lgtm").
+- **Next:** nothing is left of this plan. The developer played Phases 3 and 4 and read the code ("looks nice, works", "lgtm").
 - The developer wants to be asked before each commit, in each of the four repositories.
 - **Branch:** `hellwave-turrets`, created from `dev/2.0` in the engine, `source/game/hellwave` and `source/game/id1` (the buy menu grid and `release-checks` were merged there), and from `main` in `data/hellwave`.
-  Nothing is pushed, there are no PRs.
+  The branches themselves are not pushed, there are no PRs.
 - [hellwave-kill-streaks.md](hellwave-kill-streaks.md) changes the same `game.monster.killed` listener. Either can go first, see F. That file is untracked in the engine and not part of this work.
 
 ## Context
