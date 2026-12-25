@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import * as Protocol from '../../source/engine/network/Protocol.ts';
+import Cmd from '../../source/engine/common/Cmd.ts';
 import * as Def from '../../source/engine/common/Def.ts';
 import ClientConnection from '../../source/engine/client/ClientConnection.ts';
 import { clientRuntimeState, clientStaticState } from '../../source/engine/client/ClientState.ts';
@@ -358,6 +359,34 @@ void describe('ClientConnection', () => {
         assert.equal(clientStaticState.bytesReceived, 0);
       });
     } finally {
+      resetClientConnectionState();
+    }
+  });
+
+  // Regression: a disconnect ran "stopdemo", which stops the playback of a demo, so the recording was never written.
+  void test('stops a recording, not a playback, when it disconnects', (t) => {
+    resetClientConnectionState();
+
+    const executedCommands: string[] = [];
+    const clientDemos = createMockClientDemos();
+    const { serverController } = clientStaticState;
+
+    // The disconnect only asks whether this client runs a server.
+    clientStaticState.serverController = { state: { active: false } } as unknown as typeof serverController;
+    t.mock.method(Cmd, 'ExecuteString', (text: string) => { executedCommands.push(text.trim()); });
+
+    try {
+      void withMockClientRegistry(createMockClientRegistry(), () => {
+        clientDemos.demorecording = true;
+        clientStaticState.bindClientDemos(clientDemos);
+        clientStaticState.state = Def.clientConnectionState.connected;
+
+        new ClientConnection({ clientDemos }).disconnect();
+
+        assert.deepEqual(executedCommands, ['stop']);
+      });
+    } finally {
+      clientStaticState.serverController = serverController;
       resetClientConnectionState();
     }
   });
