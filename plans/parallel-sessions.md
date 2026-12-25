@@ -184,7 +184,6 @@ Found on the way:
 
 - With `data/` as a single symlink, the link ends up inside the existing `data/` directory and does nothing. Hence
   the per-entry links.
-- `test/common/bsp29-loader.test.ts` reads `data/id1/maps/test_rotate.bsp`, which is tracked on no branch (`main`,
-  `dev/2.0`, `hellwave-turrets`). The test passes only where that file happens to exist, so it fails in a worktree
-  without the links, and in any fresh clone. Not fixed here: the map has to be committed (and copied in the Dockerfile,
-  see the `dockerfile-fixture-sync` skill) or the test changed.
+- `test/common/bsp29-loader.test.ts` reads `data/id1/maps/test_rotate.bsp`, which was tracked on no branch, so the test
+  failed in a worktree without the links, and in any fresh clone. *Fixed 2026-12-25: the map is committed; the
+  Dockerfile's `test_*.bsp` covers it.*
