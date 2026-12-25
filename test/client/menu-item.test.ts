@@ -842,6 +842,18 @@ void describe('KeyBindItem', () => {
         const bound = new KeyBindItem({ label: 'jump', command: '+jump' });
         bound.draw(16, 48, false);
         assert.ok(printed.some((line: string) => line.includes('SPACE')));
+
+        // three keys of a command are named, a fourth has no room
+        Key.bindings['a'.charCodeAt(0)] = '+jump';
+        Key.bindings['b'.charCodeAt(0)] = '+jump';
+        printed.length = 0;
+        bound.draw(16, 48, false);
+        assert.deepEqual(printed, ['jump', 'SPACE or a or b']);
+
+        Key.bindings['c'.charCodeAt(0)] = '+jump';
+        printed.length = 0;
+        bound.draw(16, 48, false);
+        assert.deepEqual(printed, ['jump', 'SPACE or a or b']);
       } finally {
         Key.bindings = previousBindings;
       }

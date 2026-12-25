@@ -315,6 +315,16 @@ export interface PostProcessPulseOptions {
 }
 
 /**
+ * How far connecting to a game or loading its map has come.
+ */
+export interface LoadingProgress {
+  /** From 0 to 100. */
+  readonly percentage: number;
+  /** What is being done, for the player to read. */
+  readonly message: string;
+}
+
+/**
  * Everything the engine calls, reads, or writes on a running client-side game instance.
  *
  * The engine constructs a new instance through `ClientGameConstructor` every time the server
@@ -372,12 +382,6 @@ export interface ClientGameInterface {
    * player has to see whatever the HUD shows, such as the pause sign. Leave it out when there is none.
    */
   drawOverlay?(): void;
-
-  /**
-   * Called every frame while the client is connecting or changing level, right after the engine
-   * cleared the screen to black.
-   */
-  drawLoading(): void;
 
   /**
    * Called when a savegame is written. The returned string is stored next to the server state.
@@ -463,6 +467,16 @@ export interface ClientGameConstructor {
    * @param version The server's game version as [major, minor, patch].
    */
   IsServerCompatible(version: number[]): boolean;
+
+  /**
+   * Draws the loading screen. Called every frame while the client is connecting or changing level, right after the
+   * engine cleared the screen to black. It is static because it starts before there is a game instance: the server is
+   * still being started or has not answered yet. The page of the menu the player came from may still be open, so
+   * `Menu.ToScreenPosition` and `Menu.viewportScale` say nothing here. Leave it out to get the engine's plain one.
+   * @param progress How far it is, `null` while a level change has not started to load.
+   * @returns True when the progress is on the screen, false to have the engine draw its own on top.
+   */
+  DrawLoading?(engineAPI: ClientEngineAPI, progress: LoadingProgress | null): boolean;
 }
 
 export interface PlayerEntitySpawnParamsDynamic {
