@@ -45,6 +45,10 @@ Here is the list of available server console variables in QuakeShack:
 | `sv_rcon_password` | *(empty)* | Password used for remote console (RCON) access. |
 | `sv_spectatormaxspeed` | `500` | Maximum flight speed for spectators. |
 | `sv_stopspeed` | `100` | Minimum speed limit at which player movement comes to a complete halt. |
+| `sv_voip` | `1` | Voice chat on this server. The voices of the players go through the server. |
+| `sv_voip_echo` | `0` | Sends every voice back to its speaker too, to test voice chat alone. |
+| `sv_voip_proximity` | `0` | How far voices carry: `0` everywhere, `1` by proximity, from where the speaker is. A game with a rule of its own may ignore it. |
+| `sv_voip_range` | `1000` | How far a voice by proximity carries, in units. |
 | `sv_wateraccelerate` | `10` | Acceleration rate inside of water. |
 | `sv_waterfriction` | `4` | Friction applied while in water. |
 | `teamplay` | `0` | Registered by the game. In id1, players with the same pants color are a team: `1` without friendly fire, `2` with it. |

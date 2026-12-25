@@ -237,6 +237,32 @@ export enum intermissionMode {
 }
 
 /**
+ * How a player's voice reaches another player (`ServerGameInterface.getVoiceReach`).
+ */
+export enum voiceReach {
+  /** The listener does not get it. */
+  none = 0,
+  /** From where the speaker is, quieter with distance, and only within hearing. */
+  proximity = 1,
+  /** At full volume wherever the two are. */
+  global = 2,
+}
+
+/**
+ * What can be done with the player's own microphone (`ClientEngineAPI.Voice.status`).
+ */
+export enum voiceStatus {
+  /** The player cannot talk, `ClientEngineAPI.Voice.unavailableReason` says why. */
+  unavailable = 0,
+  /** The microphone is closed. It opens when the player talks, and the browser may ask them first. */
+  closed = 1,
+  /** The microphone is open, and nothing of what it hears leaves the page. */
+  ready = 2,
+  /** The others are sent what the microphone hears. */
+  talking = 3,
+}
+
+/**
  * Optional engine behaviors a game module opts into through `identification.capabilities` (both server and client).
  * None at the moment: the last one, `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK`, became `ServerEntity.linkPadding`.
  */

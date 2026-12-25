@@ -12,7 +12,7 @@ import { type GameTrace, type InternalTraceLike, internalTraceToGameTrace } from
 import { CommonEngineAPI } from '../common/CommonEngineAPI.ts';
 import { PmoveConfiguration } from '../../shared/Pmove.ts';
 import Vector from '../../shared/Vector.ts';
-import { content, intermissionMode, solid } from '../../shared/Defs.ts';
+import { content, intermissionMode, solid, type voiceStatus } from '../../shared/Defs.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { clientConnectionState } from '../common/Def.ts';
 import Key, { KeyDestination } from './Key.ts';
@@ -50,6 +50,7 @@ import Viewport from './view/Viewport.ts';
 import Camera from './renderer/scene/Camera.ts';
 import ModelPreview, { type DrawModelOptions } from './renderer/scene/ModelPreview.ts';
 import Visibility from './renderer/scene/Visibility.ts';
+import VoiceChat, { type VoiceMicrophone } from './voice/VoiceChat.ts';
 
 interface ClientTraceOptions {
   readonly includeEntities?: boolean;
@@ -1407,6 +1408,76 @@ export class ClientEngineAPI extends CommonEngineAPI {
      */
     RequestSessionsRefresh(): void {
       SessionDiscovery.requestRefresh();
+    },
+  };
+
+  /**
+   * Voice chat: who can be heard, for a list on the HUD, and the player's microphone, for a menu. The settings are the
+   * `cl_voip_*` variables, who hears whom is the server game's to say (`ServerGameInterface.getVoiceReach`). That the
+   * microphone is being sent is shown by the engine.
+   */
+  readonly Voice = {
+    /** @returns What the player can do with their microphone, and whether the others are sent what it hears. */
+    get status(): voiceStatus {
+      return VoiceChat.status;
+    },
+
+    /** @returns Why the player cannot talk, for the menu ("this browser cannot encode voice"); `null` when they can. */
+    get unavailableReason(): string | null {
+      return VoiceChat.unavailableReason;
+    },
+
+    /**
+     * How loud the microphone is, on the scale of `cl_voip_vad_threshold`.
+     * @returns 0 to 100, 0 while the microphone is closed.
+     */
+    get inputLevel(): number {
+      return VoiceChat.inputLevel;
+    },
+
+    /**
+     * Walks the players who can be heard right now. Left out are muted ones, and those whose voice the distance has taken
+     * away: a list of them would give away who is around.
+     * @returns The slot of each, for `Session.GetScore`. The player's own is among them only when the server sends their
+     * voice back (`sv_voip_echo`).
+     */
+    IterateSpeakers(): Generator<number, void, void> {
+      return VoiceChat.IterateSpeakers();
+    },
+
+    /**
+     * Whether the player has muted another one.
+     * @param slot The other one's slot.
+     * @returns True when their voice is not played.
+     */
+    IsMuted(slot: number): boolean {
+      return VoiceChat.IsMuted(slot);
+    },
+
+    /**
+     * Mutes a player for this one only, until they leave the game.
+     * @param slot Their slot.
+     * @param muted Whether they are to be muted.
+     */
+    SetMuted(slot: number, muted: boolean): void {
+      VoiceChat.SetMuted(slot, muted);
+    },
+
+    /**
+     * Has the browser ask for the microphone now instead of when the player first talks. Nothing is sent.
+     * @returns Whether the page may use it.
+     */
+    OpenMicrophone(): Promise<boolean> {
+      return VoiceChat.OpenMicrophone();
+    },
+
+    /**
+     * Finds the microphones to choose from, for `cl_voip_capturedevice`. Browsers leave out their names until the player
+     * has allowed the page to use one.
+     * @returns The microphones, empty where there can be none.
+     */
+    GetMicrophones(): Promise<VoiceMicrophone[]> {
+      return VoiceChat.GetMicrophones();
     },
   };
 

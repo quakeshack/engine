@@ -11,6 +11,7 @@ import type { BrushModel } from '../common/model/BSP.ts';
 import { registerClientDeserializer } from '../network/MSG.ts';
 import { SoundMessage } from '../network/SoundMessage.ts';
 import { DatagramAcks } from '../network/DatagramAcks.ts';
+import { VoiceMessage } from '../network/VoiceMessage.ts';
 import { ServerEdict } from '../server/Edict.ts';
 import { eventBus } from '../common/EventBus.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
@@ -31,6 +32,7 @@ import S from './Sound.ts';
 import Viewport from './view/Viewport.ts';
 import FirstPersonView from './view/FirstPersonView.ts';
 import { net } from './PageServices.ts';
+import VoiceChat from './voice/VoiceChat.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { ModelPrecacheList } from '../network/ModelPrecacheList.ts';
 import { PrecacheKind, PrecacheMessage } from '../network/PrecacheMessage.ts';
@@ -652,10 +654,20 @@ function handleChatMessage() {
 }
 
 /**
- * Concatenates svc_stufftext into the pending console buffer.
+ * Concatenates svc_stufftext into the pending console buffer, except for lines about the voice chat: whether the microphone
+ * is open is the player's to say. Any mention counts, since `bind` and `alias` can hide a command until the player presses a key.
  */
 function handleStuffText() {
-  Cmd.text += net.message.readString();
+  // a line may have begun in an earlier message
+  const lineStart = Cmd.text.lastIndexOf('\n') + 1;
+  const lines = `${Cmd.text.substring(lineStart)}${net.message.readString()}`.split('\n');
+  const allowed = lines.map((line) => (line.toLowerCase().includes('voip') ? '' : line));
+
+  if (lines.some((line, index) => line !== allowed[index])) {
+    Con.PrintWarning('The server tried to change your voice chat, which only you can.\n');
+  }
+
+  Cmd.text = `${Cmd.text.substring(0, lineStart)}${allowed.join('\n')}`;
 }
 
 /**
@@ -1010,6 +1022,19 @@ function handleClientEvent() {
 }
 
 /**
+ * Takes a packet of somebody's voice.
+ */
+function handleVoiceChat() {
+  const packet = VoiceMessage.readFromServer(net.message);
+
+  if (packet === null) {
+    throw new HostError('CL.ParseServerMessage: malformed voice message');
+  }
+
+  VoiceChat.Receive(packet);
+}
+
+/**
  * Updates portal state.
  */
 function handleSetPortalState() {
@@ -1062,6 +1087,7 @@ const serverCommandHandlers: Partial<Record<number, () => void>> = {
   [Protocol.svc.cvar]: handleCvar,
   [Protocol.svc.clientevent]: handleClientEvent,
   [Protocol.svc.setportalstate]: handleSetPortalState,
+  [Protocol.svc.voicechat]: handleVoiceChat,
 };
 
 /** The name of each server message by its number, for `cl_shownet 2` and the last messages printed after an error. */
@@ -1122,8 +1148,6 @@ export function parseServerMessage() {
 
     CL.connection.lastServerMessages.length = 0;
   }
-
-  clientRuntimeState.onground = false;
 
   const messages: string[] = [];
 

@@ -60,6 +60,7 @@ import Sys from './Sys.ts';
 import Camera from './renderer/scene/Camera.ts';
 import FrameProfiler from './FrameProfiler.ts';
 import Visibility from './renderer/scene/Visibility.ts';
+import VoiceChat from './voice/VoiceChat.ts';
 
 /** A savegame file: the server's half and what only the client knows. */
 export interface SavegameState extends ServerSaveState {
@@ -208,6 +209,7 @@ export default class ClientHost {
     ScreenFrame.Init();
     CDAudio.Init();
     IN.Init();
+    VoiceChat.Init();
 
     // Every cvar of this thread exists now, so the server's can be joined with them before the configuration runs.
     clientStaticState.serverController.attachConsole();
@@ -237,6 +239,7 @@ export default class ClientHost {
     Cmd.ClearBuffer();
     Host.WriteConfiguration();
 
+    VoiceChat.Shutdown();
     S.Shutdown();
     CDAudio.Shutdown();
     net.Shutdown();
@@ -693,6 +696,10 @@ export default class ClientHost {
       CL.ReadFromServer();
       FrameProfiler.end();
     }
+
+    FrameProfiler.begin('voice');
+    VoiceChat.Update();
+    FrameProfiler.end();
 
     const profiling = Host.speeds !== null && Host.speeds.value !== 0;
 

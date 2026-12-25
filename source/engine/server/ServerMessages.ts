@@ -176,6 +176,29 @@ export class ServerMessages {
   }
 
   /**
+   * Finds where something that happens at an entity can be heard: only clients whose current position is in there could
+   * possibly hear it, mirroring vanilla Quake II's `SV_Multicast(origin, MULTICAST_PHS)`. Quake 1's original datagram
+   * had no such concept and broadcast every sound to every client. Actual audibility (the distance, area portals behind
+   * closed doors) is still decided by the client: the set is a bandwidth optimization, an intentionally coarser superset.
+   *
+   * It is merged across every leaf the entity is linked into (`leafnums`), not sampled from a single point. A point can
+   * land in solid content or a leaf that doesn't reflect the entity's actual extent, for example a door slab recessed
+   * into a wall pocket after its move completes, which would make it spuriously inaudible to everyone.
+   * @param edict The entity.
+   * @param point Taken instead for an entity that is in no leaf: a point-only logic entity (e.g. trap_spikeshooter)
+   * never sets a model, so `ServerArea.linkEdict` never populates its leafs.
+   * @returns The potentially hearable set.
+   */
+  getHearableSet(edict: ServerEdict, point: Vector): Visibility {
+    const worldmodel = this.sv.server.worldmodel;
+    console.assert(worldmodel !== null, 'ServerMessages.getHearableSet requires a loaded worldmodel');
+
+    return edict.leafnums.length > 0
+      ? worldmodel!.getPhsByLeafs(edict.leafnums)
+      : worldmodel!.getPhsByPoint(point);
+  }
+
+  /**
    * Sends a sound on an entity's channel to every spawned client that can hear it, after a `svc.stopsound` for the
    * same pair to every spawned client. Any entity number and channel goes (`SoundMessage`).
    * @param edict The entity the sound plays on, from its center.
@@ -203,26 +226,7 @@ export class ServerMessages {
     const entity = requireEntity(edict);
     const origin = entity.origin.copy().add(entity.mins.copy().add(entity.maxs).multiply(0.5));
 
-    // Network relevancy: only clients whose current position is in the sound's PHS could
-    // possibly hear it, mirroring vanilla Quake II's SV_Multicast(origin, MULTICAST_PHS).
-    // Quake 1's original sv.datagram had no such concept and broadcast every sound to every
-    // connected client unconditionally. Actual audibility (including area-portal occlusion
-    // through closed doors) is still decided client-side in Sound.spatialize — PHS here is
-    // purely a bandwidth optimization, an intentionally coarser, static superset.
-    //
-    // PHS is merged across every leaf the entity is linked into (`leafnums`), not sampled from
-    // a single point. A bbox-center point can land in solid content or a leaf that doesn't
-    // reflect the entity's actual extent — e.g. a door slab recessed into a wall pocket after
-    // its move completes — which would otherwise make the sound spuriously inaudible to everyone.
-    //
-    // Point-only logic entities (e.g. trap_spikeshooter) never set a model, so ServerArea never
-    // populates their leafnums (see ServerArea.linkEdict). Fall back to the bbox-center point for
-    // those, since merging PHS across zero leafs would otherwise hide the sound from everyone.
-    const worldmodel = this.sv.server.worldmodel;
-    console.assert(worldmodel !== null, 'ServerMessages.startSound requires a loaded worldmodel for PHS filtering');
-    const phs = edict.leafnums.length > 0
-      ? worldmodel!.getPhsByLeafs(edict.leafnums)
-      : worldmodel!.getPhsByPoint(origin);
+    const phs = this.getHearableSet(edict, origin);
     const sound: SoundStart = { entity: edict.num, channel, soundIndex, origin, volume, attenuation };
 
     for (const client of this.sv.svs.iterateSpawnedClients()) {
@@ -1378,6 +1382,9 @@ export class ServerMessages {
         client.message.clear();
       }
     }
+
+    // After the datagrams: a client that could not be sent one is gone by now.
+    this.sv.voice.send();
 
     // The reliable messages of this frame carried the announcements; a sound started from one of them next frame goes
     // in the datagram again.

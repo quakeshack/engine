@@ -26,6 +26,7 @@ This directory contains documentation for the QuakeShack engine codebase and fea
 - [Shader Chunks](shader-chunks.md) - `#include` for GLSL: the chunk folder, once-per-stage expansion, `#line` based error mapping, the list of chunks and how to add one.
 - [Skeletal Models](skeletal-models.md) - IQM models (posed by joints, skinned in the vertex shader): making one with the Blender exporter, what the loader accepts and refuses, the layout in memory (poses, quaternions, bounds, sequences), what a server keeps, and `modelinfo`.
 - [Traceline API](traceline.md) - Contract and semantics of the gameplay-facing trace query used by server and client game logic.
+- [Voice Chat](voice-chat.md) - Talking to the other players: keys and settings, what it needs of the browser, how a voice gets from one page to another, and trying it out without a microphone.
 - [Volumetric Fog](volumetric-fog.md) - Guide on creating atmospheric fog volumes in maps.
 - [Workers](workers.md) - The `PlatformWorker` abstraction for Node.js and the browser: key files, registering a new worker and how the bundles are built.
 - [WebRTC Implementation](webrtc.md) - Details the WebRTC implementation for peer-to-peer networking in the QuakeShack engine.

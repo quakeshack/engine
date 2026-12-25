@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/unbound-method -- a test swaps Cmd.ExecuteString and puts the original back, never calling it detached */
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { describe, mock, test } from 'node:test';
 
 import * as Def from '../../source/engine/common/Def.ts';
 import * as Protocol from '../../source/engine/network/Protocol.ts';
@@ -12,6 +12,7 @@ import type { ServerClient } from '../../source/engine/server/Client.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import '../support/consoleBridge.ts';
 import { clientStaticState } from '../../source/engine/client/ClientState.ts';
+import VoiceChat from '../../source/engine/client/voice/VoiceChat.ts';
 import { withEngineMocks } from '../support/withEngineMocks.ts';
 import Cvar from '../../source/engine/common/Cvar.ts';
 import Cmd from '../../source/engine/common/Cmd.ts';
@@ -97,7 +98,14 @@ function createClientRuntime({ calls, scheduled, serverActive = true, mapname = 
  * @returns resolves once the callback and the cleanup are done
  */
 async function withRegistryMembers(members: Partial<ClientRuntimeMock>, callback: () => void | Promise<void>): Promise<void> {
-  await withEngineMocks(members, callback);
+  // it is not initialized here, its variables do not exist
+  const voice = mock.method(VoiceChat, 'Update', () => {});
+
+  try {
+    await withEngineMocks(members, callback);
+  } finally {
+    voice.mock.restore();
+  }
 }
 
 void describe('ClientHost', () => {
