@@ -3,8 +3,10 @@
 ## Status
 
 **All four phases are done.** They were built in one session, at the developer's request, and are committed phase by phase. The
-developer reviews them together. Nothing is pushed and there is no PR yet.
+developer reviews them together.
 
+- **PRs** (opened 2026-12-25), to be merged in this order: id1 https://github.com/quakeshack/game/pull/7 (with a merge commit, the engine's pointer names its
+  commit), engine https://github.com/quakeshack/engine/pull/34, Hellwave https://github.com/quakeshack/hellwave-game/pull/8, its data https://github.com/quakeshack/hellwave-data/pull/2.
 - **Branch:** `voice-chat`, from `origin/dev/2.0` (`a11137e2`), in the engine, `source/game/id1` and `source/game/hellwave`; in
   `data/hellwave` from `main`. It goes back into `dev/2.0` (decision 4), the four together: Hellwave and id1 need this engine.
 - **Open:** how Firefox and Safari take the Opus options. The developer runs the test page on their devices
