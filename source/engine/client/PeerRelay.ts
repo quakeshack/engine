@@ -3,8 +3,11 @@ import type NET from '../network/Network.ts';
 import type { QSocket } from '../network/NetworkDrivers.ts';
 import type { ChannelDriver } from '../network/ChannelDriver.ts';
 
+import { SzBuffer } from '../network/MSG.ts';
+import * as Protocol from '../network/Protocol.ts';
+
 /** The part of the network layer a relay uses. */
-export type PeerRelayNetwork = Pick<NET, 'message' | 'listening' | 'CheckNewConnections' | 'GetMessage' | 'SendMessage' | 'SendUnreliableMessage' | 'Close'>;
+export type PeerRelayNetwork = Pick<NET, 'message' | 'listening' | 'CheckNewConnections' | 'GetMessage' | 'SendMessage' | 'RelayUnreliableMessage' | 'Close'>;
 
 /** What a `PeerRelay` is built from. */
 export interface PeerRelayDependencies {
@@ -31,10 +34,16 @@ interface RelayedPeer {
  *
  * It also does what the server does for its own network layer when it runs on the page: starts
  * listening when a game for more than one player begins, and stops when it ends.
+ *
+ * Whoever ends the game ends it here first, on the page: what the server in the worker has to say to its players arrives
+ * later than the page closes their connections, or not at all when the page quits. So the relay tells them itself.
  */
 export default class PeerRelay {
   /** How often packets are carried, in milliseconds. */
   static readonly INTERVAL = 8;
+
+  /** What a player reads whose host ended the game, as from a server that shuts down (`ServerHost.ShutdownServer`). */
+  static readonly SHUTDOWN_REASON = 'Server shutting down';
 
   readonly #deps: PeerRelayDependencies;
   readonly #peers: RelayedPeer[] = [];
@@ -73,10 +82,11 @@ export default class PeerRelay {
   }
 
   /**
-   * Disconnects every remote player, for example because the server is gone.
+   * Disconnects every remote player, for example because the server is gone, and tells them why.
    */
   closeAll(): void {
     for (const pair of this.#peers.splice(0)) {
+      this.#sayGoodbye(pair);
       this.#close(pair);
     }
   }
@@ -120,6 +130,8 @@ export default class PeerRelay {
     if (hosting > 1 && !net.listening) {
       this.#deps.setListening(true);
     } else if (hosting <= 1 && net.listening) {
+      // to stop listening cuts off everyone who is still connected
+      this.closeAll();
       this.#deps.setListening(false);
     }
   }
@@ -136,7 +148,7 @@ export default class PeerRelay {
         return false;
       }
 
-      const sent = type === 1 ? net.SendMessage(to, net.message) : net.SendUnreliableMessage(to, net.message);
+      const sent = type === 1 ? net.SendMessage(to, net.message) : net.RelayUnreliableMessage(to, net.message);
 
       if (sent < 0) {
         return false;
@@ -144,6 +156,19 @@ export default class PeerRelay {
     }
 
     return true;
+  }
+
+  /** Tells a player that the game is over, after what the server has sent them so far. */
+  #sayGoodbye(pair: RelayedPeer): void {
+    if (!this.#carry(pair.link, pair.peer)) {
+      return; // the server closed the connection, its own goodbye was the last thing carried
+    }
+
+    const goodbye = new SzBuffer(PeerRelay.SHUTDOWN_REASON.length + 2, 'PeerRelay goodbye');
+
+    goodbye.writeByte(Protocol.svc.disconnect);
+    goodbye.writeString(PeerRelay.SHUTDOWN_REASON);
+    this.#deps.net.SendMessage(pair.peer, goodbye);
   }
 
   #close(pair: RelayedPeer): void {

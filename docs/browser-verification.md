@@ -74,6 +74,9 @@ cannot find its navigation worker. For a client-only check you do not need a new
 build's `dist/browser/` is served by the dedicated server that is already running, and a server that runs in
 the browser's own worker (the default, `?serverthread` opts out, see [server-worker.md](server-worker.md)) needs nothing from it.
 
+A dedicated build from a scratch copy of the tree leaves `dist/` alone. Give that copy a real copy of the game directory the
+server gets a configuration file in: through a symlinked `data/`, writing or deleting a file there does it in the repository.
+
 If a `vite build --watch` process was already running, don't assume it picked up your
 latest edit — check before trusting it:
 
@@ -190,6 +193,13 @@ mod-filtering will correctly hide it. Send `{ type: 'leave-session' }` (or let t
 die) to simulate the host leaving. With a Playwright page already sitting on the
 session-list menu, toggling this synthetic host on/off and asserting the list updates with
 no navigation/click in between is a fast, real end-to-end proof of a realtime push feature.
+
+When two real clients are needed (what is sent over the data channels, a second player), two contexts of one headless
+Chromium do connect over WebRTC, with software GL at 6 to 7 frames per second each. The host runs `sv_cheats 1`, `coop 1`,
+`maxplayers 2` and `map <name>`; `window.engine.NET.GetListenAddress()` is what the guest passes to `connect`.
+Chromium needs `--disable-features=WebRtcHideLocalIpsWithMdns`, and `--disable-renderer-backgrounding` with
+`--disable-background-timer-throttling` keeps both pages running. A connection that loses packets:
+[webrtc.md](webrtc.md#trying-out-a-bad-connection).
 
 ## 8. Comparing two builds (before/after screenshots)
 

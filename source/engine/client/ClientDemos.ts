@@ -1,4 +1,5 @@
 import { clientConnectionState } from '../common/Def.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import * as Protocol from '../network/Protocol.ts';
 import { HostError } from '../common/Errors.ts';
 import Con from '../common/Console.ts';
@@ -51,7 +52,13 @@ export default class ClientDemos {
 
     if (currentFile.byteLength < len) {
       const src = new Uint8Array(currentFile, 0, this.demoofs);
-      this.demofile = new ArrayBuffer(currentFile.byteLength + 16384);
+      let newSize = currentFile.byteLength;
+
+      while (newSize < len) {
+        newSize += 16384;
+      }
+
+      this.demofile = new ArrayBuffer(newSize);
       new Uint8Array(this.demofile).set(src);
     }
 
@@ -96,7 +103,7 @@ export default class ClientDemos {
     }
 
     if ((this.demoofs + 16) >= this.demosize) {
-      CL.StopPlayback();
+      this.#finishPlayback();
       return 0;
     }
 
@@ -117,7 +124,7 @@ export default class ClientDemos {
     this.demoofs += 16;
 
     if ((this.demoofs + net.message.cursize) > this.demosize) {
-      CL.StopPlayback();
+      this.#finishPlayback();
       return 0;
     }
 
@@ -152,22 +159,26 @@ export default class ClientDemos {
     this.demoplayback = true;
     // eslint-disable-next-line require-atomic-updates
     clientStaticState.state = clientConnectionState.connected;
+    // A demo loop does not disconnect between two demos. The signon of the last one would tie the clock of this one to
+    // the last one's time, and it would play as fast as it can to catch up.
+    // eslint-disable-next-line require-atomic-updates
+    clientStaticState.signon = 0;
     this.forcetrack = 0;
 
     let index: number;
     let neg = false;
 
     for (index = 0; index < demoFileBytes.length; index++) {
-      const character = demoFileBytes[index];
+      const character = demoFileBytes[index] as CharacterCode;
 
-      if (character === 10) {
+      if (character === CharacterCode.LINE_FEED) {
         break;
       }
 
-      if (character === 45) {
+      if (character === CharacterCode.MINUS) {
         neg = true;
       } else {
-        this.forcetrack = this.forcetrack * 10 + character - 48;
+        this.forcetrack = this.forcetrack * 10 + character - CharacterCode.DIGIT_ZERO;
       }
     }
 
@@ -291,6 +302,19 @@ export default class ClientDemos {
     this.startPlayback(this.demos[this.demonum++]).catch((error: unknown) => {
       Con.PrintError(`Failed to start playback: ${getErrorMessage(error)}\n`);
     });
+  }
+
+  /**
+   * Ends a demo whose file ran out before its disconnect message, as that message would have: a demo loop goes on with
+   * the next demo, otherwise the client disconnects, which shuts the client game down and brings the menu back.
+   */
+  #finishPlayback(): void {
+    if (this.demonum !== -1) {
+      this.playNext();
+      return;
+    }
+
+    CL.Disconnect();
   }
 
   #finishTimeDemo(): void {

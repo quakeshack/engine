@@ -15,7 +15,8 @@ import type { MenuPic as MenuPicValue } from '../engine/client/Menu.ts';
 import type { SFX as SFXValue } from '../engine/client/Sound.ts';
 import type CvarValue from '../engine/common/Cvar.ts';
 import type Vector from './Vector.ts';
-import type { gameCapabilities } from './Defs.ts';
+import type { ServerEntity } from './ServerEntity.ts';
+import type { gameCapabilities, voiceReach } from './Defs.ts';
 import type { PmoveConfiguration as PmoveConfigurationValue, PmoveQuake2Configuration as PmoveQuake2ConfigurationValue } from '../shared/Pmove.ts';
 import type { BaseModel } from '../engine/common/model/BaseModel.ts';
 import type { StartGameInterface } from '../engine/client/ClientLifecycle.ts';
@@ -32,13 +33,18 @@ export type ServerEngineAPI = Readonly<ServerEngineApiValue>;
 export type CommonEngineAPI = Readonly<CommonEngineApiValue>;
 export type ClientEdict = Readonly<ClientEdictValue>;
 export type ServerEdict = Readonly<ServerEdictValue>;
+/** What the engine expects of a game's server entity (`ServerEdict.entity`); declared in its own file. */
+export type { NavigationTeleport, ServerEntity } from './ServerEntity.ts';
 
 export type GLTexture = GLTextureValue;
 export type SpritePlayback = SpritePlaybackValue;
 export type { DrawSpriteOptions } from '../engine/client/Draw.ts';
+export type { DrawModelOptions } from '../engine/client/renderer/scene/ModelPreview.ts';
 export type { LoadSpriteOptions } from '../engine/client/renderer/sprite/SpriteAssets.ts';
+export type { VoiceMicrophone } from '../engine/client/voice/VoiceChat.ts';
 export type BitmapFont = BitmapFontValue;
 export type Cvar = Readonly<CvarValue>;
+export type { CvarOptions } from '../engine/common/Cvar.ts';
 
 // Menu widgets are mutable-by-design (game code configures labels/items directly), so these
 // are plain aliases rather than Readonly wrappers.
@@ -139,9 +145,10 @@ export type ClientDamageEvent = {
 export type HostAlertSeverity = 'info' | 'error';
 
 /**
- * Payload for the `host.alert` event, published by `Host.EndGame`/`Host.Error` instead of
- * calling into the menu system directly -- game code decides independently whether/how to
- * present it (see docs/events.md#host).
+ * Payload for the `host.alert` event, published by `ClientHost.EndGame` (`info`: the server
+ * dropped the player; not at the end of a demo) and `Host.HandleCrash` recovering from a `HostError` (`error`) instead of calling
+ * into the menu system directly -- game code decides independently whether/how to present it
+ * (see docs/events.md#host).
  */
 export interface HostAlertEvent {
   readonly title: string;
@@ -309,6 +316,16 @@ export interface PostProcessPulseOptions {
 }
 
 /**
+ * How far connecting to a game or loading its map has come.
+ */
+export interface LoadingProgress {
+  /** From 0 to 100. */
+  readonly percentage: number;
+  /** What is being done, for the player to read. */
+  readonly message: string;
+}
+
+/**
  * Everything the engine calls, reads, or writes on a running client-side game instance.
  *
  * The engine constructs a new instance through `ClientGameConstructor` every time the server
@@ -341,7 +358,8 @@ export interface ClientGameInterface {
   /**
    * Called when the client disconnects from the server, right before the engine drops its
    * reference to this instance. Not called on a changelevel: the engine replaces the instance with
-   * a new one.
+   * a new one. Called only after `init()`: a client that leaves while the map still loads drops
+   * the instance without either, so this may rely on what `init()` set up.
    *
    * The order on a disconnect is: `shutdown()`, then `client.disconnected` is published, then the
    * map's `eventBus` listeners are released. A game that unsubscribes in `shutdown()` therefore
@@ -365,12 +383,6 @@ export interface ClientGameInterface {
    * player has to see whatever the HUD shows, such as the pause sign. Leave it out when there is none.
    */
   drawOverlay?(): void;
-
-  /**
-   * Called every frame while the client is connecting or changing level, right after the engine
-   * cleared the screen to black.
-   */
-  drawLoading(): void;
 
   /**
    * Called when a savegame is written. The returned string is stored next to the server state.
@@ -406,7 +418,7 @@ export interface ClientGameInterface {
   /**
    * Calculates the first-person view of a frame, in place of the engine's (bob, roll into a strafe, damage kick,
    * idle sway, smoothing of steps). The engine does the pitch drift before, and after it: the model and frame of
-   * the weapon, `updateRefDef`, and the chase camera. `ClientEngineAPI.View.calculateDefault` is the engine's own
+   * the weapon, `updateRefDef`, and the chase camera. `ClientEngineAPI.View.CalculateDefault` is the engine's own
    * calculation, for a game that wants it and adjusts the result. Leave it out to get the engine's.
    * @param input What the view is calculated from.
    * @param result Where the eye and the weapon go. Write every member.
@@ -456,6 +468,16 @@ export interface ClientGameConstructor {
    * @param version The server's game version as [major, minor, patch].
    */
   IsServerCompatible(version: number[]): boolean;
+
+  /**
+   * Draws the loading screen. Called every frame while the client is connecting or changing level, right after the
+   * engine cleared the screen to black. It is static because it starts before there is a game instance: the server is
+   * still being started or has not answered yet. The page of the menu the player came from may still be open, so
+   * `Menu.ToScreenPosition` and `Menu.viewportScale` say nothing here. Leave it out to get the engine's plain one.
+   * @param progress How far it is, `null` while a level change has not started to load.
+   * @returns True when the progress is on the screen, false to have the engine draw its own on top.
+   */
+  DrawLoading?(engineAPI: ClientEngineAPI, progress: LoadingProgress | null): boolean;
 }
 
 export interface PlayerEntitySpawnParamsDynamic {
@@ -598,6 +620,14 @@ export interface ServerGameInterface {
   ClientKill(clientEdict: ServerEdict): void;
 
   /**
+   * Optional. Called when a player's client sends a command that is none of the engine's, which a game does with
+   * `ClientEngineAPI.SendCommand`. It arrives when the server reads its messages, before the player moves in this frame,
+   * and also while the game is paused. A player can send anything: check the arguments.
+   * @returns False when the game does not know the command; the engine notes that in the console then.
+   */
+  ClientCommand?(clientEdict: ServerEdict, name: string, args: readonly string[]): boolean;
+
+  /**
    * Called right after `ClientConnect` to place the player into the world. Not called while a
    * savegame is being restored.
    */
@@ -609,16 +639,56 @@ export interface ServerGameInterface {
   ClientBegin?(clientEdict: ServerEdict): void;
 
   /**
+   * Optional. Whether the `give` cheat may spawn an entity of this class in front of a player. Without it `give` gives
+   * nothing.
+   */
+  canGive?(classname: string): boolean;
+
+  /**
+   * Optional. Whether the `ent_create` cheat may place entities of this class around a player, many at once (to measure
+   * a crowd, for example). Without it `ent_create` creates nothing.
+   */
+  canSpawn?(classname: string): boolean;
+
+  /**
+   * Optional. Whether the game is played in teams right now, asked by `say_team` for every message: only then is team
+   * chat kept to the sender's teammates (`areTeammates`). Without it, or while it answers false, `say_team` reaches
+   * everybody.
+   */
+  usesTeams?(): boolean;
+
+  /**
+   * Optional. Whether two entities play on the same team: `aim` does not pick a teammate as its target, and `say_team`
+   * reaches only the sender and their teammates while the game is played in teams (`usesTeams`). Without it nobody is
+   * a teammate, so `aim` takes every target and `say_team` reaches everybody.
+   */
+  areTeammates?(first: ServerEdict, second: ServerEdict): boolean;
+
+  /**
+   * Optional. How a player's voice reaches another player, asked for every pair of spawned players in each server frame
+   * in which the first one talks, so a change in the middle of a sentence takes effect there. The server sends nothing
+   * to a listener it answers `voiceReach.none` for. Without it `hostReach` applies. It is not asked about a player and
+   * themselves (`sv_voip_echo`), nor while the host has switched voice chat off (`sv_voip 0`).
+   * @param speaker The player who talks.
+   * @param listener Another player.
+   * @param hostReach What the host has set (`sv_voip_proximity`), `voiceReach.proximity` or `voiceReach.global`. A game
+   * that leaves the choice to the host returns it, one that forces its own ignores it.
+   */
+  getVoiceReach?(speaker: ServerEdict, listener: ServerEdict, hostReach: voiceReach): voiceReach;
+
+  /**
    * Maps an entity classname to the field names the engine replicates to clients for that class.
    */
   getClientEntityFields(): Record<string, string[]>;
 
   /**
-   * First half of entity creation: attaches a game entity of the given class to the edict and
-   * applies the initial data.
-   * @returns False when the class is unknown or must not exist in the current game mode.
+   * First half of entity creation: creates a game entity of the given class for the edict (or reuses the one it holds
+   * when that is of the same class) and applies the initial data. The engine attaches the returned entity to the edict
+   * (`edict.entity`) once this returns, so nothing here may call the edict's methods that work on its entity
+   * (`setOrigin`, `setModel`, `setSize`, linking).
+   * @returns The entity, or `null` when the class is unknown or must not exist in the current game mode.
    */
-  prepareEntity(edict: ServerEdict, classname: string, initialData?: EdictData): boolean;
+  prepareEntity(edict: ServerEdict, classname: string, initialData?: EdictData): ServerEntity | null;
 
   /**
    * Second half of entity creation: runs the spawn logic of an entity set up by `prepareEntity`.

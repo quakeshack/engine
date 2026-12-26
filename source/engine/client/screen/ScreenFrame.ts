@@ -1,3 +1,4 @@
+import { intermissionMode } from '../../../shared/Defs.ts';
 import Cvar from '../../common/Cvar.ts';
 import { clientConnectionState } from '../../common/Def.ts';
 import { eventBus } from '../../common/EventBus.ts';
@@ -15,6 +16,8 @@ import Frame from '../renderer/frame/Frame.ts';
 import PostProcess from '../renderer/postprocess/PostProcess.ts';
 import rendererCvars from '../renderer/resources/RendererCvars.ts';
 import Camera from '../renderer/scene/Camera.ts';
+import ModelPreview from '../renderer/scene/ModelPreview.ts';
+import { SkeletalPoses } from '../renderer/models/SkeletalPoses.ts';
 import FrameBenchmark from '../FrameBenchmark.ts';
 import FrameProfiler from '../FrameProfiler.ts';
 import RenderStats from '../renderer/scene/RenderStats.ts';
@@ -109,7 +112,7 @@ export default class ScreenFrame {
       Cvar.Set('scr_ofsy', '0');
       Cvar.Set('scr_ofsz', '0');
     }
-    if (clientRuntimeState.intermission > 0) {
+    if (clientRuntimeState.intermission !== intermissionMode.NONE) {
       FirstPersonView.CalcIntermissionRefdef();
     } else if (!clientRuntimeState.paused) {
       FirstPersonView.CalcRefdef();
@@ -167,6 +170,9 @@ export default class ScreenFrame {
     Frame.beginFrame();
     FrameBenchmark.Frame();
     FrameProfiler.beginFrame();
+    // also in a frame without a 3D view: a menu may draw models then
+    SkeletalPoses.beginFrame();
+    ModelPreview.beginFrame();
 
     const clean = Screenshots.BeginClean();
 
@@ -233,7 +239,7 @@ export default class ScreenFrame {
   static #drawOverlays(): void {
     if (clientStaticState.state === clientConnectionState.connecting) {
       CL.Draw();
-    } else if ((clientRuntimeState.intermission !== 0) && (Key.destination === KeyDestination.game)) {
+    } else if (clientRuntimeState.intermission !== intermissionMode.NONE && Key.destination === KeyDestination.game) {
       CL.DrawHUD();
     } else {
       ScreenIndicators.Draw();
@@ -254,6 +260,9 @@ export default class ScreenFrame {
     }
 
     M.DrawOverlayNotice();
+
+    // Whatever else is on the screen, the player has to see that they are on the air.
+    ScreenIndicators.DrawMicrophone();
   }
 
   /**

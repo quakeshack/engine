@@ -158,6 +158,26 @@ void describe('Key', () => {
     });
   });
 
+  void describe('BindingToStrings', () => {
+    void test('finds every key bound to a command, and none that was unbound', () => {
+      const previousBindings = [...Key.bindings];
+      try {
+        Key.bindings = [];
+        Key.Bind_f('e', 'impulse 10');
+        Key.Bind_f('/', 'impulse 10');
+        Key.Bind_f('F7', 'invite');
+        Key.Bind_f('q', 'impulse 10');
+        Key.Unbind_f('q');
+
+        assert.deepEqual(Key.BindingToStrings('impulse 10'), ['/', 'e']);
+        assert.deepEqual(Key.BindingToStrings('invite'), ['F7']);
+        assert.deepEqual(Key.BindingToStrings('impulse 1'), []);
+      } finally {
+        Key.bindings = previousBindings;
+      }
+    });
+  });
+
   void describe('KeyDestination', () => {
     void test('destination defaults to game', () => {
       assert.equal(Key.destination, KeyDestination.game);

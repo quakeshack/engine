@@ -125,6 +125,12 @@ export class Face {
   light_t = 0;
 }
 
+/** A box, in the space of a model. */
+export interface ModelBounds {
+  readonly mins: Vector;
+  readonly maxs: Vector;
+}
+
 /**
  * Base class for all model types.
  *
@@ -198,10 +204,28 @@ export class BaseModel {
     return true;
   }
 
+  /**
+   * False when an alias model was loaded without the shirt and pants translation of its skins
+   * (`ModelLoadOptions.playerColors`). Every other type has nothing to translate, so nothing is missing.
+   * @returns True when a load asking for player colors can reuse this model.
+   */
+  get hasPlayerColors(): boolean {
+    return true;
+  }
+
   constructor(name: string) {
     this.name = name;
     this.type = null;
     this.reset();
+  }
+
+  /**
+   * The box around what the model shows, for fitting its picture into a space. `mins` and `maxs` are what gameplay
+   * goes by, which a model may take from its file whether they are true or not.
+   * @returns The box, in the space of the model. Not to be changed.
+   */
+  getVisualBounds(): ModelBounds {
+    return this;
   }
 
   /**
@@ -283,6 +307,8 @@ export class BaseModel {
 
   /**
    * Creates a per-scope runtime view that reuses immutable model data.
+   * The view is not made by the constructor, so it has no `#private` members: a method of a model that uses one throws
+   * on it.
    * @returns A scoped model view that shares immutable backing data.
    */
   createScopedView(): this {

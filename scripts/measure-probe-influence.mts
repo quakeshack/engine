@@ -24,7 +24,7 @@ import type { BrushModel } from '../source/engine/common/model/BSP.ts';
 import COM from '../source/engine/common/Com.ts';
 import Vector from '../source/shared/Vector.ts';
 import { content } from '../source/shared/Defs.ts';
-import ClientCollision from '../source/engine/client/ClientCollision.ts';
+import { createClientCollision } from '../source/engine/client/ClientPhysics.ts';
 import { ClientCollisionModelSource } from '../source/engine/client/ClientCollisionModelSource.ts';
 import BrushEnvProbeWorld from '../source/engine/client/renderer/lighting/BrushEnvProbeWorld.ts';
 import { PROJECTION_REACH } from '../source/engine/client/renderer/lighting/EnvProbes.ts';
@@ -233,9 +233,9 @@ function percent(part: number, whole: number): string {
  */
 async function measure(file: string, options: Options): Promise<void> {
   const model = await loadModel(file);
-  const world = new BrushEnvProbeWorld(model, new ClientCollision(new ClientCollisionModelSource(() => ({ worldmodel: model, model_precache: [] }))));
+  const world = new BrushEnvProbeWorld(model, createClientCollision(new ClientCollisionModelSource(() => ({ worldmodel: model, model_precache: [] }))));
   const started = performance.now();
-  const sites = EnvProbePlacement.Sites(world, [...COM.ParseEntityLump(model.entities)], options.spacing, options.max, MAX_PROBE_LAYERS);
+  const sites = EnvProbePlacement.Sites(world, [...COM.IterateEntityLump(model.entities)], options.spacing, options.max, MAX_PROBE_LAYERS);
   const { primary, boxes, influence } = EnvProbePlacement.Assign(world, sites, PROJECTION_REACH, options.margin);
   const elapsed = performance.now() - started;
   const lists = influence.leafLists;

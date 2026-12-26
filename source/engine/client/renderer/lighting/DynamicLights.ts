@@ -6,7 +6,7 @@ import type { Face } from '../../../common/model/BaseModel.ts';
 import GL, { ATTRIB_LOCATIONS } from '../../GL.ts';
 import { clientRuntimeState } from '../../ClientState.ts';
 import { clientCollision } from '../../ClientPhysics.ts';
-import type { ClientDlight } from '../../ClientEntities.ts';
+import type { ClientDynamicLight } from '../../ClientEntities.ts';
 import PostProcess from '../postprocess/PostProcess.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import LightSampler from './LightSampler.ts';
@@ -130,7 +130,7 @@ export class DynamicLights {
    * Projects a dynamic light onto a face plane when the light is in front of the surface.
    * @returns Surface-plane hit information when the light is in front of the face.
    */
-  static GetDynamicLightSurfaceImpact(light: ClientDlight, surf: Face): DynamicLightSurfaceImpact | null {
+  static GetDynamicLightSurfaceImpact(light: ClientDynamicLight, surf: Face): DynamicLightSurfaceImpact | null {
     const faceNormal = surf.normal!.copy();
     const surfacePoint = DynamicLights.GetDynamicLightSurfacePoint(surf);
     const distanceToPlane = light.origin.copy().subtract(surfacePoint).dot(faceNormal);
@@ -148,7 +148,7 @@ export class DynamicLights {
    * Returns whether the light can see the face at the projected impact point.
    * @returns True when the light has line of sight to the surface.
    */
-  static IsDynamicLightSurfaceVisible(light: ClientDlight, surf: Face, impact: Vector): boolean {
+  static IsDynamicLightSurfaceVisible(light: ClientDynamicLight, surf: Face, impact: Vector): boolean {
     const end = impact.copy().add(surf.normal!.copy().multiply(1.0));
     const trace = clientCollision.traceStaticWorldLine(light.origin, end);
 
@@ -161,7 +161,7 @@ export class DynamicLights {
    * @param bit The bit the light sets in the faces it touches.
    * @param reference The node to start at (its index), or a leaf (`~index`), which has no faces of its own.
    */
-  static MarkLights(light: ClientDlight, bit: number, reference: number): void {
+  static MarkLights(light: ClientDynamicLight, bit: number, reference: number): void {
     if (reference < 0) {
       return;
     }
@@ -219,7 +219,7 @@ export class DynamicLights {
 
       if (!l.isFree()) {
         DynamicLights.MarkLights(l, bit, 0);
-        for (const ent of clientRuntimeState.clientEntities.getVisibleEntities()) {
+        for (const ent of clientRuntimeState.clientEntities.iterateVisibleEntities()) {
           if (ent.model === null) {
             continue;
           }

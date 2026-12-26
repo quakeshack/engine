@@ -368,7 +368,7 @@ async function replayBatch({ frames }) {
  * @param {boolean} pinClock Whether to hold the client clock still.
  * @yields {{ width: number, height: number, rgba: Uint8Array }} Every recorded frame, in order.
  */
-async function* replay(page, frames, pinClock) {
+async function* iterateReplayedFrames(page, frames, pinClock) {
   const frameBytes = Math.ceil(VIEWPORT_WIDTH / SCALE) * Math.ceil(VIEWPORT_HEIGHT / SCALE) * 4;
   const batchSize = Math.max(1, Math.floor(BATCH_BYTES / frameBytes));
 
@@ -484,7 +484,7 @@ for (const mode of MODES) {
     let first = null;
     let size = null;
 
-    for await (const { width, height, rgba } of replay(page, frames, wantPaused)) {
+    for await (const { width, height, rgba } of iterateReplayedFrames(page, frames, wantPaused)) {
       accumulator ??= new FlickerAccumulator(width, height, GRID.columns, GRID.rows, WORST_FRAMES);
       size ??= { width, height };
       first ??= rgba;

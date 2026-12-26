@@ -7,6 +7,7 @@ import { clientRuntimeState } from '../../ClientState.ts';
 import type { ClientEdict } from '../../ClientEntities.ts';
 import LightSampler from './LightSampler.ts';
 import EnvProbeBaker from './EnvProbeBaker.ts';
+import ModelPreview from '../scene/ModelPreview.ts';
 
 /** Ambient light, shade light, nearest light origin, dynamic shade light and dynamic light origin of an entity. */
 export type EntityLightValues = [Vector, Vector, Vector, Vector, Vector];
@@ -17,33 +18,30 @@ export type EntityLightValues = [Vector, Vector, Vector, Vector, Vector];
  */
 export class EntityLighting {
   /**
-   * Alias models in Quake sample static light slightly above their origin so
-   * monsters are lit from torso height rather than foot height.
+   * The point an entity samples static light at: its origin. Raising it for alias models (24 units above the bottom of
+   * the box, to light a monster at torso height) left a monster standing in lava pitch black (in id1, the boss of E1M7),
+   * so it is not done.
    * @returns World position used for static light sampling.
    */
   static GetEntityLightSamplePoint(entity: ClientEdict): Vector {
-    const samplePoint = entity.lerp.origin.copy();
-
-    if (entity.model !== null) {
-      // samplePoint[2] -= entity.mins[2] + 24.0; // effectively +24.0u on alias models
-      // CR: fun, that makes the boss in E1M7 pitch black
-    }
-
-    // console.log(`Sampling light for entity ${entity.num} at ${samplePoint}`, entity.model, entity.mins, entity.maxs);
-
-    return samplePoint;
+    return entity.lerp.origin.copy();
   }
 
   /**
-   * Calculates static and dynamic lighting terms for a rendered entity.
+   * Calculates static and dynamic lighting terms for a rendered entity. A model drawn on the screen
+   * (`ModelPreview`) is in no world, it gets the fixed light of the previews.
    * @returns Ambient light, shade light, nearest light origin, dynamic shade light, and dynamic light origin.
    */
   static CalculateLightValues(e: ClientEdict): EntityLightValues {
+    if (ModelPreview.drawing) {
+      return ModelPreview.lightValues;
+    }
+
     const [ambientlight, lightOrigin] = LightSampler.LightPoint(EntityLighting.GetEntityLightSamplePoint(e));
     const shadelight = ambientlight.copy();
 
     // never have a pitch black view model
-    if (e === clientRuntimeState.viewent && ambientlight.average() < 24.0) {
+    if (e === clientRuntimeState.viewmodelEntity && ambientlight.average() < 24.0) {
       if (ambientlight.average() === 0) {
         ambientlight.setTo(1.0, 1.0, 1.0); // no color, set to white
       }
@@ -166,25 +164,28 @@ export class EntityLighting {
       return [ e.smoothedAmbientLight, e.smoothedShadeLight, e.smoothedLightOrigin, e.smoothedDynamicShadeLight, e.smoothedDynamicLightOrigin ];
     }
 
-    const deltaTime = Host.frametime;
+    // the same for every value of the frame, so the exponential is taken once
+    const share = smoothValue(0.0, 1.0, EntityLighting.#lightSmoothingSharpness, Host.frametime);
 
-    EntityLighting.SmoothVectorTowards(e.smoothedAmbientLight, ambientlight, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedShadeLight!, shadelight, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedLightOrigin!, lightOrigin, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedDynamicShadeLight!, dynamicShadeLight, deltaTime);
-    EntityLighting.SmoothVectorTowards(e.smoothedDynamicLightOrigin!, dynamicLightOrigin, deltaTime);
+    EntityLighting.#moveTowards(e.smoothedAmbientLight, ambientlight, share);
+    EntityLighting.#moveTowards(e.smoothedShadeLight!, shadelight, share);
+    EntityLighting.#moveTowards(e.smoothedLightOrigin!, lightOrigin, share);
+    EntityLighting.#moveTowards(e.smoothedDynamicShadeLight!, dynamicShadeLight, share);
+    EntityLighting.#moveTowards(e.smoothedDynamicLightOrigin!, dynamicLightOrigin, share);
 
     return [ e.smoothedAmbientLight, e.smoothedShadeLight!, e.smoothedLightOrigin!, e.smoothedDynamicShadeLight!, e.smoothedDynamicLightOrigin! ];
   }
 
   /**
-   * Eases `current` towards `target` component-wise in place, using
-   * `#lightSmoothingSharpness` as the exponential decay rate.
+   * Moves `current` towards `target` component-wise in place.
+   * @param current The vector to move.
+   * @param target Where to.
+   * @param share How much of the way, 0 to 1.
    */
-  static SmoothVectorTowards(current: Vector, target: Vector, deltaTime: number): void {
-    current[0] = smoothValue(current[0], target[0], EntityLighting.#lightSmoothingSharpness, deltaTime);
-    current[1] = smoothValue(current[1], target[1], EntityLighting.#lightSmoothingSharpness, deltaTime);
-    current[2] = smoothValue(current[2], target[2], EntityLighting.#lightSmoothingSharpness, deltaTime);
+  static #moveTowards(current: Vector, target: Vector, share: number): void {
+    current[0] += (target[0] - current[0]) * share;
+    current[1] += (target[1] - current[1]) * share;
+    current[2] += (target[2] - current[2]) * share;
   }
 }
 

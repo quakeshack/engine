@@ -1,5 +1,5 @@
 import { eventBus } from './EventBus.ts';
-import { CorruptedResourceError, MissingResourceError, NotImplementedError } from './Errors.ts';
+import { CorruptedResourceError, MissingResourceError, NotImplementedError, SysError } from './Errors.ts';
 import Q from '../../shared/Q.ts';
 
 /** Where WAD files, lumps and the palette are read from. */
@@ -38,7 +38,7 @@ export class WadLumpTexture {
     canvas.height = this.height;
     const ctx = canvas.getContext('2d');
     if (ctx === null) {
-      throw new Error('WadLumpTexture.toDataURL: 2D canvas context unavailable');
+      throw new SysError('WadLumpTexture.toDataURL: 2D canvas context unavailable');
     }
     const data = ctx.createImageData(canvas.width, canvas.height);
     data.data.set(new Uint8Array(this.data));
@@ -166,10 +166,10 @@ export default class W {
   }
 
   /**
-   * Loads a lump from the filesystem as texture.
+   * Loads a picture lump (Quake's `qpic_t`, such as `gfx/conback.lmp`) from the filesystem as texture.
    * @returns the loaded lump texture
    */
-  static async LoadLump(filename: string) { // TODO: this should take a type parameter to specify the type of the lump
+  static async LoadLump(filename: string) {
     const buf = await W.files!.LoadFile(filename);
 
     if (buf === null) {
@@ -253,7 +253,8 @@ class Wad2File extends WadFileInterface {
     const width = view.getUint32(0, true);
     const height = view.getUint32(4, true);
 
-    // TODO: handle different types of lumps, right now it’s only supports pichead_t
+    // TODO: every other lump is read as a picture (`qpic_t`), whatever its type says: a miptex or palette lump decodes
+    // to garbage or throws
 
     const rgba = translateIndexToRGBA(new Uint8Array(data, 8, width * height), width, height, this.palette, 255);
 

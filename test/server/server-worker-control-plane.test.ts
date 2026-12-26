@@ -11,7 +11,7 @@ import type { QSocket } from '../../source/engine/network/NetworkDrivers.ts';
 import ServerWorkerRuntime, { type ServerWorkerHostControls } from '../../source/engine/server/ServerWorkerRuntime.ts';
 
 const INIT = Object.freeze({
-  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true, hipnotic: false, rogue: false }, argv: [], buildConfig: undefined,
+  searchpaths: [], gamedir: null, game: 'id1', urls: {}, engineVersion: 'test', edition: { registered: true }, argv: [], buildConfig: undefined,
 });
 
 /**

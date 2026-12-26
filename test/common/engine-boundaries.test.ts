@@ -106,6 +106,29 @@ void describe('engine boundaries', () => {
 
   });
 
+  void describe('game modules', () => {
+    // The engine stays game-agnostic: it reaches a game through the contract in source/shared/GameInterfaces.ts and
+    // loads it by path at run time, never by an import. A type import counts as well, it ties the contract to one game.
+    void test('neither the engine nor its shared code imports anything of a game', () => {
+      const importsGame = /from\s+'(?:\.\.\/)+game\//;
+
+      assert.deepEqual([...filesMatching('.', importsGame), ...filesMatching('../shared', importsGame)], []);
+    });
+
+    // A game gets the engine only through the API it is handed and the types of source/shared/GameInterfaces.ts.
+    // Its tests may build engine objects; whatever game repositories are checked out are checked.
+    void test('no game file outside its tests imports anything of the engine', () => {
+      const gamesRoot = resolve(ENGINE_ROOT, '../game');
+      const gameFiles = listSourceFiles(gamesRoot)
+        .filter((path) => !/\/(?:test|node_modules)\//.test(relative(gamesRoot, path).replace(/^[^/]+/, '')));
+      const importsEngine = gameFiles.filter((path) => [...readCode(path).matchAll(/(?:from\s+|import\s*\(\s*)'(\.[^']*)'/g)]
+        .some(([, specifier]) => resolve(dirname(path), specifier).startsWith(ENGINE_ROOT)));
+
+      assert.ok(gameFiles.length > 0, 'the games are checked out');
+      assert.deepEqual(importsEngine.map((path) => relative(gamesRoot, path)), []);
+    });
+  });
+
   void describe('network layer', () => {
     void test('does not import client or server code', () => {
       assert.deepEqual(filesMatching('network', /from\s+'(?:\.\.\/)+(?:client|server)\//), []);
@@ -119,11 +142,29 @@ void describe('engine boundaries', () => {
       assert.equal(/from\s+'\.\.\/client\//.test(code), false);
       assert.equal(/import\s+(?!type)[^;]*from\s+'\.\.\/server\//.test(code), false);
     });
+
+    // Collision is typed on the CollisionEdict contract; each realm hands in its own edict as the type argument.
+    void test('collision does not know the client or the server, not even a type of theirs', () => {
+      const realmImport = /from\s+'(?:\.\.\/)+(?:client|server)\//;
+      const modelSource = 'common/CollisionModelSource.ts';
+      const offenders = filesMatching('common/collision', realmImport);
+
+      if (realmImport.test(readCode(join(ENGINE_ROOT, modelSource)))) {
+        offenders.push(modelSource);
+      }
+
+      assert.deepEqual(offenders, []);
+    });
   });
 
   void describe('client runtime', () => {
     void test('does not import the server module', () => {
       assert.deepEqual(filesMatching('client', /from\s+'(?:\.\.\/)+server\/Server\.ts'/), []);
+    });
+
+    // The narrow phase, traces and collision states live in common/collision/; server/physics/ is the server's own.
+    void test('does not import anything of the server\'s physics, collision comes from common/', () => {
+      assert.deepEqual(filesMatching('client', /from\s+'(?:\.\.\/)+server\/physics\//), []);
     });
 
     void test('does not call into SV or ServerHost through a global', () => {

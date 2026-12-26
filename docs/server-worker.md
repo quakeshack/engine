@@ -64,7 +64,7 @@ once every variable of the page exists, right before the configuration runs:
 
 | Registered by | Is | Where it lives |
 | :--- | :--- | :--- |
-| Only the worker (`sv_*`, `nav_*`, every cvar a game registers through `ServerEngineAPI`) | Server-owned | An ordinary `Cvar` on the page too (`client/ServerCvarMirror.ts`), so completion, `cvarlist`, `set`, `toggle` and `config.cfg` see it. The worker decides its value |
+| Only the worker (`sv_*`, `nav_*`, every cvar a game registers through `ServerEngineAPI`) | Server-owned | An ordinary `Cvar` on the page too (`client/ServerCvarMirror.ts`), with the flags, description, declared range and pending value the worker sent (`CvarDescription`), so completion, `cvarlist`, `set`, `toggle`, a menu slider and `config.cfg` see it. The worker decides its value |
 | Only the page (`cl_*`, `volume`, the renderer) | Client-owned | The page; it never goes over |
 | Both (`developer`, `host_framerate`, `cl_rollangle`, ...) | Shared | Both; the page's value is pushed to the worker when they meet, and changes travel both ways |
 
@@ -76,8 +76,15 @@ second realm in a `worker_threads` worker):
 3. Server variables exist on the page before the first console command; when the worker is gone they keep their
    value but become read-only.
 4. Archived server variables are written to `config.cfg` by the page.
-5. Read-only and cheat flags are enforced by the worker (`Cvar.GetChangeBlock`), not only by the page's copy. The worker
-   answers every change with the value the variable has afterwards, so a refused change is put right on the page.
+5. Read-only and cheat flags are enforced by the worker (`Cvar.GetChangeBlock`), not only by the page's copy, and so is a
+   declared range. A cheat variable may always go back to its registration value: the page resets them all when the
+   server turns `sv_cheats` off. The worker answers every change with the value the variable has afterwards, so a refused or
+   clamped change is put right on the page.
+6. A latched variable (`LATCH`, [console.md](console.md#the-latch)) latches on the page by the page's own state and
+   sends its pending value as an ordinary change; the worker latches it by its own state and answers. `cvar-changed`
+   and `CvarDescription` carry the pending value next to the value, and the page's copy takes both as they are
+   (`Cvar.mirror`: no range, no latch, the owner decided). The worker's next map applies it, and its report puts it in
+   effect on the page.
 
 A change that came from the other side is never sent back. Cvars the worker registers after boot are reported.
 
@@ -98,6 +105,11 @@ answers with `ClientHost.HandleSessionRequest`, which runs its own `changelevel`
 those announces the change back to the worker as a request. The worker ignores them from remote players and
 once a change was announced, and the page changes the level once however often it was asked in a frame. The
 page's thread has the commands in the shared table, so the same game code runs them directly there.
+
+A request can outlive its server. `ChangeLevel` queues nothing once the server is shutting down (a game may ask while
+its clients are dropped, Hellwave does when its last player leaves), and the page drops a `session-request` that
+arrives after it stopped the worker's server: the player's disconnect reaches the worker as packets, each running a
+frame, ahead of the `stop` request, so the game's answer to the player leaving can be on its way when the page quits.
 
 ## Saving and loading
 
@@ -145,7 +157,9 @@ a game for several players are accepted on the page, by the same `WebRTCDriver` 
 gives each of them a socket on the channel to the worker and carries the packets in both directions every 8 ms,
 reliable and unreliable kept apart; to the server a relayed player is a client like any other, with the address of
 the peer. A player who leaves is dropped on the server, and one the server drops (a kick, a level change that
-fails, the server shutting down) is disconnected on the page. The relay also does what the server does for its own
+fails, the server shutting down) is disconnected on the page. When the game ends on the page (`quit`, `disconnect`, the
+worker gone) the relay carries what the server still had to say and then says goodbye itself, "Server shutting down": the
+worker's own goodbye would come after the connections are closed. The relay also does what the server does for its own
 network layer in the page's thread: it starts listening when a game for more than one player begins and stops when
 it ends, following the server's state; a `listen` typed by hand stays until the server changes.
 
@@ -229,10 +243,11 @@ numbers are the shape, not the absolute values (the frames took 33 ms here, a GP
 A server frame runs when the command arrives, so the reply is normally seen by the next page frame, as in the page's
 thread. When the reply lands just after the page read its messages it shows one frame later; that is the p95. The
 worker costs about 23 MB more in total, because the engine and the game exist twice and the world's geometry is
-loaded by both sides; the textures are not (the worker loads without render data). The local player's ping reads
-higher with the worker (about 300 ms against 75 ms with the frames at 33 ms): it is the round trip of the protocol's
-own ping messages, which are read once per page frame, so it is two or three page frames either way; it scales with
-the frame time and is a lot lower with a GPU.
+loaded by both sides; the textures are not (the worker loads without render data).
+
+The ping of the local player is not zero either: it is the time from sending a datagram to the acknowledgement the page
+sends with its next move (`clc.ack`, [WebRTC](webrtc.md)), so it scales with the frame time, one to three page frames
+with software GL (113 to 193 ms at 75 to 100 ms a frame, 2026-12-23), and is a lot lower with a GPU.
 
 ## Limitations
 

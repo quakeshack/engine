@@ -6,9 +6,12 @@ import Cvar from '../common/Cvar.ts';
 import { MOVEVAR_CVARS, Pmove } from '../common/Pmove.ts';
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
+import { DatagramAcks } from '../network/DatagramAcks.ts';
+import { MoveMessage } from '../network/MoveMessage.ts';
 import * as Def from './../common/Def.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import { ED, ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import { eventBus, type ServerGameEventMap } from '../common/EventBus.ts';
 import { Scope } from '../common/Scope.ts';
 import { serverGameEventFamilies, serverGameEventNames } from '../../shared/EngineEvents.ts';
@@ -19,12 +22,15 @@ import { Navigation } from './Navigation.ts';
 import { ServerPhysics } from './physics/ServerPhysics.ts';
 import { ServerClientPhysics } from './physics/ServerClientPhysics.ts';
 import { ServerMessages } from './ServerMessages.ts';
+import ServerSpeeds from './ServerSpeeds.ts';
+import ServerVoice from './ServerVoice.ts';
 import { ServerMovement } from './physics/ServerMovement.ts';
 import { ServerArea } from './physics/ServerArea.ts';
 import { ServerCollisionModelSource } from './physics/ServerCollisionModelSource.ts';
 import { ServerCollision } from './physics/ServerCollision.ts';
 import type { ServerDependencies } from './ServerDependencies.ts';
-import { BrushModel, ModelScope } from '../common/Mod.ts';
+import { ModelScope } from '../common/Mod.ts';
+import { BrushModel } from '../common/model/BSP.ts';
 import { ServerClient } from './Client.ts';
 import type { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 
@@ -34,14 +40,10 @@ type BitsWriter = 'writeByte' | 'writeShort' | 'writeLong';
 type ScheduledGameCommand = () => void;
 type ServerClientSpawnParameters = ServerClient['spawn_parms'];
 type ServerModel = BaseModel | null | Promise<BaseModel | null>;
-type DynamicSpawnClientEntity = ServerClient['entity'] & {
-  restoreSpawnParameters(data: string | null): void;
-};
-type PlayerClientdataEntity = ServerClient['entity'] & {
-  clientdataFields: string[];
-} & Record<string, unknown>;
 
 interface ClientEntityFieldConfig {
+  /** The place of the class in the list `svc.serverdata` carries, which names it in an entity update. */
+  index: number;
   fields: string[];
   bitsWriter: BitsWriter | null;
 }
@@ -70,6 +72,11 @@ interface ServerState {
   clientEntityFields: Record<string, ClientEntityFieldConfig>;
   models: ServerModel[];
   soundPrecache: string[];
+  /**
+   * Sounds precached while the map runs whose `svc.precache` went into the clients' reliable messages since those were
+   * last sent: a sound started from one of them is sent reliably as well, after its announcement.
+   */
+  readonly soundsAnnouncedThisFrame: Set<number>;
   modelPrecache: string[];
   /** Hints sent with each model of `modelPrecache`, by the same index. */
   modelPrecacheFlags: ModelPrecacheFlags[];
@@ -92,10 +99,14 @@ interface ServerStaticState {
   gamestate: null;
   maplist: string[];
   serverflags: number;
-  spawnedClients(): Generator<ServerClient, void, void>;
+  /** Walks, lazily, the clients that have spawned into the map. */
+  iterateSpawnedClients(): Generator<ServerClient, void, void>;
+  /** Walks, lazily, the clients whose player the game put into the map, also those that still have to say `begin`. */
+  iterateJoinedClients(): Generator<ServerClient, void, void>;
 }
 
-const ALLOWED_CLIENT_COMMANDS = Object.freeze([
+/** The console commands of the engine a client may run on the server. Everything else a client sends is offered to the game. */
+const ALLOWED_CLIENT_COMMANDS: ReadonlySet<string> = new Set([
   'status',
   'god',
   'notarget',
@@ -114,8 +125,9 @@ const ALLOWED_CLIENT_COMMANDS = Object.freeze([
   'kick',
   'ping',
   'give',
+  'ent_create',
   'ban',
-] as const);
+]);
 
 /**
  * A running server: its state, the parts that simulate and serve it, and the services it depends on.
@@ -178,6 +190,7 @@ export default class Server {
     clientEntityFields: {},
     models: [],
     soundPrecache: [],
+    soundsAnnouncedThisFrame: new Set(),
     modelPrecache: [],
     modelPrecacheFlags: [],
     lightstyles: [],
@@ -200,9 +213,17 @@ export default class Server {
     maplist: [],
     serverflags: 0,
 
-    *spawnedClients() {
+    *iterateSpawnedClients() {
       for (const client of this.clients) {
         if (client.state === ServerClient.STATE.SPAWNED) {
+          yield client;
+        }
+      }
+    },
+
+    *iterateJoinedClients() {
+      for (const client of this.clients) {
+        if (client.joined) {
           yield client;
         }
       }
@@ -212,6 +233,10 @@ export default class Server {
   readonly physics: ServerPhysics;
   readonly clientPhysics: ServerClientPhysics;
   readonly messages: ServerMessages;
+  /** The frame timers of `sv_speeds`. */
+  readonly speeds: ServerSpeeds;
+  /** Voice chat: who hears whom. */
+  readonly voice: ServerVoice;
   readonly movement: ServerMovement;
   readonly area: ServerArea;
   readonly collision: ServerCollision;
@@ -239,7 +264,6 @@ export default class Server {
   maplist: Cvar | null = null;
   nextmap: Cvar | null = null;
   pausable: Cvar | null = null;
-  teamplay: Cvar | null = null;
   ['public']: Cvar | null = null;
 
   /** Scheduled game commands. */
@@ -259,6 +283,8 @@ export default class Server {
     this.physics = new ServerPhysics(this);
     this.clientPhysics = new ServerClientPhysics(this);
     this.messages = new ServerMessages(this);
+    this.speeds = new ServerSpeeds(this);
+    this.voice = new ServerVoice(this);
     this.movement = new ServerMovement(this);
     const modelSource = new ServerCollisionModelSource(this);
 
@@ -295,7 +321,8 @@ export default class Server {
     this.public = new Cvar('sv_public', '1', Cvar.FLAG.ARCHIVE | Cvar.FLAG.SERVER, 'Make this server publicly listed in the master server');
 
     this.pausable = new Cvar('pausable', '1', Cvar.FLAG.SERVER);
-    this.teamplay = new Cvar('teamplay', '0', Cvar.FLAG.SERVER); // actually a game cvar, but we need it here, since a bunch of server code is using it
+    this.speeds.register();
+    this.voice.register();
 
     this.ed.Init();
     Navigation.Init(this, this.dedicated);
@@ -333,17 +360,12 @@ export default class Server {
   }
 
   InitNextmapStuff(): void {
-    this.maplist = new Cvar('sv_maplist', '', Cvar.FLAG.NONE, 'Comma-separated list of maps to cycle through after each map change');
-    this.nextmap = new Cvar('sv_nextmap', '', Cvar.FLAG.SERVER, 'Next map to change to after the current one, will be autopopulated with the next map in sv_maplist after each map change');
-
-    eventBus.subscribe('cvar.changed.sv_maplist', () => {
-      if (this.maplist!.string.trim() === '') {
-        this.svs.maplist.length = 0;
-        return;
-      }
-
-      this.svs.maplist = this.maplist!.string.split(',').map((value) => value.trim()).filter((value) => value.length > 0);
+    this.maplist = new Cvar('sv_maplist', '', Cvar.FLAG.NONE, 'Comma-separated list of maps to cycle through after each map change', {
+      onChange: (maplist: Cvar) => {
+        this.svs.maplist = maplist.string.split(',').map((value) => value.trim()).filter((value) => value.length > 0);
+      },
     });
+    this.nextmap = new Cvar('sv_nextmap', '', Cvar.FLAG.SERVER, 'Next map to change to after the current one, will be autopopulated with the next map in sv_maplist after each map change');
 
     eventBus.subscribe('server.spawning', ({ mapname }: { mapname: string }) => {
       if (this.svs.maplist.length === 0) {
@@ -381,18 +403,25 @@ export default class Server {
 
   /** Prints a message on the screen of every spawned client. */
   broadcastPrint(text: string): void {
-    for (const client of this.svs.spawnedClients()) {
+    for (const client of this.svs.iterateSpawnedClients()) {
       client.message.writeByte(Protocol.svc.print);
       client.message.writeString(text);
     }
   }
 
   /**
-   * Removes a client from the server, tells it why, and tells the others that it is gone.
+   * Removes a client from the server, tells it why, and tells the others that it is gone. When its reliable message has
+   * overflowed, or has no room for the reason, the reason goes out alone: an overflow starts the buffer again in the
+   * middle of a message, which the client cannot read.
    * @param crash True when the client is dropped because of a failure, the game is not told it left.
    */
-  dropClient(client: ServerClient, crash: boolean, reason: string): void { // TODO: refactor into ServerClient
+  dropClient(client: ServerClient, crash: boolean, reason: string): void {
     if (this.net.CanSendMessage(client.netconnection)) {
+      // the command, the text and its terminator
+      if (client.message.overflowed || !client.message.hasRoom(reason.length + 2)) {
+        client.message.clear();
+      }
+
       client.message.writeByte(Protocol.svc.disconnect);
       client.message.writeString(reason);
       this.net.SendMessage(client.netconnection, client.message);
@@ -426,7 +455,7 @@ export default class Server {
         continue;
       }
 
-      // FIXME: consolidate into a single message.
+      // empty the slot on everyone's scoreboard
       spawnedClient.message.writeByte(Protocol.svc.updatename);
       spawnedClient.message.writeByte(num);
       spawnedClient.message.writeByte(0);
@@ -465,9 +494,9 @@ export default class Server {
     client.state = ServerClient.STATE.CONNECTING;
     client.old_frags = Infinity;
 
-    const entity = client.entity as DynamicSpawnClientEntity;
-    console.assert(typeof entity.restoreSpawnParameters === 'function', 'player entity must implement restoreSpawnParameters');
-    entity.restoreSpawnParameters(typeof oldSpawnParms === 'string' ? oldSpawnParms : null);
+    const entity = client.entity;
+    console.assert(entity.restoreSpawnParameters !== undefined, 'player entity must implement restoreSpawnParameters');
+    entity.restoreSpawnParameters!(typeof oldSpawnParms === 'string' ? oldSpawnParms : null);
 
     this.messages.sendServerData(client);
   }
@@ -543,6 +572,10 @@ export default class Server {
   }
 
   async SpawnServer(mapname: string): Promise<boolean> {
+    // Values that waited for the next map are in effect before anyone hears of it and before the game is loaded, so
+    // its init() and spawn functions see them.
+    Cvar.ApplyLatched();
+
     if (this.net.hostname.string.trim() === '') {
       this.net.hostname.set('UNNAMED');
     }
@@ -647,39 +680,62 @@ export default class Server {
     this.con.DPrint('Server shut down.\n');
   }
 
-  ReadClientMove(client: ServerClient): void {
-    const cmd = new Protocol.UserCmd();
-    cmd.msec = this.net.message.readByte();
-    cmd.angles = this.net.message.readAngleVector();
-    cmd.forwardmove = this.net.message.readShort();
-    cmd.sidemove = this.net.message.readShort();
-    cmd.upmove = this.net.message.readShort();
-    cmd.buttons = this.net.message.readByte();
-    cmd.impulse = this.net.message.readByte();
-    const seq = this.net.message.readByte();
+  /**
+   * Reads a `clc.move` and takes those of its commands that are newer than the last one taken, so that a late message
+   * runs nothing twice and one that was lost is made up for by the next.
+   * @param client The client that sent it.
+   * @returns False when the message is malformed.
+   */
+  ReadClientMove(client: ServerClient): boolean {
+    const moves = MoveMessage.read(this.net.message);
 
+    if (moves === null) {
+      return false;
+    }
+
+    // What is left of the last map: its sequences are of no use here, and would make those of this map look old.
+    if (client.state !== ServerClient.STATE.SPAWNED) {
+      return true;
+    }
+
+    const { sequence, commands } = moves;
+
+    for (const [index, command] of commands.entries()) {
+      const commandSequence = MoveMessage.advance(sequence, index + 1 - commands.length);
+
+      if (MoveMessage.distance(commandSequence, client.lastMoveSequence) > 0) {
+        client.lastMoveSequence = commandSequence;
+        this.#takeClientCommand(client, command);
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Applies the buttons, view angles and impulse of a command, and queues its movement unless the game is paused.
+   * @param client The client it is from.
+   * @param command The command.
+   */
+  #takeClientCommand(client: ServerClient, command: Protocol.UserCmd): void {
     console.assert(client.edict.entity !== null, 'ServerClient.entity requires a linked edict entity');
 
-    const entity = client.edict.entity as PlayerClientdataEntity;
+    const entity = client.edict.entity!;
 
-    entity.button0 = (cmd.buttons & Protocol.button.attack) === 1;
-    entity.button1 = ((cmd.buttons & Protocol.button.use) >> 2) === 1;
-    entity.button2 = ((cmd.buttons & Protocol.button.jump) >> 1) === 1;
-    entity.v_angle = cmd.angles;
+    entity.button0 = (command.buttons & Protocol.button.attack) !== 0;
+    entity.button1 = (command.buttons & Protocol.button.use) !== 0;
+    entity.button2 = (command.buttons & Protocol.button.jump) !== 0;
+    entity.v_angle = command.angles;
 
-    if (cmd.impulse !== 0) {
-      entity.impulse = cmd.impulse;
+    if (command.impulse !== 0) {
+      entity.impulse = command.impulse;
     }
 
-    if (this.server.paused) {
-      client.cmd.set(cmd);
-      client.lastMoveSequence = seq;
-      return;
-    }
+    client.cmd.set(command);
 
-    client.pendingCmds.push(cmd);
-    client.cmd.set(cmd);
-    client.lastMoveSequence = seq;
+    if (!this.server.paused) {
+      client.pendingCmds.push(command);
+    }
   }
 
   HandleRconRequest(client: ServerClient): void {
@@ -745,8 +801,6 @@ export default class Server {
           this.con.Print('SV.ReadClientMessage: badread\n');
           return false;
         }
-
-        client.ping_times[client.num_pings++ % client.ping_times.length] = this.server.time - client.sync_time;
 
         const cmd = this.net.message.readChar();
 
@@ -824,6 +878,7 @@ export default class Server {
     this.server.datagram.clear();
     this.server.reliable_datagram.clear();
     this.server.signon.clear();
+    this.voice.clear();
     this.server.num_edicts = this.svs.maxclients + 1;
     this.server.loading = true;
     this.server.paused = false;
@@ -859,6 +914,7 @@ export default class Server {
 
     this.server.soundPrecache.length = 1;
     this.server.soundPrecache[0] = '';
+    this.server.soundsAnnouncedThisFrame.clear();
 
     this.server.modelPrecacheFlags.length = 0;
     this.server.modelPrecache.length = 2 + worldmodel.submodels.length;
@@ -880,11 +936,15 @@ export default class Server {
     for (let i = 0; i < this.svs.maxclients; i++) {
       const ent = this.server.edicts[i + 1] as ServerEdict;
 
-      if (!gameAPI.prepareEntity(ent, 'player')) {
+      const entity = gameAPI.prepareEntity(ent, 'player');
+
+      if (entity === null) {
         this.con.PrintWarning('SV.SpawnServer: Cannot start server, because game does not know what a player entity is.\n');
         this.server.active = false;
         return false;
       }
+
+      ent.entity = entity;
     }
 
     this.con.DPrint('Player entities setup complete\n');
@@ -907,8 +967,7 @@ export default class Server {
     console.assert(playerEntity !== null, 'GameModule player entity must exist');
     console.assert(playerEntity !== null && 'clientdataFields' in playerEntity, 'GameModule player entity must expose clientdataFields');
 
-    const typedPlayerEntity = playerEntity as PlayerClientdataEntity;
-    const fields = typedPlayerEntity.clientdataFields;
+    const fields = playerEntity!.clientdataFields!;
 
     console.assert(fields instanceof Array, 'clientdataFields must be an array');
 
@@ -925,7 +984,8 @@ export default class Server {
     }
 
     for (const field of fields) {
-      console.assert(typedPlayerEntity[field] !== undefined, `Undefined clientdata field ${field}`);
+      // The game names the fields, so they are read by name.
+      console.assert((playerEntity as ServerEntity & Record<string, unknown>)[field] !== undefined, `Undefined clientdata field ${field}`);
     }
 
     this.con.DPrint('Clientdata fields setup complete\n');
@@ -939,8 +999,11 @@ export default class Server {
       delete this.server.clientEntityFields[key];
     }
 
-    for (const [classname, extendedFields] of Object.entries(fields)) {
+    console.assert(Object.keys(fields).length <= 256, 'an entity update names the class of its fields with a byte');
+
+    for (const [index, [classname, extendedFields]] of Object.entries(fields).entries()) {
       const clientEntityField: ClientEntityFieldConfig = {
+        index,
         fields: [],
         bitsWriter: null,
       };
@@ -968,17 +1031,20 @@ export default class Server {
     console.assert(this.server.gameAPI !== null, 'SV.server.gameAPI is initialized');
     const gameAPI = this.server.gameAPI!;
 
-    if (!gameAPI.prepareEntity(ent, 'worldspawn', {
+    const entity = gameAPI.prepareEntity(ent, 'worldspawn', {
       model: worldmodel.name,
       modelindex: 1,
       solid: Defs.solid.SOLID_BSP,
       movetype: Defs.moveType.MOVETYPE_PUSH,
-    })) {
+    });
+
+    if (entity === null) {
       this.con.PrintWarning('SV.SpawnServer: Cannot start server, because the game does not know what a worldspawn entity is.\n');
       this.server.active = false;
       return false;
     }
 
+    ent.entity = entity;
     gameAPI.spawnPreparedEntity(ent);
     this.con.DPrint('Worldspawn entity spawned\n');
     return true;
@@ -1028,14 +1094,37 @@ export default class Server {
   }
 
   #handleClientStringCommand(client: ServerClient, input: string): void {
-    const matchedCommand = ALLOWED_CLIENT_COMMANDS.find((command) => input.toLowerCase().startsWith(command));
+    const [name = '', ...args] = Cmd.TokenizeString(input);
 
-    if (matchedCommand) {
+    if (ALLOWED_CLIENT_COMMANDS.has(name.toLowerCase())) {
       void Cmd.ExecuteString(input, client);
       return;
     }
 
+    if (this.#offerCommandToGame(client, name, args)) {
+      return;
+    }
+
     this.con.Print(`${client.name} tried to ${input}!\n`);
+  }
+
+  /**
+   * Hands the game a command that is none of the engine's (`ServerGameInterface.ClientCommand`).
+   * @param client The client it is from.
+   * @param name The name of the command.
+   * @param args What followed it.
+   * @returns False when the game does not know it, or the client has no player on the map.
+   */
+  #offerCommandToGame(client: ServerClient, name: string, args: readonly string[]): boolean {
+    const { gameAPI, time } = this.server;
+
+    if (client.state !== ServerClient.STATE.SPAWNED || gameAPI?.ClientCommand === undefined) {
+      return false;
+    }
+
+    gameAPI.time = time;
+
+    return gameAPI.ClientCommand(client.edict, name, args);
   }
 
   #processClientCommand(client: ServerClient, cmd: Protocol.clc): boolean {
@@ -1050,8 +1139,8 @@ export default class Server {
         return true;
       }
 
-      case Protocol.clc.sync:
-        client.sync_time = this.net.message.readFloat();
+      case Protocol.clc.ack:
+        client.datagrams.acknowledge(DatagramAcks.readAck(this.net.message), this.net.time);
         return true;
 
       case Protocol.clc.rconcmd:
@@ -1062,8 +1151,10 @@ export default class Server {
         return false;
 
       case Protocol.clc.move:
-        this.ReadClientMove(client);
-        return true;
+        return this.ReadClientMove(client);
+
+      case Protocol.clc.voicechat:
+        return this.voice.receive(client);
 
       default:
         this.con.DPrint(`SV.ReadClientMessage: unknown command ${cmd} from ${client.netconnection?.address ?? 'unknown'}\n`);

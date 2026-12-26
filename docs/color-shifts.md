@@ -47,7 +47,7 @@ The player has two controls over the result, and a game does not have to honor t
 `startFrame()` runs every frame, `draw()` does not run with `nohud`) or when the state changes:
 
 ```ts
-this.engine.PostProcess.setStack(
+this.engine.PostProcess.SetStack(
   hasQuad ? [{ id: 'color-shift', settings: { color: new Vector(0, 0, 1), alpha: 0.12 } }] : [],
   { channel: 'hud.powerup', fade: 0.2 },
 );
@@ -56,7 +56,7 @@ this.engine.PostProcess.setStack(
 **A flash** is a pulse. The same `key` restarts it instead of stacking a second one:
 
 ```ts
-this.engine.PostProcess.pulse({
+this.engine.PostProcess.Pulse({
   id: 'color-shift',
   key: 'damage',
   settings: { color: new Vector(1, 0, 0), alpha: 0.4 },
@@ -79,10 +79,10 @@ A game gets what it needs to tint the view from:
 
 | What | Where |
 | --- | --- |
-| The liquid the eye is in | `engine.CL.viewContents` (`content.CONTENT_WATER`, `CONTENT_SLIME`, `CONTENT_LAVA`, ...), one frame behind the view |
+| The liquid the eye is in | `engine.View.contents` (`content.CONTENT_WATER`, `CONTENT_SLIME`, `CONTENT_LAVA`, ...), one frame behind the view |
 | A hit the player took | the `client.damage` event, `{ damageReceived, armorLost, attackOrigin }` |
 | What the player carries | the game's own client data, which is the game's to read |
-| Time | `engine.CL.frametime` |
+| Time | `engine.Time.frame` |
 
 `startFrame()` of the client game runs every frame, also with `nohud`, and is the place to set tints.
 

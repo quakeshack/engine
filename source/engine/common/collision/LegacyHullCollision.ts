@@ -1,4 +1,4 @@
-import type { BrushModel } from '../../common/model/BSP.ts';
+import type { BrushModel } from '../model/BSP.ts';
 
 import type Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';

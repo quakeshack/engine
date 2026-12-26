@@ -6,6 +6,7 @@ import type { SzBuffer } from './MSG.ts';
 import type Network from './Network.ts';
 import { eventBus } from '../common/EventBus.ts';
 import { formatIP } from './Misc.ts';
+import { DelayLine } from './DelayLine.ts';
 
 type Throwable = Error | string | number | boolean | null | undefined | { message?: string };
 type NetworkPayload = SzBuffer;
@@ -123,13 +124,19 @@ type LoopbackSocketState = {
   peer: QSocket | null;
   receiveBuffer: Uint8Array;
   receiveLength: number;
+  /** How many of the `receiveLength` bytes are unreliable messages, headers included. */
+  unreliableLength: number;
 };
 
 type ClientWebSocketSocketState = {
   kind: 'websocket';
   mode: 'client';
   receiveQueue: Uint8Array[];
+  /** Incoming messages and the close held back by `net_delay_receive`. */
+  receiveDelay: DelayLine;
   sendQueue: Uint8Array[];
+  /** Outgoing messages held back by `net_delay_send`. */
+  sendDelay: DelayLine;
   webSocket: BrowserWebSocketWithSocket;
 };
 
@@ -138,6 +145,8 @@ type ServerWebSocketSocketState = {
   mode: 'server';
   receiveQueue: Uint8Array[];
   sendQueue: Uint8Array[];
+  /** Outgoing messages held back by `net_delay_send`. */
+  sendDelay: DelayLine;
   webSocket: NodeWebSocketLike;
 };
 
@@ -146,6 +155,8 @@ type WebSocketSocketState = ClientWebSocketSocketState | ServerWebSocketSocketSt
 type WebRTCSocketState = {
   kind: 'webrtc';
   dataChannels: Map<string, DataChannelPair>;
+  /** Ends the socket of a guest whose session was closed, unless the data channel does so before. */
+  hostGoodbyeTimer: ReturnType<typeof setTimeout> | null;
   isHost: boolean;
   onSignalingReady?: () => void;
   peerConnections: Map<string, RTCPeerConnection>;
@@ -203,8 +214,9 @@ function createLoopbackSocketState(peer: QSocket | null): LoopbackSocketState {
   return {
     kind: 'loopback',
     peer,
-    receiveBuffer: new Uint8Array(new ArrayBuffer(65536)),
+    receiveBuffer: new Uint8Array(new ArrayBuffer(LoopDriver.RECEIVE_BUFFER_SIZE)),
     receiveLength: 0,
+    unreliableLength: 0,
   };
 }
 
@@ -227,6 +239,7 @@ function createWebRTCSocketState(options: {
   return {
     kind: 'webrtc',
     dataChannels: new Map(),
+    hostGoodbyeTimer: null,
     isHost,
     peerConnections: new Map(),
     peerId,
@@ -417,6 +430,24 @@ export class BaseDriver {
 }
 
 export class LoopDriver extends BaseDriver {
+  /** Bytes in front of every queued message: its type and its length in 16 bits. */
+  static readonly HEADER_SIZE = 3;
+
+  /** The largest message the loopback carries: the most its 16-bit length can say. */
+  static readonly MAX_MESSAGE_SIZE = 0xffff;
+
+  /**
+   * How many bytes of unreliable messages a receive buffer holds until its socket reads: one of the largest size.
+   * More are dropped.
+   */
+  static readonly UNRELIABLE_ROOM = LoopDriver.MAX_MESSAGE_SIZE + LoopDriver.HEADER_SIZE;
+
+  /**
+   * Size of a socket's receive buffer: the unreliable messages' share and as much again that only reliable messages
+   * get, so that a reliable message of any size fits behind a datagram of any size.
+   */
+  static readonly RECEIVE_BUFFER_SIZE = 2 * LoopDriver.UNRELIABLE_ROOM;
+
   _client: QSocket | null = null;
   _server: QSocket | null = null;
   localconnectpending = false;
@@ -492,10 +523,12 @@ export class LoopDriver extends BaseDriver {
     }
 
     clientState.receiveLength = 0;
+    clientState.unreliableLength = 0;
     this._client.canSend = true;
     this._client.state = QSocket.STATE_CONNECTED;
 
     serverState.receiveLength = 0;
+    serverState.unreliableLength = 0;
     this._server.canSend = true;
     this._server.state = QSocket.STATE_CONNECTED;
 
@@ -532,8 +565,12 @@ export class LoopDriver extends BaseDriver {
 
     const { peer } = loopbackState;
 
-    if (peer !== null && type === 1) {
-      peer.canSend = true;
+    if (type === 1) {
+      if (peer !== null) {
+        peer.canSend = true;
+      }
+    } else {
+      loopbackState.unreliableLength -= length + LoopDriver.HEADER_SIZE;
     }
 
     if (sock.state === QSocket.STATE_DISCONNECTED) {
@@ -543,6 +580,13 @@ export class LoopDriver extends BaseDriver {
     return type;
   }
 
+  /**
+   * Queues a reliable message for the peer. Unreliable messages never take more than `UNRELIABLE_ROOM` of the peer's
+   * receive buffer, so one reliable message always fits, whatever its size and whatever the datagrams before it.
+   * @returns 1 when queued, -1 without a peer.
+   * @throws {HostError} When the message is larger than `MAX_MESSAGE_SIZE`, or when reliable messages the peer has
+   * not read fill the buffer: only a sender that does not wait for `CanSendMessage` can queue more than one.
+   */
   SendMessage(sock: QSocket, data: NetworkPayload): number {
     const peer = getLoopbackState(sock)?.peer ?? null;
     const peerState = peer === null ? null : getLoopbackState(peer);
@@ -551,24 +595,24 @@ export class LoopDriver extends BaseDriver {
       return -1;
     }
 
-    const bufferLength = peerState.receiveLength;
-    peerState.receiveLength += data.cursize + 3;
+    const frameLength = data.cursize + LoopDriver.HEADER_SIZE;
 
-    const buffer = peerState.receiveBuffer;
-
-    if (peerState.receiveLength > buffer.length) {
+    if (data.cursize > LoopDriver.MAX_MESSAGE_SIZE || peerState.receiveLength + frameLength > peerState.receiveBuffer.length) {
       throw new HostError('LoopDriver.SendMessage: overflow');
     }
 
-    buffer[bufferLength] = 1;
-    buffer[bufferLength + 1] = data.cursize & 0xff;
-    buffer[bufferLength + 2] = data.cursize >> 8;
-    buffer.set(new Uint8Array(data.data, 0, data.cursize), bufferLength + 3);
+    LoopDriver.#queue(peerState, 1, data);
     sock.canSend = false;
 
     return 1;
   }
 
+  /**
+   * Queues an unreliable message for the peer. One that is larger than `MAX_MESSAGE_SIZE`, or that comes while the
+   * peer has not read `UNRELIABLE_ROOM` bytes of earlier ones, is dropped, as a lossy transport would: a datagram of
+   * any size arrives as long as the peer read the ones before it.
+   * @returns 1 when queued or dropped (the sender cannot tell, as with any unreliable transport), -1 without a peer.
+   */
   SendUnreliableMessage(sock: QSocket, data: NetworkPayload): number {
     const peer = getLoopbackState(sock)?.peer ?? null;
     const peerState = peer === null ? null : getLoopbackState(peer);
@@ -577,21 +621,33 @@ export class LoopDriver extends BaseDriver {
       return -1;
     }
 
-    const bufferLength = peerState.receiveLength;
-    peerState.receiveLength += data.cursize + 3;
+    const frameLength = data.cursize + LoopDriver.HEADER_SIZE;
 
-    const buffer = peerState.receiveBuffer;
-
-    if (peerState.receiveLength > buffer.length) {
-      throw new HostError('LoopDriver.SendUnreliableMessage: overflow');
+    // The second check only fails when reliable messages sent without waiting for CanSendMessage piled up.
+    if (peerState.unreliableLength + frameLength > LoopDriver.UNRELIABLE_ROOM
+      || peerState.receiveLength + frameLength > peerState.receiveBuffer.length) {
+      return 1;
     }
 
-    buffer[bufferLength] = 2;
-    buffer[bufferLength + 1] = data.cursize & 0xff;
-    buffer[bufferLength + 2] = data.cursize >> 8;
-    buffer.set(new Uint8Array(data.data, 0, data.cursize), bufferLength + 3);
+    LoopDriver.#queue(peerState, 2, data);
+    peerState.unreliableLength += frameLength;
 
     return 1;
+  }
+
+  /**
+   * Appends a message and its header to a receive buffer that has room for it.
+   * @param type 1 for a reliable message, 2 for an unreliable one.
+   */
+  static #queue(peerState: LoopbackSocketState, type: number, data: NetworkPayload): void {
+    const start = peerState.receiveLength;
+    const buffer = peerState.receiveBuffer;
+
+    buffer[start] = type;
+    buffer[start + 1] = data.cursize & 0xff;
+    buffer[start + 2] = data.cursize >> 8;
+    buffer.set(new Uint8Array(data.data, 0, data.cursize), start + LoopDriver.HEADER_SIZE);
+    peerState.receiveLength = start + data.cursize + LoopDriver.HEADER_SIZE;
   }
 
   CanSendMessage(sock: QSocket): boolean {
@@ -613,6 +669,7 @@ export class LoopDriver extends BaseDriver {
     if (loopbackState !== null) {
       loopbackState.peer = null;
       loopbackState.receiveLength = 0;
+      loopbackState.unreliableLength = 0;
     }
 
     sock.canSend = false;
@@ -666,7 +723,9 @@ export class WebSocketDriver extends BaseDriver {
         kind: 'websocket',
         mode: 'client',
         receiveQueue: [],
+        receiveDelay: new DelayLine(),
         sendQueue: [],
+        sendDelay: new DelayLine(),
         webSocket: browserSocket,
       };
     } catch (error) {
@@ -739,7 +798,7 @@ export class WebSocketDriver extends BaseDriver {
       return false;
     }
 
-    const { sendQueue, webSocket } = socketState;
+    const { sendDelay, sendQueue, webSocket } = socketState;
 
     switch (webSocket.readyState) {
       case 2:
@@ -758,16 +817,16 @@ export class WebSocketDriver extends BaseDriver {
         break;
       }
 
-      if (this.net.delay_send.value === 0) {
+      if (this.net.delay_send.value === 0 && sendDelay.isEmpty) {
         webSocket.send(toArrayBuffer(message));
       } else {
-        setTimeout(() => {
+        sendDelay.schedule(this.net.delay_send.value, this.net.delay_send_jitter.value, () => {
           webSocket.send(toArrayBuffer(message));
 
           if (webSocket.readyState > 1) {
             qsocket.state = QSocket.STATE_DISCONNECTED;
           }
-        }, this.net.delay_send.value + (Math.random() - 0.5) * this.net.delay_send_jitter.value);
+        });
       }
     }
 
@@ -814,7 +873,25 @@ export class WebSocketDriver extends BaseDriver {
       socketState.webSocket.close(1000);
     }
 
+    if (socketState !== null) {
+      WebSocketDriver.#ClearDelays(socketState);
+      socketState.receiveQueue.length = 0;
+    }
+
     qsocket.state = QSocket.STATE_DISCONNECTED;
+  }
+
+  /**
+   * Drops the messages a socket still holds back: a closed socket discards what is sent to it, and
+   * nothing of it may outlive it.
+   * @param socketState The ending socket's state.
+   */
+  static #ClearDelays(socketState: WebSocketSocketState): void {
+    socketState.sendDelay.clear();
+
+    if (socketState.mode === 'client') {
+      socketState.receiveDelay.clear();
+    }
   }
 
   #OnErrorClient(socket: BrowserWebSocketWithSocket, _error: Event): void {
@@ -824,6 +901,12 @@ export class WebSocketDriver extends BaseDriver {
 
     this.net.con.PrintError(`WebSocketDriver._OnErrorClient: lost connection to ${socket.qsocket.address}\n`);
     socket.qsocket.state = QSocket.STATE_DISCONNECTED;
+
+    const socketState = getWebSocketState(socket.qsocket);
+
+    if (socketState !== null) {
+      WebSocketDriver.#ClearDelays(socketState);
+    }
   }
 
   #OnMessageClient(socket: BrowserWebSocketWithSocket, message: MessageEvent<string | ArrayBuffer>): void {
@@ -839,18 +922,18 @@ export class WebSocketDriver extends BaseDriver {
 
     const socketState = getWebSocketState(socket.qsocket);
 
-    if (socketState === null) {
+    if (socketState === null || socketState.mode !== 'client') {
       return;
     }
 
-    if (this.net.delay_receive.value === 0) {
+    if (this.net.delay_receive.value === 0 && socketState.receiveDelay.isEmpty) {
       socketState.receiveQueue.push(new Uint8Array(data));
       return;
     }
 
-    setTimeout(() => {
+    socketState.receiveDelay.schedule(this.net.delay_receive.value, this.net.delay_receive_jitter.value, () => {
       socketState.receiveQueue.push(new Uint8Array(data));
-    }, this.net.delay_receive.value + (Math.random() - 0.5) * this.net.delay_receive_jitter.value);
+    });
   }
 
   #OnOpenClient(socket: BrowserWebSocketWithSocket): void {
@@ -860,12 +943,27 @@ export class WebSocketDriver extends BaseDriver {
   }
 
   #OnCloseClient(socket: BrowserWebSocketWithSocket): void {
-    if (socket.qsocket === undefined || socket.qsocket.state !== QSocket.STATE_CONNECTED) {
+    const qsocket = socket.qsocket;
+
+    if (qsocket === undefined || qsocket.state !== QSocket.STATE_CONNECTED) {
       return;
     }
 
     this.net.con.DPrint('WebSocketDriver._OnCloseClient: connection closed.\n');
-    socket.qsocket.state = QSocket.STATE_DISCONNECTING;
+
+    const socketState = getWebSocketState(qsocket);
+    socketState?.sendDelay.clear();
+
+    if (socketState === null || socketState.mode !== 'client' || socketState.receiveDelay.isEmpty) {
+      qsocket.state = QSocket.STATE_DISCONNECTING;
+      return;
+    }
+
+    // The messages still held back arrived before the close: it waits behind them, or the client
+    // would stop reading before they are due.
+    socketState.receiveDelay.schedule(0, 0, () => {
+      qsocket.state = QSocket.STATE_DISCONNECTING;
+    });
   }
 
   #OnConnectionServer(ws: NodeWebSocketLike, req: NodeIncomingMessageLike): void {
@@ -877,6 +975,7 @@ export class WebSocketDriver extends BaseDriver {
       mode: 'server',
       receiveQueue: [],
       sendQueue: [],
+      sendDelay: new DelayLine(),
       webSocket: ws,
     };
 
@@ -892,12 +991,14 @@ export class WebSocketDriver extends BaseDriver {
     ws.on('close', () => {
       this.net.con.DPrint('WebSocketDriver._OnConnectionServer.disconnect: client disconnected\n');
       sock.state = QSocket.STATE_DISCONNECTED;
+      getWebSocketState(sock)?.sendDelay.clear();
       eventBus.publish('net.connection.close', sock);
     });
 
     ws.on('error', () => {
       this.net.con.DPrint('WebSocketDriver._OnConnectionServer.disconnect: client errored out\n');
       sock.state = QSocket.STATE_DISCONNECTED;
+      getWebSocketState(sock)?.sendDelay.clear();
       eventBus.publish('net.connection.error', sock);
     });
 
@@ -963,6 +1064,29 @@ export class WebSocketDriver extends BaseDriver {
 
 export class WebRTCDriver extends BaseDriver {
   /**
+   * How the browser treats the messages of the `unreliable` channel. It repeats none: what it sent again would arrive
+   * after newer messages and be refused, and after an outage the repeats hold up everything behind them.
+   */
+  static readonly UNRELIABLE_CHANNEL_OPTIONS: RTCDataChannelInit = { ordered: false, maxRetransmits: 0 };
+
+  /**
+   * How many bytes of the `unreliable` channel may wait in the browser for the network to take them. While there are
+   * more, unreliable messages are dropped: the browser slows down when the network loses packets, and every
+   * message would arrive later than the one before it, by seconds in the end. What the current task has sent itself does
+   * not count (`#backlogBeforeTask`), so a burst goes out whole or not at all.
+   */
+  static readonly MAX_UNRELIABLE_BACKLOG = 4000;
+
+  /** What a browser reports as an error when the other side has closed the connection on purpose (RFC 4960, 3.3.10.12). */
+  static readonly SCTP_USER_INITIATED_ABORT = 12;
+
+  /** How long a closed connection may take to deliver its last reliable messages before it is cut off. */
+  static readonly CLOSE_TIMEOUT_MS = 2000;
+
+  /** How long a guest whose session was closed waits for the host's last words on the data channel. */
+  static readonly SESSION_CLOSED_GRACE_MS = 1000;
+
+  /**
    * Host-side caps for out-of-band connections, enforced locally regardless of what the master
    * server or a remote peer claims -- see `plans/session-ping-latency.md` Security.
    */
@@ -1003,6 +1127,9 @@ export class WebRTCDriver extends BaseDriver {
   signalingWs: WebSocket | null = null;
   /** Viewer-side ping probes, keyed by the probed sessionId. See `plans/session-ping-latency.md`. */
   viewerOobProbes = new Map<string, ViewerOobProbeState>();
+
+  /** What waited in each channel when the current task first sent on it, empty between tasks. */
+  readonly #taskBacklogs = new Map<RTCDataChannel, number>();
 
   /**
    * Tears down an in-progress hosted session when the tab actually closes, instead of leaving
@@ -1052,10 +1179,25 @@ export class WebRTCDriver extends BaseDriver {
     return true;
   }
 
+  /**
+   * Stops everything the driver still runs on its own: the viewer ping probes, the host's
+   * out-of-band connections, keep-alive and server info subscriptions, and the signaling socket
+   * with its reconnect. `Network.Shutdown` closes the sockets before this, so a hosted or joined
+   * session has sent its `leave-session` already.
+   */
   override Shutdown(): void {
     if (!this.net.dedicated) {
       window.removeEventListener('pagehide', this.#handlePageHide);
     }
+
+    for (const sessionId of Array.from(this.viewerOobProbes.keys())) {
+      this.stopSessionPing(sessionId);
+    }
+
+    this.#CloseAllOobConnections();
+    this.#StopPingInterval();
+    this.#StopServerInfoSubscriptions();
+    this.#DisconnectSignaling();
 
     super.Shutdown();
   }
@@ -1429,7 +1571,7 @@ export class WebRTCDriver extends BaseDriver {
   }
 
   #ScheduleReconnect(): void {
-    if (this.reconnectTimer !== null) {
+    if (this.reconnectTimer !== null || !this.#IsSignalingNeeded()) {
       return;
     }
 
@@ -1438,9 +1580,94 @@ export class WebRTCDriver extends BaseDriver {
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
+
+      if (!this.#IsSignalingNeeded()) {
+        return;
+      }
+
       this.net.con.DPrint('WebRTCDriver: Attempting to reconnect...\n');
       this.#ConnectSignaling();
     }, delay);
+  }
+
+  /**
+   * Whether anything still needs the driver's own signaling socket: a hosted session (or one being
+   * created), or a socket of this driver that is not disconnected yet; a joined client hears
+   * through it when its host leaves.
+   * @returns True while the socket has a reason to stay open.
+   */
+  #IsSignalingNeeded(): boolean {
+    if (this.isHost || this.creatingSession) {
+      return true;
+    }
+
+    for (const sock of this.net.activeSockets) {
+      if (sock.driver === this && sock.state !== QSocket.STATE_DISCONNECTED) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Closes the signaling socket and cancels its reconnect once nothing needs them anymore, so a
+   * client that left someone else's game keeps no idle socket that the master server drops later
+   * and the driver reopens every few seconds.
+   */
+  #ReleaseUnneededSignaling(): void {
+    if (this.signalingWs === null && this.reconnectTimer === null) {
+      return;
+    }
+
+    if (this.#IsSignalingNeeded()) {
+      return;
+    }
+
+    this.net.con.DPrint('WebRTCDriver: Signaling no longer needed, disconnecting\n');
+
+    if (this.sessionId !== null) {
+      this.#SendSignaling({ type: 'leave-session' });
+    }
+
+    this.sessionId = null;
+    this.peerId = null;
+    this.hostToken = null;
+    this.#DisconnectSignaling();
+  }
+
+  /** Detaches and closes the signaling socket and cancels a pending reconnect. */
+  #DisconnectSignaling(): void {
+    if (this.signalingWs !== null) {
+      this.signalingWs.onclose = null;
+      this.signalingWs.onerror = null;
+      this.signalingWs.onmessage = null;
+      this.signalingWs.onopen = null;
+      this.signalingWs.close();
+      this.signalingWs = null;
+    }
+
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  /**
+   * Marks one of the driver's sockets disconnected and lets the signaling socket go if that was
+   * the last thing needing it. `Network.Close` skips a socket that is disconnected already, so
+   * every path that ends a socket without `Close` goes through here.
+   * @param qsocket The socket that ended.
+   */
+  #MarkDisconnected(qsocket: QSocket): void {
+    const socketData = getWebRTCSocketState(qsocket);
+
+    if (socketData !== null) {
+      WebRTCDriver.#StopWaitingForHost(socketData);
+    }
+
+    qsocket.state = QSocket.STATE_DISCONNECTED;
+    this.#ReleaseUnneededSignaling();
   }
 
   #RestoreSession(): void {
@@ -1551,7 +1778,7 @@ export class WebRTCDriver extends BaseDriver {
       settings: {},
     };
 
-    for (const cvar of Cvar.Filter((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0)) {
+    for (const cvar of Cvar.IterateMatching((cvar: Cvar) => (cvar.flags & Cvar.FLAG.SERVER) !== 0)) {
       serverInfo.settings[cvar.name] = cvar.string;
     }
 
@@ -1651,7 +1878,6 @@ export class WebRTCDriver extends BaseDriver {
 
     if (failedSocket !== null) {
       this.net.con.PrintError(`WebRTCDriver: Connection failed - ${message.error}\n`);
-      failedSocket.state = QSocket.STATE_DISCONNECTED;
 
       const webRtcData = getWebRTCSocketState(failedSocket);
 
@@ -1662,6 +1888,13 @@ export class WebRTCDriver extends BaseDriver {
         this.isHost = false;
       }
 
+      // The failed socket was the session being created: without this, `listen 1` would answer
+      // "Already hosting" until `listen 0`.
+      if (webRtcData?.isHost === true) {
+        this.creatingSession = false;
+      }
+
+      this.#MarkDisconnected(failedSocket);
       return;
     }
 
@@ -1871,13 +2104,32 @@ export class WebRTCDriver extends BaseDriver {
 
     const sock = this.#FindSocketBySession(this.sessionId);
 
-    if (sock !== null) {
-      sock.state = QSocket.STATE_DISCONNECTED;
-    }
-
     this.sessionId = null;
     this.peerId = null;
     this.isHost = false;
+
+    if (sock === null) {
+      return;
+    }
+
+    const socketData = getWebRTCSocketState(sock);
+
+    // The master server can be faster than the host's own goodbye, which is on its way on the data channel. The channel
+    // closes after it, and ends the socket then.
+    if (socketData !== null && this.CanSendMessage(sock)) {
+      WebRTCDriver.#StopWaitingForHost(socketData);
+      socketData.hostGoodbyeTimer = setTimeout(() => { this.#MarkDisconnected(sock); }, WebRTCDriver.SESSION_CLOSED_GRACE_MS);
+      return;
+    }
+
+    this.#MarkDisconnected(sock);
+  }
+
+  static #StopWaitingForHost(socketData: WebRTCSocketState): void {
+    if (socketData.hostGoodbyeTimer !== null) {
+      clearTimeout(socketData.hostGoodbyeTimer);
+      socketData.hostGoodbyeTimer = null;
+    }
   }
 
   #CreatePeerConnection(sock: QSocket, peerId: string, initiator: boolean): RTCPeerConnection | null {
@@ -1930,7 +2182,7 @@ export class WebRTCDriver extends BaseDriver {
 
     if (initiator) {
       const reliableChannel = peerConnection.createDataChannel('reliable', { ordered: true });
-      const unreliableChannel = peerConnection.createDataChannel('unreliable', { ordered: false, maxRetransmits: 10 });
+      const unreliableChannel = peerConnection.createDataChannel('unreliable', WebRTCDriver.UNRELIABLE_CHANNEL_OPTIONS);
       this.#SetupDataChannel(sock, peerId, reliableChannel, unreliableChannel);
 
       void peerConnection.createOffer()
@@ -2010,12 +2262,19 @@ export class WebRTCDriver extends BaseDriver {
 
     channel.onclose = () => {
       this.net.con.DPrint(`WebRTCDriver: Data channel ${channel.label} closed with ${peerId}\n`);
-      sock.state = QSocket.STATE_DISCONNECTED;
+      this.#MarkDisconnected(sock);
     };
 
     channel.onerror = (event) => {
-      this.net.con.PrintError(`WebRTCDriver: Data channel error with ${peerId}: ${event.error.message} (${event.error.errorDetail})\n`);
-      sock.state = QSocket.STATE_DISCONNECTED;
+      const message = `WebRTCDriver: Data channel error with ${peerId}: ${event.error.message} (${event.error.errorDetail})\n`;
+
+      if (event.error.sctpCauseCode === WebRTCDriver.SCTP_USER_INITIATED_ABORT) {
+        this.net.con.DPrint(message);
+      } else {
+        this.net.con.PrintError(message);
+      }
+
+      this.#MarkDisconnected(sock);
     };
 
     channel.onmessage = (event) => {
@@ -2059,7 +2318,7 @@ export class WebRTCDriver extends BaseDriver {
     }
 
     socketData.dataChannels.delete(peerId);
-    sock.state = QSocket.STATE_DISCONNECTED;
+    this.#MarkDisconnected(sock);
   }
 
   /**
@@ -2336,7 +2595,7 @@ export class WebRTCDriver extends BaseDriver {
       }
 
       if (qsocket.state === QSocket.STATE_DISCONNECTING) {
-        qsocket.state = QSocket.STATE_DISCONNECTED;
+        this.#MarkDisconnected(qsocket);
         return -1;
       }
 
@@ -2391,6 +2650,32 @@ export class WebRTCDriver extends BaseDriver {
     return 1;
   }
 
+  /**
+   * How far the network is behind on a channel: what waited in it before the current task sent anything.
+   * `bufferedAmount` only goes down between tasks, so within one it also counts what the task itself has just sent. A
+   * host that carries several datagrams at once (`PeerRelay.pump` after a slow frame) would take its own burst
+   * for a slow network and drop the end of it, the newest state.
+   * @returns The bytes that waited.
+   */
+  #backlogBeforeTask(channel: RTCDataChannel): number {
+    const known = this.#taskBacklogs.get(channel);
+
+    if (known !== undefined) {
+      return known;
+    }
+
+    if (this.#taskBacklogs.size === 0) {
+      // Runs once the code of this task has returned, before `bufferedAmount` can change.
+      queueMicrotask(() => { this.#taskBacklogs.clear(); });
+    }
+
+    const backlog = channel.bufferedAmount;
+
+    this.#taskBacklogs.set(channel, backlog);
+
+    return backlog;
+  }
+
   #SendToAllPeers(qsocket: QSocket, buffer: Uint8Array, reliable: boolean): number {
     console.assert(qsocket.transportState?.kind === 'webrtc', 'WebRTCDriver._SendToAllPeers: Invalid socket');
 
@@ -2408,6 +2693,12 @@ export class WebRTCDriver extends BaseDriver {
 
       if (channel === undefined || channel.readyState !== 'open') {
         this.net.con.DPrint(`WebRTCDriver._SendToAllPeers: channel to ${peerId} not open (state=${channel?.readyState})\n`);
+        continue;
+      }
+
+      // Lost, as any unreliable message may be: whoever sent it does not learn of it here.
+      if (!reliable && this.#backlogBeforeTask(channel) > WebRTCDriver.MAX_UNRELIABLE_BACKLOG) {
+        sentCount++;
         continue;
       }
 
@@ -2471,6 +2762,60 @@ export class WebRTCDriver extends BaseDriver {
     this.#ForceClose(qsocket);
   }
 
+  /**
+   * Lets go of every peer connection of a socket this side closes. The connections end on their own, see
+   * `#CloseAfterDelivery`; the socket is free for another connection at once.
+   */
+  static #ReleasePeerConnections(socketData: WebRTCSocketState): void {
+    WebRTCDriver.#StopWaitingForHost(socketData);
+
+    for (const [peerId, peerConnection] of socketData.peerConnections) {
+      WebRTCDriver.#CloseAfterDelivery(peerConnection, socketData.dataChannels.get(peerId));
+    }
+
+    socketData.peerConnections.clear();
+    socketData.dataChannels.clear();
+    socketData.receiveQueue.length = 0;
+  }
+
+  /**
+   * Closes a connection once the other side has the reliable messages sent so far. `RTCPeerConnection.close()` throws
+   * away what is still on its way, the reason of a disconnect for one; a data channel delivers it before it closes.
+   *
+   * It outlives the driver's `Shutdown` on purpose, by `CLOSE_TIMEOUT_MS` at most: the player who quits is the one whose
+   * guests have to hear of it.
+   */
+  static #CloseAfterDelivery(peerConnection: RTCPeerConnection, channels: DataChannelPair | undefined): void {
+    // The socket may belong to another connection by the time one of these would fire.
+    peerConnection.onconnectionstatechange = null;
+    peerConnection.ondatachannel = null;
+    peerConnection.onicecandidate = null;
+
+    for (const channel of [channels?.reliable, channels?.unreliable]) {
+      if (channel !== undefined) {
+        channel.onopen = null;
+        channel.onclose = null;
+        channel.onerror = null;
+        channel.onmessage = null;
+      }
+    }
+
+    const reliable = channels?.reliable;
+
+    if (reliable === undefined || reliable.readyState !== 'open') {
+      peerConnection.close();
+      return;
+    }
+
+    const timeout = setTimeout(() => { peerConnection.close(); }, WebRTCDriver.CLOSE_TIMEOUT_MS);
+
+    reliable.onclose = () => {
+      clearTimeout(timeout);
+      peerConnection.close();
+    };
+    reliable.close();
+  }
+
   #ForceClose(qsocket: QSocket): void {
     const socketData = getWebRTCSocketState(qsocket);
 
@@ -2479,12 +2824,7 @@ export class WebRTCDriver extends BaseDriver {
       return;
     }
 
-    for (const peerConnection of socketData.peerConnections.values()) {
-      peerConnection.close();
-    }
-
-    socketData.peerConnections.clear();
-    socketData.dataChannels.clear();
+    WebRTCDriver.#ReleasePeerConnections(socketData);
 
     const isSessionSocket = socketData.isHost || (!this.isHost && socketData.sessionId === this.sessionId);
 
@@ -2507,7 +2847,7 @@ export class WebRTCDriver extends BaseDriver {
       }
     }
 
-    qsocket.state = QSocket.STATE_DISCONNECTED;
+    this.#MarkDisconnected(qsocket);
   }
 
   ShouldListen(): boolean {
@@ -2531,6 +2871,7 @@ export class WebRTCDriver extends BaseDriver {
       if (!this.#ConnectSignaling()) {
         this.net.con.PrintWarning('WebRTCDriver: Failed to connect to signaling server\n');
         this.creatingSession = false;
+        this.#ReleaseUnneededSignaling();
         return;
       }
 
@@ -2572,12 +2913,7 @@ export class WebRTCDriver extends BaseDriver {
       const socketData = sock === undefined ? null : getWebRTCSocketState(sock);
 
       if (sock !== undefined && sock.driver === this && socketData !== null) {
-        for (const peerConnection of socketData.peerConnections.values()) {
-          peerConnection.close();
-        }
-
-        socketData.peerConnections.clear();
-        socketData.dataChannels.clear();
+        WebRTCDriver.#ReleasePeerConnections(socketData);
         sock.state = QSocket.STATE_DISCONNECTED;
       }
     }
@@ -2586,19 +2922,7 @@ export class WebRTCDriver extends BaseDriver {
       this.#SendSignaling({ type: 'leave-session' });
     }
 
-    if (this.signalingWs !== null) {
-      this.signalingWs.onclose = null;
-      this.signalingWs.onerror = null;
-      this.signalingWs.onmessage = null;
-      this.signalingWs.onopen = null;
-      this.signalingWs.close();
-      this.signalingWs = null;
-    }
-
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.#DisconnectSignaling();
 
     if (this.sessionId !== null) {
       this.net.con.DPrint('WebRTCDriver: Session torn down, no longer accepting connections\n');

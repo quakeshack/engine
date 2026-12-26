@@ -36,6 +36,12 @@ export interface CvarDescription {
   readonly value: string;
   readonly flags: number;
   readonly description: string | null;
+  /** The declared range, see `CvarOptions`: the page's copy keeps values within it as the server's does. */
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly integer: boolean;
+  /** The value waiting for the server's next map (`Cvar.pending`), `null` when none waits. */
+  readonly pending: string | null;
 }
 
 /** Things the main thread asks of the server, answered once. */
@@ -73,7 +79,7 @@ export type ControlFromServer =
   | { readonly kind: 'ready'; readonly cvars: CvarDescription[]; readonly commands: string[] }
   | { readonly kind: 'response'; readonly id: number; readonly ok: true; readonly result: ServerResponseValue }
   | { readonly kind: 'cvar-registered'; readonly cvar: CvarDescription }
-  | { readonly kind: 'cvar-changed'; readonly name: string; readonly value: string }
+  | { readonly kind: 'cvar-changed'; readonly name: string; readonly value: string; readonly pending: string | null }
   | { readonly kind: 'noclip-anglehack'; readonly enabled: boolean }
   | { readonly kind: 'session-request'; readonly request: SessionRequest }
   | { readonly kind: 'response'; readonly id: number; readonly ok: false; readonly error: string }

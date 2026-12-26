@@ -3,12 +3,6 @@ import type { Plane } from '../../../common/model/BaseModel.ts';
 import type { ScreenRect } from './Camera.ts';
 import type { OcclusionBox, OcclusionSubject } from './PlanarOcclusion.ts';
 
-/**
- * Most planes `r_planar_reflections` lets a frame choose, each a view of the opaque scene. One more may keep its
- * picture while it fades out (`PlanarSelection.AdvanceFades`).
- */
-export const MAX_PLANAR_REFLECTIONS = 4;
-
 /** How long a plane's picture takes to fade in when it gets the picture, and out when it loses it in view, in seconds. */
 export const PLANAR_FADE_SECONDS = 0.3;
 
@@ -127,15 +121,6 @@ const NO_FADE: PlanarFadeRange = { start: 1e6, end: 2e6 };
  */
 export default class PlanarSelection {
   /**
-   * How many planes a value of `r_planar_reflections` allows.
-   * @param value The cvar's value.
-   * @returns 0 to {@link MAX_PLANAR_REFLECTIONS}.
-   */
-  static Budget(value: number): number {
-    return Number.isFinite(value) ? Math.min(MAX_PLANAR_REFLECTIONS, Math.max(0, Math.floor(value))) : 0;
-  }
-
-  /**
    * Whether two planes are one mirror, so they share a picture: the same object, or the same equation within what a
    * brush entity's planes, moved with it every frame, are off by.
    * @returns True for one plane facing one way.
@@ -236,7 +221,7 @@ export default class PlanarSelection {
    * nothing and none the opaque scene hides. A plane that had the picture last frame counts
    * {@link PLANAR_HOLD_ADVANTAGE} times as strong.
    * @param candidates From {@link PlanarSelection.GatherCandidates}.
-   * @param budget How many, see {@link PlanarSelection.Budget}.
+   * @param budget How many, `r_planar_reflections`.
    * @param isHidden Whether a plane is hidden, by the last answer of its occlusion query (`PlanarOcclusion.IsHidden`).
    * @param isHeld Whether the budget chose a plane last frame.
    * @returns At most `budget` candidates, the strongest first.

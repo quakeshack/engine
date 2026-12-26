@@ -6,15 +6,16 @@ import Vector from '../../shared/Vector.ts';
 import Cmd from '../common/Cmd.ts';
 // import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
-import { CorruptedResourceError, MissingResourceError } from '../common/Errors.ts';
-import type { BrushModel } from '../common/Mod.ts';
+import { CorruptedResourceError, MissingResourceError, SysError } from '../common/Errors.ts';
+import type { BrushModel } from '../common/model/BSP.ts';
 import { MIN_STEP_NORMAL, STEPSIZE } from '../common/Pmove.ts';
 import type { Face } from '../common/model/BaseModel.ts';
 import type PlatformWorker from '../common/PlatformWorker.ts';
 import WorkerManager from '../common/WorkerManager.ts';
 import { eventBus } from '../common/EventBus.ts';
-import type { BaseEntity } from './Edict.ts';
-import type { CollisionTrace } from './physics/ServerCollisionSupport.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
+import type { CollisionTrace } from '../common/collision/CollisionTrace.ts';
+import type { ServerEdict } from './Edict.ts';
 import { GroundSupport, type GroundProbe } from './physics/GroundSupport.ts';
 import type Server from './Server.ts';
 import type { ConsoleOutput } from '../common/Services.ts';
@@ -114,18 +115,6 @@ interface DebugPoint {
   readonly color: number;
   readonly surface: WalkableSurface;
 }
-
-interface ServerEntity extends BaseEntity {
-  readonly centerPoint: Vector;
-  readonly model: string | null;
-  readonly modelindex: number;
-  target?: string | null;
-  targetname?: string | null;
-  spawnflags?: number;
-}
-
-/** Quake's `trigger_teleport` spawnflag that leaves everyone but players where they are. */
-const TELEPORT_PLAYER_ONLY = 1;
 
 /**
  * Converts a vector to a serializable tuple.
@@ -397,8 +386,6 @@ class MinHeap {
 
 export class NavMeshOutOfDateException extends CorruptedResourceError { }
 
-// TODO: in future we could build graphs per entity type (e.g. monster navmesh with tighter clearances, flying monster navmesh that ignores ground support, etc.)
-
 /**
  * Version of the `.nav` file. Raise it whenever the binary layout changes and also whenever the
  * generator produces a different graph for the same map (link rules, costs, clearances): a mesh of
@@ -447,7 +434,7 @@ export class Navigation {
   readonly #walkerBox: NavigationBox = { mins: this.walkerMins, maxs: this.walkerMaxs };
   /** The static world under a box, for {@link GroundSupport} while building. */
   readonly #groundProbe: GroundProbe = {
-    traceLine: (start: Vector, end: Vector): CollisionTrace => this.sv.collision.traceStaticWorld(start, Vector.origin, Vector.origin, end),
+    traceLine: (start: Vector, end: Vector): CollisionTrace<ServerEdict> => this.sv.collision.traceStaticWorld(start, Vector.origin, Vector.origin, end),
     pointContents: (point: Vector): Def.content => this.sv.collision.pointContents(point),
   };
   /** units of headroom required above waypoint */
@@ -462,6 +449,20 @@ export class Navigation {
   /** holds pending requests for the worker thread. */
   #requests: Record<string, PathRequestResolver> = {};
 
+  /** Paths asked for since the mesh was created, here and through the worker; `sv_speeds` reports the rate. */
+  pathRequestCount = 0;
+
+  /** Paths the worker answered since the mesh was created. */
+  pathAnswerCount = 0;
+
+  /**
+   * Paths asked of the worker and not answered yet.
+   * @returns Their number.
+   */
+  get openPathRequestCount(): number {
+    return Object.keys(this.#requests).length;
+  }
+
   /** worker thread handling navigation lookups. */
   #worker: PlatformWorker | null = null;
 
@@ -473,6 +474,9 @@ export class Navigation {
 
   /** unsubscribe from nav_debug_waypoints changes. */
   #debugWaypointsEventListener: EventUnsubscribe = null;
+
+  /** The pending refresh of the debug dots: one at a time, cancelled by {@link Navigation#shutdown}. */
+  #debugRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Whether the worker already reported this map's mesh as out of date, see {@link Navigation#rebuildOutdated}. */
   #outdatedRebuildRequested = false;
@@ -584,6 +588,7 @@ export class Navigation {
 
       // since all events are global, we need to check what’s intended for us
       if (id in this.#requests) {
+        this.pathAnswerCount++;
         this.#requests[id](vecpath);
         delete this.#requests[id];
       }
@@ -605,18 +610,34 @@ export class Navigation {
   }
 
   /**
-   * Schedules the debug dots to be emitted again. The navigation of the worker thread has no server, no debug variables
-   * (`Init` runs only on the server's thread) and nobody to show dots to, so it does nothing there.
+   * Schedules the debug dots to be emitted again, in place of a refresh still pending. The navigation of the worker
+   * thread has no server, no debug variables (`Init` runs only on the server's thread) and nobody to show dots to, so it
+   * does nothing there. Nor does it while both debug variables are off: turning one on schedules its own refresh, so a
+   * build or a load leaves no timer behind.
    */
   #scheduleDebugRefresh(): void {
     if (this.#sv === null) {
       return;
     }
 
-    setTimeout((): void => {
+    if (!Navigation.nav_debug_graph?.value && !Navigation.nav_debug_waypoints?.value) {
+      return;
+    }
+
+    this.#cancelDebugRefresh();
+
+    this.#debugRefreshTimer = setTimeout((): void => {
+      this.#debugRefreshTimer = null;
       this.#debugWaypoints();
       this.#debugNavigation();
     }, 1000);
+  }
+
+  #cancelDebugRefresh(): void {
+    if (this.#debugRefreshTimer !== null) {
+      clearTimeout(this.#debugRefreshTimer);
+      this.#debugRefreshTimer = null;
+    }
   }
 
   init(): void {
@@ -638,6 +659,7 @@ export class Navigation {
 
   shutdown(): void {
     this.#shutdownWorker();
+    this.#cancelDebugRefresh();
 
     if (this.#pathResponseEventListener) {
       this.#pathResponseEventListener();
@@ -892,7 +914,7 @@ export class Navigation {
     }
 
     if (!await this.files.WriteGeneratedFile(filename, new Uint8Array(bytes))) {
-      throw new Error(`could not write ${filename}`);
+      throw new SysError(`could not write ${filename}`);
     }
 
     // Keep the worker in sync after every successful rebuild, including listen-server sessions.
@@ -923,7 +945,7 @@ export class Navigation {
    * Traces the player-sized walker through the static world.
    * @returns The resulting static-world collision trace.
    */
-  #traceWalkerStatic(startpos: Vector, endpos: Vector): CollisionTrace {
+  #traceWalkerStatic(startpos: Vector, endpos: Vector): CollisionTrace<ServerEdict> {
     return this.sv.collision.traceStaticWorld(
       startpos.copy(),
       this.walkerMins,
@@ -1556,7 +1578,7 @@ export class Navigation {
     const evaluatedPairs = new Set();
 
     for (const a of nodes) {
-      for (const b of this.#findNearestNodes(a.origin, linkRadius)) {
+      for (const b of this.#iterateNodesInRadius(a.origin, linkRadius)) {
         if (a.id === b.id) {
           continue;
         }
@@ -1714,28 +1736,27 @@ export class Navigation {
     this.#recordMoverLinks();
   }
 
+  /**
+   * Links every teleporter the game names (`ServerEntity.navigationTeleport`): a node of its own at the teleporter,
+   * linked one way from the nodes around it and on to the node nearest its destination.
+   */
   #buildTeleporterLinks(): void {
-    // looking for teleporters
-    for (const teleporterEdict of this.sv.engineAPI.FindAllByFieldAndValue('classname', 'trigger_teleport')) {
-      const source = teleporterEdict.entity as ServerEntity | null;
+    for (let index = 0; index < this.sv.server.num_edicts; index++) {
+      const edict = this.sv.server.edicts[index];
 
-      if (!source) {
+      if (edict.isFree() || edict.entity?.navigationTeleport === undefined) {
         continue;
       }
 
-      if (!source.target) {
-        continue;
-      }
+      const source = edict.entity;
+      const teleport = source.navigationTeleport!();
 
-      const destinationEdict = Array.from(this.sv.engineAPI.FindAllByFieldAndValue('targetname', source.target))[0];
-      const destination = destinationEdict?.entity as ServerEntity | null;
-
-      if (!destination) {
+      if (teleport === null) {
         this.con.PrintWarning(`Navigation: teleporter without a valid target: ${source.classname}\n`);
         continue;
       }
 
-      const sp = source.centerPoint.copy(), dp = destination.centerPoint.copy();
+      const sp = Navigation.#centerOf(source), dp = teleport.destination.copy();
 
       this.con.DPrint(`Navigation: found teleporter [${sp}] --> [${dp}]\n`);
 
@@ -1747,9 +1768,6 @@ export class Navigation {
       }
 
       const cost = 0; // no cost for teleporters, since traveling is instant
-      // A player-only teleporter ignores monsters, and one with a targetname only teleports once it was fired, which
-      // a monster can't know: monster paths into either end in front of a trigger that does nothing.
-      const monstersUse = ((source.spawnflags ?? 0) & TELEPORT_PLAYER_ONLY) === 0 && !source.targetname;
 
       // insert a new node here to smooth out the path to the teleporter trigger
       const sourceNode = new Node(this.graph.nodes.length, sp);
@@ -1759,17 +1777,26 @@ export class Navigation {
       this.con.DPrint(`Navigation: adding teleporter source node ${sourceNode.id}\n`);
 
       // link the new node to its neighbors
-      for (const sourceNodeNeighbor of this.#findNearestNodes(sp, 64)) {
+      for (const sourceNodeNeighbor of this.#iterateNodesInRadius(sp, 64)) {
         this.con.DPrint(`Navigation: linking teleporter nodes ${sourceNodeNeighbor.id} --> ${sourceNode.id}\n`);
-        sourceNodeNeighbor.neighbors.push([sourceNode.id, cost, 0, Navigation.#teleporterLinkFlags(sourceNodeNeighbor, monstersUse)]); // one-way link
+        sourceNodeNeighbor.neighbors.push([sourceNode.id, cost, 0, Navigation.#teleporterLinkFlags(sourceNodeNeighbor, teleport.monsters)]); // one-way link
         // this.graph.edges.push([ sourceNodeNeighbor.id, sourceNode.id, cost ]);
       }
 
       // link the new node to the destination node
       this.con.DPrint(`Navigation: linking teleporter nodes ${sourceNode.id} --> ${destNode.id}\n`);
-      sourceNode.neighbors.push([destNode.id, cost, 0, Navigation.#teleporterLinkFlags(destNode, monstersUse)]); // one-way link
+      sourceNode.neighbors.push([destNode.id, cost, 0, Navigation.#teleporterLinkFlags(destNode, teleport.monsters)]); // one-way link
       // this.graph.edges.push([ sourceNode.id, destNode.id, cost ]);
     }
+  }
+
+  /**
+   * The point navigation takes for an entity: its `origin`, or the middle of its absolute box when it sits at the world
+   * origin, as a brush entity of the map does.
+   * @returns A new vector.
+   */
+  static #centerOf(entity: ServerEntity): Vector {
+    return entity.origin.isOrigin() ? entity.absmin.copy().add(entity.absmax).multiply(0.5) : entity.origin.copy();
   }
 
   /**
@@ -1797,8 +1824,8 @@ export class Navigation {
   #recordMoverLinks(): void {
     this.#moverLinks.clear();
 
-    for (const moverEdict of this.sv.engineAPI.FindAllByFieldAndValue('movetype', Def.moveType.MOVETYPE_PUSH)) {
-      const mover = moverEdict.entity as ServerEntity | null;
+    for (const moverEdict of this.sv.engineAPI.IterateByFieldAndValue('movetype', Def.moveType.MOVETYPE_PUSH)) {
+      const mover = moverEdict.entity;
 
       if (mover === null || mover.solid !== Def.solid.SOLID_BSP || !mover.model?.startsWith('*')) {
         continue;
@@ -1824,7 +1851,7 @@ export class Navigation {
     const lift = new Vector(0.0, 0.0, STEPSIZE);
     const links: number[] = [];
 
-    for (const node of this.#findNearestNodes(center, reach)) {
+    for (const node of this.#iterateNodesInRadius(center, reach)) {
       for (let index = 0; index < node.neighbors.length; index++) {
         const other = nodes[node.neighbors[index][0]];
 
@@ -2056,7 +2083,7 @@ export class Navigation {
     let best: Node | null = null;
     let bestDistance = Infinity;
 
-    for (const node of this.#findNearestNodes(position, 512)) {
+    for (const node of this.#iterateNodesInRadius(position, 512)) {
       if ((node.linkFlags & requiredFlag) === 0) {
         continue;
       }
@@ -2073,13 +2100,13 @@ export class Navigation {
   }
 
   /**
-   * Find all graph nodes within maxDist of a world position.
+   * Walks, lazily, the graph nodes within maxDist of a world position, in no particular order.
    * Uses the octree when available, falls back to linear scan.
    * @yields Nodes within the requested radius.
    */
-  *#findNearestNodes(position: Vector, maxDist = 512): Generator<Node, void, undefined> {
+  *#iterateNodesInRadius(position: Vector, maxDist = 512): Generator<Node, void, undefined> {
     if (this.graph.octree) {
-      for (const [, node] of this.graph.octree.root.querySphere(position, maxDist)) {
+      for (const [, node] of this.graph.octree.root.iterateInSphere(position, maxDist)) {
         yield node;
       }
       return;
@@ -2121,6 +2148,8 @@ export class Navigation {
       return Promise.resolve(null);
     }
 
+    this.pathRequestCount++;
+
     return new Promise<Vector[] | null>((resolve) => {
       const id = Math.random().toString(36).substring(2, 10);
 
@@ -2139,6 +2168,8 @@ export class Navigation {
    * @returns A path containing the start and goal positions, or null.
    */
   findPath(startPos: Vector, goalPos: Vector, hull = NavigationHull.PLAYER): Vector[] | null {
+    this.pathRequestCount++;
+
     if (!this.graph || !this.graph.nodes || this.graph.nodes.length === 0) {
       return null;
     }

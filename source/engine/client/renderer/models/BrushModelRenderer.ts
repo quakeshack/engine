@@ -22,6 +22,7 @@ import LightSampler from '../lighting/LightSampler.ts';
 import EntityLighting from '../lighting/EntityLighting.ts';
 import EnvProbes from '../lighting/EnvProbes.ts';
 import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
+import ModelPreview from '../scene/ModelPreview.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Host from '../../../common/Host.ts';
 import Camera, { type ScreenRect } from '../scene/Camera.ts';
@@ -68,14 +69,6 @@ const TURBULENT_FALLBACK_FLOOR_FRACTION = 0.55;
 const TURBULENT_FALLBACK_DEFAULT_FLOOR = 0.4;
 
 /**
- * @param strength Requested brush bloom contribution strength.
- * @returns Sanitized non-negative bloom contribution strength.
- */
-export function resolveBrushBloomContributionStrength(strength: number): number {
-  return Number.isFinite(strength) && strength > 0.0 ? strength : 0.0;
-}
-
-/**
  * Whether a brush draw adds its dynamic light, highlight and reflection to the emissive output: only while bloom, the
  * one reader that wants them, is on, and never in a probe bake or a mirrored view. The bake, the mirrored view's
  * picture (`planar-compose`) and screen-space reflections (`ssr-march`, `ssr-source`) add the emissive output back at
@@ -92,7 +85,7 @@ function brushBloomTermsWritten(): boolean {
  * @returns The `uBloomDlightScale` of a brush draw.
  */
 export function brushBloomDlightScale(): number {
-  return brushBloomTermsWritten() ? resolveBrushBloomContributionStrength(rendererCvars.bloomDlightStrength.value) : 0.0;
+  return brushBloomTermsWritten() ? rendererCvars.bloomDlightStrength.value : 0.0;
 }
 
 /**
@@ -101,7 +94,7 @@ export function brushBloomDlightScale(): number {
  * @returns The `uBloomSpecularScale` of a brush draw.
  */
 export function brushBloomSpecularScale(): number {
-  return brushBloomTermsWritten() ? resolveBrushBloomContributionStrength(rendererCvars.bloomSpecularStrength.value) : 0.0;
+  return brushBloomTermsWritten() ? rendererCvars.bloomSpecularStrength.value : 0.0;
 }
 
 /** Faces drawn as one chain or batch, with the plane they share (`null` where the plane does not matter). */
@@ -745,7 +738,7 @@ export class BrushModelRenderer extends ModelRenderer {
     this.#liquidRefraction = active
       ? BrushModelRenderer.ResolveLiquidRefraction(worldmodel.worldspawnInfo._qs_waterrefraction, rendererCvars.refraction.value)
       : 0.0;
-    this.#refractionScale = active ? Math.max(0.0, rendererCvars.refraction.value) : 0.0;
+    this.#refractionScale = active ? rendererCvars.refraction.value : 0.0;
     this.#refractionFade = 1.0;
   }
 
@@ -2085,8 +2078,8 @@ export class BrushModelRenderer extends ModelRenderer {
       Lightmaps.lightmap_texture.bind(program.tLightmap!);
     }
 
-    // a reflection probe is baked without dynamic lights, see EnvProbeBaker.baking
-    if (rendererCvars.flashblend.value === 0 && (isWorld || clmodel.submodel) && !EnvProbeBaker.baking) {
+    // a reflection probe is baked without dynamic lights, see EnvProbeBaker.baking, and none reach a model on the screen
+    if (rendererCvars.flashblend.value === 0 && (isWorld || clmodel.submodel) && !EnvProbeBaker.baking && !ModelPreview.drawing) {
       Lightmaps.dlightmap_rgba_texture.bind(program.tDlight!);
     } else {
       DefaultTextures.null_texture.bind(program.tDlight!);
@@ -3028,7 +3021,7 @@ export class BrushModelRenderer extends ModelRenderer {
   static #facesOfTexture(model: BrushModel, textureIndex: number): Face[] {
     const faces: Face[] = [];
 
-    for (const surf of model.facesIter()) {
+    for (const surf of model.iterateFaces()) {
       if (surf.texture === textureIndex && surf.verts !== null && surf.verts.length !== 0) {
         faces.push(surf);
       }
@@ -3282,7 +3275,7 @@ export class BrushModelRenderer extends ModelRenderer {
     const accumMap = new Map<string, {r: number; g: number; b: number; n: number}>();
     const modelAverage = {r: 0, g: 0, b: 0, n: 0};
 
-    for (const surf of m.facesIter()) {
+    for (const surf of m.iterateFaces()) {
       const texture = m.textures[surf.texture] as BaseMaterial;
       if (!(texture.flags & MaterialFlags.MF_TURBULENT)) {
         continue;

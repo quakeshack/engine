@@ -3,16 +3,24 @@ import { describe, test } from 'node:test';
 
 import type { ConsoleCommand } from '../../source/engine/common/Cmd.ts';
 import type { SzBuffer } from '../../source/engine/network/MSG.ts';
+import * as Protocol from '../../source/engine/network/Protocol.ts';
 import type { ServerDependencies } from '../../source/engine/server/ServerDependencies.ts';
-import type { ServerEdict } from '../../source/engine/server/Edict.ts';
+import { ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerClient } from '../../source/engine/server/Client.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import Cmd from '../../source/engine/common/Cmd.ts';
 import COM from '../../source/engine/common/Com.ts';
 
 import { createTestServer, createTestServerHost, defaultMockEngine, withMockEngine } from '../support/fixtures.ts';
+import { createCvarStub } from '../support/cvarStub.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import type ServerHost from '../../source/engine/server/ServerHost.ts';
+import type { ServerEngineAPI } from '../../source/engine/server/ServerEngineAPI.ts';
+import type { GameTrace } from '../../source/engine/common/GameApiSupport.ts';
+import Vector from '../../source/shared/Vector.ts';
+import { content } from '../../source/shared/Defs.ts';
+import { EventDelivery } from '../../source/shared/EventDelivery.ts';
+import { assertNear } from '../support/assertions.ts';
 
 // The commands and the clients of these tests are stand-ins with the members the host reads.
 const asCommand = (context: object): ConsoleCommand => context as unknown as ConsoleCommand;
@@ -335,6 +343,230 @@ void describe('ServerHost', () => {
     });
   });
 
+  void describe('give', () => {
+    /**
+     * Runs `give` for a player on a server with cheats on, whose game answers `canGive` as given.
+     * @returns What the player was told and how many spawns were scheduled.
+     */
+    function give(classname: string, canGive: ((classname: string) => boolean) | null): { prints: string[], scheduled: number } {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const prints: string[] = [];
+      let scheduled = 0;
+
+      sv.cheats = createCvarStub(1);
+      // the game of this test has nothing but the hook
+      sv.server.gameAPI = (canGive !== null ? { canGive } : {}) as Server['server']['gameAPI'];
+      sv.clientPrint = (_client: ServerClient, message: string) => { prints.push(message); };
+      sv.ScheduleGameCommand = () => { scheduled++; };
+
+      serverHost.give(asCommand({ client: { edict: null }, forward: () => false }), classname);
+
+      return { prints, scheduled };
+    }
+
+    void test('spawns what the game allows', () => {
+      assert.deepEqual(give('item_shells', (classname: string) => classname === 'item_shells'), { prints: [], scheduled: 1 });
+    });
+
+    void test('refuses what the game does not allow', () => {
+      assert.deepEqual(give('monster_army', (classname: string) => classname === 'item_shells'), { prints: ['Cannot give monster_army\n'], scheduled: 0 });
+    });
+
+    void test('gives nothing in a game without the hook', () => {
+      assert.deepEqual(give('item_shells', null), { prints: ['Cannot give item_shells\n'], scheduled: 0 });
+    });
+  });
+
+  void describe('ent_create', () => {
+    /** An entity the cheat placed: where, and where it looks. */
+    interface Placed { readonly origin: Vector; readonly yaw: number }
+
+    /** The world of a test: whether an entity with the box fits at a spot, whether the player sees the spot. */
+    interface ScriptedWorld {
+      readonly fits: (spot: Vector, maxs: Vector | null) => boolean;
+      readonly visible: (spot: Vector) => boolean;
+    }
+
+    const OPEN_WORLD: ScriptedWorld = { fits: () => true, visible: () => true };
+
+    /**
+     * Runs `ent_create` for a player who stands at the origin and looks along +x, on a server whose game answers
+     * `canSpawn` for `monster_*` and whose world the test scripts; the placing runs at once instead of in the next frame.
+     * @returns What the player was told and what was placed.
+     */
+    function entCreate(argv: string[], { cheats = 1, world = OPEN_WORLD, spawns = true }: { cheats?: number, world?: ScriptedWorld, spawns?: boolean } = {}): { prints: string[], placed: Placed[] } {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const prints: string[] = [];
+      const placed: Placed[] = [];
+      const player = { entity: { origin: new Vector(0.0, 0.0, 0.0), v_angle: new Vector(0.0, 0.0, 0.0) } };
+
+      sv.cheats = createCvarStub(cheats);
+      // the game of this test has nothing but the hook
+      sv.server.gameAPI = { canSpawn: (classname: string) => classname.startsWith('monster_') } as Server['server']['gameAPI'];
+      sv.clientPrint = (_client: ServerClient, message: string) => { prints.push(message); };
+      sv.ScheduleGameCommand = (callback) => { callback(); };
+      sv.engineAPI.DetermineStaticWorldContents = () => content.CONTENT_EMPTY;
+      sv.engineAPI.Traceline = (start, end, _noMonsters, _passEdict, _mins = null, maxs = null) => {
+        const fits = start.equals(end) ? world.fits(end, maxs) : world.visible(end);
+        return { solid: { all: false, start: !fits }, fraction: fits ? 1.0 : 0.5 } as GameTrace;
+      };
+      sv.engineAPI.SpawnEntity = ((_classname: string, initialData: { origin: Vector, angles: Vector }) => {
+        if (!spawns) {
+          return null;
+        }
+
+        placed.push({ origin: initialData.origin, yaw: initialData.angles[1] });
+        return {};
+      }) as unknown as ServerEngineAPI['SpawnEntity']; // records the data, the cheat only checks for null
+
+      serverHost.entCreate(asCommand({ client: { edict: player }, forward: () => false }), ...argv);
+
+      return { prints, placed };
+    }
+
+    void test('places as many as asked for, the first in front of the player, each facing the player', () => {
+      const { prints, placed } = entCreate(['monster_army', '10']);
+
+      assert.deepEqual(prints, ['Created 10 monster_army\n']);
+      assert.equal(placed.length, 10);
+      assert.deepEqual([...placed[0].origin], [128.0, 0.0, 0.0]);
+
+      for (const { origin, yaw } of placed) {
+        assertNear(yaw, new Vector(0.0, 0.0, 0.0).subtract(origin).toAngles()[1], 1e-4);
+      }
+
+      assert.equal(new Set(placed.map(({ origin }) => origin.toString())).size, 10, 'two on one spot');
+    });
+
+    void test('keeps the box of a large monster out of a wall', () => {
+      // A wall at x = 300, which the player sees up to; a box reaching into it does not fit.
+      const world: ScriptedWorld = {
+        fits: (spot, maxs) => spot[0] + (maxs?.[0] ?? 0.0) < 300.0,
+        visible: (spot) => spot[0] < 300.0,
+      };
+
+      const { placed } = entCreate(['monster_army', '40'], { world });
+
+      assert.equal(placed.length, 40);
+      assert.ok(placed.every(({ origin }) => origin[0] + 32.0 < 300.0), 'placed into the wall');
+    });
+
+    void test('skips the spots the player cannot see', () => {
+      const { placed } = entCreate(['monster_army', '20'], { world: { fits: () => true, visible: (spot) => spot[1] >= 0.0 } });
+
+      assert.equal(placed.length, 20);
+      assert.ok(placed.every(({ origin }) => origin[1] >= 0.0), 'placed behind a wall');
+    });
+
+    void test('says how many found no room', () => {
+      // Free only near the center (128, 0): the center and its 4 neighbors 72 units off, not the diagonals 102 units off.
+      const world: ScriptedWorld = { fits: (spot) => Math.hypot(spot[0] - 128.0, spot[1]) < 80.0, visible: () => true };
+
+      assert.deepEqual(entCreate(['monster_army', '8'], { world }).prints, ['Created 5 monster_army, no room for 3\n']);
+    });
+
+    void test('places one without a count', () => {
+      assert.equal(entCreate(['monster_army']).placed.length, 1);
+    });
+
+    void test('refuses what the game does not allow', () => {
+      assert.deepEqual(entCreate(['item_shells', '5']), { prints: ['Cannot create item_shells\n'], placed: [] });
+    });
+
+    void test('refuses without cheats', () => {
+      assert.deepEqual(entCreate(['monster_army', '5'], { cheats: 0 }), { prints: ['Cheats are not enabled on this server.\n'], placed: [] });
+    });
+
+    void test('says so when the game cannot create the class', () => {
+      assert.deepEqual(entCreate(['monster_nonexistent', '5'], { spawns: false }).prints, ['Cannot create monster_nonexistent\n']);
+    });
+  });
+
+  void describe('say_team', () => {
+    type Player = 'red' | 'blue' | 'me';
+
+    /**
+     * The sender `me` says something to their team on a server with three connected players. The game, when it has the
+     * hooks, calls two players teammates when its teams are on and they share a team other than 0, which is id1's rule.
+     * @param teams Each player's team, or `null` for a game without the hooks.
+     * @param teamsInUse Whether the game is played in teams (id1: `teamplay` on).
+     * @returns The players that got the message.
+     */
+    function sayTeam(teams: Record<Player, number> | null, teamsInUse = true): Player[] {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const players: Player[] = ['red', 'blue', 'me'];
+      const clients = players.map((name) => asClient({ name, state: ServerClient.STATE.SPAWNED, edict: { name } }));
+      const teamOf = new Map(clients.map((client, index) => [client.edict, teams?.[players[index]] ?? 0]));
+      const recipients: Player[] = [];
+
+      sv.svs.maxclients = clients.length;
+      sv.svs.clients = clients;
+      // the game of this test has nothing but the hooks
+      sv.server.gameAPI = (teams !== null ? {
+        usesTeams: () => teamsInUse,
+        areTeammates: (first: ServerEdict, second: ServerEdict) => teamsInUse && teamOf.get(first)! > 0 && teamOf.get(first) === teamOf.get(second),
+      } : {}) as Server['server']['gameAPI'];
+      sv.sendChatMessageToClient = (client: ServerClient) => { recipients.push(client.name as Player); };
+
+      serverHost.sayTeam(asCommand({ client: clients[2], forward: () => false }), 'regroup');
+
+      return recipients;
+    }
+
+    // The engine read its own `teamplay` and `team` until the game took over the rule (G1 design item 11).
+    void test('reaches the sender and the teammates the game names', () => {
+      assert.deepEqual(sayTeam({ red: 1, blue: 2, me: 1 }), ['red', 'me']);
+    });
+
+    void test('reaches the sender even when the game gives them no team', () => {
+      assert.deepEqual(sayTeam({ red: 0, blue: 0, me: 0 }), ['me']);
+    });
+
+    // With its teams off the game calls nobody a teammate (`aim` needs that answer), which kept team chat to the sender.
+    void test('reaches everybody while the game is not played in teams', () => {
+      assert.deepEqual(sayTeam({ red: 1, blue: 2, me: 1 }, false), ['red', 'blue', 'me']);
+      assert.deepEqual(sayTeam({ red: 0, blue: 0, me: 0 }, false), ['red', 'blue', 'me']);
+    });
+
+    void test('reaches everybody in a game without the hooks', () => {
+      assert.deepEqual(sayTeam(null), ['red', 'blue', 'me']);
+    });
+  });
+
+  void describe('the console of the server', () => {
+    /**
+     * A player says something to their team.
+     * @param dedicated Whether the server is a dedicated one, or a listen server whose console is its host's.
+     * @returns What the server printed to its console.
+     */
+    function consoleAfterChat(dedicated: boolean): string[] {
+      const printed: string[] = [];
+      const sv = createTestServer({ con: { Print: (text: string) => { printed.push(text); }, DPrint() {}, PrintWarning() {}, PrintError() {}, PrintSuccess() {}, StartCapturing() {}, StopCapturing: () => '' } });
+      const { serverHost } = createTestServerHost({ server: sv, host: { dedicated } });
+      const sender = asClient({ name: 'red', state: ServerClient.STATE.SPAWNED, edict: {} });
+
+      sv.svs.maxclients = 1;
+      sv.svs.clients = [sender];
+      sv.server.gameAPI = {} as Server['server']['gameAPI'];
+      sv.sendChatMessageToClient = () => {};
+      serverHost.sayTeam(asCommand({ client: sender, forward: () => false }), 'regroup');
+
+      return printed;
+    }
+
+    // It is the console of the player who hosts: they read the other team's chat there, and their own lines twice.
+    void test('shows no chat on a listen server', () => {
+      assert.deepEqual(consoleAfterChat(false), []);
+    });
+
+    void test('shows the chat on a dedicated server', () => {
+      assert.deepEqual(consoleAfterChat(true), ['red: regroup\n']);
+    });
+  });
+
   void describe('InitIdentityCommands', () => {
     void test('registers name and color for a server that has no client sharing its command table', () => {
       const { serverHost } = createFrameHost();
@@ -467,6 +699,98 @@ void describe('ServerHost', () => {
     });
   });
 
+  void describe('spawn', () => {
+    /** The opcode of the event that carries a value the client keeps. */
+    const VALUE_EVENT = 4;
+
+    /**
+     * A server whose game tells a joining player one value, and a client that has been sent the server data.
+     * @returns The host, its server and the client.
+     */
+    function createJoiningClient(): { serverHost: ServerHost; sv: Server; client: ServerClient } {
+      const sv = createTestServer();
+      const { serverHost } = createTestServerHost({ server: sv });
+      const client = new ServerClient(0, sv);
+
+      client.state = ServerClient.STATE.CONNECTED;
+      sv.svs.maxclients = 1;
+      sv.svs.clients = [client];
+      sv.server.edicts = [new ServerEdict(0, sv), new ServerEdict(1, sv)];
+      sv.messages.writeClientdataToMessage = () => true;
+
+      // `spawn` reads the name and the angles of the player, and calls these four.
+      const player = { netname: 'Ranger', angles: new Vector(), restoreSpawnParameters() {} };
+
+      client.edict.entity = player as unknown as ServerEdict['entity'];
+      sv.server.gameAPI = {
+        prepareEntity: () => player,
+        ClientConnect() {},
+        PutClientInServer(player: ServerEdict) {
+          sv.engineAPI.DispatchClientEvent(player, EventDelivery.reliable, VALUE_EVENT, 1);
+        },
+      } as unknown as Server['server']['gameAPI'];
+
+      return { serverHost, sv, client };
+    }
+
+    /**
+     * Finds the values a client was told.
+     * @param client The client.
+     * @returns The argument of each {@link VALUE_EVENT} in its reliable message, in order.
+     */
+    function toldValues(client: ServerClient): number[] {
+      const bytes = [...new Uint8Array(client.message.data, 0, client.message.cursize)];
+      const values: number[] = [];
+
+      for (let index = 0; index < bytes.length; index++) {
+        if (bytes[index] === Protocol.svc.clientevent && bytes[index + 1] === VALUE_EVENT) {
+          values.push(bytes[index + 3]);
+        }
+      }
+
+      return values;
+    }
+
+    void test('from it on a client is told what changes, before it says `begin`', () => {
+      const { serverHost, sv, client } = createJoiningClient();
+
+      // Before that the game has not told it anything that could be out of date.
+      sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, VALUE_EVENT, 7);
+      serverHost.spawn(asCommand({ client }));
+      sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, VALUE_EVENT, 2);
+
+      assert.equal(client.state, ServerClient.STATE.CONNECTED);
+      assert.deepEqual(toldValues(client), [1, 2]);
+    });
+
+    void test('a level change ends that: events of the last map do not reach the next one', () => {
+      const { serverHost, sv, client } = createJoiningClient();
+
+      serverHost.spawn(asCommand({ client }));
+      sv.engineAPI.DispatchClientEvent(client.edict, EventDelivery.expedited, VALUE_EVENT, 3);
+      client.message.clear();
+      // Told about the level change directly.
+      client.netconnection = { SendMessage: () => 1 } as unknown as ServerClient['netconnection'];
+      client.changelevel('e1m2');
+      // What the next map broadcasts while it spawns its entities.
+      sv.engineAPI.BroadcastClientEvent(EventDelivery.reliable, VALUE_EVENT, 4);
+
+      assert.equal(client.message.cursize, 0);
+      assert.equal(client.expedited_message.cursize, 0);
+    });
+
+    void test('the next player in the slot is not sent what the last one missed', () => {
+      const { serverHost, sv, client } = createJoiningClient();
+
+      serverHost.spawn(asCommand({ client }));
+      sv.engineAPI.DispatchClientEvent(client.edict, EventDelivery.expedited, VALUE_EVENT, 3);
+      client.clear();
+
+      assert.equal(client.expedited_message.cursize, 0);
+      assert.equal(client.joined, false);
+    });
+  });
+
   void describe('status', () => {
     void test('prints through a console that needs to be called as a method', () => {
       // A console of a server in a worker is an object, its methods use `this`.
@@ -498,6 +822,50 @@ void describe('ServerHost', () => {
       serverHost.status(asCommand({ client: null, forward: () => false }));
 
       assert.ok(con.lines.some((line) => line.startsWith('map     : e1m1')));
+    });
+
+    void test('shows the measured ping and loss of a client, as `ping` shows its ping', () => {
+      const printed: string[] = [];
+      const sv = createTestServer({
+        con: { Print(text: string) { printed.push(text); }, DPrint() {}, PrintWarning() {}, PrintError() {}, PrintSuccess() {}, StartCapturing() {}, StopCapturing: () => '' },
+        net: { hostname: { string: 'host' }, GetListenAddress: () => null, activeconnections: 1, time: 60 } as unknown as ServerDependencies['net'],
+      });
+      const { serverHost } = createTestServerHost({ server: sv });
+      const client = new ServerClient(0, sv);
+
+      client.state = ServerClient.STATE.SPAWNED;
+      // Status prints the address and the time since the connection was made.
+      client.netconnection = { address: 'peer', connecttime: 0 } as unknown as ServerClient['netconnection'];
+      sv.server.active = true;
+      sv.server.edicts = [{}, { entity: { netname: 'Ranger' } }] as unknown as ServerEdict[];
+      sv.svs.maxclients = 1;
+      sv.svs.clients = [client];
+
+      // Of four datagrams the second is lost; the acknowledgement takes 45 ms.
+      for (let index = 0; index < 4; index++) {
+        client.datagrams.record(1.0);
+      }
+
+      client.datagrams.acknowledge({ newest: 3, arrived: 0b101 }, 1.045);
+
+      serverHost.status(asCommand({ client: null, forward: () => false }));
+
+      const columns = printed.find((line) => line.includes('Ranger'))!.split('|').map((column) => column.trim());
+      assert.deepEqual(columns.slice(4, 6), ['45', '25']);
+      assert.equal(columns[0], '1', 'the number that `kick #` takes');
+
+      serverHost.ping(asCommand({ client, forward: () => false }));
+      assert.ok(client.message.cursize > 0);
+      client.message.beginReading();
+
+      const answers: string[] = [];
+
+      while (client.message.readcount < client.message.cursize) {
+        client.message.readByte(); // svc.print
+        answers.push(client.message.readString());
+      }
+
+      assert.deepEqual(answers, ['Client ping times:\n', ' 45 Ranger\n']);
     });
   });
 });

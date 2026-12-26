@@ -17,7 +17,7 @@ import {
   createPmoveTrace,
 } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
-import { createDeterminismWorld, createMoveVars, toUserCmd } from '../support/pmoveDeterminism.ts';
+import { createDeterminismWorld, createDoorModel, createMoveVars, createRandom, toUserCmd } from '../support/pmoveDeterminism.ts';
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
 
@@ -201,7 +201,7 @@ async function runMapFrames({
   };
   const files = {
     Parse: COMClass.Parse,
-    ParseEntityLump: COMClass.ParseEntityLump,
+    IterateEntityLump: COMClass.IterateEntityLump,
     async LoadFile(name: string) {
       try {
         const data = await fs.readFile(new URL(name, baseUrl));
@@ -285,6 +285,14 @@ async function runMapFrames({
  */
 async function runMapForwardFrames(mapName: string, frames: number): Promise<MapPmoveFrame[]> {
   return runMapFrames({ mapName, frames });
+}
+
+/**
+ * Builds a world with brushes that nothing near the origin touches, for a test about the entities.
+ * @returns world model fixture
+ */
+function createDistantBrushWorld(): BrushModel {
+  return createBrushWorldModel({ axis: 0, center: [8192, 0, 0], halfExtents: [16, 16, 16] });
 }
 
 void describe('PmovePlayer', () => {
@@ -552,6 +560,36 @@ void describe('PmovePlayer', () => {
 
       assert.equal((player.pmFlags & PMF.DUCKED) !== 0, false);
       assert.equal(player.viewheight, 22);
+    });
+
+    void test('the configured eye height decides whether the head is under water', () => {
+      /**
+       * Stands a player in water that reaches 25 units above its origin.
+       * @param viewHeight The standing eye height of the configuration.
+       * @returns The water level the move finds.
+       */
+      function waterlevelWithEyesAt(viewHeight: number): number {
+        const pmove = new Pmove();
+        pmove.configuration.viewHeight = viewHeight;
+        pmove.clipPlayerMove = () => {
+          throw new Error('moving upward fast skips the ground trace');
+        };
+        pmove.staticWorldContents = (point) => point[2] < 25 ? content.CONTENT_WATER : content.CONTENT_EMPTY;
+
+        const player = pmove.newPlayerMove();
+        player.origin.clear();
+        player.velocity.setTo(0, 0, 200);
+        player.cmd = new UserCmd();
+        player.pmFlags = 0;
+
+        player._checkDuck();
+        player._categorizePosition();
+
+        return player.waterlevel;
+      }
+
+      assert.equal(waterlevelWithEyesAt(22), 3);
+      assert.equal(waterlevelWithEyesAt(28), 2);
     });
   });
 
@@ -1211,6 +1249,75 @@ void describe('Pmove', () => {
       assert.equal(trace.startsolid, true);
       assert.equal(trace.allsolid, false);
       assert.deepEqual([...trace.endpos], [...start]);
+    });
+  });
+
+  void describe('entities a move cannot touch', () => {
+    // clipPlayerMove and isValidPlayerPosition skip an entity by its bounds: one that is skipped but would have been hit lets the player walk into it.
+    void test('are only those that a trace against them would miss', () => {
+      const random = createRandom(5);
+      const spread = (size: number): number => (random() - 0.5) * 2 * size;
+      const doorModel = createDoorModel();
+      let hits = 0;
+      let skipped = 0;
+
+      for (let round = 0; round < 6000; round++) {
+        const pmove = new Pmove().setWorldmodel(createDistantBrushWorld());
+        const entity = createPmoveBoxEntity({
+          origin: new Vector(spread(90), spread(90), spread(90)),
+          mins: new Vector(-16, -16, -24),
+          maxs: new Vector(16, 16, 40),
+          num: 1,
+        });
+        const isDoor = round % 2 === 1;
+
+        if (isDoor && round % 4 === 1) {
+          entity.angles.setTo(spread(180), spread(180), spread(180));
+        }
+
+        pmove.addEntity(entity, isDoor ? doorModel : null);
+
+        const physent = pmove.physents[1];
+        const start = new Vector();
+        const end = new Vector(spread(120), spread(120), round % 3 === 0 ? 0 : spread(120));
+        const trace = physent.tracePlayerMove(start, end);
+        const isHit = trace.fraction < 1.0 || trace.startsolid;
+
+        assert.ok(!isHit || physent.canBeTouched(start, end), `round ${round}: hits at ${trace.fraction} but was skipped`);
+        assert.ok(physent.testPlayerPosition(end) || physent.canBeTouched(end, end), `round ${round}: solid at the end but was skipped`);
+
+        hits += isHit ? 1 : 0;
+        skipped += physent.canBeTouched(start, end) ? 0 : 1;
+      }
+
+      // or the rounds prove nothing
+      assert.ok(hits > 500, `${hits} hits`);
+      assert.ok(skipped > 500, `${skipped} skipped`);
+    });
+
+    // A player stuck in the world keeps falling speed or not depending on `allsolid`, which has always been false with any entity around.
+    void test('keep a move inside the world from being all solid, near, far or left out', () => {
+      const pmove = new Pmove().setWorldmodel(createLegacyWorldModel(new Vector(-256, -256, -128), new Vector(256, 256, 128)));
+      const position = new Vector(400, 0, 0); // outside of the room, where all is solid
+      const entity = createPmoveBoxEntity({
+        origin: new Vector(5000, 0, 0),
+        mins: new Vector(-16, -16, -16),
+        maxs: new Vector(16, 16, 16),
+        num: 1,
+      });
+
+      assert.equal(pmove.clipPlayerMove(position, position).allsolid, true, 'the world alone');
+
+      pmove.addEntity(entity);
+      assert.equal(pmove.physents.length, 2);
+      assert.equal(pmove.clipPlayerMove(position, position).allsolid, false, 'an entity far away');
+
+      pmove.clearEntities().limitReach(position, new Vector(), 50).addEntity(entity);
+      assert.equal(pmove.physents.length, 1);
+      assert.equal(pmove.clipPlayerMove(position, position).allsolid, false, 'an entity left out');
+
+      pmove.clearEntities();
+      assert.equal(pmove.clipPlayerMove(position, position).allsolid, true, 'cleared');
     });
   });
 

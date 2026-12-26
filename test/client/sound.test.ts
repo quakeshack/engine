@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import clientCvars from '../../source/engine/client/ClientCvars.ts';
+import Cvar from '../../source/engine/common/Cvar.ts';
 import Host from '../../source/engine/common/Host.ts';
 import Sound, { SFX } from '../../source/engine/client/Sound.ts';
 import Vector from '../../source/shared/Vector.ts';
+import { assertNear } from '../support/assertions.ts';
 import { createTreeModel } from '../support/bspTree.ts';
 import { patchMembers } from '../support/clientState.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
-import { installEngineMocks } from '../support/withEngineMocks.ts';
+import { installEngineMocks, withEngineMocks } from '../support/withEngineMocks.ts';
 
 void describe('Sound.IsPositionAudible', () => {
   /**
@@ -141,6 +143,36 @@ void describe('Sound.IsPositionAudible', () => {
       assert.equal(Sound.IsPositionAudible(new Vector(0, 0, 0)), true);
     } finally {
       context.restore();
+    }
+  });
+});
+
+void describe('Sound.Place', () => {
+  void test('lets nothing through a closed area portal, however near', () => {
+    // two rooms side by side, the listener in the one at +x
+    const model = createTreeModel(
+      [{ normal: [1, 0, 0], dist: 0, type: 0 }],
+      [{ planeNum: 0, children: [~0, ~1] }],
+      [{ contents: -1, cluster: 0 }, { contents: -1, cluster: 1 }],
+    );
+    let isOpen = false;
+    const restoreEngineMocks = installEngineMocks({ CL: { state: { worldmodel: model }, areaportals: createCvarStub(1) } });
+    const restoreModel = patchMembers(model, { leafsConnected: (one: number, other: number) => isOpen || one === other });
+    const restoreSound = patchMembers(Sound, { _listenerOrigin: new Vector(10, 0, 0), _listenerRight: new Vector(1, 0, 0), _listenerLeaf: model.getLeafIndexForPoint(new Vector(10, 0, 0)) });
+    const placement = { pan: 0, volume: 0 };
+
+    try {
+      Sound.Place(new Vector(-10, 0, 0), 0.001, placement);
+      assert.equal(placement.volume, 0);
+
+      isOpen = true;
+      Sound.Place(new Vector(-10, 0, 0), 0.001, placement);
+      assertNear(placement.volume, 0.98);
+      assertNear(placement.pan, -1);
+    } finally {
+      restoreSound();
+      restoreModel();
+      restoreEngineMocks();
     }
   });
 });
@@ -387,6 +419,43 @@ void describe('Sound playback', () => {
     });
   });
 
+  void describe('ducking', () => {
+    /**
+     * Runs frames of a tenth of a second.
+     * @param count How many.
+     * @returns What the volume of the game is multiplied with afterwards.
+     */
+    function runFrames(count: number): number {
+      Host.frametime = 0.1;
+
+      for (let frame = 0; frame < count; frame++) {
+        update();
+      }
+
+      return Sound.ducking;
+    }
+
+    void test('turns the game down gently and brings it back all the way', () => {
+      const gain = { value: 1 };
+      const restoreGain = patchMembers(Sound, { _masterGain: { gain } });
+      const restoreTime = patchMembers(Host, { frametime: 0.1 });
+
+      try {
+        Sound.SetDucking(0.25);
+        assertNear(runFrames(1), 0.5);
+        assertNear(runFrames(3), 0.25);
+        assertNear(gain.value, 0.25);
+
+        Sound.SetDucking(1);
+        assert.equal(runFrames(4), 1);
+        assert.equal(gain.value, 1);
+      } finally {
+        restoreTime();
+        restoreGain();
+      }
+    });
+  });
+
   void describe('a dynamic channel', () => {
     // `cache?.loopstart !== null` took a sound without data for a looping one, so its channel was never freed
     void test('is free again at its end when its sound has no data', () => {
@@ -411,5 +480,38 @@ void describe('Sound playback', () => {
 
       assert.equal(sources[0].started, true);
     });
+  });
+});
+
+void describe('Sound.Init', () => {
+  const previousVars = new Set(Object.keys(Cvar._vars));
+  let restore: () => void = () => {};
+
+  beforeEach(() => {
+    restore = patchMembers(Sound, { _nosound: null!, volume: null!, bgmvolume: null!, _precache: null!, _ambientLevel: null!, _ambientFade: null! });
+  });
+
+  afterEach(() => {
+    restore();
+
+    for (const name of Object.keys(Cvar._vars)) {
+      if (!previousVars.has(name)) {
+        delete Cvar._vars[name];
+      }
+    }
+  });
+
+  // no sound frame clamps the volumes any more: a volume of 5 would play five times too loud
+  void test('keeps volume and bgmvolume from 0 to 1, whoever sets them', () => {
+    // Node has no AudioContext: Init registers the variables and warns that sound is off
+    withEngineMocks({ COM: { CheckParm: () => null }, Con: { PrintWarning(): void {} } }, () => {
+      Sound.Init();
+    });
+
+    Cvar.Set('volume', 5);
+    Cvar.Set('bgmvolume', -1);
+
+    assert.equal(Sound.volume.value, 1);
+    assert.equal(Sound.bgmvolume.value, 0);
   });
 });

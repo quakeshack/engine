@@ -45,6 +45,9 @@ const CONSTANTS: Readonly<Record<string, number>> = {
   BLEND: 0x0BE2,
   DEPTH_TEST: 0x0B71,
   CULL_FACE: 0x0B44,
+  SCISSOR_TEST: 0x0C11,
+  CONSTANT_COLOR: 0x8001,
+  ZERO: 0,
   LESS: 0x0201,
   VIEWPORT: 0x0BA2,
   STATIC_DRAW: 0x88E4,
@@ -114,8 +117,8 @@ export function createRecordingContext(): RecordingContext {
   const queryResults = new Map<string, number>();
 
   for (const [name, value] of Object.entries(CONSTANTS)) {
-    // NONE is 0, ONE is 1 and TRIANGLES is 4, which are sizes or indices nearly everywhere; see `noneMethods`
-    if (name !== 'NONE' && name !== 'ONE' && name !== 'TRIANGLES') {
+    // NONE and ZERO are 0, ONE is 1 and TRIANGLES is 4, which are sizes or indices nearly everywhere; see `noneMethods`
+    if (name !== 'NONE' && name !== 'ZERO' && name !== 'ONE' && name !== 'TRIANGLES') {
       names.set(value, name);
     }
   }

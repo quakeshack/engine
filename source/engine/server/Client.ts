@@ -1,10 +1,13 @@
 import type { PlayerEntitySpawnParamsDynamic, SerializableType } from '../../shared/GameInterfaces.ts';
 import type { QSocket } from '../network/NetworkDrivers.ts';
-import type { BaseEntity, ServerEdict } from './Edict.ts';
+import type { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 
 import Vector from '../../shared/Vector.ts';
 import { SzBuffer } from '../network/MSG.ts';
 import * as Protocol from '../network/Protocol.ts';
+import { DatagramLog } from './DatagramLog.ts';
+import { PendingResends } from './PendingResends.ts';
 import { ServerEntityState } from './ServerEntityState.ts';
 
 export enum ServerClientState {
@@ -21,8 +24,6 @@ export enum ServerClientState {
 }
 
 export type ServerClientSpawnParameters = ReturnType<PlayerEntitySpawnParamsDynamic['saveSpawnParameters']> | null;
-type ServerClientEntity = BaseEntity & { netname?: string | null };
-type DynamicSpawnClientEntity = ServerClientEntity & PlayerEntitySpawnParamsDynamic;
 
 /**
  * Runtime state for one connected or connectable server client slot.
@@ -38,6 +39,11 @@ export class ServerClient {
   readonly #sv: ServerClientOwner;
 
   state: ServerClientState;
+  /**
+   * Whether the client is told what happens in the map: from its `spawn` on, where the game puts the player into the map
+   * and tells it how things stand, so earlier than {@link ServerClient.state} says that it has spawned (`begin`).
+   */
+  joined = false;
   readonly num: number;
   readonly message: SzBuffer;
   readonly expedited_message: SzBuffer;
@@ -48,21 +54,26 @@ export class ServerClient {
 
   /** Wall-clock seconds at which the last datagram was built for this client, `-Infinity` before the first. */
   last_datagram_realtime: number;
-  readonly ping_times: number[];
-  num_pings: number;
+  /** What lost datagrams carried and later ones have to carry again. */
+  readonly resends = new PendingResends();
+  /** The datagrams the client was sent and which of them arrived. */
+  readonly datagrams = new DatagramLog(this.resends);
   netconnection: QSocket | null;
   local_time: number;
-  sync_time: number;
   spawn_parms: ServerClientSpawnParameters;
   readonly cmd: Protocol.UserCmd;
   readonly lastcmd: Protocol.UserCmd;
-  readonly frames: number[];
   readonly pendingCmds: Protocol.UserCmd[];
   protected _entityStates: Map<string, ServerEntityState>;
+  /** How many entity updates did not fit into the last datagram and wait for a later one, 0 when all fit. */
+  entityUpdatesPending: number;
+  /** By edict number, how many datagrams in a row an entity's update did not fit into; raises its priority. */
+  readonly entityUpdateWaits: number[];
   readonly wishdir: Vector;
   pmFlags: number;
   pmTime: number;
   pmOldButtons: number;
+  /** The sequence of the newest command taken on this map (`MoveMessage`), 0 before the first: older ones are not run any more. */
   lastMoveSequence: number;
   clientdataSnapshot: Record<string, SerializableType>;
 
@@ -79,17 +90,15 @@ export class ServerClient {
     this.last_update = 0;
     this.last_ping_update = 0;
     this.last_datagram_realtime = Number.NEGATIVE_INFINITY;
-    this.ping_times = new Array(16);
-    this.num_pings = 0;
     this.netconnection = null;
     this.local_time = 0.0;
-    this.sync_time = 0.0;
     this.spawn_parms = null;
     this.cmd = new Protocol.UserCmd();
     this.lastcmd = new Protocol.UserCmd();
-    this.frames = [];
     this.pendingCmds = [];
     this._entityStates = new Map();
+    this.entityUpdatesPending = 0;
+    this.entityUpdateWaits = [];
     this.wishdir = new Vector();
     this.pmFlags = 0;
     this.pmTime = 0;
@@ -114,31 +123,34 @@ export class ServerClient {
    * Returns the game entity owned by this client slot.
    * @returns The linked game entity.
    */
-  get entity(): ServerClientEntity {
+  get entity(): ServerEntity {
     const entity = this.edict.entity;
 
     console.assert(entity !== null, 'ServerClient.entity requires a linked edict entity');
 
-    return entity as ServerClientEntity;
+    return entity!;
   }
 
   clear(): void {
     this.state = ServerClient.STATE.FREE;
     this.netconnection = null;
+    this.joined = false;
     this.message.clear();
+    this.expedited_message.clear();
     this.wishdir.clear();
     this.colors = 0;
     this.old_frags = 0;
     this.last_ping_update = 0.0;
     this.last_datagram_realtime = Number.NEGATIVE_INFINITY;
-    this.num_pings = 0;
-    this.ping_times.fill(0);
+    this.datagrams.clear();
+    this.resends.clear();
     this.cmd.reset();
     this.lastcmd.reset();
     this.pendingCmds.length = 0;
     this.last_update = 0.0;
-    this.sync_time = 0;
     this._entityStates = new Map();
+    this.entityUpdatesPending = 0;
+    this.entityUpdateWaits.length = 0;
     this.pmFlags = 0;
     this.pmTime = 0;
     this.pmOldButtons = 0;
@@ -158,7 +170,14 @@ export class ServerClient {
     console.assert(this.netconnection !== null, 'ServerClient.changelevel requires a live connection');
     this.netconnection?.SendMessage(reconnect);
 
+    // What happened in the last map is of no use in the next one.
+    this.joined = false;
+    this.expedited_message.clear();
+    this.datagrams.forgetOutstanding();
+    this.resends.clear();
     this._entityStates.clear();
+    this.entityUpdatesPending = 0;
+    this.entityUpdateWaits.length = 0;
     this.cmd.reset();
     this.lastcmd.reset();
     this.pendingCmds.length = 0;
@@ -201,12 +220,28 @@ export class ServerClient {
     return 'N/A';
   }
 
+  /**
+   * The time from sending the client a datagram to its acknowledgement, averaged over the last ones.
+   * @returns Whole milliseconds, 0 before the first acknowledgement.
+   */
   get ping(): number {
-    return Math.round((this.ping_times.reduce((sum, elem) => sum + elem) / this.ping_times.length) * 1000) || 0;
+    return Math.round(this.datagrams.ping * 1000);
+  }
+
+  /**
+   * The share of the client's last datagrams that were lost.
+   * @returns Whole percent.
+   */
+  get loss(): number {
+    return Math.round(this.datagrams.loss * 100);
   }
 
   saveSpawnparms(): void {
-    this.spawn_parms = (this.entity as DynamicSpawnClientEntity).saveSpawnParameters();
+    const entity = this.entity;
+
+    console.assert(entity.saveSpawnParameters !== undefined, 'player entity must implement saveSpawnParameters');
+
+    this.spawn_parms = entity.saveSpawnParameters!();
   }
 
   /**

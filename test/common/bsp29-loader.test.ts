@@ -47,6 +47,26 @@ function corruptWorldModelBounds(buffer: ArrayBuffer): void {
 }
 
 /**
+ * Replace a key and value pair in the entity lump with another of the same length or shorter, padded with spaces, so
+ * the lump keeps its size.
+ * @param buffer Raw BSP file contents, mutated in place.
+ * @param pair The pair as it stands in the lump, e.g. `"classname" "func_rotating"`.
+ * @param replacement The pair to write instead.
+ */
+function replaceEntityPair(buffer: ArrayBuffer, pair: string, replacement: string): void {
+  const entitiesLumpIndex = 0;
+  const view = new DataView(buffer);
+  const fileofs = view.getUint32((entitiesLumpIndex << 3) + 4, true);
+  const filelen = view.getUint32((entitiesLumpIndex << 3) + 8, true);
+  const lump = new Uint8Array(buffer, fileofs, filelen);
+  const text = new TextDecoder('latin1').decode(lump);
+  const start = text.indexOf(pair);
+
+  assert.ok(start >= 0 && replacement.length <= pair.length);
+  lump.set(new TextEncoder().encode(replacement.padEnd(pair.length, ' ')), start);
+}
+
+/**
  * Builds a loader that records the warnings it prints.
  * @param warnings Where the warnings are collected.
  * @returns A BSP2 loader, which shares BSP29Loader's `load()`.
@@ -101,9 +121,6 @@ void describe('BSP29Loader (shared load() logic, exercised via BSP2Loader fixtur
   });
 
   void describe('collision hulls', () => {
-    /**
-     *
-     */
     /**
      * Loads the clip test map.
      * @returns The model.
@@ -213,6 +230,41 @@ void describe('BSP29Loader (shared load() logic, exercised via BSP2Loader fixtur
       }
 
       assert.ok(model.submodels.some((submodel) => submodel.hulls.some((hull) => hull.allowedClipNodes !== null)));
+    });
+  });
+
+  // test_rotate.bsp has one brush entity, a func_rotating on *1; its classname pair is swapped for a portal key.
+  void describe('portal entities', () => {
+    /**
+     * Loads the rotate test map, its brush entity's classname replaced by the given pair.
+     * @returns The model.
+     */
+    async function loadRotateMapWith(replacement: string | null): Promise<BrushModel> {
+      const buffer = await readFixtureBuffer('test_rotate.bsp');
+
+      if (replacement !== null) {
+        replaceEntityPair(buffer, '"classname" "func_rotating"', replacement);
+      }
+
+      return await createWarningLoader([]).load(buffer, 'maps/test_rotate.bsp') as BrushModel;
+    }
+
+    void test('a brush entity with a portal key gets that portal number', async () => {
+      const model = await loadRotateMapWith('"portal" "3"');
+
+      assert.deepEqual(model.modelPortalMap, { '*1': 3 });
+    });
+
+    void test('a brush entity without a portal key gets none', async () => {
+      const model = await loadRotateMapWith(null);
+
+      assert.deepEqual(model.modelPortalMap, {});
+    });
+
+    void test('a negative portal number is ignored', async () => {
+      const model = await loadRotateMapWith('"portal" "-1"');
+
+      assert.deepEqual(model.modelPortalMap, {});
     });
   });
 });

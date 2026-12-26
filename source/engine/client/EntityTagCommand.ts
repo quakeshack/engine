@@ -18,7 +18,7 @@ export class EntityTagCommand extends ConsoleCommand {
     }
 
     const number = Number.parseInt(entityNumber, 10);
-    const entity = Number.isInteger(number) ? [...clientRuntimeState.clientEntities.getEntities()].find((candidate) => candidate.num === number && !candidate.free) : undefined;
+    const entity = Number.isInteger(number) ? [...clientRuntimeState.clientEntities.iterateEntities()].find((candidate) => candidate.num === number && !candidate.free) : undefined;
 
     if (entity === undefined || entity.model === null) {
       Con.PrintError(`${this.command}: no entity ${entityNumber} with a model\n`);

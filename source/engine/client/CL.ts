@@ -2,22 +2,25 @@ import Q from '../../shared/Q.ts';
 import * as Def from '../common/Def.ts';
 import * as Protocol from '../network/Protocol.ts';
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
-import type { PmovePlayer } from '../common/Pmove.ts';
+import { Pmove, type PmovePlayer } from '../common/Pmove.ts';
+import type { ClientEdict } from './ClientEntities.ts';
 import { eventBus } from '../common/EventBus.ts';
-import { gameCapabilities, solid } from '../../shared/Defs.ts';
+import { intermissionMode, solid } from '../../shared/Defs.ts';
 import ClientDemos from './ClientDemos.ts';
 import { ClientPlayerState } from './ClientMessages.ts';
 import VID from './VID.ts';
 import { clientRuntimeState, clientStaticState, moduleEventBus } from './ClientState.ts';
 import ClientConnection, { type IdentityCvars } from './ClientConnection.ts';
 import ClientLifecycle from './ClientLifecycle.ts';
-import { BrushModel } from '../common/Mod.ts';
+import { BrushModel } from '../common/model/BSP.ts';
 import type { ServerController } from '../common/ServerController.ts';
 import Con from '../common/Console.ts';
 import clientCvars from './ClientCvars.ts';
-import { clientPmove } from './ClientPhysics.ts';
+import { clientCollision, clientPmove } from './ClientPhysics.ts';
 import Host from '../common/Host.ts';
 import Draw from './Draw.ts';
+import GameModule from '../common/GameModule.ts';
+import { engineApi } from './PageServices.ts';
 
 export default class CL {
   static set serverController(serverController: ServerController) {
@@ -28,8 +31,6 @@ export default class CL {
   // the order modules load in matter.
   static #clientDemos: ClientDemos = null!;
   static #connection: ClientConnection = null!;
-
-  static gameCapabilities: gameCapabilities[] = [];
 
   // Read on use: this module is part of a cycle with the one that creates the state, so it must not touch it while it is being evaluated.
   static get cls(): typeof clientStaticState {
@@ -43,12 +44,6 @@ export default class CL {
   static get moduleEventBus(): typeof moduleEventBus {
     return moduleEventBus;
   }
-  static svc_strings: Array<[string, number]> = [];
-
-  static {
-    CL.svc_strings = Object.entries(Protocol.svc);
-  }
-
   static nullcmd = new Protocol.UserCmd();
 
   static StartDemos(demos: string[]): void {
@@ -59,10 +54,6 @@ export default class CL {
     await CL.#clientDemos.startPlayback(demoname, timedemo);
   }
 
-  static StopPlayback(): void { // public, by Host.js
-    CL.#clientDemos.stopPlayback();
-  }
-
   static StartRecording(demoname: string, forcetrack = -1): void {
     CL.#clientDemos.startRecording(demoname, forcetrack);
   }
@@ -71,11 +62,11 @@ export default class CL {
     await CL.#clientDemos.stopRecording();
   }
 
-  static NextDemo(): void { // public, by Host.js, M.js
+  static NextDemo(): void {
     CL.#clientDemos.playNext();
   }
 
-  static async Init(): Promise<void> {
+  static Init(): void {
     CL.#clientDemos = new ClientDemos();
     CL.#connection = new ClientConnection({ clientDemos: CL.#clientDemos });
     CL.cls.bindClientDemos(CL.#clientDemos);
@@ -88,11 +79,7 @@ export default class CL {
       CL.SetConnectingStep(3, 'Spawning server');
     });
 
-    return ClientLifecycle.init();
-  }
-
-  static InitGame(): void {
-    ClientLifecycle.initGame();
+    ClientLifecycle.init();
   }
 
   static SetConnectingStep(percentage: number | null, message: string | null): void {
@@ -184,7 +171,9 @@ export default class CL {
         return;
       }
 
-      void Cmd.ExecuteString('map ' + map);
+      if (map !== undefined) {
+        void Cmd.ExecuteString('map ' + map);
+      }
 
       CL.StartRecording(demoname, Q.atoi(track || '0'));
     }
@@ -211,12 +200,12 @@ export default class CL {
 
   static Demos_f = class NextDemoCommand extends ConsoleCommand {
     run(): void {
-      if (CL.#clientDemos.demonum === -1) {
-        CL.#clientDemos.demonum = 1;
-      }
+      const demonum = clientStaticState.demonum === -1 ? 1 : clientStaticState.demonum;
 
+      // Disconnecting opens the menu, which stops the loop, so the place in it is set afterwards.
       CL.Disconnect();
-      CL.#clientDemos.playNext();
+      clientStaticState.demonum = demonum;
+      CL.NextDemo();
     }
   };
 
@@ -226,11 +215,12 @@ export default class CL {
         return;
       }
 
-      if (!CL.#clientDemos.demoplayback) {
+      if (!CL.cls.demoplayback) {
         return;
       }
 
-      CL.StopPlayback();
+      // Disconnecting stops the playback and shuts the client game of the demo down.
+      CL.Disconnect();
     }
   };
 
@@ -286,13 +276,18 @@ export default class CL {
     }
   };
 
-  static Draw(): void { // public, called by ScreenFrame // FIXME: maybe put that into M?
-    if (CL.cls.changelevel || CL.cls.connecting) {
-      Draw.BlackScreen();
+  /**
+   * Draws the loading screen while connecting or changing level: the game's, or a plain one when it has none.
+   */
+  static Draw(): void { // public, called by ScreenFrame
+    if (!CL.cls.changelevel && !CL.cls.connecting) {
+      return;
+    }
 
-      if (CL.state.gameAPI) {
-        CL.state.gameAPI.drawLoading();
-      }
+    Draw.BlackScreen();
+
+    if (GameModule.active?.ClientGameAPI.DrawLoading?.(engineApi, CL.cls.connecting)) {
+      return;
     }
 
     if (CL.cls.changelevel) {
@@ -393,7 +388,7 @@ export default class CL {
     Con.Print('Started moving around.\n');
   }
 
-  static AppendChatMessage(name: string, message: string, direct: boolean): void { // private // TODO: Client
+  static AppendChatMessage(name: string, message: string, direct: boolean): void { // private
     eventBus.publish('client.chat.message', name, message, direct);
   }
 
@@ -409,7 +404,7 @@ export default class CL {
       return;
     }
 
-    if (CL.state.intermission !== 0) {
+    if (CL.state.intermission !== intermissionMode.NONE) {
       // The server freezes the player entity during intermission (movetype
       // none, fixed origin) and never re-sends its origin. Prediction has no
       // notion of that and would keep replaying gravity/collision from the
@@ -427,12 +422,10 @@ export default class CL {
     }
 
     // figure out how many unacknowledged commands we need to replay
-    const current = CL.state.moveSequence;
     const ack = CL.state.acknowledgedMoveSequence;
-    const pending = (current - ack) & 0xFF;
+    const pending = CL.#countPendingCommands();
 
-    if (pending === 0 || pending > Protocol.CMD_BUFFER_SIZE) {
-      // no pending commands or too many (something went wrong) — skip prediction
+    if (pending === 0) {
       return;
     }
 
@@ -482,12 +475,36 @@ export default class CL {
   }
 
   /**
-   * Populates clientPmove with solid entities from the client entity list
-   * for collision detection during prediction.
+   * Counts the commands the server has not acknowledged yet, the ones prediction replays.
+   * @returns The count, 0 also when there are more than the client remembers (something went wrong) and it cannot predict.
    */
-  static #setupPredictionPhysents(): void {
+  static #countPendingCommands(): number {
+    const pending = (CL.state.moveSequence - CL.state.acknowledgedMoveSequence) & 0xFF;
+
+    return pending > Protocol.CMD_BUFFER_SIZE ? 0 : pending;
+  }
+
+  /**
+   * Populates clientPmove with the solid entities from the client entity list that the player can reach with the
+   * commands prediction is about to replay.
+   */
+  static #setupPredictionPhysents(playerEntity: ClientEdict): void {
     const pm = clientPmove;
     pm.clearEntities();
+
+    const pending = CL.#countPendingCommands();
+
+    if (pending === 0) {
+      return;
+    }
+
+    let msec = 0;
+
+    for (let i = 1; i <= pending; i++) {
+      msec += CL.state.cmdBuffer[(CL.state.acknowledgedMoveSequence + i) & Protocol.CMD_BUFFER_MASK].cmd.msec;
+    }
+
+    pm.limitReach(playerEntity.msg_origins[0], playerEntity.msg_velocity[0], msec, pending);
 
     const entities = CL.state.clientEntities.entities;
     const playerEntNum = CL.state.viewentity;
@@ -503,15 +520,15 @@ export default class CL {
         continue;
       }
 
-      const s = ent.solid;
-      if (s !== solid.SOLID_BSP && s !== solid.SOLID_BBOX && s !== solid.SOLID_SLIDEBOX) {
+      if (!Pmove.canBlock(ent)) {
         continue;
       }
 
-      const model = (s === solid.SOLID_BSP && ent.model instanceof BrushModel)
+      const model = (ent.solid === solid.SOLID_BSP && ent.model instanceof BrushModel)
         ? ent.model : null;
+      const mesh = ent.solid === solid.SOLID_MESH ? clientCollision.createMoveBlocker({ entity: ent }) : null;
 
-      pm.addEntity(ent, model);
+      pm.addEntity(ent, model, mesh);
     }
   }
 
@@ -538,10 +555,10 @@ export default class CL {
     // which already resolves dead/noclip/normal with the server's precedence
     // (PmovePlayer.resolvePmType), so a noclip/spectating player predicts
     // free-fly movement instead of ordinary gravity/collision. pmove.dead is
-    // intentionally left at its default false — the old
-    // `CL.state.stats[Def.stat.health] <= 0` read was never populated by any
-    // current protocol handler, so it was always true and silently forced
-    // every prediction into PM_TYPE.DEAD, overriding this.
+    // intentionally left at its default false — the old read of a legacy
+    // health stat was never populated by any current protocol handler, so it
+    // was always true and silently forced every prediction into
+    // PM_TYPE.DEAD, overriding this.
     pmove.pmType = from.pmType;
 
     pmove.cmd.set(u);
@@ -561,11 +578,8 @@ export default class CL {
   }
 
   /**
-   * Calculate the new position of players, without other player clipping.
-   * We do this to set up real player prediction.
-   * Players are predicted twice, first without clipping other players,
-   * then with clipping against them.
-   * This sets up the first phase.
+   * Fills the world that `PredictMove` moves the player in: the map and the solid entities in reach. Has to be called
+   * before every `PredictMove`, nothing else reads it.
    */
   static SetUpPlayerPrediction(): void { // public, by Host.js
     if (clientCvars.nopred.value !== 0 || CL.cls.demoplayback) {
@@ -586,6 +600,6 @@ export default class CL {
       return;
     }
 
-    CL.#setupPredictionPhysents();
+    CL.#setupPredictionPhysents(CL.state.playerentity);
   }
 }

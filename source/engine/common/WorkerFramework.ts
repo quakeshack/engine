@@ -65,9 +65,6 @@ class WorkerSys extends Sys {
   }
 }
 
-/** The file system of a browser worker, which shares its files with the main thread through Cache Storage and IndexedDB. */
-class WorkerCOM extends COM {}
-
 /**
  * Worker Framework
  *
@@ -134,7 +131,8 @@ export default class WorkerFramework {
       });
     } else {
       this.port = self as unknown as WorkerFrameworkPort;
-      workerCom = new WorkerCOM(comDependencies);
+      // The browser's own file system: it shares its files with the main thread through Cache Storage and IndexedDB.
+      workerCom = new COM(comDependencies);
 
       this.port.addEventListener?.('message', (event) => {
         const { event: eventName, args } = event.data;

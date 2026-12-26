@@ -8,7 +8,7 @@ import GL from '../../source/engine/client/GL.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import { modelRendererRegistry } from '../../source/engine/client/renderer/models/ModelRendererRegistry.ts';
-import type { ModelRenderer } from '../../source/engine/client/renderer/models/ModelRenderer.ts';
+import { ModelRenderer } from '../../source/engine/client/renderer/models/ModelRenderer.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import type Cvar from '../../source/engine/common/Cvar.ts';
 import { AliasModel } from '../../source/engine/common/model/AliasModel.ts';
@@ -48,14 +48,14 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     const previousBindVAO = GL.BindVAO;
     const previousUnbindVAO = GL.UnbindVAO;
     const previousUseProgram = GL.UseProgram;
-    const previousRenderEntitiesShadow = ShadowMap.renderEntitiesShadow;
     const previousPointDepthCubes = ShadowMap.pointDepthCubes;
     const previousPointLightOrigins = ShadowMap.pointLightOrigins;
     const previousPointLightRadii = ShadowMap.pointLightRadii;
     const previousPointLightActiveCount = ShadowMap.pointLightActiveCount;
     const previousPointLightOwners = Int32Array.from(ShadowMap.pointLightOwners);
 
-    const renderEntitiesCalls: unknown[][] = [];
+    const collectCalls: unknown[][] = [];
+    const renderCalls: unknown[][] = [];
     const pointLightOrigin = new Vector(128, -64, 32);
     const pointLightRadius = 192;
     const mockGl = {
@@ -101,10 +101,11 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     GL.BindVAO = () => {};
     GL.UnbindVAO = () => {};
     GL.UseProgram = () => program as unknown as ReturnType<typeof GL.UseProgram>;
-    ShadowMap.renderEntitiesShadow = (...args) => {
-      renderEntitiesCalls.push(args);
-      return 0;
-    };
+    mock.method(ShadowMap, 'collectShadowCasters', (...args: unknown[]) => {
+      collectCalls.push(args);
+      return new Map();
+    });
+    mock.method(ShadowMap, 'renderShadowCasters', (...args: unknown[]) => { renderCalls.push(args); });
 
     ShadowMap.pointTarget = createFakeRenderTarget('shadow-point');
     ShadowMap.pointDepthCubes = [{}] as unknown as typeof ShadowMap.pointDepthCubes;
@@ -116,7 +117,6 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     try {
       ShadowMap.renderPointLightShadow();
     } finally {
-      ShadowMap.renderEntitiesShadow = previousRenderEntitiesShadow;
       GL.UseProgram = previousUseProgram;
       GL.UnbindVAO = previousUnbindVAO;
       GL.BindVAO = previousBindVAO;
@@ -136,13 +136,13 @@ void describe('ShadowMap.renderPointLightShadow', () => {
       restoreEngineMocks();
     }
 
-    assert.equal(renderEntitiesCalls.length, 6);
+    // [cutoffOrigin, cutoffDistSq, lightOwner]: found once for the light, drawn into each of the six faces
+    assert.deepEqual(collectCalls, [[pointLightOrigin, pointLightRadius * pointLightRadius, 42]]);
+    assert.equal(renderCalls.length, 6);
 
-    for (const call of renderEntitiesCalls) {
-      assert.equal(call[1], true);
-      assert.equal(call[2], pointLightOrigin);
-      assert.equal(call[3], pointLightRadius * pointLightRadius);
-      assert.equal(call[4], 42, 'the entity the light belongs to is told to the caster pass');
+    for (const [, , isPointLight, lightOrigin] of renderCalls) {
+      assert.equal(isPointLight, true);
+      assert.equal(lightOrigin, pointLightOrigin);
     }
   });
 
@@ -151,13 +151,13 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     const previousBindVAO = GL.BindVAO;
     const previousUnbindVAO = GL.UnbindVAO;
     const previousUseProgram = GL.UseProgram;
-    const previousRenderEntitiesShadow = ShadowMap.renderEntitiesShadow;
     const previousPointDepthCubes = ShadowMap.pointDepthCubes;
     const previousPointLightOrigins = ShadowMap.pointLightOrigins;
     const previousPointLightRadii = ShadowMap.pointLightRadii;
     const previousPointLightActiveCount = ShadowMap.pointLightActiveCount;
 
-    const renderEntitiesCalls: unknown[][] = [];
+    const collectCalls: unknown[][] = [];
+    const renderCalls: unknown[][] = [];
     const origins = [
       new Vector(0, 0, 0),
       new Vector(64, 0, 0),
@@ -207,10 +207,11 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     GL.BindVAO = () => {};
     GL.UnbindVAO = () => {};
     GL.UseProgram = () => program as unknown as ReturnType<typeof GL.UseProgram>;
-    ShadowMap.renderEntitiesShadow = (...args) => {
-      renderEntitiesCalls.push(args);
-      return 0;
-    };
+    mock.method(ShadowMap, 'collectShadowCasters', (...args: unknown[]) => {
+      collectCalls.push(args);
+      return new Map();
+    });
+    mock.method(ShadowMap, 'renderShadowCasters', (...args: unknown[]) => { renderCalls.push(args); });
 
     ShadowMap.pointTarget = createFakeRenderTarget('shadow-point');
     ShadowMap.pointDepthCubes = [{}, {}, {}] as unknown as typeof ShadowMap.pointDepthCubes;
@@ -221,7 +222,6 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     try {
       ShadowMap.renderPointLightShadow();
     } finally {
-      ShadowMap.renderEntitiesShadow = previousRenderEntitiesShadow;
       GL.UseProgram = previousUseProgram;
       GL.UnbindVAO = previousUnbindVAO;
       GL.BindVAO = previousBindVAO;
@@ -242,14 +242,13 @@ void describe('ShadowMap.renderPointLightShadow', () => {
 
     // 3 active slots × 6 faces each — each dlight gets its own independent
     // cube depth map instead of only the single strongest one casting a shadow.
-    assert.equal(renderEntitiesCalls.length, 18);
+    assert.deepEqual(collectCalls.map(([origin, distSq]) => [origin, distSq]), origins.map((origin, slot) => [origin, radii[slot] * radii[slot]]));
+    assert.equal(renderCalls.length, 18);
 
     for (let slot = 0; slot < 3; slot++) {
-      const slotCalls = renderEntitiesCalls.slice(slot * 6, slot * 6 + 6);
-      for (const call of slotCalls) {
-        assert.equal(call[1], true);
-        assert.equal(call[2], origins[slot]);
-        assert.equal(call[3], radii[slot] * radii[slot]);
+      for (const [, , isPointLight, lightOrigin] of renderCalls.slice(slot * 6, slot * 6 + 6)) {
+        assert.equal(isPointLight, true);
+        assert.equal(lightOrigin, origins[slot]);
       }
     }
   });
@@ -259,7 +258,6 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     const previousBindVAO = GL.BindVAO;
     const previousUnbindVAO = GL.UnbindVAO;
     const previousUseProgram = GL.UseProgram;
-    const previousRenderEntitiesShadow = ShadowMap.renderEntitiesShadow;
     const previousPointDepthCubes = ShadowMap.pointDepthCubes;
     const previousPointLightOrigins = ShadowMap.pointLightOrigins;
     const previousPointLightRadii = ShadowMap.pointLightRadii;
@@ -324,7 +322,7 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     GL.BindVAO = () => {};
     GL.UnbindVAO = () => {};
     GL.UseProgram = () => program as unknown as ReturnType<typeof GL.UseProgram>;
-    ShadowMap.renderEntitiesShadow = () => 0;
+    mock.method(ShadowMap, 'collectShadowCasters', () => new Map());
 
     ShadowMap.pointTarget = createFakeRenderTarget('shadow-point');
     ShadowMap.pointDepthCubes = [{}] as unknown as typeof ShadowMap.pointDepthCubes;
@@ -337,7 +335,6 @@ void describe('ShadowMap.renderPointLightShadow', () => {
     } finally {
       ShadowMap._submodelLeafFlags = null;
       ShadowMap._submodelLeafFlagsModel = null;
-      ShadowMap.renderEntitiesShadow = previousRenderEntitiesShadow;
       GL.UseProgram = previousUseProgram;
       GL.UnbindVAO = previousUnbindVAO;
       GL.BindVAO = previousBindVAO;
@@ -494,12 +491,12 @@ void describe('ShadowMap.buildPointFaceMatrix', () => {
 
 void describe('ShadowMap.selectPointLights', () => {
   /**
-   * Minimal duck-typed ClientDlight-like mock: only the fields read by
+   * Minimal duck-typed ClientDynamicLight-like mock: only the fields read by
    * selectPointLights() are populated.
    * @param origin
    * @param radius
    * @param color
-   * @returns A mock ClientDlight-like light.
+   * @returns A mock ClientDynamicLight-like light.
    */
   function createMockDlight(origin: Vector, radius: number, color: Vector = new Vector(1, 1, 1), entity = 0): object {
     return {
@@ -837,7 +834,7 @@ void describe('ShadowMap.updateTopDownMatrix', () => {
 void describe('ShadowMap.renderTopDownShadow', () => {
   /**
    * Builds a minimal mock gl/program pair sufficient for renderTopDownShadow
-   * and returns the recorded draw/renderEntitiesShadow calls.
+   * and returns the recorded draw calls.
    * @param onDrawArrays
    * @returns The mock GL context and shadow-brush program stub.
    */
@@ -875,14 +872,14 @@ void describe('ShadowMap.renderTopDownShadow', () => {
 
   void test('renders only entities, never world geometry, centered on the camera', () => {
     const previousGL = GL.gl;
-    const previousRenderEntitiesShadow = ShadowMap.renderEntitiesShadow;
     const previousRange = ShadowMap.range;
     const previousYaw = ShadowMap.yaw;
     const previousPitch = ShadowMap.pitch;
     const previousTopdownTarget = ShadowMap.topdownTarget;
 
     const drawCalls: Array<[number, number]> = [];
-    const renderEntitiesCalls: unknown[][] = [];
+    const collectCalls: unknown[][] = [];
+    const renderCalls: unknown[][] = [];
     const { mockGl } = createMockGl((_mode, first, count) => {
       drawCalls.push([first, count]);
     });
@@ -910,10 +907,11 @@ void describe('ShadowMap.renderTopDownShadow', () => {
     // The shadow pass calls only the context functions the mock has.
     GL.gl = mockGl as unknown as WebGL2RenderingContext;
     publishGlReady();
-    ShadowMap.renderEntitiesShadow = (...args) => {
-      renderEntitiesCalls.push(args);
-      return 0;
-    };
+    mock.method(ShadowMap, 'collectShadowCasters', (...args: unknown[]) => {
+      collectCalls.push(args);
+      return new Map();
+    });
+    mock.method(ShadowMap, 'renderShadowCasters', (...args: unknown[]) => { renderCalls.push(args); });
 
     ShadowMap.topdownTarget = createFakeRenderTarget('shadow-topdown');
     ShadowMap.range = createCvarStub(512);
@@ -925,7 +923,6 @@ void describe('ShadowMap.renderTopDownShadow', () => {
     try {
       ShadowMap.renderTopDownShadow(viewOrigin);
     } finally {
-      ShadowMap.renderEntitiesShadow = previousRenderEntitiesShadow;
       ShadowMap.range = previousRange;
       ShadowMap.yaw = previousYaw;
       ShadowMap.pitch = previousPitch;
@@ -946,11 +943,9 @@ void describe('ShadowMap.renderTopDownShadow', () => {
 
     // Entities are rendered once, centered on the camera with a
     // range²-based cutoff, and not flagged as a point-light pass.
-    assert.equal(renderEntitiesCalls.length, 1);
-    const [, isPointLight, cutoffOrigin, cutoffDistSq] = renderEntitiesCalls[0];
-    assert.equal(isPointLight, false);
-    assert.equal(cutoffOrigin, viewOrigin);
-    assert.equal(cutoffDistSq, 512 * 512);
+    assert.deepEqual(collectCalls, [[viewOrigin, 512 * 512]]);
+    assert.equal(renderCalls.length, 1);
+    assert.equal(renderCalls[0][2], false);
   });
 
   void test('does nothing when there is no worldmodel', () => {
@@ -1193,7 +1188,7 @@ void describe('ShadowMap.computeTopDownFootprint', () => {
 // of the shadow passes, is gone after a frame while the light fades for another fraction of a second: the flash was blocked
 // by the shooter's own model in some frames, and showed in others. Measured: the lit floor beside the player lost up to a
 // third of its light in the attack frames of the player model.
-void describe('ShadowMap.renderEntitiesShadow light owner', () => {
+void describe('ShadowMap.collectShadowCasters light owner', () => {
   const previousDrawEntities = rendererCvars.drawentities;
   let drawn: number[] = [];
   let restoreEngineMocks: () => void = () => {};
@@ -1224,20 +1219,27 @@ void describe('ShadowMap.renderEntitiesShadow light owner', () => {
    * @returns The numbers of the entities that were drawn as casters.
    */
   function cast(entities: ClientEdict[], lightOwner?: number): number[] {
-    restoreEngineMocks = installEngineMocks({ CL: { state: { clientEntities: { getVisibleEntities: () => entities } } } });
+    restoreEngineMocks = installEngineMocks({ CL: { state: { clientEntities: { iterateVisibleEntities: () => entities } } } });
     drawn = [];
 
-    ShadowMap.renderEntitiesShadow(new Float64Array(16), true, new Vector(0, 0, 0), 192 * 192, lightOwner);
+    const origin = new Vector(0, 0, 0);
+
+    ShadowMap.renderShadowCasters(ShadowMap.collectShadowCasters(origin, 192 * 192, lightOwner), new Float64Array(16), true, origin);
 
     return drawn;
   }
 
   beforeEach(() => {
     rendererCvars.drawentities = { value: 1 } as unknown as Cvar;
-    modelRendererRegistry.register({
-      getModelClass: () => AliasModel,
-      renderShadow: (_model: BaseModel, entity: ClientEdict) => { drawn.push(entity.num); },
-    } as unknown as ModelRenderer);
+    modelRendererRegistry.register(new (class extends ModelRenderer {
+      override getModelClass(): typeof BaseModel {
+        return AliasModel;
+      }
+
+      override renderShadow(_model: BaseModel, entity: ClientEdict): void {
+        drawn.push(entity.num);
+      }
+    })());
   });
 
   afterEach(() => {

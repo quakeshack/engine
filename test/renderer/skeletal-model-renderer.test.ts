@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 import Vector from '../../source/shared/Vector.ts';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
-import GL, { type GLProgramInfo, type GLTexture } from '../../source/engine/client/GL.ts';
+import GL, { ATTRIB_LOCATIONS, type GLProgramInfo, type GLTexture } from '../../source/engine/client/GL.ts';
 import type { ShadowRenderContext } from '../../source/engine/client/renderer/models/ModelRenderer.ts';
 import { SkeletalModelRenderer } from '../../source/engine/client/renderer/models/SkeletalModelRenderer.ts';
+import { SkeletalPoses } from '../../source/engine/client/renderer/models/SkeletalPoses.ts';
 import EntityLighting from '../../source/engine/client/renderer/lighting/EntityLighting.ts';
 import EnvProbes from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
@@ -28,7 +29,9 @@ import { createRecordingContext, type RecordingContext } from '../support/record
 import { JointAdjustments } from '../../source/engine/common/model/JointAdjustments.ts';
 
 const SQRT_HALF = Math.SQRT1_2;
-const VERTEX_FLOATS = 8;
+/** Bytes per vertex: position, texture coordinate, normal, four weights as floats, then four joints as 16-bit numbers. */
+const VERTEX_BYTES = 56;
+const MATRICES_PER_ROW = 512;
 const GL_TRIANGLES = 4;
 const GL_UNSIGNED_SHORT = 0x1403;
 
@@ -59,6 +62,7 @@ function createProgram(identifier: string, uniforms: readonly string[]): GLProgr
     tGlow: 1,
     tShirt: 2,
     tPants: 3,
+    tPoses: 17,
   };
 
   for (const uniform of uniforms) {
@@ -95,6 +99,7 @@ void describe('SkeletalModelRenderer', () => {
     context: GL.gl,
     programs: GL.programs,
     currentProgram: GL.currentProgram,
+    maxtexturesize: GL.maxtexturesize,
     interpolation: rendererCvars.interpolation,
     nocolors: rendererCvars.nocolors,
     notexture: DefaultTextures.notexture,
@@ -108,7 +113,7 @@ void describe('SkeletalModelRenderer', () => {
   /** The `mins` of every box the renderer asked the camera about. */
   const culledBoxes: number[][] = [];
   let restoreClientState: () => void = () => {};
-  let skinning: { mock: { callCount(): number } } = { mock: { callCount: () => 0 } };
+  let posing: { mock: { callCount(): number } } = { mock: { callCount: () => 0 } };
 
   /**
    * @param label How the texture shows in `bound`.
@@ -151,12 +156,86 @@ void describe('SkeletalModelRenderer', () => {
   }
 
   /**
-   * @returns The vertices of the last upload of skinned vertices (every upload of a float array), as a list.
+   * @returns The bind pose vertices of the model drawn last, as they were uploaded.
    */
-  function lastUploadedVertices(): Float32Array {
-    const uploads = recording.invocations('bufferData').filter((args) => args[1] instanceof Float32Array);
-    assert.ok(uploads.length > 0, 'no vertices were uploaded');
-    return uploads[uploads.length - 1][1] as Float32Array;
+  function uploadedVertices(): ArrayBuffer {
+    const upload = recording.invocations('bufferData').findLast((args) => args[1] instanceof ArrayBuffer);
+    assert.ok(upload, 'no vertices were uploaded');
+    return upload[1] as ArrayBuffer;
+  }
+
+  /**
+   * Replays the uploads to the pose texture and reads a matrix the way skeletal-pose.glsl does.
+   * @param index Index of the matrix.
+   * @returns Its three rows, four numbers each.
+   */
+  function poseMatrix(index: number): number[][] {
+    // only what the texture of the last texStorage2D holds: an upload to one it replaced is gone
+    const lastStorage = recording.log.findLastIndex((line) => line.startsWith('texStorage2D('));
+    const lost = recording.log.slice(0, lastStorage).filter((line) => line.startsWith('texSubImage2D(')).length;
+    const texelRow = index >> 9;
+    const texelColumn = (index & (MATRICES_PER_ROW - 1)) * 3;
+    let rows: number[][] | null = null;
+
+    for (const [, , left, top, width, height, , , data] of recording.invocations('texSubImage2D').slice(lost) as [number, number, number, number, number, number, number, number, Float32Array][]) {
+      assert.equal(left, 0);
+      assert.equal(data.length, width * height * 4, 'the data has the size the call says');
+
+      if (texelRow >= top && texelRow < top + height) {
+        const start = ((texelRow - top) * width + texelColumn) * 4;
+
+        rows = [0, 4, 8].map((row) => Array.from(data.subarray(start + row, start + row + 4)));
+      }
+    }
+
+    assert.ok(rows, `matrix ${index} was never uploaded`);
+
+    return rows;
+  }
+
+  /**
+   * @param rows A 3×4 matrix.
+   * @param point `x, y, z`.
+   * @returns The point moved by the matrix.
+   */
+  function transform(rows: number[][], point: number[]): number[] {
+    return rows.map((row) => row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]);
+  }
+
+  /**
+   * Skins a vertex as the vertex shader does, from what was uploaded.
+   * @param vertex The vertex.
+   * @param pose First matrix of the pose, that of the last draw of the view when left out.
+   * @returns Where it is in model space.
+   */
+  function skinnedPosition(vertex: number, pose = lastPose()): number[] {
+    const buffer = uploadedVertices();
+    const position = Array.from(new Float32Array(buffer, vertex * VERTEX_BYTES, 3));
+    const weights = new Float32Array(buffer, vertex * VERTEX_BYTES + 32, 4);
+    const joints = new Uint16Array(buffer, vertex * VERTEX_BYTES + 48, 4);
+    const result = [0, 0, 0];
+
+    for (let influence = 0; influence < 4; influence++) {
+      transform(poseMatrix(pose + 1 + joints[influence]), position).forEach((value, axis) => { result[axis] += value * weights[influence]; });
+    }
+
+    return result;
+  }
+
+  /**
+   * @returns The pose the last draw of the view was given.
+   */
+  function lastPose(): number {
+    return recording.invocations('uniform1i').filter((args) => args[0] === 'uPose').at(-1)![1] as number;
+  }
+
+  /**
+   * @param actual A position.
+   * @param expected Where it should be.
+   * @param epsilon The largest difference on an axis.
+   */
+  function assertPosition(actual: number[], expected: number[], epsilon = 1e-5): void {
+    actual.forEach((value, axis) => { assertNear(value, expected[axis], epsilon); });
   }
 
   /**
@@ -167,10 +246,41 @@ void describe('SkeletalModelRenderer', () => {
   }
 
   /**
-   * @returns How many times skinned vertices were uploaded.
+   * @param method A `create*` or `delete*` method of the context.
+   * @returns The labels of the objects the calls made or were given, sorted.
    */
-  function uploadCount(): number {
-    return recording.invocations('bufferData').filter((args) => args[1] instanceof Float32Array).length;
+  function objectLabels(method: string): string[] {
+    return recording.calls(method).map((call) => call.slice(call.indexOf('(') + 1, -1)).sort();
+  }
+
+  /**
+   * @returns The buffers, the vertex arrays and the textures deleted so far.
+   */
+  function deletedObjects(): string[][] {
+    return [objectLabels('deleteBuffer'), objectLabels('deleteVertexArray'), objectLabels('deleteTexture')];
+  }
+
+  /**
+   * The recording context numbers what it makes (`buffer 1`, `buffer 2`, ...) and does not log it, so the next object
+   * it hands out tells how many there were.
+   * @returns The buffers, the vertex arrays and the textures made so far, in the order of `deletedObjects`.
+   */
+  function createdObjects(): string[][] {
+    const next = [recording.gl.createBuffer(), recording.gl.createVertexArray(), recording.gl.createTexture()] as unknown as { label: string }[];
+
+    return next.map(({ label }) => {
+      const kind = label.slice(0, label.lastIndexOf(' '));
+      const count = Number(label.slice(kind.length + 1)) - 1;
+
+      return Array.from({ length: count }, (_unused, index) => `${kind} ${index + 1}`);
+    });
+  }
+
+  /**
+   * @returns How many times poses were sent to the texture.
+   */
+  function poseUploads(): number {
+    return recording.invocations('texSubImage2D').length;
   }
 
   /**
@@ -190,15 +300,6 @@ void describe('SkeletalModelRenderer', () => {
     return { lightSpaceMatrix: new Float64Array(16), casterFade: 1, isPointLight: true, pointLightOrigin: new Vector(), lightDirection: new Vector(0, 0, -1) };
   }
 
-  /**
-   * @param vertices The array uploaded.
-   * @param index The vertex.
-   * @returns Its `x, y, z`.
-   */
-  function positionOf(vertices: Float32Array, index: number): number[] {
-    return Array.from(vertices.subarray(index * VERTEX_FLOATS, index * VERTEX_FLOATS + 3));
-  }
-
   beforeEach(() => {
     recording = createRecordingContext();
     bound.length = 0;
@@ -208,11 +309,11 @@ void describe('SkeletalModelRenderer', () => {
     GL.gl = recording.gl;
     publishGlReady(recording.gl);
     GL.programs = [
-      createProgram('skeletal', ['uOrigin', 'uAngles', 'uLightVec', 'uDynamicLightVec', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uBloomEmissiveScale']),
-      createProgram('shadow-brush', ['uOrigin', 'uAngles', 'uLightSpaceMatrix']),
-      createProgram('shadow-point', ['uOrigin', 'uAngles', 'uLightSpaceMatrix']),
+      createProgram('skeletal', ['uPose', 'uOrigin', 'uAngles', 'uLightVec', 'uDynamicLightVec', 'uAmbientLight', 'uShadeLight', 'uDynamicShadeLight', 'uAlpha', 'uShirtColor', 'uPantsColor', 'uBloomEmissiveScale']),
+      createProgram('shadow-skeletal', ['uLightSpaceMatrix']),
     ];
     GL.currentProgram = null;
+    GL.maxtexturesize = 2048;
 
     rendererCvars.interpolation = { value: 1 } as unknown as Cvar;
     rendererCvars.nocolors = { value: 0 } as unknown as Cvar;
@@ -226,7 +327,8 @@ void describe('SkeletalModelRenderer', () => {
     });
     mock.method(EntityLighting, 'CalculateLightValues', () => [new Vector(), new Vector(), new Vector(), new Vector(), new Vector()]);
     mock.method(EnvProbes, 'bindEntity', () => {});
-    skinning = mock.method(SkeletalAnimation, 'skinMeshInto');
+    posing = mock.method(SkeletalAnimation, 'computePose');
+    SkeletalPoses.beginFrame();
   });
 
   afterEach(() => {
@@ -235,6 +337,7 @@ void describe('SkeletalModelRenderer', () => {
     GL.gl = previous.context;
     GL.programs = previous.programs;
     GL.currentProgram = previous.currentProgram;
+    GL.maxtexturesize = previous.maxtexturesize;
     rendererCvars.interpolation = previous.interpolation;
     rendererCvars.nocolors = previous.nocolors;
     DefaultTextures.notexture = previous.notexture;
@@ -244,22 +347,22 @@ void describe('SkeletalModelRenderer', () => {
   });
 
   void describe('skinning', () => {
-    void test('uploads the vertices skinned for the entity\'s frame, with texture coordinates and normals in place', async () => {
+    void test('gives the shader the pose of the entity\'s frame, and the bind pose with its texture coordinates and normals', async () => {
       // Frame 1 of the two-joint model turns `child` 90 degrees about Z; the places of the three vertices are worked
       // out by hand in `createTwoJointSpec`.
       const model = await loadModel();
 
       renderer.render(model, createEntity({ lerpFrame: [1, 1, 0], frame: 1 }), 0);
 
-      const vertices = lastUploadedVertices();
-      assert.equal(vertices.length, 3 * VERTEX_FLOATS);
-      [[9, 0, 0], [0, 1, 0], [7.5, -2.5, 0]].forEach((expected, index) => {
-        positionOf(vertices, index).forEach((value, axis) => { assertNear(value, expected[axis], 1e-5); });
-      });
-      assert.deepEqual(Array.from(vertices.subarray(3, 5)), [0, 0]);
-      assert.deepEqual(Array.from(vertices.subarray(VERTEX_FLOATS + 3, VERTEX_FLOATS + 5)), [1, 0]);
-      assert.deepEqual(Array.from(vertices.subarray(2 * VERTEX_FLOATS + 3, 2 * VERTEX_FLOATS + 5)), [0, 1]);
-      assert.deepEqual(Array.from(vertices.subarray(5, 8)), [0, 0, 1]);
+      [[9, 0, 0], [0, 1, 0], [7.5, -2.5, 0]].forEach((expected, vertex) => { assertPosition(skinnedPosition(vertex), expected); });
+
+      const vertices = uploadedVertices();
+      const texcoords = [0, 1, 2].map((vertex) => Array.from(new Float32Array(vertices, vertex * VERTEX_BYTES + 12, 2)));
+      const normals = [0, 1, 2].map((vertex) => Array.from(new Float32Array(vertices, vertex * VERTEX_BYTES + 20, 3)));
+
+      assert.equal(vertices.byteLength, 3 * VERTEX_BYTES);
+      assert.deepEqual(texcoords, [[0, 0], [1, 0], [0, 1]]);
+      assert.deepEqual(normals, [[0, 0, 1], [0, 0, 1], [0, 0, 1]]);
     });
 
     void test('blends the two frames of the entity\'s interpolated frame', async () => {
@@ -268,7 +371,7 @@ void describe('SkeletalModelRenderer', () => {
       renderer.render(model, createEntity({ lerpFrame: [0, 1, 0.5], frame: 1 }), 0);
 
       // Halfway through the turn the vertex on `child` is 45 degrees round its joint at (10, 0, 0).
-      const [x, y] = positionOf(lastUploadedVertices(), 0);
+      const [x, y] = skinnedPosition(0);
       assertNear(x, 10 - SQRT_HALF, 1e-5);
       assertNear(y, SQRT_HALF, 1e-5);
     });
@@ -279,7 +382,7 @@ void describe('SkeletalModelRenderer', () => {
 
       renderer.render(model, createEntity({ lerpFrame: [0, 1, 0.5], frame: 1 }), 0);
 
-      positionOf(lastUploadedVertices(), 0).forEach((value, axis) => { assertNear(value, [9, 0, 0][axis], 1e-5); });
+      assertPosition(skinnedPosition(0), [9, 0, 0]);
     });
 
     void test('shows the plain frame during a muzzle flash, where alias models do not blend either', async () => {
@@ -287,7 +390,7 @@ void describe('SkeletalModelRenderer', () => {
 
       renderer.render(model, createEntity({ lerpFrame: [0, 1, 0.5], frame: 1 }, { effects: effect.EF_MUZZLEFLASH }), 0);
 
-      positionOf(lastUploadedVertices(), 0).forEach((value, axis) => { assertNear(value, [9, 0, 0][axis], 1e-5); });
+      assertPosition(skinnedPosition(0), [9, 0, 0]);
     });
 
     void describe('playing a sequence', () => {
@@ -314,7 +417,7 @@ void describe('SkeletalModelRenderer', () => {
         // the frame it would follow without the sequence is 1, the turned one, so a result of any other proves the sequence
         renderer.render(model, createEntity({ lerpFrame: [1, 1, 0], frame: 1 }, overrides), 0);
 
-        return positionOf(lastUploadedVertices(), 0);
+        return skinnedPosition(0);
       }
 
       void test('shows the pose the sequence is at, from the entity\'s animtime, blending towards the next frame', async () => {
@@ -368,13 +471,16 @@ void describe('SkeletalModelRenderer', () => {
       });
     });
 
-    void test('does not skin or draw an entity that is outside the view', async () => {
+    void test('does not pose or draw an entity that is outside the view', async () => {
       culled = true;
       const model = await loadModel();
 
-      renderer.render(model, createEntity({ frame: 1 }), 0);
+      const entity = createEntity({ frame: 1 }, { model });
 
-      assert.equal(skinning.mock.callCount(), 0);
+      renderer.prepareEntities([entity]);
+      renderer.render(model, entity, 0);
+
+      assert.equal(posing.mock.callCount(), 0);
       assert.equal(recording.invocations('drawElements').length, 0);
     });
 
@@ -404,86 +510,91 @@ void describe('SkeletalModelRenderer', () => {
       assert.deepEqual(Array.from(uploaded[2] as ArrayLike<number>).map((value) => Math.round(value * 1e6) / 1e6), rotationMatrix.map((value) => Math.round(value * 1e6) / 1e6));
     });
 
-    void test('skins an entity once for the frame, and its shadow passes upload the same vertices again', async () => {
+    void test('poses an entity once a frame, for its shadows and the view alike', async () => {
       const model = await loadModel();
-      const entity = createEntity({ lerpFrame: [0, 1, 0.25], frame: 1 });
+      const entity = createEntity({ lerpFrame: [0, 1, 0.25], frame: 1 }, { model });
 
+      renderer.prepareShadowCasters([entity]);
+      renderer.renderShadowCasters([entity], shadowPass());
+      renderer.prepareEntities([entity]);
       renderer.render(model, entity, 0);
-      renderer.renderShadow(model, entity, shadowPass());
-      renderer.renderShadow(model, entity, { ...shadowPass(), isPointLight: false });
 
-      assert.equal(skinning.mock.callCount(), 1);
-      assert.equal(uploadCount(), 3, 'every pass has to upload them to the one vertex buffer');
+      assert.equal(posing.mock.callCount(), 1);
+      assert.equal(poseUploads(), 1);
     });
 
-    void test('skins again when the entity\'s frame changed', async () => {
+    void test('poses it again in the next frame', async () => {
       const model = await loadModel();
-      const lerpFrame: [number, number, number] = [0, 1, 0.25];
+      const lerpFrame: [number, number, number] = [0, 0, 0];
       const entity = createEntity({ lerpFrame, frame: 1 });
 
       renderer.render(model, entity, 0);
-      lerpFrame[2] = 0.75;
+      SkeletalPoses.beginFrame();
+      lerpFrame[0] = lerpFrame[1] = 1;
       renderer.render(model, entity, 0);
 
-      assert.equal(skinning.mock.callCount(), 2);
+      assertPosition(skinnedPosition(0), [9, 0, 0]);
     });
 
-    void test('keeps the pose of each entity that uses the same model apart', async () => {
-      // Entities share a model's GL buffers but not their skinning: an entity must not draw another one's pose.
+    void test('uploads the poses of the entities it is told about in one go', async () => {
+      const model = await loadModel();
+      const entities = [0, 1, 0].map((frame) => createEntity({ lerpFrame: [frame, frame, 0], frame }, { model }));
+
+      renderer.prepareEntities(entities);
+      entities.forEach((entity) => { renderer.render(model, entity, 0); });
+
+      assert.equal(poseUploads(), 1);
+    });
+
+    void test('keeps the poses apart of entities that use the same model, drawn one by one', async () => {
+      // The second pose is uploaded after the first was drawn, into the same row of the texture.
       const model = await loadModel();
       const first = createEntity({ lerpFrame: [0, 0, 0], frame: 0 });
       const second = createEntity({ lerpFrame: [1, 1, 0], frame: 1 });
 
       renderer.render(model, first, 0);
-      const firstVertices = Array.from(lastUploadedVertices());
+      const firstPose = lastPose();
       renderer.render(model, second, 0);
-      renderer.render(model, first, 0);
+      const secondPose = lastPose();
 
-      assert.deepEqual(Array.from(lastUploadedVertices()), firstVertices);
-      assert.equal(skinning.mock.callCount(), 2, 'the first entity\'s second draw reuses its own skinning');
+      assertPosition(skinnedPosition(0, firstPose), [10, 1, 0]);
+      assertPosition(skinnedPosition(0, secondPose), [9, 0, 0]);
     });
 
-    void test('skins again when the joint rotations of the entity change, and only then', async () => {
+    void test('has a place for every pose of a horde, over the end of a row and beyond the first texture', async () => {
+      // Three matrices each: pose 170 begins on the last but one of a row (512), and 3000 poses need 9000 matrices, more
+      // than the 8192 the texture starts with. The first ones were uploaded to the smaller texture already.
+      const model = await loadModel();
+      const entities = Array.from({ length: 3000 }, (_, index) => createEntity({ lerpFrame: [index % 2, index % 2, 0], frame: index % 2 }, { model }));
+      const poses = new Set<number>();
+
+      renderer.prepareEntities(entities.slice(0, 200));
+      renderer.prepareEntities(entities);
+
+      for (const index of [0, 1, 170, 171, 2730, 2731, 2999]) {
+        renderer.render(model, entities[index], 0);
+        poses.add(lastPose());
+        assertPosition(skinnedPosition(0), index % 2 === 0 ? [10, 1, 0] : [9, 0, 0]);
+      }
+
+      assert.equal(poses.size, 7);
+    });
+
+    void test('turns the vertices with the joint rotations of the entity', async () => {
       const model = await loadModel();
       const adjustments = new JointAdjustments(model.jointCount);
       const entity = createEntity({ lerpFrame: [0, 0, 0], frame: 0 }, { jointAdjustments: adjustments });
 
-      renderer.render(model, entity, 0);
-      const plain = positionOf(lastUploadedVertices(), 0);
-      renderer.render(model, entity, 0);
-      assert.equal(skinning.mock.callCount(), 1, 'nothing changed');
-
       adjustments.setAngles(0, new Vector(0, 90, 0));
       renderer.render(model, entity, 0);
-      const turned = positionOf(lastUploadedVertices(), 0);
-      renderer.render(model, entity, 0);
 
-      assert.equal(skinning.mock.callCount(), 2);
-      assert.ok(Math.hypot(turned[0]! - plain[0]!, turned[1]! - plain[1]!, turned[2]! - plain[2]!) > 1, 'the vertex moved with the turned root');
+      // a quarter turn of the root takes (10, 1, 0) to (-1, 10, 0)
+      assertPosition(skinnedPosition(0), [-1, 10, 0]);
     });
 
-    void test('skins again when the entity gets another set of joint rotations that has the same version', async () => {
-      const model = await loadModel();
-      const first = new JointAdjustments(model.jointCount);
-      first.setAngles(0, new Vector(0, 90, 0));
-      const second = new JointAdjustments(model.jointCount);
-      second.setAngles(0, new Vector(0, 45, 0));
-      assert.equal(first.version, second.version, 'the premise: one change each');
-      const entity = createEntity({ lerpFrame: [0, 0, 0], frame: 0 }, { jointAdjustments: first });
-
-      renderer.render(model, entity, 0);
-      const ninety = positionOf(lastUploadedVertices(), 0);
-      Object.assign(entity, { jointAdjustments: second });
-      renderer.render(model, entity, 0);
-      const fortyFive = positionOf(lastUploadedVertices(), 0);
-
-      assert.equal(skinning.mock.callCount(), 2);
-      assert.ok(Math.hypot(ninety[0]! - fortyFive[0]!, ninety[1]! - fortyFive[1]!, ninety[2]! - fortyFive[2]!) > 1);
-    });
-
-    void test('skins afresh when the entity gets another model in the same frame', async () => {
+    void test('poses afresh when the entity gets another model in the same frame', async () => {
       // A game may swap an entity's model without touching its frame (a weapon pickup becoming another weapon); the
-      // cached vertices belong to the old model's mesh.
+      // pose that was made belongs to the old model's joints.
       const first = await loadModel();
       const second = await loadModel(createTwoJointSpec({ positions: [20, 2, 0, 0, 2, 0, 10, 0, 0] }));
       const entity = createEntity({ lerpFrame: [1, 1, 0], frame: 1 });
@@ -492,16 +603,21 @@ void describe('SkeletalModelRenderer', () => {
       renderer.render(second, entity, 0);
 
       // (20, 2, 0) is 10 right of and 2 above the joint at (10, 0, 0); a quarter turn takes it to (8, 10, 0).
-      positionOf(lastUploadedVertices(), 0).forEach((value, axis) => { assertNear(value, [8, 10, 0][axis], 1e-5); });
+      assertPosition(skinnedPosition(0), [8, 10, 0]);
     });
 
     void test('draws nothing for a model without mesh data, as the server realm loads it', async () => {
       const model = await new IQMLoader(createModelLoadContext({ loadRenderData: false })).load(buildIqm(createTwoJointSpec()), 'progs/server.iqm');
 
-      renderer.render(model, createEntity(), 0);
-      renderer.renderShadow(model, createEntity(), shadowPass());
+      const entity = createEntity({}, { model });
+
+      renderer.prepareEntities([entity]);
+      renderer.render(model, entity, 0);
+      renderer.prepareShadowCasters([entity]);
+      renderer.renderShadowCasters([entity], shadowPass());
 
       assert.equal(recording.invocations('drawElements').length, 0);
+      assert.equal(recording.invocations('drawElementsInstanced').length, 0);
       assert.equal(indexBufferUploads(), 0);
     });
   });
@@ -575,6 +691,55 @@ void describe('SkeletalModelRenderer', () => {
       renderer.render(model, createEntity(), 0);
 
       assert.equal(indexBufferUploads(), 1);
+    });
+
+    void test('deletes every GL object it made when the context is shut down, and makes them again for the next draw', async () => {
+      // `GL.Init` gets the same context from the canvas again, so what a shutdown only forgets stays allocated in it:
+      // the pose texture, the instance buffer of the shadow draws and the buffers and vertex arrays of each mesh.
+      const model = await loadModel();
+      const other = await loadModel(createTwoMaterialSpec());
+      const casters = [createEntity({}, { model }), createEntity({}, { model: other })];
+
+      renderer.render(model, createEntity(), 0);
+      renderer.prepareShadowCasters(casters);
+      renderer.renderShadowCasters(casters, shadowPass());
+
+      // per mesh a vertex and an index buffer, and the instance buffer; per mesh a vertex array for the view and one
+      // for the shadow draws; the pose texture
+      const created = createdObjects();
+      assert.deepEqual(created.map((labels) => labels.length), [5, 4, 1]);
+
+      eventBus.publish('gl.shutdown');
+
+      assert.deepEqual(deletedObjects(), created, 'each object is deleted, and none twice');
+
+      recording = createRecordingContext();
+      GL.gl = recording.gl;
+      publishGlReady(recording.gl);
+      SkeletalPoses.beginFrame();
+      renderer.render(model, createEntity(), 0);
+      renderer.prepareShadowCasters(casters);
+      renderer.renderShadowCasters(casters, shadowPass());
+
+      assert.deepEqual(createdObjects().map((labels) => labels.length), [5, 4, 1], 'everything is made again');
+      assert.equal(recording.invocations('drawElementsInstanced').length, 2);
+      assert.deepEqual(deletedObjects(), [[], [], []]);
+    });
+
+    void test('does not delete the GL objects of a model a second time when the context is shut down after the model was dropped', async () => {
+      const model = await loadModel();
+
+      renderer.render(model, createEntity(), 0);
+      renderer.cleanupModel(model);
+
+      const afterCleanup = deletedObjects();
+
+      // a vertex and an index buffer, two vertex arrays
+      assert.deepEqual(afterCleanup.slice(0, 2).map((labels) => labels.length), [2, 2]);
+
+      eventBus.publish('gl.shutdown');
+
+      assert.deepEqual(deletedObjects().slice(0, 2), afterCleanup.slice(0, 2));
     });
 
     void test('blends only in the translucent pass, with the entity\'s alpha', async () => {
@@ -655,19 +820,59 @@ void describe('SkeletalModelRenderer', () => {
   });
 
   void describe('shadows', () => {
-    void test('draws every triangle with the shadow program of the pass, whatever the materials', async () => {
+    /**
+     * @returns Per instanced draw, the poses its instances read: the numbers from where the draw pointed the attribute.
+     */
+    function instancedPoses(): number[][] {
+      const uploaded = recording.invocations('bufferData').findLast((args) => args[1] instanceof Float32Array)![1] as Float32Array;
+      const offsets = recording.invocations('vertexAttribPointer').filter((args) => args[0] === ATTRIB_LOCATIONS.aPose).map((args) => args[5] as number);
+
+      return recording.invocations('drawElementsInstanced').map((args, draw) => {
+        const first = offsets[draw] / Float32Array.BYTES_PER_ELEMENT;
+
+        return Array.from(uploaded.subarray(first, first + (args[4] as number)));
+      });
+    }
+
+    void test('draws the casters of a mesh together, every triangle whatever the materials, each at its own place and pose', async () => {
       const model = await loadModel(createTwoMaterialSpec());
-      const entity = createEntity();
+      const other = await loadModel();
+      const casters = [
+        createEntity({ lerpFrame: [0, 0, 0] }, { model }),
+        createEntity({ lerpFrame: [0, 0, 0] }, { model: other }),
+        createEntity({ lerpFrame: [1, 1, 0], frame: 1 }, { model }),
+      ];
 
-      renderer.renderShadow(model, entity, shadowPass());
-      GL.currentProgram = null;
-      renderer.renderShadow(model, entity, { ...shadowPass(), isPointLight: false });
+      // a quarter turn to the left at (100, 0, 0)
+      Object.assign(casters[2].lerp, { origin: new Vector(100, 0, 0), rotationMatrix: new Vector(0, 90, 0).toRotationMatrix() });
+      renderer.prepareShadowCasters(casters);
+      renderer.renderShadowCasters(casters, shadowPass());
 
-      assert.deepEqual(recording.invocations('drawElements'), [
-        [GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0],
-        [GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0],
+      assert.deepEqual(recording.invocations('drawElementsInstanced'), [
+        [GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0, 2],
+        [GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0, 1],
       ]);
-      assert.deepEqual(recording.calls('useProgram'), ['useProgram(program shadow-point)', 'useProgram(program shadow-brush)']);
+
+      const worldPositions = instancedPoses().map((poses) => poses.map((pose) => transform(poseMatrix(pose), skinnedPosition(0, pose))));
+
+      // the vertex on `child` is at (10, 1, 0) in frame 0 and at (9, 0, 0) in frame 1, the entities stand at (10, 20, 30)
+      assertPosition(worldPositions[0][0], [20, 21, 30]);
+      assertPosition(worldPositions[0][1], [100, 9, 0]);
+      assertPosition(worldPositions[1][0], [20, 21, 30]);
+    });
+
+    void test('draws the casters into the next map of the light without uploading anything again', async () => {
+      const model = await loadModel();
+      const casters = [createEntity({}, { model }), createEntity({}, { model })];
+
+      renderer.prepareShadowCasters(casters);
+      renderer.renderShadowCasters(casters, shadowPass());
+      const uploads = recording.invocations('bufferData').length;
+      renderer.renderShadowCasters(casters, shadowPass());
+
+      assert.equal(recording.invocations('drawElementsInstanced').length, 2);
+      assert.equal(recording.invocations('bufferData').length, uploads);
+      assert.equal(poseUploads(), 1);
     });
   });
 });

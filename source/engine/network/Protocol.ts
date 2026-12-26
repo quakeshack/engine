@@ -1,11 +1,16 @@
 import Vector from '../../shared/Vector.ts';
 
-export const version = 45;
+export const version = 50;
 
+/** How many datagrams to a client the server remembers until they are acknowledged (`DatagramLog`), a power of two. */
 export const update_backup = 64;
 export const update_mask = update_backup - 1;
 
 export enum u {
+  /**
+   * The entity is new to the client, or another one has its number now: everything the client holds under the number is
+   * freed, and the rest of the update is what differs from an empty entity. An empty name comes with a removal (`free`).
+   */
   classname = 1 << 0,
   origin1 = 1 << 1,
   origin2 = 1 << 2,
@@ -26,6 +31,12 @@ export enum u {
   sequence = 1 << 16,
   /** A `uint16` parent entity number (0 detaches) and a signed short tag index follow (`ServerMessages.writeDeltaEntity`). Added in protocol 45. */
   attachment = 1 << 17,
+  /**
+   * The game's own fields follow last: a byte for the class they belong to (its place in the list of `svc.serverdata`),
+   * the bits of the fields, as wide as that class needs, and their values. The class is named because the client may not
+   * have the update that said what the entity is. Added in protocol 49.
+   */
+  gameFields = 1 << 18,
 }
 
 /** Which fields of the sequence block follow, in this order. Sent after `u.sequence` and in `svc_spawnstatic`. */
@@ -48,12 +59,10 @@ export enum su {
   velocity2 = 1 << 6,
   velocity3 = 1 << 7,
   moveack = 1 << 8,
-  items = 1 << 9,
+  // 1 << 9 was items: a game sends its status bar data as clientdata fields.
   onground = 1 << 10,
   inwater = 1 << 11,
-  weaponframe = 1 << 12,
-  armor = 1 << 13,
-  weapon = 1 << 14,
+  // 1 << 12 to 1 << 14 were weaponframe, armor and weapon, as items above.
 }
 
 export const CMD_BUFFER_SIZE = 64;
@@ -61,17 +70,24 @@ export const CMD_BUFFER_MASK = CMD_BUFFER_SIZE - 1;
 
 export const default_viewheight = 22;
 
+/**
+ * The server's messages to the client. A number no line names was never sent by this engine (some are QuakeWorld's);
+ * a comment names a message an earlier protocol retired. Each number names one message.
+ */
 export const svc = Object.freeze({
-  null: 0,
   nop: 1,
   disconnect: 2,
-  updatestat: 3,
+  // 3 was updatestat: a game sends its stats as clientdata fields or client events.
   version: 4,
   setview: 5,
   sound: 6,
   time: 7,
   print: 8,
   stufftext: 9,
+  /**
+   * A serial byte, then the angles. Repeated in every datagram until one arrived (`PendingResends.turn`); the client applies
+   * each serial once. The serial was added in protocol 49.
+   */
   setangle: 10,
   serverdata: 11,
   lightstyle: 12,
@@ -83,63 +99,50 @@ export const svc = Object.freeze({
   particle: 18,
   damage: 19,
   spawnstatic: 20,
-  spawnbinary: 21,
   spawnbaseline: 22,
-  temp_entity: 23,
+  // 23 was temp_entity until protocol 45; a game sends its effects as client events and draws them with `ClientEngineAPI.Effects`.
   setpause: 24,
   signonnum: 25,
   centerprint: 26,
-  killedmonster: 27,
-  foundsecret: 28,
+  // 27 and 28 were killedmonster and foundsecret: a game counts them itself and tells its clients.
   spawnstaticsound: 29,
   intermission: 30,
   finale: 31,
   cdtrack: 32,
-  sellscreen: 33,
+  // 33 was sellscreen until protocol 46: a game shows its own sell screen, with a client event.
   cutscene: 34,
-  smallkick: 34,
-  bigkick: 35,
-  updateping: 36,
-  updateentertime: 7,
-  updatestatlong: 8,
-  muzzleflash: 39,
-  updateuserinfo: 0,
-  download: 41,
   playerinfo: 42,
-  nails: 43,
-  chokecount: 44,
-  modellist: 45,
-  soundlist: 46,
-  packetentities: 47,
   deltapacketentities: 48,
-  maxspeed: 49,
-  entgravity: 50,
-  setinfo: 51,
-  serverinfo: 52,
-  updatepl: 53,
+  /** Somebody talks (`VoiceMessage`), in an unreliable message without `datagram`. FTE's number. Added in protocol 50. */
+  voicechat: 84,
   updatepings: 101,
-  loadsound: 102,
+  // 102 was loadsound until protocol 46: a model or sound precached during play is `precache` now.
   chatmsg: 103,
-  obituary: 104,
-  /** Reserved, nothing sends or reads it: the movement variables travel as `cvar` like every other server cvar. */
-  pmovevars: 105,
   cvar: 106,
   changelevel: 107,
   clientevent: 108,
-  gamestateupdate: 109,
-  clientstateupdate: 110,
   setportalstate: 111,
+  /** A model or sound the server precached while its map runs (`PrecacheMessage`). */
+  precache: 112,
+  /**
+   * The sequence of a datagram, its first message (`DatagramAcks`). A message without it came reliably, or carries voice
+   * only (`voicechat`). Added in protocol 49.
+   */
+  datagram: 113,
 } as const);
 
 export enum clc {
   nop = 1,
   disconnect = 2,
+  /** The newest commands of the player (`MoveMessage`). One command without the ones before it until protocol 49. */
   move = 3,
   stringcmd = 4,
   rconcmd = 5,
-  delta = 6,
-  qwmove = 7,
-  sync = 8,
+  // 8 was sync until protocol 49: the server takes the ping from the acknowledged datagrams.
+  /** Which datagrams the client took (`DatagramAcks`). Added in protocol 49. */
+  ack = 9,
+  /** The player talks (`VoiceMessage`). FTE's number. Added in protocol 50. */
+  voicechat = 83,
 }
 
 export const serializableTypes = Object.freeze({
@@ -155,23 +158,6 @@ export const serializableTypes = Object.freeze({
   short: 9,
   byte: 10,
 } as const);
-
-export enum te {
-  spike = 0,
-  superspike = 1,
-  gunshot = 2,
-  explosion = 3,
-  tarexplosion = 4,
-  lightning1 = 5,
-  lightning2 = 6,
-  wizspike = 7,
-  knightspike = 8,
-  lightning3 = 9,
-  lavasplash = 10,
-  teleport = 11,
-  explosion2 = 12,
-  beam = 13,
-}
 
 export enum button {
   attack = 1,

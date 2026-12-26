@@ -237,6 +237,35 @@ void describe('Lightgrid', () => {
       }
     });
 
+    void test('finds the corners of a cell where it finds the points, also where the cell reaches over a leaf or the grid', () => {
+      // eight leafs of 2x2x2 points around the middle of a 4x4x4 grid, every point its own color
+      const leafs = Array.from({ length: 8 }, (_leaf, index) => ({
+        mins: [(index >> 2) * 2, ((index >> 1) & 1) * 2, (index & 1) * 2] as const,
+        size: [2, 2, 2] as const,
+        points: Array.from({ length: 8 }, (_point, point) => (point === index ? null : [{ stylenum: index, rgb: [point, 0, 0] as const }])),
+      }));
+      const { grid } = parse(encodeLightgridLump({
+        step: [1, 1, 1],
+        size: [4, 4, 4],
+        mins: [0, 0, 0],
+        numstyles: 8,
+        rootnode: 0,
+        nodes: [{ mid: [2, 2, 2], child: leafs.map((_leaf, index) => LGNODE_LEAF | index) }],
+        leafs,
+      }));
+      const corners = new Int32Array(8);
+
+      for (let cell = 0; cell < 6 * 6 * 6; cell++) {
+        const [x, y, z] = [cell % 6 - 1, Math.floor(cell / 6) % 6 - 1, Math.floor(cell / 36) - 1];
+
+        grid!.findCellInto(corners, x, y, z);
+
+        const expected = [0, 1, 2, 3, 4, 5, 6, 7].map((corner) => grid!.findPoint(x + (corner & 1), y + ((corner >> 1) & 1), z + (corner >> 2)));
+
+        assert.deepEqual([...corners], expected, `cell ${x} ${y} ${z}`);
+      }
+    });
+
     void test('marks a point without data with the missing count', () => {
       const { grid } = parse(encodeLightgridLump(singleLeafLightgrid([1, 1, 1], [null])));
 

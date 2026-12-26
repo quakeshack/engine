@@ -1,6 +1,7 @@
 import { K } from '../../shared/Keys.ts';
 import Q from '../../shared/Q.ts';
 import { eventBus } from '../common/EventBus.ts';
+import type { ConsoleSeverity } from '../../shared/EngineEvents.ts';
 import Tools from './Tools.ts';
 import IN from './IN.ts';
 import { KeyDestination } from './Key.ts';
@@ -13,6 +14,7 @@ import Host from '../common/Host.ts';
 import ClientHost from './ClientHost.ts';
 import Key from './Key.ts';
 import { com } from './PageServices.ts';
+import { SysError } from '../common/Errors.ts';
 
 interface LegacyWheelEvent extends Event {
   readonly wheelDeltaY: number;
@@ -293,7 +295,7 @@ function unregisterWindowListeners(): void {
 function getRequiredElement(id: string): HTMLElement {
   const element = document.getElementById(id);
   if (element === null) {
-    throw new Error(`Missing required element #${id}`);
+    throw new SysError(`Missing required element #${id}`);
   }
   return element;
 }
@@ -330,11 +332,11 @@ export default class Sys {
     const consoleElement = getRequiredElement('console');
 
     // make sure we print from the console to the HTML console
-    eventBus.subscribe('console.print-line', (line: string) => {
+    eventBus.subscribe('console.print-line', (line: string, severity: ConsoleSeverity) => {
       const listItem = document.createElement('li');
       listItem.textContent = line;
       consoleElement.appendChild(listItem);
-      console.info(line);
+      Sys.#printToDevTools(line, severity);
 
       // limit the raw console to 40 entries
       if (consoleElement.childNodes.length > 40) {
@@ -387,20 +389,29 @@ export default class Sys {
 
     document.body.style.cursor = 'auto';
 
-    if (com.registered?.value !== 0) {
-      // document.getElementById('end2').style.display = 'inline';
-      // parent.unloadContainer();
-    } else {
-      // document.getElementById('end1').style.display = 'inline';
-      // parent.unloadContainer();
-    }
-
     Sys.Print('Sys.Quit: finished, thank you for playing!\n');
   }
 
   static Print(text: string): void {
     // by this time we feed the Sys.Print into the event bus
-    eventBus.publish('console.print-line', text);
+    eventBus.publish('console.print-line', text, 'info');
+  }
+
+  /**
+   * Prints a console line to the browser's developer tools, on the channel for its severity.
+   */
+  static #printToDevTools(line: string, severity: ConsoleSeverity): void {
+    switch (severity) {
+      case 'warning':
+        console.warn(line);
+        break;
+      case 'error':
+        console.error(line);
+        break;
+      default:
+        console.info(line);
+        break;
+    }
   }
 
   static FloatTime(): number {

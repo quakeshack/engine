@@ -1,11 +1,11 @@
-import type { BaseEntity, ServerEdict } from '../Edict.ts';
+import type { ServerEdict } from '../Edict.ts';
 
 import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import { Octree } from '../../../shared/Octree.ts';
 import type { CollisionModelSource } from '../../common/CollisionModelSource.ts';
 import { EntityHulls } from '../../common/collision/EntityHulls.ts';
-import { BrushModel } from '../../common/Mod.ts';
+import { BrushModel } from '../../common/model/BSP.ts';
 import type Server from '../Server.ts';
 
 /**
@@ -14,7 +14,7 @@ import type Server from '../Server.ts';
  */
 export class ServerArea {
   tree: Octree<ServerEdict> | null = null;
-  readonly _modelSource: CollisionModelSource;
+  readonly _modelSource: CollisionModelSource<ServerEdict>;
   /** The hulls to clip against for the entities of this server. */
   readonly hulls: EntityHulls;
   readonly sv: Server;
@@ -23,7 +23,7 @@ export class ServerArea {
    * @param sv The server this area belongs to.
    * @param modelSource Runtime model resolver.
    */
-  constructor(sv: Server, modelSource: CollisionModelSource) {
+  constructor(sv: Server, modelSource: CollisionModelSource<ServerEdict>) {
     this.sv = sv;
     this._modelSource = modelSource;
     this.hulls = new EntityHulls(modelSource);
@@ -35,7 +35,7 @@ export class ServerArea {
    * @param modelIndex Precached model index.
    * @returns Resolved model, if any.
    */
-  _getModelByIndex(modelIndex: number): ReturnType<CollisionModelSource['getModelByIndex']> {
+  _getModelByIndex(modelIndex: number): ReturnType<CollisionModelSource<ServerEdict>['getModelByIndex']> {
     return this._modelSource.getModelByIndex(modelIndex);
   }
 
@@ -131,7 +131,8 @@ export class ServerArea {
   }
 
   /**
-   * Iterates all trigger edicts that potentially overlap the provided entity.
+   * Touches every trigger the entity overlaps. A touch can move or remove the entity and the other triggers (a
+   * teleporter, a trigger that fires once), so each trigger is checked again when its turn comes.
    * @param ent Subject edict.
    */
   touchLinks(ent: ServerEdict): void {
@@ -147,24 +148,23 @@ export class ServerArea {
     const absmin = entity.absmin;
     const absmax = entity.absmax;
 
-    for (const touch of activeTree.queryAABB(absmin, absmax)) {
+    for (const touch of activeTree.getItemsInAABB(absmin, absmax)) {
       if (touch === ent) {
         continue;
       }
 
-      const touchEntity = touch.entity as (BaseEntity & {
-        solid: Defs.solid;
-        touch?: (this: BaseEntity, other: BaseEntity | null) => void;
-      }) | null;
+      const touchEntity = touch.entity;
 
       if (touchEntity === null || !touchEntity.touch || touchEntity.solid !== Defs.solid.SOLID_TRIGGER) {
         continue;
       }
 
-      const touchFn = touchEntity.touch;
+      if (!absmin.lte(touchEntity.absmax) || !absmax.gte(touchEntity.absmin)) {
+        continue;
+      }
 
       gameAPI.time = this.sv.server.time;
-      touchFn.call(touchEntity, !ent.isFree() ? ent.entity : null);
+      touchEntity.touch(!ent.isFree() ? ent.entity : null);
     }
   }
 
@@ -192,7 +192,7 @@ export class ServerArea {
     }
 
     console.assert(ent.entity !== null);
-    const entity = ent.entity! as BaseEntity;
+    const entity = ent.entity!;
     const nodes = worldmodel.nodeTable;
 
     const sides = Vector.boxOnPlaneSide(entity.absmin, entity.absmax, worldmodel.planes[nodes.planeNums[reference]]);
@@ -218,7 +218,7 @@ export class ServerArea {
     }
 
     console.assert(ent.entity !== null);
-    const entity = ent.entity! as BaseEntity;
+    const entity = ent.entity!;
 
     this.unlinkEdict(ent);
 
@@ -227,14 +227,11 @@ export class ServerArea {
 
     this._computeEntityBounds(ent, absmin, absmax);
 
-    if (this.sv.server.gameCapabilities.includes(Defs.gameCapabilities.CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK)) {
-      absmin.add(new Vector(-1.0, -1.0, -1.0));
-      absmax.add(new Vector(1.0, 1.0, 1.0));
+    const padding = entity.linkPadding;
 
-      if ((entity.flags & Defs.flags.FL_ITEM) !== 0) { // TODO: should be a feature flag for the game
-        absmin.add(new Vector(-14.0, -14.0, 1.0));
-        absmax.add(new Vector(14.0, 14.0, -1.0));
-      }
+    if (padding) {
+      absmin.subtract(padding);
+      absmax.add(padding);
     }
 
     entity.absmin = entity.absmin.set(absmin);

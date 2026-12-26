@@ -16,6 +16,7 @@ import type Server from './Server.ts';
 import type { ServerEdict } from './Edict.ts';
 import Vector from '../../shared/Vector.ts';
 import Q from '../../shared/Q.ts';
+import { CharacterCode } from '../../shared/CharacterCodes.ts';
 import { ServerClient } from './Client.ts';
 import { QSocket } from '../network/NetworkDrivers.ts';
 import * as Defs from '../../shared/Defs.ts';
@@ -24,6 +25,8 @@ import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
 import PlayerColors from '../common/PlayerColors.ts';
 import { HostError } from '../common/Errors.ts';
 import type { SessionRequest, ViewthingState } from '../common/ServerController.ts';
+import SpawnSpots from './SpawnSpots.ts';
+import { ServerFrameSection } from './ServerSpeeds.ts';
 
 type PrintFunction = (text: string) => void;
 
@@ -173,20 +176,32 @@ export default class ServerHost {
       return;
     }
 
+    const speeds = this.sv.speeds;
+    speeds.beginFrame();
+
     this.sv.server.frametime = frametime;
     this.sv.svs.realtime = realtime;
     gameAPI.frametime = frametime;
     this.sv.server.datagram.clear();
     this.sv.server.expedited_datagram.clear();
     this.sv.CheckForNewClients();
+    speeds.endSection(ServerFrameSection.other);
+
     this.sv.RunClients();
+    speeds.endSection(ServerFrameSection.messages);
 
     if (!this.sv.server.paused && (this.sv.svs.maxclients >= 2 || this.simulationAllowed)) {
       this.sv.physics.physics();
     }
 
+    speeds.endSection(ServerFrameSection.physics);
+
     this.sv.RunScheduledGameCommands();
+    speeds.endSection(ServerFrameSection.other);
+
     this.sv.messages.sendClientMessages();
+    speeds.endSection(ServerFrameSection.sends);
+    speeds.endFrame(realtime);
   }
 
   /**
@@ -255,11 +270,11 @@ export default class ServerHost {
   }
 
   /**
-   * Starts a fresh game on a map, shutting down a running server first.
+   * Starts a fresh game on a map, shutting down a running server first: unlike `changelevel`, this drops every client.
    * @returns False when the map could not be spawned; the server is shut down again then.
    */
   async StartMap(mapname: string): Promise<boolean> {
-    this.ShutdownServer(); // CR: this is the reason why you would need to use changelevel on Counter-Strike 1.6 etc.
+    this.ShutdownServer();
     this.sv.svs.serverflags = 0;
 
     if (!await this.sv.SpawnServer(mapname)) {
@@ -348,12 +363,13 @@ export default class ServerHost {
       }
 
       const parts = [
-        client.num.toString().padStart(3),
+        // counted from 1, as `kick #` and `cl_voip_mute #` take it
+        (client.num + 1).toString().padStart(3),
         client.name.substring(0, 19).padEnd(19),
         client.uniqueId.substring(0, 19).padEnd(19),
         Q.secsToTime(this.sv.net.time - client.netconnection.connecttime).padEnd(9),
         client.ping.toFixed(0).padStart(4),
-        (0).toFixed(0).padStart(4), // TODO: add loss
+        client.loss.toFixed(0).padStart(4),
         (ServerClient.STATE[client.state] ?? `unknown (${client.state})`).padEnd(10),
         client.netconnection.address,
       ];
@@ -507,13 +523,7 @@ export default class ServerHost {
         continue;
       }
 
-      let total = 0;
-
-      for (let pingIndex = 0; pingIndex < client.ping_times.length; pingIndex++) {
-        total += client.ping_times[pingIndex];
-      }
-
-      this.sv.clientPrint(recipientClient, `${(total * 62.5).toFixed(0).padStart(3)} ${client.name}\n`);
+      this.sv.clientPrint(recipientClient, `${client.ping.toFixed(0).padStart(3)} ${client.name}\n`);
     }
   }
 
@@ -551,6 +561,15 @@ export default class ServerHost {
     message.writeString(newName);
   }
 
+  /**
+   * Sends a chat message from the client that ran the command to every connected client.
+   * @param teamonly `say_team`: while the game is played in teams (`ServerGameInterface.usesTeams`), only the sender
+   * and the clients the game calls the sender's teammates (`ServerGameInterface.areTeammates`) get it; a game without
+   * teams, or with its teams off, sends it to everybody.
+   *
+   * A dedicated server prints every line to its console. The console of a listen server is its host's, a player who gets
+   * the lines meant for them like everyone else and must not read the other team's.
+   */
   say(command: ConsoleCommand, teamonly: boolean, message?: string): void {
     if (command.forward() || !message || command.client === null) {
       return;
@@ -558,6 +577,9 @@ export default class ServerHost {
 
     const sender = command.client;
     const formattedMessage = message.length > 140 ? `${message.substring(0, 140)}...` : message;
+    const gameAPI = this.sv.server.gameAPI;
+    // Without teams in use nobody is anybody's teammate, and team chat is plain chat (Quake with `teamplay 0`).
+    const teammatesOnly = teamonly && gameAPI?.usesTeams?.() === true;
 
     for (let index = 0; index < this.sv.svs.maxclients; index++) {
       const client = this.sv.svs.clients[index];
@@ -566,14 +588,16 @@ export default class ServerHost {
         continue;
       }
 
-      if (this.sv.teamplay !== null && this.sv.teamplay.value !== 0 && teamonly && client.entity.team !== sender.entity.team) {
+      if (teammatesOnly && client !== sender && gameAPI!.areTeammates?.(sender.edict, client.edict) === false) {
         continue;
       }
 
       this.sv.sendChatMessageToClient(client, sender.name, formattedMessage, false);
     }
 
-    this.sv.con.Print(`${sender.name}: ${formattedMessage}\n`);
+    if (this.#dedicated) {
+      this.sv.con.Print(`${sender.name}: ${formattedMessage}\n`);
+    }
   }
 
   sayTeam(command: ConsoleCommand, message?: string): void {
@@ -717,7 +741,7 @@ export default class ServerHost {
       return;
     }
 
-    // CR: this.sv.server.signon is a special buffer that is used to send the signon messages.
+    // The signon buffer: what every client gets once, written while the map spawned (the static sounds).
     client.message.write(new Uint8Array(this.sv.server.signon.data), this.sv.server.signon.cursize);
     client.message.writeByte(Protocol.svc.signonnum);
     client.message.writeByte(2);
@@ -740,6 +764,7 @@ export default class ServerHost {
 
     const message = client.message;
     message.clear();
+    client.joined = true;
 
     message.writeByte(Protocol.svc.time);
     message.writeFloat(this.sv.server.time);
@@ -756,21 +781,22 @@ export default class ServerHost {
         return;
       }
 
-      gameAPI.prepareEntity(entity, 'player', {
+      const playerEntity = gameAPI.prepareEntity(entity, 'player', {
         netname: client.name,
         colormap: entity.num, // the num, not the entity
         team: (client.colors & 15) + 1,
       });
 
-      const playerEntity = entity.entity;
       console.assert(
-        playerEntity !== null && typeof playerEntity.restoreSpawnParameters === 'function',
+        playerEntity?.restoreSpawnParameters !== undefined,
         'spawn requires a prepared player entity with restoreSpawnParameters',
       );
 
-      if (playerEntity === null || typeof playerEntity.restoreSpawnParameters !== 'function') {
+      if (playerEntity?.restoreSpawnParameters === undefined) {
         return;
       }
+
+      entity.entity = playerEntity;
 
       playerEntity.restoreSpawnParameters(typeof client.spawn_parms === 'string' ? client.spawn_parms : null);
 
@@ -806,8 +832,7 @@ export default class ServerHost {
       return;
     }
 
-    message.writeByte(Protocol.svc.setangle);
-    message.writeAngleVector(playerEntity.angles);
+    client.resends.turn(playerEntity.angles);
     this.sv.messages.writeClientdataToMessage(client, message);
     message.writeByte(Protocol.svc.signonnum);
     message.writeByte(3);
@@ -913,7 +938,7 @@ export default class ServerHost {
         offset++;
 
         for (; offset < parsedMessage.data.length; offset++) {
-          if (parsedMessage.data.charCodeAt(offset) !== 32) {
+          if ((parsedMessage.data.charCodeAt(offset) as CharacterCode) !== CharacterCode.SPACE) {
             break;
           }
         }
@@ -922,7 +947,7 @@ export default class ServerHost {
       }
 
       for (; offset < parsedMessage.data.length; offset++) {
-        if (parsedMessage.data.charCodeAt(offset) !== 32) {
+        if ((parsedMessage.data.charCodeAt(offset) as CharacterCode) !== CharacterCode.SPACE) {
           break;
         }
       }
@@ -933,10 +958,11 @@ export default class ServerHost {
     this.sv.dropClient(targetClient, false, dropReason);
   }
 
+  /**
+   * The `give` cheat: spawns an entity of the class in front of the player, when the game allows it
+   * (`ServerGameInterface.canGive`).
+   */
   give(command: ConsoleCommand, classname?: string): void {
-    // CR: unsure if I want a “give item_shells” approach or if I want to push
-    // this piece of code into the game module and let the game handle this instead.
-
     if (command.forward() || this.cheatsDisabled(command)) {
       return;
     }
@@ -954,8 +980,8 @@ export default class ServerHost {
 
     const player = client.edict;
 
-    if (!classname.startsWith('item_') && !classname.startsWith('weapon_')) {
-      this.sv.clientPrint(client, 'Only entity classes item_* and weapon_* are allowed!\n');
+    if (this.sv.server.gameAPI?.canGive?.(classname) !== true) {
+      this.sv.clientPrint(client, `Cannot give ${classname}\n`);
       return;
     }
 
@@ -985,6 +1011,109 @@ export default class ServerHost {
         origin,
       });
     });
+  }
+
+  /**
+   * The `ent_create <classname> [count]` cheat: places `count` entities of the class on free spots in front of and around
+   * the player, facing the player, when the game allows it (`ServerGameInterface.canSpawn`). A spot is free when the box
+   * of the largest standard monster fits there and the player can see it; the spots are tried nearest first.
+   * @param countText How many to place, 1 when left out.
+   */
+  entCreate(command: ConsoleCommand, classname?: string, countText?: string): void {
+    if (command.forward() || this.cheatsDisabled(command)) {
+      return;
+    }
+
+    const client = command.client;
+
+    if (client === null) {
+      return;
+    }
+
+    const count = countText === undefined ? 1 : Q.atoi(countText);
+
+    if (!classname || count < 1) {
+      this.sv.clientPrint(client, 'ent_create <classname> [count]\n');
+      return;
+    }
+
+    if (this.sv.server.gameAPI?.canSpawn?.(classname) !== true) {
+      this.sv.clientPrint(client, `Cannot create ${classname}\n`);
+      return;
+    }
+
+    const player = client.edict;
+
+    // Wait for the next server frame.
+    this.sv.ScheduleGameCommand(() => {
+      const playerEntity = player.entity;
+      console.assert(playerEntity !== null, 'ent_create command requires a live player entity');
+
+      if (playerEntity === null) {
+        return;
+      }
+
+      const created = this.#createOnFreeSpots(classname, count, player);
+
+      if (created === null) {
+        this.sv.clientPrint(client, `Cannot create ${classname}\n`);
+        return;
+      }
+
+      const missing = count - created;
+      this.sv.clientPrint(client, `Created ${created} ${classname}${missing > 0 ? `, no room for ${missing}` : ''}\n`);
+    });
+  }
+
+  /**
+   * Spawns entities of a class on the free spots around a player until `count` stand or the spots run out.
+   * @returns How many were created, `null` when the game could not create the class at all.
+   */
+  #createOnFreeSpots(classname: string, count: number, player: ServerEdict): number | null {
+    const playerEntity = player.entity!;
+    const origin = playerEntity.origin.copy();
+    const [mins, maxs] = Defs.hull[1];
+    let created = 0;
+
+    for (const spot of SpawnSpots.iterateSpots(origin, playerEntity.v_angle[1])) {
+      if (created === count) {
+        break;
+      }
+
+      if (!this.#isFreeSpot(spot, origin, player, mins, maxs)) {
+        continue;
+      }
+
+      const yaw = origin.copy().subtract(spot).toAngles()[1];
+      const edict = this.sv.engineAPI.SpawnEntity(classname, { origin: spot, angles: new Vector(0.0, yaw, 0.0) });
+
+      if (edict === null) {
+        return created > 0 ? created : null;
+      }
+
+      created++;
+    }
+
+    return created;
+  }
+
+  /**
+   * Whether an entity as large as the box fits at the spot, out of solid and liquid other than water, with no wall
+   * between it and the player.
+   * @returns True when the spot is free.
+   */
+  #isFreeSpot(spot: Vector, origin: Vector, player: ServerEdict, mins: Vector, maxs: Vector): boolean {
+    if (![content.CONTENT_EMPTY, content.CONTENT_WATER].includes(this.sv.engineAPI.DetermineStaticWorldContents(spot))) {
+      return false;
+    }
+
+    const fit = this.sv.engineAPI.Traceline(spot, spot, false, null, mins, maxs);
+
+    if (fit.solid.start || fit.solid.all) {
+      return false;
+    }
+
+    return this.sv.engineAPI.Traceline(origin, spot, true, player).fraction === 1.0;
   }
 
   map(command: ConsoleCommand, mapname?: string): void {
@@ -1186,5 +1315,6 @@ export default class ServerHost {
     this.#addCommand('kick', (command) => { this.kick(command); });
     this.#addCommand('ping', (command) => { this.ping(command); });
     this.#addCommand('give', (command, classname) => { this.give(command, classname); });
+    this.#addCommand('ent_create', (command, classname, countText) => { this.entCreate(command, classname, countText); });
   }
 }

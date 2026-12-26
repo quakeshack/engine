@@ -89,7 +89,7 @@ Vertex outputs and fragment inputs cannot be one chunk (`out` vs `in`), so they 
 fails when one side declares a varying the other does not, which is what the glslang link test checks.
 
 What a lit entity program keeps for itself: its attributes and how it builds the object-space position (alias and player
-interpolate two frames, mesh does not, and skeletal gets its vertices skinned on the CPU), its texturing, the specular constants it passes in, its emissive output.
+interpolate two frames, mesh does not, and skeletal skins them with `skeletal-pose.glsl`), its texturing, the specular constants it passes in, its emissive output.
 
 Still per program on purpose: `brush.frag`'s `sampleLocalShadowPCF` and `samplePointLightContribution`,
 `fog-volume.frag`'s volume code, the bloom helpers, `sky.vert`'s `vFog`.

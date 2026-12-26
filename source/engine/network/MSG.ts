@@ -2,6 +2,7 @@ import type { ClientEventValue, SerializableType } from '../../shared/GameInterf
 import Q from '../../shared/Q.ts';
 import Vector from '../../shared/Vector.ts';
 import * as Protocol from '../network/Protocol.ts';
+import { SysError } from '../common/Errors.ts';
 
 type SerializableVectorLike = ArrayLike<number>;
 type ServerSerializableValue = SerializableType | object;
@@ -28,7 +29,7 @@ type RegisteredSerializableHandler = {
  * Stand-in until a client registers the reader of a type whose handlers did not bring one.
  */
 function missingClientDeserializer(): never {
-  throw new Error('MSG: no client deserializer registered for this serializable type');
+  throw new SysError('MSG: no client deserializer registered for this serializable type');
 }
 
 const serializableHandlers: RegisteredSerializableHandler[] = [];
@@ -286,6 +287,24 @@ export class SzBuffer {
   writeRGBA(color: SerializableVectorLike, alpha: number): void {
     this.writeRGB(color);
     this.writeByte(Math.round(alpha * 255));
+  }
+
+  /**
+   * Reads raw bytes.
+   * @param length How many.
+   * @returns A copy of them, which stays valid when the buffer is reused; empty when fewer are left (`badread`).
+   */
+  read(length: number): Uint8Array {
+    if (this.readcount + length > this.cursize) {
+      this.badread = true;
+      return new Uint8Array(0);
+    }
+
+    const bytes = new Uint8Array(this.data, this.readcount, length).slice();
+
+    this.readcount += length;
+
+    return bytes;
   }
 
   beginReading(): void {

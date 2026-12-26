@@ -1,5 +1,5 @@
 import { eventBus } from '../../../common/EventBus.ts';
-import { MissingResourceError } from '../../../common/Errors.ts';
+import { CorruptedResourceError, MissingResourceError } from '../../../common/Errors.ts';
 import Host from '../../../common/Host.ts';
 import Mod from '../../../common/Mod.ts';
 import { DEFAULT_MODEL_LOAD_OPTIONS } from '../../../common/model/ModelLoadContext.ts';
@@ -41,7 +41,7 @@ export default class SpriteAssets {
    * @param filename The file in the game's search path.
    * @param options See {@link LoadSpriteOptions}.
    * @returns A new playback; calling this again for the same file shares the images but not the playback.
-   * @throws MissingResourceError when the file does not exist, an error when it is no sprite.
+   * @throws MissingResourceError when the file does not exist, CorruptedResourceError when it is no sprite.
    */
   static async Load(filename: string, options: LoadSpriteOptions = {}): Promise<SpritePlayback> {
     const sidecar = options.sidecar ?? true;
@@ -85,7 +85,7 @@ export default class SpriteAssets {
     const loader = Mod.modelLoaderRegistry.findLoader(buffer, filename);
 
     if (!(loader instanceof SpriteSPRLoader || loader instanceof ImageSpriteLoader)) {
-      throw new Error(`${filename} is not a sprite (GIF, PNG, WebP, Aseprite or SPR)`);
+      throw new CorruptedResourceError(filename, 'not a sprite (GIF, PNG, WebP, Aseprite or SPR)');
     }
 
     const model = await loader.load(buffer, filename, { ...DEFAULT_MODEL_LOAD_OPTIONS, sidecar });

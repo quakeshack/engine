@@ -2,11 +2,13 @@ import * as Protocol from '../network/Protocol.ts';
 import * as Def from '../common/Def.ts';
 import Cvar from '../common/Cvar.ts';
 import Cmd from '../common/Cmd.ts';
+import ClientDatagrams from './ClientDatagrams.ts';
 import ClientInput from './ClientInput.ts';
 import type ClientDemos from './ClientDemos.ts';
 import { clientRuntimeState, clientStaticState, type ClientRuntimeState, type ClientStaticState } from './ClientState.ts';
 import { eventBus } from '../common/EventBus.ts';
 import { HostError } from '../common/Errors.ts';
+import { SzBuffer } from '../network/MSG.ts';
 import { QSocket } from '../network/NetworkDrivers.ts';
 import { parseServerMessage as parseServerCommandMessage } from './ClientServerCommandHandlers.ts';
 import { ModelScope } from '../common/Mod.ts';
@@ -18,6 +20,7 @@ import IN from './IN.ts';
 import S from './Sound.ts';
 import ScreenFrame from './screen/ScreenFrame.ts';
 import { net } from './PageServices.ts';
+import VoiceChat from './voice/VoiceChat.ts';
 
 export type IdentityCvars = {
   name: Cvar | null;
@@ -32,6 +35,10 @@ export default class ClientConnection {
   identityCvars: IdentityCvars;
   processingServerDataState: number;
   lastServerMessages: string[];
+  /** The datagrams of the server this client took, for the acknowledgements `ClientInput.SendMove` sends. */
+  readonly datagrams = new ClientDatagrams();
+  /** What is left to read of the message that started a map load, `null` when none is paused. */
+  #pausedMessage: SzBuffer | null = null;
 
   constructor({ clientDemos }: { clientDemos: ClientDemos }) {
     this.cls = clientStaticState;
@@ -100,11 +107,21 @@ export default class ClientConnection {
       }
     }
 
-    if (this.clientDemos.demorecording) {
+    // What the others say is left out of demos: it would be most of the file, and nobody asked them.
+    if (this.clientDemos.demorecording && !ClientConnection.#isVoice(net.message)) {
       this.clientDemos.writeDemoMessage();
     }
 
     return result;
+  }
+
+  /**
+   * Whether a message carries voice: the server sends that in messages with nothing else in them.
+   * @param message The message.
+   * @returns True when it is all voice.
+   */
+  static #isVoice(message: SzBuffer): boolean {
+    return message.cursize > 0 && new Uint8Array(message.data, 0, 1)[0] === Protocol.svc.voicechat;
   }
 
   sendCmd(): void {
@@ -116,9 +133,7 @@ export default class ClientConnection {
       ClientInput.BaseMove();
       IN.Move();
       ClientInput.SendMove();
-
-      this.cls.message.writeByte(Protocol.clc.sync);
-      this.cls.message.writeFloat(this.state.clientMessages.mtime[0]);
+      VoiceChat.Send();
     } else if (!this.cls.isLocalGame && Host.realtime - this.cls.lastcmdsent > 10.0) {
       Con.DPrint('<-- client to server keepalive\n');
     }
@@ -152,7 +167,7 @@ export default class ClientConnection {
   }
 
   resetCheatCvars(): void {
-    for (const cvar of Cvar.Filter((candidate) => (candidate.flags & Cvar.FLAG.CHEAT) !== 0)) {
+    for (const cvar of Cvar.IterateMatching((candidate) => (candidate.flags & Cvar.FLAG.CHEAT) !== 0)) {
       cvar.reset();
     }
   }
@@ -169,6 +184,7 @@ export default class ClientConnection {
     this.state.clear();
     this.cls.clear();
     this.processingServerDataState = 0;
+    this.#pausedMessage = null;
     this.lastServerMessages.length = 0;
   }
 
@@ -176,10 +192,13 @@ export default class ClientConnection {
     this.setConnectingStep(null, null);
     S.StopAllSounds();
 
-    if (this.state.gameAPI !== null) {
+    // a client that leaves while the map still loads has a game whose `init()` never ran, so there is nothing to shut down
+    if (this.state.gameAPI !== null && this.state.gameInitialized) {
       this.state.gameAPI.shutdown();
-      this.state.gameAPI = null;
     }
+
+    this.state.gameAPI = null;
+    this.state.gameInitialized = false;
 
     if (this.cls.demoplayback) {
       this.clientDemos.stopPlayback();
@@ -188,7 +207,7 @@ export default class ClientConnection {
       this.cls.message.clear();
     } else if (this.cls.state === Def.clientConnectionState.connected) {
       if (this.cls.demorecording) {
-        void Cmd.ExecuteString('stopdemo\n');
+        void Cmd.ExecuteString('stop\n');
       }
       Con.DPrint('Sending clc_disconnect\n');
       this.cls.message.clear();
@@ -314,6 +333,8 @@ export default class ClientConnection {
   }
 
   readFromServer(): void {
+    this.cls.bytesReceived = 0;
+
     while (true) {
       if (this.processingServerDataState === 1) {
         return;
@@ -330,6 +351,8 @@ export default class ClientConnection {
         if (ret === 0) {
           break;
         }
+
+        this.cls.bytesReceived += net.message.cursize;
       }
 
       this.state.last_received_message = Host.realtime;
@@ -338,6 +361,37 @@ export default class ClientConnection {
         break;
       }
     }
+  }
+
+  /**
+   * Keeps what is left to read of the current message until `resumeMessage()`. `net.message` belongs to whoever reads
+   * next: while a map loads, that is a server in this thread, or the `PeerRelay` of a host.
+   */
+  pauseMessage(): void {
+    const { data, readcount, cursize, badread } = net.message;
+    const unread = new Uint8Array(data, readcount, cursize - readcount);
+
+    this.#pausedMessage = new SzBuffer(unread.length, 'paused server message');
+    this.#pausedMessage.write(unread, unread.length);
+    this.#pausedMessage.badread = badread;
+  }
+
+  /**
+   * Puts what `pauseMessage()` kept back into `net.message`, to be read from there on.
+   */
+  resumeMessage(): void {
+    const paused = this.#pausedMessage;
+    console.assert(paused !== null, 'resumeMessage requires a paused message');
+
+    if (paused === null) {
+      return;
+    }
+
+    net.message.clear();
+    net.message.write(new Uint8Array(paused.data), paused.cursize);
+    net.message.beginReading();
+    net.message.badread = paused.badread;
+    this.#pausedMessage = null;
   }
 
   parseServerMessage(): void {

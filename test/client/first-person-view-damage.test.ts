@@ -31,7 +31,7 @@ void describe('FirstPersonView.ApplyDamage', () => {
     FirstPersonView.dmg_roll = 0;
     FirstPersonView.dmg_pitch = 0;
 
-    restores = [patchMembers(clientRuntimeState, { playerentity: player, time: 50, faceanimtime: 0 })];
+    restores = [patchMembers(clientRuntimeState, { playerentity: player, time: 50 })];
     mock.method(eventBus, 'publish', (name: string, ...args: unknown[]) => {
       published.push([name, ...args]);
     });
@@ -69,10 +69,8 @@ void describe('FirstPersonView.ApplyDamage', () => {
     assertNear(FirstPersonView.dmg_pitch, 10 * 0.6, 1e-4);
   });
 
-  void test('starts the face animation for 0.2 s and tells the game, which is who tints the view', () => {
+  void test('tells the game, which is who tints the view and animates the face', () => {
     FirstPersonView.ApplyDamage(5, 15, new Vector(0, 100, 0));
-
-    assertNear(clientRuntimeState.faceanimtime, 50.2);
 
     const [event] = published as Array<[string, { damageReceived: number; armorLost: number }]>;
     assert.equal(event[0], 'client.damage');

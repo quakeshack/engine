@@ -11,14 +11,14 @@ import ServerWorkerRuntime from '../../source/engine/server/ServerWorkerRuntime.
 
 /** A request the test makes of this realm, to look into it or to play the game. */
 interface Probe {
-  readonly kind: 'get' | 'set' | 'executed';
+  readonly kind: 'get' | 'pending' | 'set' | 'start-map' | 'executed';
   readonly id: number;
   readonly name: string;
   readonly value: string;
 }
 
-// A server that is running and has no cheats of its own to report, like the realm of a server worker.
-Cvar.serverState = { isServerActive: () => true, reportedCheats: () => undefined };
+// A server that is running a map and has no cheats of its own to report, like the realm of a server worker.
+Cvar.realmState = { isServerActive: () => true, reportedCheats: () => undefined, isMapRunning: () => true };
 
 parentPort!.once('message', ({ port }: { port: MessagePort }) => {
   Cmd.Init();
@@ -28,6 +28,8 @@ parentPort!.once('message', ({ port }: { port: MessagePort }) => {
   new Cvar('registered', '0', Cvar.FLAG.READONLY);
   new Cvar('nav_debug_path', '0', Cvar.FLAG.CHEAT);
   new Cvar('developer', '0');
+  new Cvar('net_fakeloss', '0', Cvar.FLAG.CHEAT);
+  new Cvar('hw_rounds', '10', Cvar.FLAG.SERVER | Cvar.FLAG.GAME | Cvar.FLAG.ARCHIVE | Cvar.FLAG.LATCH, 'Rounds of a game.', { min: 2, max: 12, integer: true });
 
   const executed: string[] = [];
   let runtime: ServerWorkerRuntime | null = null;
@@ -62,8 +64,15 @@ parentPort!.once('message', ({ port }: { port: MessagePort }) => {
       case 'get':
         port.postMessage({ probeResult: { id: probe.id, value: Cvar.FindVar(probe.name)?.string ?? null } });
         break;
+      case 'pending':
+        port.postMessage({ probeResult: { id: probe.id, value: Cvar.FindVar(probe.name)?.pending ?? null } });
+        break;
       case 'set': // the game changes a variable
         Cvar.Set(probe.name, probe.value);
+        port.postMessage({ probeResult: { id: probe.id, value: 'done' } });
+        break;
+      case 'start-map': // what SpawnServer does first
+        Cvar.ApplyLatched();
         port.postMessage({ probeResult: { id: probe.id, value: 'done' } });
         break;
       case 'executed':

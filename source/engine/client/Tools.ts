@@ -1,5 +1,5 @@
 import Cmd, { ConsoleCommand } from '../common/Cmd.ts';
-import { MissingResourceError } from '../common/Errors.ts';
+import { CorruptedResourceError, MissingResourceError, SysError } from '../common/Errors.ts';
 import W, { WadFileInterface } from '../common/W.ts';
 import Con from '../common/Console.ts';
 
@@ -23,7 +23,7 @@ function getRequiredLumpTexture(wad: WadFileInterface, entry: string) {
   const texture = wad.getLumpMipmap(entry, 0);
 
   if (texture === null) {
-    throw new Error(`Could not decode wad entry ${entry}`);
+    throw new CorruptedResourceError(entry, 'the wad entry cannot be decoded as a picture');
   }
 
   return texture;
@@ -64,7 +64,7 @@ class GfxTool {
   showEntry(entry: string): void {
     const win = window.open('about:blank', '_blank');
     if (win === null) {
-      throw new Error('Popup blocked while opening wad entry preview');
+      throw new SysError('Popup blocked while opening wad entry preview');
     }
 
     const wad = this.getWad();
@@ -78,7 +78,7 @@ class GfxTool {
   showEntries(): void {
     const win = window.open('about:blank', '_blank');
     if (win === null) {
-      throw new Error('Popup blocked while opening wad browser');
+      throw new SysError('Popup blocked while opening wad browser');
     }
 
     const wad = this.getWad();

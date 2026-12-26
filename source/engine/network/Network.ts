@@ -72,6 +72,7 @@ export default class NET {
   delay_send_jitter!: Cvar;
   delay_receive!: Cvar;
   delay_receive_jitter!: Cvar;
+  fakeloss!: Cvar;
 
   NewQSocket(driver: BaseDriver): QSocket {
     let index = 0;
@@ -130,18 +131,25 @@ export default class NET {
     sock.Close();
   }
 
+  /**
+   * Reads the next message of a connection into `message`. What arrived before the other side closed the connection is
+   * still read: its last message says why.
+   * @param sock The connection.
+   * @returns 1 for a reliable message, 2 for an unreliable one, 0 when none waits, -1 when the connection is gone.
+   */
   GetMessage(sock: QSocket | null): number {
     if (sock === null) {
       return -1;
     }
 
-    if (sock.state === QSocket.STATE_DISCONNECTED) {
+    this.time = this.sys.FloatTime();
+    const wasDisconnected = sock.state === QSocket.STATE_DISCONNECTED;
+    const result = sock.GetMessage();
+
+    if (result === 0 && wasDisconnected) {
       this.con.DPrint('this.GetMessage: disconnected socket\n');
       return -1;
     }
-
-    this.time = this.sys.FloatTime();
-    const result = sock.GetMessage();
 
     if (sock.driver instanceof LoopDriver) {
       if (result === 0) {
@@ -173,7 +181,30 @@ export default class NET {
     return sock.SendMessage(data);
   }
 
+  /**
+   * Sends a message that may get lost on the way. `net_fakeloss` loses its share of them here, on every driver.
+   * @param sock The connection.
+   * @param data The message.
+   * @returns 1 when it was sent, or lost on purpose: the sender does not learn of a loss. -1 without a connection.
+   */
   SendUnreliableMessage(sock: QSocket | null, data: SzBuffer): number {
+    const isConnected = sock !== null && sock.state !== QSocket.STATE_DISCONNECTED;
+
+    if (isConnected && Math.random() < this.fakeloss.value) {
+      return 1;
+    }
+
+    return this.RelayUnreliableMessage(sock, data);
+  }
+
+  /**
+   * Passes on an unreliable message that another network layer sent already (`PeerRelay`): `net_fakeloss` had its
+   * share of it there.
+   * @param sock The connection.
+   * @param data The message.
+   * @returns 1 when it was sent, -1 without a connection.
+   */
+  RelayUnreliableMessage(sock: QSocket | null, data: SzBuffer): number {
     if (sock === null) {
       return -1;
     }
@@ -204,10 +235,12 @@ export default class NET {
     this.hostname = new Cvar('hostname', 'UNNAMED', Cvar.FLAG.SERVER, 'Descriptive name of the server.');
 
     this.delay_send = new Cvar('net_delay_send', '0', Cvar.FLAG.NONE, 'Delay sending messages to the network. Useful for debugging.');
-    this.delay_send_jitter = new Cvar('net_delay_send_jitter', '0', Cvar.FLAG.NONE, 'Jitter for the delay sending messages to the network. Useful for debugging.');
+    this.delay_send_jitter = new Cvar('net_delay_send_jitter', '0', Cvar.FLAG.NONE, 'Random spread (milliseconds) around net_delay_send. Varies the latency without reordering messages. Useful for debugging.');
 
     this.delay_receive = new Cvar('net_delay_receive', '0', Cvar.FLAG.NONE, 'Delay receiving messages from the network. Useful for debugging.');
-    this.delay_receive_jitter = new Cvar('net_delay_receive_jitter', '0', Cvar.FLAG.NONE, 'Jitter for the delay receiving messages from the network. Useful for debugging.');
+    this.delay_receive_jitter = new Cvar('net_delay_receive_jitter', '0', Cvar.FLAG.NONE, 'Random spread (milliseconds) around net_delay_receive. Varies the latency without reordering messages. Useful for debugging.');
+
+    this.fakeloss = new Cvar('net_fakeloss', '0', Cvar.FLAG.CHEAT, 'Share of the unreliable messages this side sends that get lost, from 0 to 1. Useful for debugging.', { min: 0, max: 1 });
 
     Cmd.AddCommand('listen', (isListening?: string | number) => { this.Listen_f(isListening); });
 

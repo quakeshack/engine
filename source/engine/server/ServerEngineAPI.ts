@@ -1,6 +1,6 @@
 import type { EdictData, EdictValueType, SerializableType } from '../../shared/GameInterfaces.ts';
 import type { SzBuffer } from '../network/MSG.ts';
-import type ParsedQC from '../common/model/parsers/ParsedQC.ts';
+import type { ConsoleOutput } from '../common/Services.ts';
 import type { Visibility } from '../common/model/BSP.ts';
 import type { GameEventBus, ServerGameEventMap } from '../common/EventBus.ts';
 import type Server from './Server.ts';
@@ -11,13 +11,17 @@ import { moveTypes } from '../../shared/Defs.ts';
 import * as Protocol from '../network/Protocol.ts';
 import Cmd from '../common/Cmd.ts';
 import Cvar from '../common/Cvar.ts';
-import { type GameEdition, GameFlavors, type GameTrace, type InternalTraceLike, internalTraceToGameTrace } from '../common/GameApiSupport.ts';
-import Mod, { ModelScope } from '../common/Mod.ts';
+import { CommonEngineAPI } from '../common/CommonEngineAPI.ts';
+import { type GameEdition, type GameTrace, type InternalTraceLike, internalTraceToGameTrace } from '../common/GameApiSupport.ts';
+import { ModelScope } from '../common/Mod.ts';
 import type { ModelLoadOptions } from '../common/model/ModelLoadContext.ts';
+import { EventDelivery } from '../../shared/EventDelivery.ts';
 import { ModelPrecacheFlags } from '../../shared/ModelPrecacheFlags.ts';
 import { HostError } from '../common/Errors.ts';
+import { PrecacheKind, PrecacheMessage } from '../network/PrecacheMessage.ts';
 import type { BaseModel } from '../common/model/BaseModel.ts';
-import { type BaseEntity, ServerEdict } from './Edict.ts';
+import { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
 import { Navigation, type NavigationBox } from './Navigation.ts';
 
 type ServerEntityFilter = ((entity: ServerEdict) => boolean) | null;
@@ -34,6 +38,11 @@ export interface PrecacheModelOptions {
    * request for each file that is not there). Leaving it out keeps "drop in a sidecar and it works".
    */
   readonly sidecar?: boolean;
+  /**
+   * A model players wear: its skins get each player's shirt and pants colors on the clients, and player updates leave
+   * out its index (`ModelPrecacheFlags.playerColors`). Leaving it out draws the model as it is.
+   */
+  readonly playerColors?: boolean;
 }
 
 /**
@@ -55,104 +64,22 @@ function normalizeEntityInitialData(initialData: Record<string, EdictValueType>)
  * What a game's server side gets to see of the engine: the members of `ServerGameAPI.Init` and of the
  * constructor of `ServerGameAPI`. One instance belongs to one `Server`.
  */
-export class ServerEngineAPI {
+export class ServerEngineAPI extends CommonEngineAPI {
+  protected override readonly _cvarRealmFlag = Cvar.FLAG.SERVER;
+
   readonly #sv: Server;
-  readonly #edition: () => GameEdition;
 
   constructor(sv: Server, edition: () => GameEdition) {
+    super(edition);
     this.#sv = sv;
-    this.#edition = edition;
   }
 
   /**
-   * Whether the registered (non-shareware) game data is in use.
-   * @returns True when the registered game is running.
+   * A game's console prints go to its server's console, which a dedicated server and a server worker capture.
+   * @returns The server's console output.
    */
-  get registered(): boolean {
-    return this.#edition().registered;
-  }
-
-  /**
-   * The editions of the game data that are in use.
-   * @returns The flavors of the running game data.
-   */
-  get gameFlavors(): GameFlavors[] {
-    const edition = this.#edition();
-    const flavors: GameFlavors[] = [];
-
-    if (!edition.registered) {
-      flavors.push(GameFlavors.shareware);
-    }
-
-    if (edition.hipnotic) {
-      flavors.push(GameFlavors.hipnotic);
-    }
-
-    if (edition.rogue) {
-      flavors.push(GameFlavors.rogue);
-    }
-
-    return flavors;
-  }
-
-  /**
-   * Append text to the command buffer.
-   */
-  AppendConsoleText(text: string): void {
-    Cmd.text += text;
-  }
-
-  /**
-   * Return a cvar by name.
-   * @returns The variable.
-   */
-  GetCvar(name: string): Cvar | null {
-    return Cvar.FindVar(name);
-  }
-
-  /**
-   * Change the value of a cvar.
-   * @returns The modified variable.
-   */
-  SetCvar(name: string, value: string): Cvar {
-    const variable = Cvar.Set(name, value);
-
-    console.assert(variable !== null, 'Cvar.Set requires a registered variable', name);
-
-    return variable!;
-  }
-
-  /**
-   * Make sure to free the variable in shutdown().
-   * @see {@link Cvar}
-   * @returns The created variable.
-   */
-  RegisterCvar(name: string, value: string, flags = 0, description: string | null = null): Cvar {
-    return new Cvar(name, value, flags | Cvar.FLAG.GAME | Cvar.FLAG.SERVER, description);
-  }
-
-  ConsolePrint(msg: string, color = new Vector(1.0, 1.0, 1.0)): void {
-    this.#sv.con.Print(msg, color);
-  }
-
-  ConsoleWarning(msg: string): void {
-    this.#sv.con.PrintWarning(msg);
-  }
-
-  ConsoleError(msg: string): void {
-    this.#sv.con.PrintError(msg);
-  }
-
-  ConsoleDebug(str: string): void {
-    this.#sv.con.DPrint(str);
-  }
-
-  /**
-   * Parse QuakeC for model animation information.
-   * @returns Parsed QC content.
-   */
-  ParseQC(qcContent: string): ParsedQC {
-    return Mod.ParseQC(qcContent);
+  protected override get _console(): ConsoleOutput {
+    return this.#sv.con;
   }
 
   BroadcastPrint(str: string): void {
@@ -163,7 +90,18 @@ export class ServerEngineAPI {
     this.#sv.messages.startParticle(origin, direction, color, count);
   }
 
+  /**
+   * Starts a looping sound at a fixed place for every client, sent with the signon. Only while the map loads: the
+   * signon reaches a client once, when it connects, so one started during play would be missing on every client
+   * already connected, and on a loaded savegame as well. A sound looping on an entity does that job during play.
+   * @returns False when the sound was not precached.
+   * @throws HostError while the map runs.
+   */
   SpawnAmbientSound(origin: Vector, sfxName: string, volume: number, attenuation: number): boolean {
+    if (!this.#sv.server.loading) {
+      throw new HostError(`ServerEngineAPI.SpawnAmbientSound: ${sfxName} started while the map runs, start it while the map loads`);
+    }
+
     let index = 0;
 
     for (; index < this.#sv.server.soundPrecache.length; index++) {
@@ -187,7 +125,17 @@ export class ServerEngineAPI {
     return true;
   }
 
+  /**
+   * Plays a sound on an entity's channel for the clients that can hear it. A sound that was not precached is precached
+   * now (a developer message says so), which reaches every client before the sound does.
+   * @returns Always `true`.
+   */
   StartSound(edict: ServerEdict, channel: number, sfxName: string, volume: number, attenuation: number): boolean {
+    if (!this.#sv.server.soundPrecache.includes(sfxName)) {
+      this.#sv.con.DPrint(`ServerEngineAPI.StartSound: ${sfxName} was not precached\n`);
+      this.PrecacheSound(sfxName);
+    }
+
     this.#sv.messages.startSound(edict, channel, sfxName, volume * 255.0, attenuation);
 
     return true;
@@ -224,34 +172,13 @@ export class ServerEngineAPI {
     return internalTraceToGameTrace(trace);
   }
 
-  TracelineLegacy(
-    start: Vector,
-    end: Vector,
-    noMonsters: boolean,
-    passEdict: ServerEdict | null,
-    mins: Vector | null = null,
-    maxs: Vector | null = null,
-  ): InternalTraceLike {
-    const nullVec = Vector.origin;
-    const moveType = noMonsters ? moveTypes.MOVE_NOMONSTERS : moveTypes.MOVE_NORMAL;
-    const collision = this.#sv.collision as {
-      move(
-        start: Vector,
-        mins: Vector,
-        maxs: Vector,
-        end: Vector,
-        type: moveTypes,
-        passedict: ServerEdict | null,
-      ): InternalTraceLike;
-    };
-    return collision.move(
-      start,
-      mins ? mins : nullVec,
-      maxs ? maxs : nullVec,
-      end,
-      moveType,
-      passEdict,
-    );
+  /**
+   * Traces a line through the map alone: no doors, lifts, monsters or players. A client gets the same answer from its
+   * `ClientEngineAPI.Traceline`, so this is for what both sides have to agree on.
+   * @returns The trace result.
+   */
+  TraceStaticWorldLine(start: Vector, end: Vector): GameTrace {
+    return internalTraceToGameTrace(this.#sv.collision.traceStaticWorldLine(start, end) as InternalTraceLike);
   }
 
   /**
@@ -267,7 +194,7 @@ export class ServerEngineAPI {
       return;
     }
 
-    for (const client of this.#sv.svs.spawnedClients()) {
+    for (const client of this.#sv.svs.iterateSpawnedClients()) {
       client.message.writeByte(Protocol.svc.lightstyle);
       client.message.writeByte(styleId);
       client.message.writeString(sequenceString);
@@ -279,23 +206,7 @@ export class ServerEngineAPI {
    * @returns The contents constant.
    */
   DetermineStaticWorldContents(origin: Vector): number {
-    return this.#sv.collision.staticWorldContents(origin);
-  }
-
-  /**
-   * Compatibility alias for DetermineStaticWorldContents.
-   * @returns The contents constant.
-   */
-  DetermineWorldContents(origin: Vector): number {
-    return this.DetermineStaticWorldContents(origin);
-  }
-
-  /**
-   * Find what contents the given point is in.
-   * @returns The contents constant.
-   */
-  DeterminePointContents(origin: Vector): number {
-    return this.DetermineStaticWorldContents(origin);
+    return this.#sv.collision.pointContents(origin);
   }
 
   /**
@@ -308,7 +219,7 @@ export class ServerEngineAPI {
 
     this.#sv.server.worldmodel.areaPortals.setPortalState(portalNum, open);
 
-    for (const client of this.#sv.svs.spawnedClients()) {
+    for (const client of this.#sv.svs.iterateSpawnedClients()) {
       client.message.writeByte(Protocol.svc.setportalstate);
       client.message.writeShort(portalNum);
       client.message.writeByte(open ? 1 : 0);
@@ -328,7 +239,7 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Return the auto-assigned portal number for a brush model.
+   * Return the portal number of a brush model: from its `portal` key, or derived from the map (BSP38).
    * @returns The portal number, or `-1` when none exists.
    */
   GetModelPortal(modelName: string): number {
@@ -339,8 +250,12 @@ export class ServerEngineAPI {
     return this.#sv.server.worldmodel.modelPortalMap[modelName] ?? -1;
   }
 
+  /**
+   * Queues a level change, once per map. A server that is shutting down changes no level: the game may still ask while
+   * the server drops its clients (a game that restarts its map when the last player leaves, for one).
+   */
   ChangeLevel(mapname: string): void {
-    if (this.#sv.svs.changelevelIssued) {
+    if (!this.#sv.server.active || this.#sv.svs.changelevelIssued) {
       return;
     }
 
@@ -360,7 +275,7 @@ export class ServerEngineAPI {
 
     console.assert(tree !== null, 'this.#sv.area.tree must be initialized before radius queries');
 
-    for (const ent of tree.queryAABB(mins, maxs)) {
+    for (const ent of tree.getItemsInAABB(mins, maxs)) {
       if (ent.num === 0 || ent.isFree()) {
         continue;
       }
@@ -381,12 +296,14 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Find the first edict that matches the field value.
-   * @deprecated use FindAllByFieldAndValue instead
-   * @returns The first matching edict, if any.
+   * Find the first edict whose field matches the value, in edict order: QuakeC's `find`. To walk every match, use
+   * `IterateByFieldAndValue`.
+   * Complexity: O(n) where n is the number of edicts in the server.
+   * @param after Start the search after this edict, as a QuakeC `find` chain does; `null` searches from the world on.
+   * @returns The first matching edict, or `null` when there is none (after `after`).
    */
-  FindByFieldAndValue(field: string, value: EdictValueType, startEdictId = 0): ServerEdict | null {
-    for (let index = startEdictId; index < this.#sv.server.num_edicts; index++) {
+  FindByFieldAndValue(field: string, value: EdictValueType, after: ServerEdict | null = null): ServerEdict | null {
+    for (let index = after !== null ? after.num + 1 : 0; index < this.#sv.server.num_edicts; index++) {
       const ent = this.#sv.server.edicts[index] as ServerEdict;
 
       if (ent.isFree()) {
@@ -394,10 +311,10 @@ export class ServerEngineAPI {
       }
 
       const entity = ent.entity!;
-      const entityFields = entity as BaseEntity & Record<string, EdictValueType | undefined>;
+      const entityFields = entity as ServerEntity & Record<string, EdictValueType | undefined>;
 
       if (entityFields[field] === value) {
-        return ent; // FIXME: turn it into yield
+        return ent;
       }
     }
 
@@ -406,12 +323,13 @@ export class ServerEngineAPI {
 
   // TODO: optimize lookups by using maps for fields such as classname, target, targetname
   /**
-   * Yield all edicts whose field matches the supplied value.
+   * Walk all edicts whose field matches the value, in edict order. The walk is lazy: it sees what changes while it
+   * runs (an edict spawned or removed by the loop's body), so collect it with `Array.from` first to act on a fixed list.
    * Complexity: O(n) where n is the number of edicts in the server.
    * @yields Matching edicts.
    */
-  *FindAllByFieldAndValue(field: string, value: EdictValueType, startEdictId = 0): Generator<ServerEdict, void, void> { // FIXME: startEdictId should be edict? not 100% happy about this
-    for (let index = startEdictId; index < this.#sv.server.num_edicts; index++) {
+  *IterateByFieldAndValue(field: string, value: EdictValueType): Generator<ServerEdict, void, void> {
+    for (let index = 0; index < this.#sv.server.num_edicts; index++) {
       const ent = this.#sv.server.edicts[index] as ServerEdict;
 
       if (ent.isFree()) {
@@ -419,7 +337,7 @@ export class ServerEngineAPI {
       }
 
       const entity = ent.entity!;
-      const entityFields = entity as BaseEntity & Record<string, EdictValueType | undefined>;
+      const entityFields = entity as ServerEntity & Record<string, EdictValueType | undefined>;
 
       if (entityFields[field] === value) {
         yield ent;
@@ -428,12 +346,13 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Yield all edicts that match the filter.
+   * Walk all edicts that match the filter, in edict order, every edict in use without one. The walk is lazy: it sees
+   * what changes while it runs, so collect it with `Array.from` first to act on a fixed list.
    * Complexity: O(n) where n is the number of edicts in the server.
    * @yields Matching edicts.
    */
-  *FindAllByFilter(filterFn: ServerEntityFilter = null, startEdictId = 0): Generator<ServerEdict, void, void> { // FIXME: startEdictId should be edict? not 100% happy about this
-    for (let index = startEdictId; index < this.#sv.server.num_edicts; index++) {
+  *IterateByFilter(filterFn: ServerEntityFilter = null): Generator<ServerEdict, void, void> {
+    for (let index = 0; index < this.#sv.server.num_edicts; index++) {
       const ent = this.#sv.server.edicts[index] as ServerEdict;
 
       if (ent.isFree()) {
@@ -447,11 +366,12 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Yield all connected client edicts.
-   * @yields Connected client edicts.
+   * Walk the edicts of the players who are in the game (spawned). The walk is lazy: a player who drops or joins while
+   * it runs may or may not be seen.
+   * @yields The players' edicts.
    */
-  *GetClients(): Generator<ServerEdict, void, void> {
-    for (const client of this.#sv.svs.spawnedClients()) {
+  *IterateClients(): Generator<ServerEdict, void, void> {
+    for (const client of this.#sv.svs.iterateSpawnedClients()) {
       yield client.edict;
     }
   }
@@ -464,14 +384,34 @@ export class ServerEngineAPI {
     return this.#sv.server.edicts[edictId];
   }
 
+  /**
+   * Precaches a sound for this map. While the map runs, the sound is announced to every connected client
+   * (`svc.precache`), so a sound can be precached at any time; one started in the same frame reaches the clients after
+   * its announcement.
+   * @throws HostError when the list is full: sound messages carry the index as a byte.
+   */
   PrecacheSound(sfxName: string): void {
     console.assert(typeof sfxName === 'string', 'sfxName must be a string');
 
-    if (this.#sv.server.soundPrecache.includes(sfxName)) {
+    const server = this.#sv.server;
+
+    if (server.soundPrecache.includes(sfxName)) {
       return;
     }
 
-    this.#sv.server.soundPrecache.push(sfxName);
+    if (server.soundPrecache.length > PrecacheMessage.MAX_INDEX) {
+      throw new HostError(`ServerEngineAPI.PrecacheSound: no room for ${sfxName}, a map has at most ${PrecacheMessage.MAX_INDEX} sounds`);
+    }
+
+    server.soundPrecache.push(sfxName);
+
+    if (server.loading) {
+      return;
+    }
+
+    const index = server.soundPrecache.length - 1;
+    this.#sv.messages.broadcastPrecache(PrecacheKind.sound, index, sfxName);
+    server.soundsAnnouncedThisFrame.add(index);
   }
 
   /**
@@ -479,36 +419,97 @@ export class ServerEngineAPI {
    * otherwise: an entity that is solid as `SOLID_MESH` is traced against the model's triangles (an MDL's, an OBJ's or
    * a skeletal model's posed ones), so whoever precaches its model has to pass `{ meshCollision: true }`. Precaching a model again with the option reloads
    * it with its geometry. A `SOLID_MESH` entity whose model was precached without it falls back to its
-   * bounding box and the server prints a warning.
+   * bounding box and the server prints a warning. A model players wear passes `{ playerColors: true }`.
+   *
+   * A model can be precached while the map runs as well: it is announced to every connected client (`svc.precache`),
+   * which loads it and draws it on the entities that use it once it has loaded; until then they show no model. Brush
+   * models (`.bsp`) are the exception, their faces need room in the clients' lightmap atlas, which is built when the map
+   * loads.
+   * @throws HostError for a brush model while the map runs, and when the list is full: entity updates carry the index
+   * as a byte.
    */
   PrecacheModel(modelName: string, options: PrecacheModelOptions = {}): void {
     console.assert(typeof modelName === 'string', 'modelName must be a string');
 
-    const loadOptions: ModelLoadOptions = { collisionGeometry: options.meshCollision === true, sidecar: options.sidecar !== false };
-    const flags = loadOptions.sidecar ? ModelPrecacheFlags.none : ModelPrecacheFlags.noSidecar;
-    const index = this.#sv.server.modelPrecache.indexOf(modelName);
+    const server = this.#sv.server;
+    const loadOptions: ModelLoadOptions = {
+      collisionGeometry: options.meshCollision === true,
+      sidecar: options.sidecar !== false,
+      playerColors: options.playerColors === true,
+    };
+    const index = server.modelPrecache.indexOf(modelName);
 
     if (index === -1) {
-      this.#sv.server.modelPrecache.push(modelName);
-      this.#sv.server.modelPrecacheFlags[this.#sv.server.modelPrecache.length - 1] = flags;
-      this.#storeLoadingModel(this.#sv.server.modelPrecache.length - 1, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, loadOptions));
+      if (!server.loading && ServerEngineAPI.#isBrushModel(modelName)) {
+        throw new HostError(`ServerEngineAPI.PrecacheModel: ${modelName} is a brush model, precache it while the map loads`);
+      }
+
+      if (server.modelPrecache.length > PrecacheMessage.MAX_INDEX) {
+        throw new HostError(`ServerEngineAPI.PrecacheModel: no room for ${modelName}, a map has at most ${PrecacheMessage.MAX_INDEX} models`);
+      }
+
+      const newIndex = server.modelPrecache.push(modelName) - 1;
+      server.modelPrecacheFlags[newIndex] = ServerEngineAPI.#precacheFlagsOf(loadOptions);
+      this.#storeLoadingModel(newIndex, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, loadOptions));
+      this.#announceModel(newIndex);
       return;
     }
 
-    // Already precached, possibly without its geometry or without looking for its sidecar: it is loaded again only
-    // when that is the case, and a later precache that wants more wins over an earlier one that wanted less. A model
-    // that is still loading may be loading without what is asked now, so it is asked for again (the cache shares the load).
+    // Already precached, possibly with less than is asked now: it is loaded again only when that is the case, with
+    // what every precache of it asked for, so a later precache that wants more wins over an earlier one that wanted
+    // less and keeps what that one wanted. A model that is still loading may be loading without what is asked now, so
+    // it is asked for again (the cache shares the load).
     const current = this.#sv.server.models[index];
     const hasGeometry = current !== null && !(current instanceof Promise) && current.hasCollisionGeometry;
-    const hadSidecarSkipped = (this.#sv.server.modelPrecacheFlags[index] & ModelPrecacheFlags.noSidecar) !== 0;
+    const flags = this.#sv.server.modelPrecacheFlags[index];
+    const hadSidecarSkipped = (flags & ModelPrecacheFlags.noSidecar) !== 0;
+    const hadPlayerColors = (flags & ModelPrecacheFlags.playerColors) !== 0;
 
-    if ((loadOptions.collisionGeometry && !hasGeometry) || (loadOptions.sidecar && hadSidecarSkipped)) {
-      if (loadOptions.sidecar) {
-        this.#sv.server.modelPrecacheFlags[index] &= ~ModelPrecacheFlags.noSidecar;
+    if ((loadOptions.collisionGeometry && !hasGeometry) || (loadOptions.sidecar && hadSidecarSkipped) || (loadOptions.playerColors && !hadPlayerColors)) {
+      const mergedOptions: ModelLoadOptions = {
+        collisionGeometry: loadOptions.collisionGeometry || hasGeometry,
+        sidecar: loadOptions.sidecar || !hadSidecarSkipped,
+        playerColors: loadOptions.playerColors || hadPlayerColors,
+      };
+
+      const mergedFlags = ServerEngineAPI.#precacheFlagsOf(mergedOptions);
+
+      server.modelPrecacheFlags[index] = mergedFlags;
+      this.#storeLoadingModel(index, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, mergedOptions));
+
+      // Collision geometry is the server's own; the clients only hear of hints that change what they load.
+      if (mergedFlags !== flags) {
+        this.#announceModel(index);
       }
-
-      this.#storeLoadingModel(index, this.#sv.mod.ForNameAsync(modelName, true, ModelScope.server, loadOptions));
     }
+  }
+
+  /**
+   * Tells the connected clients about a model precached while the map runs; nothing while it loads, the clients get
+   * the whole list in `serverdata` then. Brush models are left out: they are only precached while the map loads.
+   */
+  #announceModel(index: number): void {
+    const server = this.#sv.server;
+    const modelName = server.modelPrecache[index];
+
+    if (server.loading || ServerEngineAPI.#isBrushModel(modelName)) {
+      return;
+    }
+
+    this.#sv.messages.broadcastPrecache(PrecacheKind.model, index, modelName, server.modelPrecacheFlags[index]);
+  }
+
+  static #isBrushModel(modelName: string): boolean {
+    return modelName.toLowerCase().endsWith('.bsp');
+  }
+
+  /**
+   * The hints the clients get with a model of the precache list.
+   * @returns The flags for these load options.
+   */
+  static #precacheFlagsOf(loadOptions: ModelLoadOptions): ModelPrecacheFlags {
+    return (loadOptions.sidecar ? ModelPrecacheFlags.none : ModelPrecacheFlags.noSidecar)
+      | (loadOptions.playerColors ? ModelPrecacheFlags.playerColors : ModelPrecacheFlags.none);
   }
 
   /**
@@ -578,7 +579,7 @@ export class ServerEngineAPI {
    * Spawn an Edict, not an entity.
    * @returns The spawned edict, or `null` on failure.
    */
-  SpawnEntity<T = BaseEntity>(classname: string, initialData: Record<string, EdictValueType> = {}): (Omit<ServerEdict, 'entity'> & { entity: T }) | null {
+  SpawnEntity<T = ServerEntity>(classname: string, initialData: Record<string, EdictValueType> = {}): (Omit<ServerEdict, 'entity'> & { entity: T }) | null {
     const edict = this.#sv.ed.Alloc();
     const normalizedInitialData = normalizeEntityInitialData(initialData);
 
@@ -586,10 +587,19 @@ export class ServerEngineAPI {
       const gameAPI = this.#sv.server.gameAPI;
       console.assert(gameAPI !== null, 'server gameAPI must exist before spawning entities');
 
-      if (gameAPI === null || !gameAPI.prepareEntity(edict, classname, normalizedInitialData)) {
+      if (gameAPI === null) {
         edict.freeEdict();
         return null;
       }
+
+      const entity = gameAPI.prepareEntity(edict, classname, normalizedInitialData);
+
+      if (entity === null) {
+        edict.freeEdict();
+        return null;
+      }
+
+      edict.entity = entity;
 
       if (!gameAPI.spawnPreparedEntity(edict)) {
         edict.freeEdict();
@@ -608,47 +618,20 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Dispatch a temporary entity protocol event.
-   * @deprecated use client events instead
-   */
-  DispatchTempEntityEvent(tempEntityId: number, origin: Vector): void {
-    this.#sv.server.datagram.writeByte(Protocol.svc.temp_entity);
-    this.#sv.server.datagram.writeByte(tempEntityId);
-    this.#sv.server.datagram.writeCoordVector(origin);
-  }
-
-  /**
-   * Dispatch a beam protocol event.
-   * @deprecated use client events instead
-   */
-  DispatchBeamEvent(beamId: number, edictId: number, startOrigin: Vector, endOrigin: Vector): void {
-    this.#sv.server.datagram.writeByte(Protocol.svc.temp_entity); // FIXME: unhappy about this
-    this.#sv.server.datagram.writeByte(beamId);
-    this.#sv.server.datagram.writeShort(edictId);
-    this.#sv.server.datagram.writeCoordVector(startOrigin);
-    this.#sv.server.datagram.writeCoordVector(endOrigin);
-  }
-
-  /**
-   * Make all clients play the specified audio track.
+   * Make all clients play the specified audio track. It is sent reliably, because nothing says it again.
    */
   PlayTrack(track: number): void {
-    this.#sv.server.datagram.writeByte(Protocol.svc.cdtrack);
-    this.#sv.server.datagram.writeByte(track);
-    this.#sv.server.datagram.writeByte(0); // unused
+    for (const client of this.#sv.svs.iterateJoinedClients()) {
+      client.message.writeByte(Protocol.svc.cdtrack);
+      client.message.writeByte(track);
+      client.message.writeByte(0); // unused
+    }
   }
 
   /**
-   * Show the shareware sell screen to all clients.
+   * Write a client event into the specified destination buffer.
    */
-  ShowSellScreen(): void {
-    this.#sv.server.reliable_datagram.writeByte(Protocol.svc.sellscreen);
-  }
-
-  /**
-   * Dispatch a client event to the specified destination buffer.
-   */
-  #DispatchClientEventOnDestination(destination: SzBuffer, eventCode: number, ...args: SerializableType[]): void {
+  #writeClientEvent(destination: SzBuffer, eventCode: number, args: readonly SerializableType[]): void {
     console.assert(typeof eventCode === 'number', 'eventCode must be a number');
 
     destination.writeByte(Protocol.svc.clientevent);
@@ -658,33 +641,63 @@ export class ServerEngineAPI {
   }
 
   /**
-   * Dispatch a client event to everyone.
+   * Dispatch a client event to everyone. A reliable one also goes to a player who is still joining, once the game put
+   * them into the map (`PutClientInServer`): what the game told them there is brought up to date. The unreliable ones go
+   * out with this frame's datagram, to the players who are in the game.
+   * @param delivery What becomes of the event when a datagram is lost or full, see {@link EventDelivery}.
+   * @param eventCode The game's opcode, which its client game handles.
+   * @param args What the event carries.
    */
-  BroadcastClientEvent(expedited: boolean, eventCode: number, ...args: SerializableType[]): void {
-    this.#DispatchClientEventOnDestination(expedited ? this.#sv.server.datagram : this.#sv.server.expedited_datagram, eventCode, ...args);
+  BroadcastClientEvent(delivery: EventDelivery, eventCode: number, ...args: SerializableType[]): void {
+    switch (delivery) {
+      case EventDelivery.reliable:
+        // Straight into each client's message, not into `reliable_datagram`, which is appended at the end of the frame:
+        // the event keeps its place among the ones sent to a single player.
+        for (const client of this.#sv.svs.iterateJoinedClients()) {
+          this.#writeClientEvent(client.message, eventCode, args);
+        }
+        break;
+
+      case EventDelivery.expedited:
+        this.#writeClientEvent(this.#sv.server.expedited_datagram, eventCode, args);
+        break;
+
+      case EventDelivery.effect:
+        this.#writeClientEvent(this.#sv.server.datagram, eventCode, args);
+        break;
+
+      default:
+        break;
+    }
   }
 
   /**
-   * Dispatch a client event to the specified receiver.
+   * Dispatch a client event to one player. One for a player who has not joined the map yet goes nowhere: their client
+   * has no game to hand it to, and the game is asked to tell them everything when they join (`PutClientInServer`).
+   * @param receiverPlayerEdict The edict of a connected player.
+   * @param delivery What becomes of the event when a datagram is lost, see {@link EventDelivery}. An effect in the world
+   * is everyone's, so there is no `effect` for one player.
+   * @param eventCode The game's opcode, which its client game handles.
+   * @param args What the event carries.
    */
-  DispatchClientEvent(receiverPlayerEdict: ServerEdict, expedited: boolean, eventCode: number, ...args: SerializableType[]): void {
+  DispatchClientEvent(
+    receiverPlayerEdict: ServerEdict,
+    delivery: Exclude<EventDelivery, EventDelivery.effect>,
+    eventCode: number,
+    ...args: SerializableType[]
+  ): void {
     console.assert(receiverPlayerEdict instanceof ServerEdict && receiverPlayerEdict.isClient(), 'emitterEdict must be a ServerEdict connected to a client');
     console.assert(receiverPlayerEdict.getClient() !== null, 'receiverPlayerEdict must have a client');
 
     const receiverClient = receiverPlayerEdict.getClient()!;
-    const destination = expedited ? receiverClient.expedited_message : receiverClient.message;
 
-    this.#DispatchClientEventOnDestination(destination, eventCode, ...args);
-  }
+    if (!receiverClient.joined) {
+      return;
+    }
 
-  /**
-   * Return a series of waypoints from start to end.
-   * @deprecated use NavigateAsync instead
-   * @param box The walking monster's box, see {@link ServerEngineAPI#NavigateAsync}.
-   * @returns The waypoints from start to end, or `null` when no path could be found.
-   */
-  Navigate(start: Vector, end: Vector, box: NavigationBox | null = null): Vector[] | null {
-    return this.#sv.server.navigation?.findPath(start, end, Navigation.hullFor(box)) ?? null;
+    const destination = delivery === EventDelivery.reliable ? receiverClient.message : receiverClient.expedited_message;
+
+    this.#writeClientEvent(destination, eventCode, args);
   }
 
   /**
@@ -751,7 +764,11 @@ export class ServerEngineAPI {
     this.#sv.pmove!.configuration = config;
   }
 
-  get maxplayers(): number {
+  /**
+   * How many players this server takes, set by the `maxplayers` command before it started.
+   * @returns The number of player slots.
+   */
+  get maxPlayers(): number {
     return this.#sv.svs.maxclients;
   }
 

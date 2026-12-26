@@ -12,6 +12,7 @@ import { MeshModelRenderer } from './renderer/models/MeshModelRenderer.ts';
 import { SkeletalModelRenderer } from './renderer/models/SkeletalModelRenderer.ts';
 import { BrushModel } from '../common/model/BSP.ts';
 import { MeshModel } from '../common/model/MeshModel.ts';
+import type { BaseModel } from '../common/model/BaseModel.ts';
 import { SpriteModel } from '../common/model/SpriteModel.ts';
 import { IQMModel } from '../common/model/IQMModel.ts';
 import PostProcess from './renderer/postprocess/PostProcess.ts';
@@ -75,7 +76,7 @@ class R {
    * are left to `TransparentPass`.
    */
   static DrawEntitiesOnList() {
-    R.DrawEntities(clientRuntimeState.clientEntities.getVisibleEntities());
+    R.DrawEntities(clientRuntimeState.clientEntities.iterateVisibleEntities());
   }
 
   /**
@@ -111,6 +112,7 @@ class R {
     for (const [renderer, entities] of entitiesByRenderer) {
       FrameProfiler.begin(renderer.profileName);
       renderer.setupRenderState(0);
+      renderer.prepareEntities(entities);
       for (const entity of entities) {
         const model = entity.model!;
         console.assert(model !== null, 'entity model required for opaque pass');
@@ -119,10 +121,18 @@ class R {
           continue;
         }
 
-        renderer.render(model, entity, 0);
-
         // the view's entities: a mirrored view draws them again
-        if (!PlanarReflections.rendering) {
+        if (PlanarReflections.rendering) {
+          renderer.render(model, entity, 0);
+          continue;
+        }
+
+        // a culled entity issues no draw call
+        const drawsBefore = RenderStats.c_model_draws + RenderStats.c_brush_draws;
+        renderer.render(model, entity, 0);
+        RenderStats.c_visible_entities++;
+
+        if (RenderStats.c_model_draws + RenderStats.c_brush_draws > drawsBefore) {
           RenderStats.c_entities++;
         }
       }
@@ -148,9 +158,9 @@ class R {
       return null;
     }
 
-    const viewent = clientRuntimeState.viewent;
+    const viewmodelEntity = clientRuntimeState.viewmodelEntity;
 
-    return viewent !== null && viewent.model !== null ? viewent : null;
+    return viewmodelEntity !== null && viewmodelEntity.model !== null ? viewmodelEntity : null;
   }
 
   /**
@@ -186,20 +196,20 @@ class R {
    * (a muzzle flash sprite) has to be drawn after the world: `DrawViewModelBlended`.
    */
   static DrawViewModel() {
-    const viewent = R.#drawableViewModel();
+    const viewmodelEntity = R.#drawableViewModel();
 
-    if (viewent === null) {
+    if (viewmodelEntity === null) {
       return;
     }
 
-    const renderer = modelRendererRegistry.getRendererForModel(viewent.model!);
-    console.assert(renderer !== null, `renderer required for ${viewent.model!.constructor.name}`);
+    const renderer = modelRendererRegistry.getRendererForModel(viewmodelEntity.model!);
+    console.assert(renderer !== null, `renderer required for ${viewmodelEntity.model!.constructor.name}`);
 
     const aspect = R.#beginViewModelPass();
 
     if (renderer !== null) {
       renderer.setupRenderState(0);
-      renderer.render(viewent.model!, viewent, 0);
+      renderer.render(viewmodelEntity.model!, viewmodelEntity, 0);
       renderer.cleanupRenderState(0);
       R.#drawViewModelAttachments(false);
     }
@@ -737,6 +747,25 @@ class R {
     }
 
     Lightmaps.Upload();
+  }
+
+  /**
+   * Prepares a model the server precached while the map runs, as {@link R.PrepareModels} does for the models of the
+   * map. A brush model cannot be: its faces need room in the lightmap atlas, which is built once per map.
+   * @returns Whether the model can be drawn.
+   */
+  static PrepareModel(model: BaseModel): boolean {
+    if (model instanceof BrushModel) {
+      return false;
+    }
+
+    if (model instanceof MeshModel) {
+      const meshRenderer = modelRendererRegistry.getRendererForModelClass(MeshModel);
+      console.assert(meshRenderer !== null, 'mesh renderer required');
+      meshRenderer!.prepareModel(model);
+    }
+
+    return true;
   }
 }
 

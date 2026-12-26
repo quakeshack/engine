@@ -168,6 +168,7 @@ export class MeshModelRenderer extends ModelRenderer {
     // Draw (IBO is captured in the VAO)
     const indexType = clmodel.indices instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT;
     gl.drawElements(gl.TRIANGLES, clmodel.numTriangles * 3, indexType, 0);
+    RenderStats.c_model_draws++;
     GL.UnbindVAO();
 
     // Track non-brush geometry together with alias-model poly counts in r_speeds.
@@ -188,6 +189,7 @@ export class MeshModelRenderer extends ModelRenderer {
 
     const indexType = clmodel.indices instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT;
     gl.drawElements(gl.TRIANGLES, clmodel.numTriangles * 3, indexType, 0);
+    RenderStats.c_model_shadow_draws++;
     GL.UnbindVAO();
   }
 
@@ -304,21 +306,6 @@ export class MeshModelRenderer extends ModelRenderer {
     ], m.ibo!);
 
     Con.DPrint(`MeshModelRenderer.prepareModel: ${m.name} uploaded ${m.numVertices} vertices, ${m.numTriangles} triangles\n`);
-
-    this._loadTexture(m);
-  }
-
-  /**
-   * Load texture for mesh model.
-   * @param model The mesh model.
-   */
-  private _loadTexture(model: MeshModel): void {
-    // Try to load texture using the texture name
-    // For now, just use the base name and let the texture system find it
-    if (model.textureName) {
-      // The texture will be loaded lazily when first needed
-      // TODO: Implement proper texture loading for external formats (PNG, JPG)
-    }
   }
 
   /**

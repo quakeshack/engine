@@ -8,6 +8,7 @@ import { AliasMDLLoader } from '../../source/engine/common/model/loaders/AliasMD
 import type { ModelFiles } from '../../source/engine/common/model/ModelLoadContext.ts';
 import { ServerEngineAPI } from '../../source/engine/server/ServerEngineAPI.ts';
 import type Server from '../../source/engine/server/Server.ts';
+import { ModelPrecacheFlags } from '../../source/shared/ModelPrecacheFlags.ts';
 import { createModelLoadContext } from '../support/modelContext.ts';
 
 const MODEL_NAME = 'progs/test-collision.mdl';
@@ -182,7 +183,7 @@ void describe('AliasMDLLoader collision geometry', () => {
   async function load(collisionGeometry: boolean): Promise<AliasModel> {
     const loader = new AliasMDLLoader(createModelLoadContext());
 
-    return await loader.load(createAliasModelFile(), MODEL_NAME, { collisionGeometry, sidecar: true });
+    return await loader.load(createAliasModelFile(), MODEL_NAME, { collisionGeometry, sidecar: true, playerColors: false });
   }
 
   void test('keeps bounds, frame names and counts without geometry by default', async () => {
@@ -240,7 +241,7 @@ void describe('Mod collision geometry cache', () => {
 
     assert.equal(light.hasCollisionGeometry, false);
 
-    const full = asAliasModel(await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true }));
+    const full = asAliasModel(await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true, playerColors: false }));
 
     assert.equal(full.hasCollisionGeometry, true);
     assert.equal(reads(), 2);
@@ -251,7 +252,7 @@ void describe('Mod collision geometry cache', () => {
   void test('a model that has its geometry answers a plain load without reading the file again', async () => {
     const { mod, reads } = createServerMod();
 
-    await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true });
+    await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true, playerColors: false });
     const again = asAliasModel(await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server));
 
     assert.equal(again.hasCollisionGeometry, true);
@@ -262,8 +263,8 @@ void describe('Mod collision geometry cache', () => {
     const { mod, reads } = createServerMod();
 
     await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server);
-    await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true });
-    await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true });
+    await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true, playerColors: false });
+    await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true, playerColors: false });
 
     assert.equal(reads(), 2);
   });
@@ -276,7 +277,7 @@ void describe('Mod collision geometry cache', () => {
       }));
 
       const plain = mod.ForNameAsync(MODEL_NAME, true, ModelScope.server);
-      const asking = mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true });
+      const asking = mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, { collisionGeometry: true, sidecar: true, playerColors: false });
 
       await new Promise<void>((resolve) => setImmediate(resolve));
       assert.equal(releases.length, 2, 'both loads are waiting for the file');
@@ -303,7 +304,21 @@ interface PrecacheServer {
   modelPrecache: string[];
   modelPrecacheFlags: number[];
   models: Array<BaseModel | Promise<BaseModel | null> | null>;
+  /** False: the precaches happen while the map runs, which announces each new model to the clients. */
+  loading: boolean;
 }
+
+void describe('Mod with player colors', () => {
+  void test('a load with player colors replaces a plain one, and a plain load never replaces it back', async () => {
+    const { mod, reads } = createServerMod();
+    const colors = { collisionGeometry: false, sidecar: true, playerColors: true };
+
+    assert.equal(asAliasModel(await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server)).hasPlayerColors, false);
+    assert.equal(asAliasModel(await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server, colors)).hasPlayerColors, true);
+    assert.equal(asAliasModel(await mod.ForNameAsync(MODEL_NAME, true, ModelScope.server)).hasPlayerColors, true);
+    assert.equal(reads(), 2);
+  });
+});
 
 void describe('ServerEngineAPI.PrecacheModel', () => {
   /**
@@ -312,10 +327,11 @@ void describe('ServerEngineAPI.PrecacheModel', () => {
    */
   function createApi(): { api: ServerEngineAPI, server: PrecacheServer, reads: () => number } {
     const { mod, reads } = createServerMod();
-    const server: PrecacheServer = { modelPrecache: [''], modelPrecacheFlags: [], models: [null] };
-    const sv = { server, mod } as unknown as Server;
+    const server: PrecacheServer = { modelPrecache: [''], modelPrecacheFlags: [], models: [null], loading: false };
+    // There are no clients to announce a model to.
+    const sv = { server, mod, messages: { broadcastPrecache() {} } } as unknown as Server;
 
-    return { api: new ServerEngineAPI(sv, () => ({ registered: true, hipnotic: false, rogue: false })), server, reads };
+    return { api: new ServerEngineAPI(sv, () => ({ registered: true })), server, reads };
   }
 
   /**
@@ -355,6 +371,31 @@ void describe('ServerEngineAPI.PrecacheModel', () => {
     assert.deepEqual(server.modelPrecache, ['', MODEL_NAME]);
     assert.equal((await resolved(server, 1)).hasCollisionGeometry, true);
     assert.equal(reads(), 2);
+  });
+
+  void test('a model players wear gets its colors whatever its name, and the clients are told', async () => {
+    // The colors used to go to `progs/player.mdl` by name, so a game's own player model had none.
+    const { api, server } = createApi();
+
+    api.PrecacheModel(MODEL_NAME, { playerColors: true });
+
+    assert.equal((await resolved(server, 1)).hasPlayerColors, true);
+    assert.equal(server.modelPrecacheFlags[1], ModelPrecacheFlags.playerColors);
+  });
+
+  void test('asking for player colors later keeps the geometry an earlier precache asked for', async () => {
+    // The reload took only the later precache's options, and the cache kept the model with geometry and no colors.
+    const { api, server } = createApi();
+
+    api.PrecacheModel(MODEL_NAME, { meshCollision: true });
+    await resolved(server, 1);
+    api.PrecacheModel(MODEL_NAME, { playerColors: true });
+
+    const model = await resolved(server, 1);
+
+    assert.equal(model.hasCollisionGeometry, true);
+    assert.equal(model.hasPlayerColors, true);
+    assert.equal(server.modelPrecacheFlags[1], ModelPrecacheFlags.playerColors);
   });
 
   void test('a precache during play becomes the model when it has loaded, with no map load to swap it in', async () => {

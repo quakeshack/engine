@@ -10,7 +10,8 @@ import { BaseClientEdictHandler } from '../../source/shared/ClientEdict.ts';
 
 import type { GameTrace } from '../../source/engine/common/GameApiSupport.ts';
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
-import { CollisionPlane, CollisionTrace } from '../../source/engine/server/physics/ServerCollisionSupport.ts';
+import { CollisionPlane, CollisionTrace } from '../../source/engine/common/collision/CollisionTrace.ts';
+import type { ClientCollisionTarget } from '../../source/engine/client/ClientPhysics.ts';
 import { createBoundsModel, createGameModuleStub } from '../support/fixtures.ts';
 import { assertNear } from '../support/assertions.ts';
 import { createSingleLeafWorld, createTreeModel } from '../support/bspTree.ts';
@@ -22,8 +23,8 @@ import { withEngineMocks } from '../support/withEngineMocks.ts';
  * @param options hit details
  * @returns a CollisionTrace-shaped mock trace
  */
-function worldTrace(end: Vector, { fraction = 1.0, normal = new Vector(), allsolid = false }: { fraction?: number; normal?: Vector; allsolid?: boolean } = {}): CollisionTrace {
-  return new CollisionTrace(end.copy(), {
+function worldTrace(end: Vector, { fraction = 1.0, normal = new Vector(), allsolid = false }: { fraction?: number; normal?: Vector; allsolid?: boolean } = {}): CollisionTrace<ClientCollisionTarget> {
+  return new CollisionTrace<ClientCollisionTarget>(end.copy(), {
     fraction,
     allsolid,
     startsolid: allsolid,
@@ -39,9 +40,9 @@ type PhysicsEvent = { impact: GameTrace } | { think: Vector } | 'rest';
 
 /**
  * A world with nothing in it.
- * @returns a traceWorldLine() mock
+ * @returns a traceStaticWorldLine() mock
  */
-function emptyWorld(): (start: Vector, end: Vector) => CollisionTrace {
+function emptyWorld(): (start: Vector, end: Vector) => CollisionTrace<ClientCollisionTarget> {
   return (_start: Vector, end: Vector) => worldTrace(end);
 }
 
@@ -49,9 +50,9 @@ function emptyWorld(): (start: Vector, end: Vector) => CollisionTrace {
  * A world with a single horizontal floor at world Z = floorZ. A traced segment that would cross it
  * is clipped to the plane intersection, as a real world trace does.
  * @param floorZ height of the floor
- * @returns a traceWorldLine() mock
+ * @returns a traceStaticWorldLine() mock
  */
-function floorWorld(floorZ: number): (start: Vector, end: Vector) => CollisionTrace {
+function floorWorld(floorZ: number): (start: Vector, end: Vector) => CollisionTrace<ClientCollisionTarget> {
   return (start: Vector, end: Vector) => {
     if (end[2] >= floorZ) {
       return worldTrace(end);
@@ -69,7 +70,7 @@ function floorWorld(floorZ: number): (start: Vector, end: Vector) => CollisionTr
  * @param world the world to run in
  * @param callback
  */
-function withWorld({ gravity = 800, paused = false, worldmodel = createSingleLeafWorld(), frametime = 0.1, trace }: { gravity?: number; paused?: boolean; worldmodel?: BrushModel; frametime?: number; trace: (start: Vector, end: Vector) => CollisionTrace }, callback: () => void): void {
+function withWorld({ gravity = 800, paused = false, worldmodel = createSingleLeafWorld(), frametime = 0.1, trace }: { gravity?: number; paused?: boolean; worldmodel?: BrushModel; frametime?: number; trace: (start: Vector, end: Vector) => CollisionTrace<ClientCollisionTarget> }, callback: () => void): void {
   withEngineMocks({
     CL: { pmove: { movevars: { gravity } }, state: { worldmodel, paused }, nolerp: { value: 0 }, collision: { traceStaticWorldLine: trace } },
     Host: { frametime },

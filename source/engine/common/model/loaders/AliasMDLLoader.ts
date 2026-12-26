@@ -296,7 +296,7 @@ export class AliasMDLLoader extends ModelLoader {
     const loadmodel = new AliasModel(name);
 
     loadmodel.type = ModelType.alias;
-    loadmodel.player = name === 'progs/player.mdl';
+    loadmodel.playerColors = options.playerColors;
 
     const view = new DataView(buffer);
     const version = view.getUint32(4, true);
@@ -533,7 +533,7 @@ export class AliasMDLLoader extends ModelLoader {
 
         loadmodel.skins[skinIndex] = singleSkin as AliasSkin;
 
-        if (loadmodel.player) {
+        if (loadmodel.playerColors) {
           this.#translatePlayerSkin(loadmodel, new Uint8Array(buffer, inmodel, skinsize), singleSkin);
         }
 
@@ -566,7 +566,7 @@ export class AliasMDLLoader extends ModelLoader {
             ? GLTexture.Allocate(`${loadmodel.name}_${skinIndex}_${groupIndex}_luma`, loadmodel._skin_width, loadmodel._skin_height, layers.luminance)
             : null;
 
-          if (loadmodel.player) {
+          if (loadmodel.playerColors) {
             this.#translatePlayerSkin(loadmodel, new Uint8Array(buffer, inmodel, skinsize), group.skins[groupIndex]);
           }
 

@@ -233,7 +233,7 @@ function installEngine(baseDir: string): void {
   };
   const files = {
     Parse: COMClass.Parse,
-    ParseEntityLump: COMClass.ParseEntityLump,
+    IterateEntityLump: COMClass.IterateEntityLump,
     async LoadFile(name: string) {
       const resolved = path.join(baseDir, name);
 

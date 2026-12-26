@@ -5,8 +5,8 @@ import * as Protocol from '../../source/engine/network/Protocol.ts';
 
 void describe('Protocol', () => {
   // A version change breaks every connected peer, so it has to be a deliberate edit here too.
-  void test('stays at protocol version 45', () => {
-    assert.equal(Protocol.version, 45);
+  void test('stays at protocol version 50', () => {
+    assert.equal(Protocol.version, 50);
   });
 
   // The entity update flag word was 16 bits wide until protocol 44 and every bit of it was in use: `u.sequence` is the
@@ -16,7 +16,18 @@ void describe('Protocol', () => {
 
     assert.ok(bits.every((bit) => bit > 0) && Math.max(...bits) > 0xffff);
     assert.equal(new Set(bits).size, bits.length);
-    assert.equal(bits.reduce((all, bit) => all | bit, 0) >>> 0, 0x3ffff);
+    assert.equal(bits.reduce((all, bit) => all | bit, 0) >>> 0, 0x7ffff);
+  });
+
+  // Until 2026-12 four unused QuakeWorld names shared their numbers with real messages (`updateentertime` was `time`),
+  // and a client looking a message up by number could get either name.
+  void test('gives every server message and every client message a number of its own', () => {
+    const serverMessages = Object.values(Protocol.svc);
+    const clientMessages = Object.values(Protocol.clc).filter((value): value is number => typeof value === 'number');
+
+    assert.equal(new Set(serverMessages).size, serverMessages.length);
+    assert.equal(new Set(clientMessages).size, clientMessages.length);
+    assert.ok([...serverMessages, ...clientMessages].every((command) => command > 0 && command <= 0xff));
   });
 
   void test('names the fields of the sequence block by distinct bits that fit in the byte the block starts with', () => {

@@ -1,6 +1,6 @@
 import Vector from '../../../shared/Vector.ts';
 import { content } from '../../../shared/Defs.ts';
-import { BrushModel } from '../Mod.ts';
+import { BrushModel } from '../model/BSP.ts';
 import { DIST_EPSILON, MIN_STEP_NORMAL, Trace } from '../Pmove.ts';
 import type { Brush } from '../model/BSP.ts';
 

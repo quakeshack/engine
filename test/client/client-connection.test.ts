@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import * as Protocol from '../../source/engine/network/Protocol.ts';
+import Cmd from '../../source/engine/common/Cmd.ts';
 import * as Def from '../../source/engine/common/Def.ts';
 import ClientConnection from '../../source/engine/client/ClientConnection.ts';
 import { clientRuntimeState, clientStaticState } from '../../source/engine/client/ClientState.ts';
 import type ClientDemos from '../../source/engine/client/ClientDemos.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
+import { SzBuffer } from '../../source/engine/network/MSG.ts';
 import { QSocket } from '../../source/engine/network/NetworkDrivers.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import '../support/consoleBridge.ts';
@@ -183,6 +185,7 @@ void describe('ClientConnection', () => {
     });
     // The connection only shuts the game down.
     clientRuntimeState.gameAPI = { shutdown() { order.push('shutdown'); } } as unknown as typeof clientRuntimeState.gameAPI;
+    clientRuntimeState.gameInitialized = true;
 
     try {
       void withMockClientRegistry(createMockClientRegistry(), () => {
@@ -196,6 +199,30 @@ void describe('ClientConnection', () => {
       assert.equal(clientRuntimeState.eventBus.listenerCount, 0);
     } finally {
       gameListener();
+      resetClientConnectionState();
+    }
+  });
+
+  // `quit` while the map was still loading: the game existed since `svc.serverdata` but its `init()` had not run, and
+  // Hellwave's HUD threw from `shutdown()` on a member only `init()` creates.
+  void test('drops a game whose init never ran without shutting it down', () => {
+    resetClientConnectionState();
+
+    let shutdowns = 0;
+    // The connection only shuts the game down.
+    clientRuntimeState.gameAPI = { shutdown() { shutdowns++; } } as unknown as typeof clientRuntimeState.gameAPI;
+    clientRuntimeState.gameInitialized = false;
+
+    try {
+      void withMockClientRegistry(createMockClientRegistry(), () => {
+        const connection = new ClientConnection({ clientDemos: createMockClientDemos() });
+
+        connection.disconnect();
+      });
+
+      assert.equal(shutdowns, 0);
+      assert.equal(clientRuntimeState.gameAPI, null);
+    } finally {
       resetClientConnectionState();
     }
   });
@@ -292,6 +319,112 @@ void describe('ClientConnection', () => {
       assert.equal(clientStaticState.message.readString(), 'spawn skill 2');
     });
 
+    resetClientConnectionState();
+  });
+
+  void test('counts the bytes of every message one read takes, afresh each read', () => {
+    resetClientConnectionState();
+
+    /** A connection whose server sends messages of the scripted sizes, and whose parser reads nothing. */
+    class ScriptedConnection extends ClientConnection {
+      readonly sizes: number[] = [];
+
+      override getMessage(): number {
+        const size = this.sizes.shift();
+
+        if (size === undefined) {
+          return 0;
+        }
+
+        clientStaticState.message.cursize = size;
+        return 1;
+      }
+
+      override parseServerMessage(): void {}
+    }
+
+    try {
+      void withMockClientRegistry(createMockClientRegistry(), () => {
+        const connection = new ScriptedConnection({ clientDemos: createMockClientDemos() });
+        clientStaticState.state = Def.clientConnectionState.connected;
+
+        connection.sizes.push(100, 250);
+        connection.readFromServer();
+        assert.equal(clientStaticState.bytesReceived, 350);
+
+        connection.sizes.push(40);
+        connection.readFromServer();
+        assert.equal(clientStaticState.bytesReceived, 40);
+
+        connection.readFromServer();
+        assert.equal(clientStaticState.bytesReceived, 0);
+      });
+    } finally {
+      resetClientConnectionState();
+    }
+  });
+
+  // Regression: a disconnect ran "stopdemo", which stops the playback of a demo, so the recording was never written.
+  void test('stops a recording, not a playback, when it disconnects', (t) => {
+    resetClientConnectionState();
+
+    const executedCommands: string[] = [];
+    const clientDemos = createMockClientDemos();
+    const { serverController } = clientStaticState;
+
+    // The disconnect only asks whether this client runs a server.
+    clientStaticState.serverController = { state: { active: false } } as unknown as typeof serverController;
+    t.mock.method(Cmd, 'ExecuteString', (text: string) => { executedCommands.push(text.trim()); });
+
+    try {
+      void withMockClientRegistry(createMockClientRegistry(), () => {
+        clientDemos.demorecording = true;
+        clientStaticState.bindClientDemos(clientDemos);
+        clientStaticState.state = Def.clientConnectionState.connected;
+
+        new ClientConnection({ clientDemos }).disconnect();
+
+        assert.deepEqual(executedCommands, ['stop']);
+      });
+    } finally {
+      clientStaticState.serverController = serverController;
+      resetClientConnectionState();
+    }
+  });
+
+  void test('records everything but what the others say', () => {
+    resetClientConnectionState();
+
+    const recorded: number[] = [];
+    const incoming = [Protocol.svc.datagram, Protocol.svc.voicechat, Protocol.svc.print];
+    const message = new SzBuffer(16, 'NET.message');
+    const clientDemos = createMockClientDemos();
+
+    clientDemos.demorecording = true;
+    clientDemos.writeDemoMessage = (): void => { recorded.push(new Uint8Array(message.data)[0]); };
+    // The network below ignores which connection it is asked about.
+    clientStaticState.netcon = {} as unknown as QSocket;
+
+    void withMockClientRegistry(createMockClientRegistry({
+      NET: {
+        message,
+        GetMessage() {
+          message.clear();
+          message.writeByte(incoming.shift()!);
+          message.writeByte(0);
+
+          return 2;
+        },
+      },
+    }), () => {
+      const connection = new ClientConnection({ clientDemos });
+
+      for (let count = incoming.length; count > 0; count--) {
+        assert.equal(connection.getMessage(), 2);
+      }
+    });
+
+    assert.deepEqual(recorded, [Protocol.svc.datagram, Protocol.svc.print]);
     resetClientConnectionState();
   });
 });

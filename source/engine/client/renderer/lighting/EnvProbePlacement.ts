@@ -132,8 +132,8 @@ export interface EnvProbeWorld {
   /** Bounds of a leaf: minimum corner, then maximum corner. */
   leafBounds(leaf: number): ArrayLike<number>;
 
-  /** The faces a leaf draws; a face listed by two leafs is the same object in both. */
-  leafFaces(leaf: number): Iterable<EnvProbeFace>;
+  /** Walks the faces a leaf draws, possibly lazily; a face listed by two leafs is the same object in both. */
+  iterateLeafFaces(leaf: number): Iterable<EnvProbeFace>;
 
   /** The leafs a box touches, found by walking the tree with the box against the planes of its nodes; rock included. */
   leafsInBox(mins: Vector, maxs: Vector): Iterable<number>;
@@ -449,7 +449,7 @@ export class EnvProbePlacement {
 
     const points: Vector[] = [];
 
-    for (const face of world.leafFaces(leaf)) {
+    for (const face of world.iterateLeafFaces(leaf)) {
       points.push(face.center.copy().add(face.normal.copy().multiply(FACE_POINT_OFFSET)));
     }
 
@@ -702,7 +702,7 @@ export class EnvProbePlacement {
         continue;
       }
 
-      for (const face of world.leafFaces(leaf)) {
+      for (const face of world.iterateLeafFaces(leaf)) {
         for (const style of face.styles) {
           if (style < MASK_STYLES) {
             mask[style >> 5] |= 1 << (style & 31);
@@ -827,7 +827,7 @@ export class EnvProbePlacement {
     const probeLeafs = origins.map((origin) => world.leafOfPoint(origin));
 
     for (let leaf = 0; leaf < world.leafCount && origins.length < maxProbes; leaf++) {
-      const hasFaces = !world.leafFaces(leaf)[Symbol.iterator]().next().done;
+      const hasFaces = !world.iterateLeafFaces(leaf)[Symbol.iterator]().next().done;
       const point = hasFaces ? EnvProbePlacement.RepresentativePoint(world, leaf) : null;
 
       if (point === null) {
@@ -902,7 +902,7 @@ export class EnvProbePlacement {
     }
 
     const samples = [first];
-    const faces = [...world.leafFaces(leaf)];
+    const faces = [...world.iterateLeafFaces(leaf)];
 
     for (let index = 1; index < LEAF_SAMPLES && faces.length > index; index++) {
       const face = faces[Math.floor(index * faces.length / LEAF_SAMPLES)];
@@ -977,7 +977,7 @@ export class EnvProbePlacement {
     const faceLeafs = new Map<EnvProbeFace, number[]>();
 
     for (let leaf = 0; leaf < world.leafCount; leaf++) {
-      for (const face of world.leafFaces(leaf)) {
+      for (const face of world.iterateLeafFaces(leaf)) {
         const leafs = faceLeafs.get(face);
 
         if (leafs === undefined) {
@@ -1043,7 +1043,7 @@ export class EnvProbePlacement {
     const mins = new Vector(bounds[0], bounds[1], bounds[2]);
     const maxs = new Vector(bounds[3], bounds[4], bounds[5]);
 
-    for (const face of world.leafFaces(leaf)) {
+    for (const face of world.iterateLeafFaces(leaf)) {
       for (let axis = 0; axis < 3; axis++) {
         mins[axis] = Math.min(mins[axis], face.mins[axis]);
         maxs[axis] = Math.max(maxs[axis], face.maxs[axis]);

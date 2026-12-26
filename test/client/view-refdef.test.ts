@@ -46,7 +46,7 @@ function createEntity(num: number): ClientEdict {
 void describe('FirstPersonView', () => {
   let restores: Array<() => void> = [];
   let player: ClientEdict = createEntity(1);
-  let viewent: ClientEdict = createEntity(-1);
+  let viewmodelEntity: ClientEdict = createEntity(-1);
   let velocity = new Vector();
 
   /**
@@ -65,7 +65,7 @@ void describe('FirstPersonView', () => {
     }
 
     player = createEntity(1);
-    viewent = createEntity(-1);
+    viewmodelEntity = createEntity(-1);
     velocity = new Vector();
 
     // a plain view: no sway, no bob drift, no kick, no offset, no pitch drift, full-size view
@@ -94,7 +94,7 @@ void describe('FirstPersonView', () => {
       patchMembers(viewCvars, { viewsize: { value: 120 } as Cvar }),
       patchMembers(clientRuntimeState, {
         playerentity: player,
-        viewent,
+        viewmodelEntity,
         get velocity(): Vector {
           return velocity;
         },
@@ -129,6 +129,17 @@ void describe('FirstPersonView', () => {
   });
 
   void describe('CalcRefdef', () => {
+    void test('looks where the player looks before the first update of the player entity', () => {
+      // The roll was taken from the angles of the empty entity, which are infinite, and made the view NaN.
+      player.angles.setTo(Infinity, Infinity, Infinity);
+      velocity.setTo(0, 100, 0);
+      clientRuntimeState.viewangles.setTo(0, 90, 0);
+      FirstPersonView.CalcRefdef();
+
+      assertNear(Camera.refdef.viewangles[1], 90);
+      assert.ok(Number.isFinite(Camera.refdef.viewangles[2]));
+    });
+
     void test('puts the eye at the player origin plus view height, nudged off the grid by 1/32', () => {
       FirstPersonView.CalcRefdef();
 
@@ -160,13 +171,13 @@ void describe('FirstPersonView', () => {
       assertNear(Camera.refdef.vieworg[2], 300 + VIEW_HEIGHT + 2 + 0.03125);
 
       // the weapon sits at origin + viewheight + forward * bob * 0.4 + bob
-      assertNear(viewent.origin[2], 300 + VIEW_HEIGHT + 2, 1e-4);
-      assertNear(viewent.origin[0], 100 + 2 * 0.4, 1e-4);
+      assertNear(viewmodelEntity.origin[2], 300 + VIEW_HEIGHT + 2, 1e-4);
+      assertNear(viewmodelEntity.origin[0], 100 + 2 * 0.4, 1e-4);
     });
 
     void test('smooths the weapon bob from the second frame on, at sharpness 72 per second', () => {
       FirstPersonView.CalcRefdef();
-      assertNear(viewent.origin[2], 300 + VIEW_HEIGHT, 1e-4);
+      assertNear(viewmodelEntity.origin[2], 300 + VIEW_HEIGHT, 1e-4);
 
       clientRuntimeState.time = 0.15;
       velocity = new Vector(100, 0, 0);
@@ -174,7 +185,7 @@ void describe('FirstPersonView', () => {
 
       // one 0.1 s frame closes 1 - exp(-7.2) of the way from the previous value (rest) to 2
       const smoothedBob = 2 * (1 - Math.exp(-7.2));
-      assertNear(viewent.origin[2], 300 + VIEW_HEIGHT + smoothedBob, 1e-4);
+      assertNear(viewmodelEntity.origin[2], 300 + VIEW_HEIGHT + smoothedBob, 1e-4);
       assertNear(ViewmodelMotion.bob, smoothedBob, 1e-4);
     });
 
@@ -236,8 +247,8 @@ void describe('FirstPersonView', () => {
       assertNear(Camera.refdef.viewangles[0], ipitch, 1e-5);
       assertNear(Camera.refdef.viewangles[2], iroll, 1e-5);
       // the weapon does not sway with the eye
-      assertNear(viewent.angles[0], -(Camera.refdef.viewangles[0]) - ipitch, 1e-5);
-      assertNear(viewent.angles[2], 0 - iroll, 1e-5);
+      assertNear(viewmodelEntity.angles[0], -(Camera.refdef.viewangles[0]) - ipitch, 1e-5);
+      assertNear(viewmodelEntity.angles[2], 0 - iroll, 1e-5);
     });
 
     void test('applies the scr_ofs offsets along the player axes', () => {
@@ -312,7 +323,7 @@ void describe('FirstPersonView', () => {
         // 280 + 0.1 * 80 = 288 is exactly 12 below the player: the eye is held 12 down
         assertNear(FirstPersonView.oldz, 288);
         assertNear(Camera.refdef.vieworg[2], 322.03125 - 12);
-        assertNear(viewent.origin[2], 300 + VIEW_HEIGHT - 12);
+        assertNear(viewmodelEntity.origin[2], 300 + VIEW_HEIGHT - 12);
       });
 
       void test('catches up to 12 units behind when the step was higher', () => {
@@ -354,7 +365,7 @@ void describe('FirstPersonView', () => {
 
           FirstPersonView.CalcRefdef();
 
-          assertNear(viewent.origin[2], 300 + VIEW_HEIGHT + nudge, 1e-5);
+          assertNear(viewmodelEntity.origin[2], 300 + VIEW_HEIGHT + nudge, 1e-5);
         }
       });
 
@@ -369,11 +380,11 @@ void describe('FirstPersonView', () => {
 
         FirstPersonView.CalcRefdef();
 
-        assert.equal(viewent.model, model);
-        assert.equal(viewent.frame, 4);
-        assert.equal(viewent.framePrevious, 3);
-        assert.equal(viewent.lerpEndTime, 7);
-        assert.equal(viewent.frameTime, 3);
+        assert.equal(viewmodelEntity.model, model);
+        assert.equal(viewmodelEntity.frame, 4);
+        assert.equal(viewmodelEntity.framePrevious, 3);
+        assert.equal(viewmodelEntity.lerpEndTime, 7);
+        assert.equal(viewmodelEntity.frameTime, 3);
       });
 
       void test('does not lerp frame 0', () => {
@@ -384,9 +395,9 @@ void describe('FirstPersonView', () => {
 
         FirstPersonView.CalcRefdef();
 
-        assert.equal(viewent.lerpEndTime, -1);
-        assert.equal(viewent.framePrevious, null);
-        assert.equal(viewent.frameTime, 0);
+        assert.equal(viewmodelEntity.lerpEndTime, -1);
+        assert.equal(viewmodelEntity.framePrevious, null);
+        assert.equal(viewmodelEntity.frameTime, 0);
       });
 
       void test('plays the sequence the game asks for, from the time it gives', () => {
@@ -399,9 +410,9 @@ void describe('FirstPersonView', () => {
 
         FirstPersonView.CalcRefdef();
 
-        assert.equal(viewent.sequence, 3);
-        assert.equal(viewent.animtime, 10.5);
-        assert.equal(viewent.framerate, 2);
+        assert.equal(viewmodelEntity.sequence, 3);
+        assert.equal(viewmodelEntity.animtime, 10.5);
+        assert.equal(viewmodelEntity.framerate, 2);
       });
 
       void test('leaves the clock to the engine when the game gives no animtime, and restarts only on a new sequence', () => {
@@ -411,17 +422,17 @@ void describe('FirstPersonView', () => {
 
         clientRuntimeState.time = 5;
         FirstPersonView.CalcRefdef();
-        assert.equal(viewent.animtime, 5, 'stamped when the model and the sequence arrived');
-        assert.equal(viewent.framerate, 1);
+        assert.equal(viewmodelEntity.animtime, 5, 'stamped when the model and the sequence arrived');
+        assert.equal(viewmodelEntity.framerate, 1);
 
         clientRuntimeState.time = 6;
         FirstPersonView.CalcRefdef();
-        assert.equal(viewent.animtime, 5, 'the same sequence keeps running');
+        assert.equal(viewmodelEntity.animtime, 5, 'the same sequence keeps running');
 
         viewmodel.sequence = 2;
         clientRuntimeState.time = 7;
         FirstPersonView.CalcRefdef();
-        assert.equal(viewent.animtime, 7, 'another sequence restarts');
+        assert.equal(viewmodelEntity.animtime, 7, 'another sequence restarts');
       });
 
       void test('follows the frame without a sequence, and forgets the sequence when the game has no viewmodel', () => {
@@ -432,23 +443,23 @@ void describe('FirstPersonView', () => {
         } as unknown as ClientGameInterface;
 
         FirstPersonView.CalcRefdef();
-        assert.equal(viewent.sequence, -1);
-        assert.equal(viewent.frame, 6);
+        assert.equal(viewmodelEntity.sequence, -1);
+        assert.equal(viewmodelEntity.frame, 6);
 
-        viewent.sequence = 4;
+        viewmodelEntity.sequence = 4;
         clientRuntimeState.gameAPI = { viewmodel: null, updateRefDef() {} } as unknown as ClientGameInterface;
         FirstPersonView.CalcRefdef();
-        assert.equal(viewent.sequence, -1);
+        assert.equal(viewmodelEntity.sequence, -1);
       });
 
       void test('shows nothing without a game viewmodel', () => {
-        viewent.model = new BaseModel('models/v_axe.mdl');
-        viewent.frame = 5;
+        viewmodelEntity.model = new BaseModel('models/v_axe.mdl');
+        viewmodelEntity.frame = 5;
 
         FirstPersonView.CalcRefdef();
 
-        assert.equal(viewent.model, null);
-        assert.equal(viewent.frame, 0);
+        assert.equal(viewmodelEntity.model, null);
+        assert.equal(viewmodelEntity.frame, 0);
       });
     });
 
@@ -538,8 +549,8 @@ void describe('FirstPersonView', () => {
 
       assert.deepEqual(Array.from(Camera.refdef.vieworg), [1, 2, 3]);
       assert.deepEqual(Array.from(Camera.refdef.viewangles), [4, 5, 6]);
-      assert.deepEqual(Array.from(viewent.origin), [7, 8, 9]);
-      assert.deepEqual(Array.from(viewent.angles), [10, 11, 12]);
+      assert.deepEqual(Array.from(viewmodelEntity.origin), [7, 8, 9]);
+      assert.deepEqual(Array.from(viewmodelEntity.angles), [10, 11, 12]);
     });
 
     void test('is followed by the weapon model of the game, updateRefDef and the chase camera, in that order', () => {
@@ -560,8 +571,8 @@ void describe('FirstPersonView', () => {
       FirstPersonView.CalcRefdef();
 
       assert.deepEqual(calls, ['calcView', 'updateRefDef', 'chase']);
-      assert.equal(viewent.frame, 2);
-      assert.equal(viewent.framePrevious, 1);
+      assert.equal(viewmodelEntity.frame, 2);
+      assert.equal(viewmodelEntity.framePrevious, 1);
     });
 
     void test('can take the engine\'s own view and adjust it', () => {
@@ -586,7 +597,7 @@ void describe('FirstPersonView', () => {
       FirstPersonView.dmg_roll = 4;
       FirstPersonView.dmg_pitch = 2;
       FirstPersonView.CalcRefdef();
-      const withoutHook = { vieworg: Array.from(Camera.refdef.vieworg), viewangles: Array.from(Camera.refdef.viewangles), weapon: Array.from(viewent.origin) };
+      const withoutHook = { vieworg: Array.from(Camera.refdef.vieworg), viewangles: Array.from(Camera.refdef.viewangles), weapon: Array.from(viewmodelEntity.origin) };
 
       ViewmodelMotion.Reset();
       FirstPersonView.dmg_time = 0.25;
@@ -601,7 +612,7 @@ void describe('FirstPersonView', () => {
 
       assert.deepEqual(Array.from(Camera.refdef.vieworg), withoutHook.vieworg);
       assert.deepEqual(Array.from(Camera.refdef.viewangles), withoutHook.viewangles);
-      assert.deepEqual(Array.from(viewent.origin), withoutHook.weapon);
+      assert.deepEqual(Array.from(viewmodelEntity.origin), withoutHook.weapon);
     });
   });
 
@@ -609,7 +620,7 @@ void describe('FirstPersonView', () => {
     void test('looks from the camera entity with a slow sway and hides the weapon', () => {
       clientRuntimeState.time = 0;
       player.angles.setTo(10, 20, 0);
-      viewent.model = new BaseModel('models/v_axe.mdl');
+      viewmodelEntity.model = new BaseModel('models/v_axe.mdl');
 
       FirstPersonView.CalcIntermissionRefdef();
 
@@ -617,7 +628,7 @@ void describe('FirstPersonView', () => {
       assertNear(Camera.refdef.vieworg[2], 300);
       assertNear(Camera.refdef.viewangles[0], 10);
       assertNear(Camera.refdef.viewangles[1], 20);
-      assert.equal(viewent.model, null);
+      assert.equal(viewmodelEntity.model, null);
     });
   });
 

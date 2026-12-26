@@ -41,7 +41,7 @@ export default class ConsoleOverlay {
       // Release mouselook so the camera doesn't keep spinning from residual deltas while typing.
       IN.ReleasePointerLock();
     } else {
-      // Key.edit_line = ''; // CR: this annoys me otherwise
+      // Unlike FTEQW (Key_ClearTyping), closing the console keeps the line being typed.
       Key.history_line = Key.lines.length;
     }
   }

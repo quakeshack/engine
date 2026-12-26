@@ -223,20 +223,50 @@ export enum waterlevel {
 }
 
 /**
- * Thin client information and legacy `updatestat` values.
+ * Which intermission the client shows (`ClientEngineAPI.Session.intermission`).
  */
-export enum clientStat {
-  STAT_HEALTH = 0,
-  STAT_WEAPON = 2,
-  STAT_WEAPONFRAME = 5,
+export enum intermissionMode {
+  /** none, the game is played */
+  NONE = 0,
+  /** the end of a map, `svc.intermission` or the game's own (`Session.SetIntermission`) */
+  MAP_EXIT = 1,
+  /** the end of an episode with its text, `svc.finale` */
+  FINALE = 2,
+  /** a text shown over the running map, `svc.cutscene` */
+  CUTSCENE = 3,
 }
 
 /**
- * Feature flags for the game code (both server and client).
+ * How a player's voice reaches another player (`ServerGameInterface.getVoiceReach`).
+ */
+export enum voiceReach {
+  /** The listener does not get it. */
+  none = 0,
+  /** From where the speaker is, quieter with distance, and only within hearing. */
+  proximity = 1,
+  /** At full volume wherever the two are. */
+  global = 2,
+}
+
+/**
+ * What can be done with the player's own microphone (`ClientEngineAPI.Voice.status`).
+ */
+export enum voiceStatus {
+  /** The player cannot talk, `ClientEngineAPI.Voice.unavailableReason` says why. */
+  unavailable = 0,
+  /** The microphone is closed. It opens when the player talks, and the browser may ask them first. */
+  closed = 1,
+  /** The microphone is open, and nothing of what it hears leaves the page. */
+  ready = 2,
+  /** The others are sent what the microphone hears. */
+  talking = 3,
+}
+
+/**
+ * Optional engine behaviors a game module opts into through `identification.capabilities` (both server and client).
+ * None at the moment: the last one, `CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK`, became `ServerEntity.linkPadding`.
  */
 export enum gameCapabilities {
-  /** adds additional units to the bounding box during entity linking (e.g. for items additional 28 units in total per x/y axis) */
-  CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK = 'CAP_ENTITY_BBOX_ADJUSTMENTS_DURING_LINK',
 }
 
 /**
@@ -254,8 +284,8 @@ export enum cvarFlags {
   SECRET = 8,
   /** variable declared by the game code */
   GAME = 16,
-  /** variable will be changed upon next map */
-  DEFERRED = 32,
+  /** while a map runs, a new value waits for the next map (Quake 2's `CVAR_LATCH`), see `Cvar.pending` */
+  LATCH = 32,
   /** variable cannot be changed unless sv_cheats is set to 1 */
   CHEAT = 64,
   /** variable has been registered from the client code */

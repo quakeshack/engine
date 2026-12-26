@@ -1,4 +1,4 @@
-import { MissingResourceError } from '../../../common/Errors.ts';
+import { MissingResourceError, SysError } from '../../../common/Errors.ts';
 import { type ExpandedShader, ShaderPreprocessor } from './ShaderPreprocessor.ts';
 
 /**
@@ -47,7 +47,7 @@ export class ShaderLibrary {
       // @ts-ignore Vite-specific import.meta.glob
       chunks = ShaderLibrary.#byFileName(import.meta.glob('../../shaders/include/*.glsl', { eager: true, import: 'default', query: '?raw' }) as ShaderSources);
     } catch {
-      throw new Error('Shader sources are unavailable in this runtime');
+      throw new SysError('Shader sources are unavailable in this runtime');
     }
 
     return new ShaderLibrary(programs, chunks);

@@ -32,7 +32,7 @@ class Fog {
 
     const [exp, r, g, b] = fogInfo.split(/\s+/).map(Number);
 
-    // CR: I took that calculation from Ironwail’s Fog_SetupFrame:
+    // The density conversion is Ironwail's (Fog_SetupFrame):
     const ExpAdjustment = 1.20112241; // sqrt(log2(e))
     const SphericalCorrection = 0.85; // compensate higher perceived density with spherical fog
     const DensityScale = ExpAdjustment * SphericalCorrection / 64.0;

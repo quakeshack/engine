@@ -38,6 +38,8 @@ interface PrecacheServer {
   modelPrecache: string[];
   modelPrecacheFlags: number[];
   models: Array<BaseModel | Promise<BaseModel | null> | null>;
+  /** False: the precaches happen while the map runs, which announces each new model to the clients. */
+  loading: boolean;
 }
 
 /**
@@ -50,10 +52,11 @@ function createApi(): { api: ServerEngineAPI, server: PrecacheServer, lookups: s
 
   mod.Init({ files, con: createSilentConsole(), loadRenderData: false });
 
-  const server: PrecacheServer = { modelPrecache: [''], modelPrecacheFlags: [], models: [null] };
+  const server: PrecacheServer = { modelPrecache: [''], modelPrecacheFlags: [], models: [null], loading: false };
 
   return {
-    api: new ServerEngineAPI({ server, mod } as unknown as Server, () => ({ registered: true, hipnotic: false, rogue: false })),
+    // There are no clients to announce a model to.
+    api: new ServerEngineAPI({ server, mod, messages: { broadcastPrecache() {} } } as unknown as Server, () => ({ registered: true })),
     server,
     lookups,
   };
@@ -120,9 +123,9 @@ void describe('PrecacheModel with a sidecar hint', () => {
 
     mod.Init({ files, con: createSilentConsole(), loadRenderData: false });
 
-    await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false });
-    const full = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: true });
-    const again = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false });
+    await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false, playerColors: false });
+    const full = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: true, playerColors: false });
+    const again = await mod.ForNameAsync('anim.gif', true, ModelScope.server, { collisionGeometry: false, sidecar: false, playerColors: false });
 
     assert.equal(imageWidth(full), 16);
     assert.equal(imageWidth(again), 16, 'a request that skips the sidecar does not replace the model that has it');

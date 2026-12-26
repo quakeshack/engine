@@ -9,9 +9,10 @@ import { ServerClientPhysics } from '../../source/engine/server/physics/ServerCl
 
 import type { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import type { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
-import type { Pmove } from '../../source/engine/common/Pmove.ts';
-import type { BaseEntity, ServerEdict } from '../../source/engine/server/Edict.ts';
-import { createBoxBrushModel, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV } from '../support/fixtures.ts';
+import { Pmove } from '../../source/engine/common/Pmove.ts';
+import type { ServerEdict } from '../../source/engine/server/Edict.ts';
+import type { ServerEntity } from '../../source/shared/ServerEntity.ts';
+import { createBoxBrushModel, createBrushWorldModel, createMockEdict, createMockEntity, defaultMockEngine, withMockEngine, mockedSV } from '../support/fixtures.ts';
 
 /**
  * @param [options]
@@ -40,7 +41,7 @@ void describe('ServerClientPhysics', () => {
     void test('syncs pmove state, splits long commands, and deduplicates touch impacts', () => {
       const clientPhysics = new ServerClientPhysics(mockedSV());
       const impacts: Array<{ ent: ServerEdict; touchEdict: ServerEdict; pushVector: Vector }> = [];
-      const addEntityCalls: Array<{ entity: BaseEntity | ClientEdict; model: BrushModel | null }> = [];
+      const addEntityCalls: Array<{ entity: ServerEntity | ClientEdict; model: BrushModel | null }> = [];
       const moveCalls: MoveCall[] = [];
 
       const worldEdict = createMockEdict(createMockEntity({ solidType: solid.SOLID_BSP }));
@@ -136,7 +137,10 @@ void describe('ServerClientPhysics', () => {
           this.physents.length = 1;
           return this;
         },
-        addEntity(entity: BaseEntity | ClientEdict, model: BrushModel | null = null) {
+        limitReach() {
+          return this;
+        },
+        addEntity(entity: ServerEntity | ClientEdict, model: BrushModel | null = null) {
           addEntityCalls.push({ entity, model });
           this.physents.push({ edictId: ('num' in entity ? entity.num : entity.edictId) ?? 0 });
           return this;
@@ -216,6 +220,27 @@ void describe('ServerClientPhysics', () => {
     });
   });
 
+  void describe('_setupPhysents', () => {
+    // A zombie that gets up turns solid without being linked, so asking the octree would let the player walk through it until it moves.
+    void test('collects a solid entity in reach that is not linked into the world, and none out of reach', () => {
+      const pmove = new Pmove().setWorldmodel(createBrushWorldModel({ axis: 2, center: [0, 0, -64], halfExtents: [512, 512, 16] }));
+      const box = { mins: new Vector(-16, -16, -24), maxs: new Vector(16, 16, 40), solidType: solid.SOLID_SLIDEBOX };
+      const player = createMockEdict(createMockEntity({ ...box, num: 1 }), 1);
+      const zombie = createMockEdict(createMockEntity({ ...box, origin: new Vector(48, 0, 0), num: 2 }), 2);
+      const distant = createMockEdict(createMockEntity({ ...box, origin: new Vector(3000, 0, 0), num: 3 }), 3);
+
+      withMockEngine(defaultMockEngine({
+        pmove,
+        server: { num_edicts: 4, edicts: [createMockEdict(createMockEntity()), player, zombie, distant], models: [] },
+      }), () => {
+        new ServerClientPhysics(mockedSV())._setupPhysents(player, 50);
+      });
+
+      assert.equal(zombie.octreeNode ?? null, null, 'the zombie is not linked');
+      assert.deepEqual(pmove.physents.slice(1).map((physent) => physent.edictId), [2]);
+    });
+  });
+
   void describe('_runSharedPmove: long commands', () => {
     /**
      * Runs one command through the server's player movement with a recording stand-in for the mover.
@@ -238,6 +263,9 @@ void describe('ServerClientPhysics', () => {
       const pmove = {
         physents: [{}],
         clearEntities() {
+          return this;
+        },
+        limitReach() {
           return this;
         },
         newPlayerMove() {

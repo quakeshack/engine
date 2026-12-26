@@ -30,7 +30,9 @@ interface ActionConfig extends MenuItemConfig {
 
 interface SliderConfig extends MenuItemConfig {
   readonly cvar: string;
+  /** Left end of the bar; the variable's own `min` when left out, else 0. */
   readonly min?: number;
+  /** Right end of the bar; the variable's own `max` when left out, else 1. */
   readonly max?: number;
   readonly step?: number;
   readonly invert?: boolean;
@@ -227,21 +229,34 @@ export class Slider extends MenuItem {
   static readonly #barTravel = 72;
 
   cvar: string;
-  min: number;
-  max: number;
   step: number;
   invert: boolean;
   displayScale: number;
+  readonly #min: number | null;
+  readonly #max: number | null;
   #barX = 0;
 
   constructor(config: SliderConfig) {
     super(config);
     this.cvar = config.cvar;
-    this.min = config.min ?? 0;
-    this.max = config.max ?? 1;
+    this.#min = config.min ?? null;
+    this.#max = config.max ?? null;
     this.step = config.step ?? 0.1;
     this.invert = config.invert ?? false;
     this.displayScale = config.displayScale ?? 1;
+  }
+
+  /**
+   * Looked up at use, not at construction: a variable of the server may be mirrored on the page only after the menu is built.
+   * @returns Left end of the bar: the configured one, else the variable's own `min`, else 0.
+   */
+  get min(): number {
+    return this.#min ?? Cvar.FindVar(this.cvar)?.min ?? 0;
+  }
+
+  /** @returns Right end of the bar: the configured one, else the variable's own `max`, else 1. */
+  get max(): number {
+    return this.#max ?? Cvar.FindVar(this.cvar)?.max ?? 1;
   }
 
   /**
@@ -822,6 +837,9 @@ export class NumberInput extends MenuItem {
   }
 }
 
+/** How many keys of a command a `KeyBindItem` names, more would run out of the page. */
+const MAX_BOUND_KEYS_SHOWN = 3;
+
 /**
  * A rebindable action row for a key-configuration menu. Enter arms capture of the next
  * keypress to bind; Backspace/Del clears every binding for the command.
@@ -834,21 +852,6 @@ export class KeyBindItem extends MenuItem {
     super(config);
     this.command = config.command;
     this.capturing = false;
-  }
-
-  #findBoundKeys(): number[] {
-    const found: number[] = [];
-
-    for (let i = 0; i < Key.bindings.length; i++) {
-      if (Key.bindings[i] === this.command) {
-        found.push(i);
-        if (found.length === 2) {
-          break;
-        }
-      }
-    }
-
-    return found;
   }
 
   #unbind(): void {
@@ -866,16 +869,8 @@ export class KeyBindItem extends MenuItem {
 
     M.Print(x, y, this.label);
 
-    const keys = this.#findBoundKeys();
-    if (keys.length === 0) {
-      M.Print(x + 124, y, '???');
-    } else {
-      let name = Key.KeynumToString(keys[0]);
-      if (keys[1] !== undefined) {
-        name += ` or ${Key.KeynumToString(keys[1])}`;
-      }
-      M.Print(x + 124, y, name);
-    }
+    const keys = Key.BindingToStrings(this.command);
+    M.Print(x + 124, y, keys.length === 0 ? '???' : keys.slice(0, MAX_BOUND_KEYS_SHOWN).join(' or '));
 
     if (focused) {
       const cursorChar = this.capturing ? 61 : 12 + ((Host.realtime * 4.0) & 1);
@@ -886,7 +881,7 @@ export class KeyBindItem extends MenuItem {
   override handleInput(key: K): boolean {
     if (this.capturing) {
       S.LocalSound(M.sfx_menu1);
-      if (key !== K.ESCAPE && key !== 96 as K) { // FIXME: what’s 96?
+      if (key !== K.ESCAPE && key !== K.BACKQUOTE) {
         Cmd.text = `bind "${Key.KeynumToString(key)}" "${this.command}"\n${Cmd.text}`;
       }
       this.capturing = false;
@@ -895,7 +890,7 @@ export class KeyBindItem extends MenuItem {
 
     if (key === K.ENTER) {
       S.LocalSound(M.sfx_menu2);
-      if (this.#findBoundKeys().length > 1) {
+      if (Key.BindingToStrings(this.command).length > 1) {
         this.#unbind();
       }
       this.capturing = true;

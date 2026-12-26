@@ -6,6 +6,7 @@ import type { BaseModel } from '../../source/engine/common/model/BaseModel.ts';
 import { ED, ServerEdict } from '../../source/engine/server/Edict.ts';
 import { ServerMessages } from '../../source/engine/server/ServerMessages.ts';
 import { SzBuffer } from '../../source/engine/network/MSG.ts';
+import { PendingResends } from '../../source/engine/server/PendingResends.ts';
 import { ServerEntityState } from '../../source/engine/server/ServerEntityState.ts';
 import type Server from '../../source/engine/server/Server.ts';
 import Vector from '../../source/shared/Vector.ts';
@@ -413,6 +414,9 @@ void describe('ServerMessages.writeEntitiesToClient with attachments', () => {
     const states = new Map<number, ServerEntityState>();
     const client = {
       state: 0,
+      entityUpdatesPending: 0,
+      entityUpdateWaits: [],
+      resends: new PendingResends(),
       getEntityState(num: number): ServerEntityState {
         if (!states.has(num)) {
           states.set(num, new ServerEntityState(num));
@@ -428,11 +432,11 @@ void describe('ServerMessages.writeEntitiesToClient with attachments', () => {
     } as unknown as Server;
 
     for (const edict of world.edicts) {
-      Object.assign(edict.entity!, { classname: 'test', model: 'x', colormap: 0, skin: 0, effects: 0, alpha: 1, velocity: new Vector(), maxs: new Vector(), mins: new Vector(), nextthink: 0, view_ofs: new Vector() });
+      Object.assign(edict.entity!, { classname: 'test', model: 'x', colormap: 0, skin: 0, effects: 0, alpha: 1, velocity: new Vector(), maxs: new Vector(), mins: new Vector(), nextthink: 0, view_ofs: new Vector(), absmin: new Vector(), absmax: new Vector() });
     }
 
     // edict 0 is the world and edict 1 the client, which is always included; the others follow the PVS
-    new ServerMessages(sv).writeEntitiesToClient(world.edicts[1], new SzBuffer(4096, 'attachment test'));
+    new ServerMessages(sv).writeEntitiesToClient(world.edicts[1], new SzBuffer(4096, 'attachment test'), 0);
 
     return (num) => client.getEntityState(num);
   }

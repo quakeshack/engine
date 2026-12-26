@@ -30,7 +30,7 @@ void describe('Viewport.Recalculate', () => {
   const previousCvars = { viewsize: viewCvars.viewsize, fov: viewCvars.fov };
 
   beforeEach(() => {
-    // real cvars, because the clamps write back by name
+    // real cvars, because SizeUp_f and SizeDown_f set them by name
     viewsize = new Cvar('viewsize', '120');
     fov = new Cvar('fov', '90');
     viewCvars.viewsize = viewsize;
@@ -110,16 +110,6 @@ void describe('Viewport.Recalculate', () => {
       // the height that is left after the HUD
       assert.equal(Camera.refdef.vrect.width, 96);
       assert.equal(Camera.refdef.vrect.height, 100 - 48);
-    });
-
-    void test('clamps the viewsize cvar itself to 30 to 120', () => {
-      viewsize.set(5);
-      Viewport.Recalculate();
-      assert.equal(viewsize.value, 30);
-
-      viewsize.set(500);
-      Viewport.Recalculate();
-      assert.equal(viewsize.value, 120);
     });
 
     void test('uses the whole screen in an intermission whatever the view size is', () => {
@@ -206,16 +196,6 @@ void describe('Viewport.Recalculate', () => {
 
       assertNear(Camera.refdef.fov_y, 90 * 0.82);
       assert.ok(Camera.refdef.fov_x > 90);
-    });
-
-    void test('clamps the fov cvar to 10 to 170', () => {
-      fov.set(1);
-      Viewport.Recalculate();
-      assert.equal(fov.value, 10);
-
-      fov.set(300);
-      Viewport.Recalculate();
-      assert.equal(fov.value, 170);
     });
 
     void test('writes the two scale entries of the projection matrix', () => {
@@ -305,5 +285,33 @@ void describe('Viewport.Recalculate', () => {
       assert.equal(Camera.perspective[0], expected[0]);
       assert.equal(Camera.perspective[5], expected[5]);
     });
+  });
+});
+
+void describe('the view variables', () => {
+  const previousVars = new Set(Object.keys(Cvar._vars));
+  const previousCvars = { ...viewCvars };
+
+  afterEach(() => {
+    Object.assign(viewCvars, previousCvars);
+
+    for (const name of Object.keys(Cvar._vars)) {
+      if (!previousVars.has(name)) {
+        delete Cvar._vars[name];
+      }
+    }
+  });
+
+  // Viewport.Recalculate no longer clamps them: a field of view of 200 would turn the projection inside out
+  void test('keep fov from 10 to 170 and viewsize from 30 to 120, whoever sets them', () => {
+    viewCvars.register();
+
+    Cvar.Set('fov', 200);
+    Cvar.Set('viewsize', 10);
+    assert.equal(viewCvars.fov.value, 170);
+    assert.equal(viewCvars.viewsize.value, 30);
+
+    Cvar.Set('viewsize', 130);
+    assert.equal(viewCvars.viewsize.value, 120);
   });
 });

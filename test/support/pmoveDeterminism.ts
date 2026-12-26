@@ -9,7 +9,7 @@
 
 import Vector from '../../source/shared/Vector.ts';
 import { content } from '../../source/shared/Defs.ts';
-import { BrushModel } from '../../source/engine/common/Mod.ts';
+import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 import { MoveVars, Pmove, PmovePlayer } from '../../source/engine/common/Pmove.ts';
 import { UserCmd } from '../../source/engine/network/Protocol.ts';
 import { ClientEdict } from '../../source/engine/client/ClientEntities.ts';
@@ -98,6 +98,11 @@ function addConvexBrush(model: BrushModel, planes: readonly BrushPlane[], mins: 
  * Adds an axis-aligned box brush.
  */
 function addBox(model: BrushModel, center: readonly [number, number, number], half: readonly [number, number, number]): void {
+  for (let axis = 0; axis < 3; axis++) {
+    model.mins[axis] = Math.min(model.mins[axis], center[axis] - half[axis]);
+    model.maxs[axis] = Math.max(model.maxs[axis], center[axis] + half[axis]);
+  }
+
   addConvexBrush(model, [
     { normal: [1, 0, 0], dist: center[0] + half[0] },
     { normal: [-1, 0, 0], dist: half[0] - center[0] },

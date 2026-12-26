@@ -21,7 +21,9 @@ import viewCvars from '../../source/engine/client/view/ViewCvars.ts';
 import VID from '../../source/engine/client/VID.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
+import { SkeletalPoses } from '../../source/engine/client/renderer/models/SkeletalPoses.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
+import ModelPreview from '../../source/engine/client/renderer/scene/ModelPreview.ts';
 import RenderStats from '../../source/engine/client/renderer/scene/RenderStats.ts';
 import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
 import R from '../../source/engine/client/R.ts';
@@ -321,6 +323,20 @@ void describe('ScreenFrame', () => {
       assert.equal(ConsoleOverlay.forcedup, false);
       assert.deepEqual(views, []);
       assert.equal(calls.includes('Draw.BlackScreen'), true);
+    });
+
+    // a menu draws models in such a frame too: without this the poses of its figures would pile up from frame to frame
+    void test('starts the poses and the model previews over although it draws no scene', () => {
+      record(SkeletalPoses, 'beginFrame', 'SkeletalPoses.beginFrame');
+      record(ModelPreview, 'beginFrame', 'ModelPreview.beginFrame');
+      mock.method(ScreenFrame, 'RenderScene', renderScene);
+      clientStaticState.signon = 3;
+
+      ScreenFrame.Update();
+      runFrame();
+
+      assert.equal(calls.filter((call) => call === 'SkeletalPoses.beginFrame').length, 1);
+      assert.equal(calls.filter((call) => call === 'ModelPreview.beginFrame').length, 1);
     });
 
     void test('draws the scene from the next frame on', () => {

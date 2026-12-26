@@ -1,7 +1,7 @@
 import type { GLTexture } from '../../client/GL.ts';
 
 import Vector from '../../../shared/Vector.ts';
-import { BaseModel } from './BaseModel.ts';
+import { BaseModel, type ModelBounds } from './BaseModel.ts';
 
 interface AliasStVertex {
   readonly onseam: boolean;
@@ -129,6 +129,30 @@ function transformAliasBounds(
 }
 
 /**
+ * @returns The box around the vertices of every pose, `mins` and `maxs` of the model when it was loaded without them.
+ */
+function measurePoses(model: AliasModel): ModelBounds {
+  const { _scale: scale, _scale_origin: scaleOrigin } = model;
+  const rawMins = new Vector(Infinity, Infinity, Infinity);
+  const rawMaxs = new Vector(-Infinity, -Infinity, -Infinity);
+
+  for (const pose of model.frames.flatMap((frame): readonly AliasCollisionFrame[] => (frame.group ? frame.frames : [frame]))) {
+    for (const vertex of pose.v) {
+      for (let axis = 0; axis < 3; axis++) {
+        rawMins[axis] = Math.min(rawMins[axis], vertex.v[axis]);
+        rawMaxs[axis] = Math.max(rawMaxs[axis], vertex.v[axis]);
+      }
+    }
+  }
+
+  if (scale === null || scaleOrigin === null || !Number.isFinite(rawMins[0])) {
+    return { mins: model.mins, maxs: model.maxs };
+  }
+
+  return transformAliasBounds(rawMins, rawMaxs, scale, scaleOrigin);
+}
+
+/**
  * Alias model (.mdl), Quake's animated triangle mesh format.
  * Used for characters, monsters, weapons, and other animated models.
  */
@@ -172,8 +196,11 @@ export class AliasModel extends BaseModel {
   /** Bounding radius consumed by the renderer. */
   boundingradius = 0;
 
-  /** True when this is a player model that supports color translation. */
-  player = false;
+  /** True when the skins carry the shirt and pants translation the renderer colors players with (`ModelLoadOptions.playerColors`). */
+  playerColors = false;
+
+  /** What {@link AliasModel.getVisualBounds} worked out, `null` until it is asked. */
+  _visualBounds: ModelBounds | null = null;
 
   constructor(name: string) {
     super(name);
@@ -195,7 +222,8 @@ export class AliasModel extends BaseModel {
     this.frames = [];
     this.skins = [];
     this.boundingradius = 0;
-    this.player = false;
+    this.playerColors = false;
+    this._visualBounds = null;
   }
 
   /**
@@ -204,6 +232,10 @@ export class AliasModel extends BaseModel {
    */
   override get hasCollisionGeometry(): boolean {
     return this._triangles.length > 0;
+  }
+
+  override get hasPlayerColors(): boolean {
+    return this.playerColors;
   }
 
   /**
@@ -319,5 +351,16 @@ export class AliasModel extends BaseModel {
     }
 
     return { mins, maxs };
+  }
+
+  /**
+   * The box around the vertices of every pose. The boxes the file holds for its poses, which `mins` and `maxs` come
+   * from, are often larger: those of the weapons of LibreQuake, as an example, reach down to the floor below them.
+   * @returns The box, `mins` and `maxs` when the model was loaded without its poses.
+   */
+  override getVisualBounds(): ModelBounds {
+    this._visualBounds ??= measurePoses(this);
+
+    return this._visualBounds;
   }
 }

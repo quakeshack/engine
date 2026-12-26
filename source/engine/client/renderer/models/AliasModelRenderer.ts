@@ -118,7 +118,7 @@ export class AliasModelRenderer extends ModelRenderer {
 
     // Select shader program (player vs normal)
     let program;
-    if (e.colormap !== 0 && clmodel.player && rendererCvars.nocolors.value === 0) {
+    if (e.colormap !== 0 && clmodel.playerColors && rendererCvars.nocolors.value === 0) {
       program = GL.UseProgram('player');
 
       // Set player color uniforms
@@ -166,7 +166,7 @@ export class AliasModelRenderer extends ModelRenderer {
     const skin = this._selectSkin(clmodel, e);
     skin.texturenum!.bind(program!.tTexture!);
     (skin.luminanceTexture || DefaultTextures.blacktexture).bind(program!.tLuminance!);
-    if (clmodel.player) {
+    if (clmodel.playerColors) {
       skin.playertexture!.bind(program!.tPlayer!);
     }
 
@@ -199,6 +199,7 @@ export class AliasModelRenderer extends ModelRenderer {
 
     // Draw the model
     gl.drawArrays(gl.TRIANGLES, 0, clmodel._num_tris * 3);
+    RenderStats.c_model_draws++;
 
     if (pass === 2) {
       gl.disable(gl.BLEND);
@@ -227,6 +228,7 @@ export class AliasModelRenderer extends ModelRenderer {
     gl.vertexAttribPointer(program.aPositionB!.location as number, 3, gl.FLOAT, false, 24, frameB.cmdofs!);
 
     gl.drawArrays(gl.TRIANGLES, 0, clmodel._num_tris * 3);
+    RenderStats.c_model_shadow_draws++;
 
     gl.disableVertexAttribArray(program.aPositionA!.location as number);
     gl.disableVertexAttribArray(program.aPositionB!.location as number);
@@ -346,13 +348,11 @@ export class AliasModelRenderer extends ModelRenderer {
   }
 
   /**
-   * Prepare alias model for rendering (build vertex buffers from triangle data).
-   * @param model The alias model to prepare.
-   * @param isWorldModel Whether this model is the world model.
+   * Nothing to build here: the loader uploads the vertex buffer of an alias model (`AliasMDLLoader`), and `R` prepares
+   * only brush and mesh models at map load.
    */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  override prepareModel(model: BaseModel, isWorldModel = false): void {
-    Con.DPrint(`AliasModelRenderer.prepareModel: TODO - implement for ${model.name}\n`);
+  override prepareModel(_model: BaseModel, _isWorldModel = false): void {
+    // See above.
   }
 
   /**

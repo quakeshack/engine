@@ -1,5 +1,4 @@
 import Cmd from '../common/Cmd.ts';
-import Cvar from '../common/Cvar.ts';
 import Q from '../../shared/Q.ts';
 import { eventBus } from '../common/EventBus.ts';
 import Con from '../common/Console.ts';
@@ -44,7 +43,7 @@ export default class CDAudio {
     CDAudio.playTrack = track;
     CDAudio.cd = new Audio(com.GetNetpath(`music/${track}.opus`));
     CDAudio.cd.loop = looping;
-    CDAudio.cd.volume = CDAudio.cdvolume;
+    CDAudio.cd.volume = CDAudio.#audibleVolume;
     CDAudio.#playCurrentTrack();
   }
 
@@ -127,20 +126,16 @@ export default class CDAudio {
       return;
     }
 
-    if (S.bgmvolume.value === CDAudio.cdvolume) {
-      return;
-    }
-
-    if (S.bgmvolume.value < 0.0) {
-      Cvar.Set('bgmvolume', 0.0);
-    } else if (S.bgmvolume.value > 1.0) {
-      Cvar.Set('bgmvolume', 1.0);
-    }
-
     CDAudio.cdvolume = S.bgmvolume.value;
-    if (CDAudio.cd !== null) {
-      CDAudio.cd.volume = CDAudio.cdvolume;
+
+    if (CDAudio.cd !== null && CDAudio.cd.volume !== CDAudio.#audibleVolume) {
+      CDAudio.cd.volume = CDAudio.#audibleVolume;
     }
+  }
+
+  /** @returns The volume the player set, less what the game is turned down by for somebody who talks. */
+  static get #audibleVolume(): number {
+    return CDAudio.cdvolume * S.ducking;
   }
 
   static Init(): void {

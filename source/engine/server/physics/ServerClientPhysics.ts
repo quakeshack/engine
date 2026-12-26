@@ -4,8 +4,8 @@ import Vector from '../../../shared/Vector.ts';
 import * as Defs from '../../../shared/Defs.ts';
 import PhysicsMath from '../../common/PhysicsMath.ts';
 import { ServerClient } from '../Client.ts';
-import { PmovePlayer } from '../../common/Pmove.ts';
-import { BrushModel } from '../../common/Mod.ts';
+import { Pmove, PmovePlayer } from '../../common/Pmove.ts';
+import { BrushModel } from '../../common/model/BSP.ts';
 import { HostError } from '../../common/Errors.ts';
 import type Server from '../Server.ts';
 
@@ -30,17 +30,23 @@ export class ServerClientPhysics {
   // =========================================================================
 
   /**
-   * Populates this.sv.pmove physents with solid entities near the player.
+   * Populates this.sv.pmove physents with the solid entities the player can reach with a command.
    * Must be called before running a PmovePlayer for a client.
+   *
+   * It walks the edicts instead of asking the octree of `ServerArea`: an entity that turns solid is not in there before
+   * it is linked again, and the player has to stop at it as the client predicts.
    * @param playerEdict Player edict (excluded from list).
+   * @param msec Duration of the command.
    */
-  _setupPhysents(playerEdict: ServerEdict): void {
+  _setupPhysents(playerEdict: ServerEdict, msec: number): void {
     const pm = this.sv.pmove;
     console.assert(pm !== null, 'SV.pmove must be initialized before setting up physents');
 
     const activePmove = pm!;
 
-    activePmove.clearEntities();
+    const player = playerEdict.entity!;
+
+    activePmove.clearEntities().limitReach(player.origin, player.velocity, msec);
 
     for (let index = 1; index < this.sv.server.num_edicts; index++) {
       const edict = this.sv.server.edicts[index];
@@ -55,7 +61,7 @@ export class ServerClientPhysics {
 
       const solidType = entity.solid;
 
-      if (solidType !== Defs.solid.SOLID_BSP && solidType !== Defs.solid.SOLID_BBOX && solidType !== Defs.solid.SOLID_SLIDEBOX) {
+      if (!Pmove.canBlock(entity)) {
         continue;
       }
 
@@ -63,7 +69,9 @@ export class ServerClientPhysics {
         ? this.sv.server.models[entity.modelindex]
         : null;
 
-      activePmove.addEntity(entity, model instanceof BrushModel ? model : null);
+      const mesh = solidType === Defs.solid.SOLID_MESH ? this.sv.collision.createMoveBlocker(edict) : null;
+
+      activePmove.addEntity(entity, model instanceof BrushModel ? model : null, mesh);
     }
   }
 
@@ -104,8 +112,13 @@ export class ServerClientPhysics {
 
     const activePmove = pm!;
 
+    // Use the client’s declared msec so the server movement matches
+    // what the client predicted (QW-style: host_frametime = ucmd->msec * 0.001).
+    // Clamp to [1, 200] to prevent speed exploits.
+    const msec = Math.min(200, Math.max(1, client.cmd.msec));
+
     // --- Set up physents ---
-    this._setupPhysents(ent);
+    this._setupPhysents(ent, msec);
 
     // --- Create a fresh player mover ---
     const pmove = activePmove.newPlayerMove();
@@ -139,14 +152,10 @@ export class ServerClientPhysics {
     pmove.waterlevel = entity.waterlevel ?? 0;
     pmove.watertype = entity.watertype ?? -1;
 
-    // Use the client’s declared msec so the server movement matches
-    // what the client predicted (QW-style: host_frametime = ucmd->msec * 0.001).
-    // Clamp to [1, 200] to prevent speed exploits.
     pmove.cmd.set(client.cmd);
-    pmove.cmd.msec = Math.min(200, Math.max(1, client.cmd.msec));
 
     // --- Execute movement (split long commands like QW’s SV_RunCmd) ---
-    this.#moveSplit(pmove, pmove.cmd.msec);
+    this.#moveSplit(pmove, msec);
 
     // --- Copy results back -> entity ---
     entity.origin = entity.origin.set(pmove.origin);

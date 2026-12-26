@@ -2,6 +2,8 @@ import type { ServerSaveResult, ServerSaveState } from '../common/ServerControll
 import type { ServerGameInterface } from '../../shared/GameInterfaces.ts';
 import type Server from './Server.ts';
 import type { ServerEdict } from './Edict.ts';
+import type { ServerEntity } from '../../shared/ServerEntity.ts';
+import { solid } from '../../shared/Defs.ts';
 
 import { SerializableEntity } from '../../shared/GameInterfaces.ts';
 import Cvar from '../common/Cvar.ts';
@@ -76,7 +78,7 @@ export default class ServerSavegame {
         time: sv.server.time,
         lightstyles: sv.server.lightstyles,
         globals: gameAPI.serialize(),
-        cvars: [...Cvar.Filter((cvar) => (cvar.flags & (Cvar.FLAG.SERVER | Cvar.FLAG.GAME)) !== 0)].map((cvar) => [cvar.name, cvar.string]),
+        cvars: [...Cvar.IterateMatching((cvar) => (cvar.flags & (Cvar.FLAG.SERVER | Cvar.FLAG.GAME)) !== 0)].map((cvar) => [cvar.name, cvar.string]),
         edicts,
         num_edicts: sv.server.num_edicts,
       },
@@ -134,7 +136,7 @@ export default class ServerSavegame {
 
     sv.server.num_edicts = state.num_edicts;
 
-    ServerSavegame.#applyEdicts(sv.server.edicts, state.edicts, gameAPI);
+    ServerSavegame.#applyEdicts(sv.server.edicts, state.edicts, gameAPI, (entity) => ServerSavegame.#modelIndexOf(sv, entity));
     gameAPI.deserialize(state.globals);
 
     sv.server.time = state.time;
@@ -149,6 +151,7 @@ export default class ServerSavegame {
     edicts: ServerEdict[],
     savedEdicts: ServerSaveState['edicts'],
     gameAPI: Pick<ServerGameInterface, 'prepareEntity'>,
+    modelIndexOf: (entity: ServerEntity) => number,
   ): void {
     for (let index = 0; index < edicts.length; index++) {
       const edict = edicts[index];
@@ -160,7 +163,10 @@ export default class ServerSavegame {
       }
 
       const [classname] = savedEdict;
-      console.assert(gameAPI.prepareEntity(edict, classname), 'no entity for classname');
+      // Not inside console.assert: production builds strip the assertion with its arguments.
+      const entity = gameAPI.prepareEntity(edict, classname);
+      console.assert(entity !== null, 'no entity for classname', classname);
+      edict.entity = entity;
     }
 
     for (let index = 0; index < edicts.length; index++) {
@@ -180,10 +186,49 @@ export default class ServerSavegame {
       }
 
       entity.deserialize(entityData);
+
+      if (edict.entity!.modelindex !== 0) {
+        edict.entity!.modelindex = modelIndexOf(edict.entity!);
+      }
+
       edict.linkEdict();
     }
 
     ServerSavegame.#applyAttachments(edicts, savedEdicts);
+  }
+
+  /**
+   * Where a restored entity's model is in the precache list now. The map was spawned again, so the list holds what its
+   * spawn functions precache, maybe in another order than when the game was saved, and not what the game precached
+   * during play before the save: such a model is precached again here. No client has the map yet (the page connects
+   * after the restore), so it is precached as while the map loads, without an announcement and without the refusal
+   * of brush models, and goes out in `serverdata`.
+   * @returns The index of the entity's model, 0 for an entity without one.
+   */
+  static #modelIndexOf(sv: Server, entity: ServerEntity): number {
+    const modelName = entity.model;
+
+    if (!modelName) {
+      return 0;
+    }
+
+    const index = sv.server.modelPrecache.indexOf(modelName);
+
+    if (index !== -1) {
+      return index;
+    }
+
+    const wasLoading = sv.server.loading;
+
+    sv.server.loading = true;
+
+    try {
+      sv.engineAPI.PrecacheModel(modelName, { meshCollision: entity.solid === solid.SOLID_MESH });
+    } finally {
+      sv.server.loading = wasLoading;
+    }
+
+    return sv.server.modelPrecache.indexOf(modelName);
   }
 
   /**

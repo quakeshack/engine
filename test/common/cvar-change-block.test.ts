@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
-import Cvar, { type CvarServerState } from '../../source/engine/common/Cvar.ts';
+import Cvar, { type CvarRealmState } from '../../source/engine/common/Cvar.ts';
 
 /**
  * Tells the cheat rule about a server.
@@ -10,9 +10,9 @@ import Cvar, { type CvarServerState } from '../../source/engine/common/Cvar.ts';
  * @param state.reportedCheats `sv_cheats` as the connected server reports it.
  */
 function reportServer({ active, reportedCheats }: { active: boolean; reportedCheats?: string }): void {
-  const serverState: CvarServerState = { isServerActive: () => active, reportedCheats: () => reportedCheats };
+  const realmState: CvarRealmState = { isServerActive: () => active, reportedCheats: () => reportedCheats, isMapRunning: () => active };
 
-  Cvar.serverState = serverState;
+  Cvar.realmState = realmState;
 }
 
 void describe('Cvar.GetChangeBlock', () => {
@@ -21,7 +21,7 @@ void describe('Cvar.GetChangeBlock', () => {
   });
 
   afterEach(() => {
-    Cvar.serverState = null;
+    Cvar.realmState = null;
     Cvar.Shutdown();
   });
 

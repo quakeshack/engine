@@ -57,10 +57,12 @@ export interface SkeletalMeshData {
   readonly blendWeights: Float32Array;
   /** Three vertex indexes per triangle, counter-clockwise seen from the front. */
   readonly triangles: Uint32Array;
+  /** The joints that place a vertex, and their parents: what has to be posed to draw the mesh (`SkeletalAnimation.jointsOfMesh`). */
+  readonly joints: Uint16Array;
 }
 
 /**
- * Base class of models that are posed by a joint hierarchy and skinned on the CPU, whatever file format
+ * Base class of models that are posed by a joint hierarchy a mesh is skinned to, whatever file format
  * they come from. A subclass per format fills it in; it holds nothing that belongs to one format.
  *
  * Everything is stored in flat typed arrays (per-vertex objects cost about 22 times as much memory, see

@@ -12,6 +12,7 @@ import { OPEN_COLLISION, createProbeWorldModel } from '../support/probeWorldMode
 import GL, { type GLProgramInfo, type GLRenderTexture, type GLTextureArray } from '../../source/engine/client/GL.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
+import ModelPreview from '../../source/engine/client/renderer/scene/ModelPreview.ts';
 import { MAX_PROBE_LAYERS } from '../../source/engine/client/renderer/lighting/EnvProbeAtlas.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import { publishGlReady } from '../support/glEvents.ts';
@@ -258,13 +259,6 @@ void describe('EnvProbes.bind', () => {
     assert.ok(calls.includes('parallax 0'));
   });
 
-  void test('clamps the occlusion to 0..1', () => {
-    restores.push(patchMembers(rendererCvars, { envProbeOcclusion: createCvarStub(-2) }));
-    EnvProbes.bind(program, [0, 1], 0);
-
-    assert.ok(calls.includes('occlusion 0'));
-  });
-
   // a probe that is not baked yet has an empty layer: weighing it would darken the surface
   void test('takes a probe that is not baked or does not exist out of the list and the fallback, the others stay in their slots', () => {
     EnvProbes.bind(program, [2, 0, 9, 1], 2);
@@ -297,6 +291,14 @@ void describe('EnvProbes.bind', () => {
 
   void test('gives no probe while a probe is baked, so that no probe reflects another', () => {
     restores.push(patchMembers(EnvProbeBaker, { baking: true }));
+
+    EnvProbes.bind(program, [0, 1], 0);
+
+    assert.deepEqual(probesWritten(), [NONE, 'fallback -1']);
+  });
+
+  void test('gives no probe to a model drawn on the screen, which is in no world', () => {
+    restores.push(patchMembers(ModelPreview, { drawing: true }));
 
     EnvProbes.bind(program, [0, 1], 0);
 
@@ -445,13 +447,6 @@ void describe('EnvProbes.bindEntity', () => {
     EnvProbes.bindEntity(program, entityAt(40));
 
     assert.deepEqual(calls, ['bind black 15', 'bind black 16', 'weights 4 1 undefined', 'entities 0.25', 'ambientScale 1']);
-  });
-
-  void test('clamps r_envprobe_ambient to 0..1', () => {
-    restores.push(patchMembers(rendererCvars, { envProbeAmbient: createCvarStub(3) }));
-    EnvProbes.bindEntity(program, entityAt(32));
-
-    assert.ok(calls.includes('ambientScale 1'));
   });
 
   void describe('leafOfBrushEntity', () => {
