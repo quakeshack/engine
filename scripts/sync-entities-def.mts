@@ -67,7 +67,7 @@ function readDefinitions(game: string): Map<string, Definition> {
     const source = readFileSync(join(directory, file), 'utf8');
     let found = 0;
 
-    for (const match of source.matchAll(/\/\*\*\n((?: \*[^\n/]?[^\n]*\n)*?) \*\//g)) {
+    for (const match of source.matchAll(/\/\*\*\n((?: \*(?:[^\n/][^\n]*)?\n)*) \*\//g)) {
       const lines = match[1].split('\n').slice(0, -1).map((line) => line.replace(/^ \* ?/, '').trimEnd());
 
       if (!lines.some((line) => line.startsWith('QUAKED'))) {
