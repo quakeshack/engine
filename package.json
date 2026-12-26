@@ -1,6 +1,6 @@
 {
   "name": "quakeshack",
-  "version": "2.0.0-dev",
+  "version": "2.0.0",
   "main": "dedicated.ts",
   "type": "module",
   "repository": "https://github.com/chrisnew/quakeshack",

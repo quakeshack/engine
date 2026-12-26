@@ -6,7 +6,7 @@ export const productName = 'QuakeShack';
 /**
  * Version string.
  */
-export const productVersion = '2.0.0-dev';
+export const productVersion = '2.0.0';
 
 /**
  * Default game directory.

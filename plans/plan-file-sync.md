@@ -290,14 +290,17 @@ release; everything else can come at any time.
       `22d65415` on the branch `release-checks`.* The other findings below are fixed too, at the developer's request.
 - [ ] The browser checks quakeshack/engine#20, [many-npcs.md](many-npcs.md) and [entity-delta-acks.md](entity-delta-acks.md)
       leave open: one list, "Browser checks before 2.0.0" below. *Headless ones done 2026-12-23; the developer's (list B) are open.*
-- [ ] The engine's `dev/2.0` rebased onto `main` first: `main` has `61d45dbd` (the fix for vanishing game fields, on its own there),
+- [x] The engine's `dev/2.0` rebased onto `main` first: `main` has `61d45dbd` (the fix for vanishing game fields, on its own there),
       which `dev/2.0` has only inside the squash `1d7e2f54`, so a fast-forward is not possible as it stands. Tried on 2026-12-23 in a
       throwaway worktree, nothing pushed: the one conflict is `test/client/client-server-command-handlers.test.ts` at `1d7e2f54`;
       with that commit's version of the file the result is the same tree as `dev/2.0` at `a2ea7abc`, so what was checked before
       the rebase holds after it. It rewrites `dev/2.0` (a force push, and new hashes for the commits these plans name). Both games'
-      `dev/2.0` already contain their `main`.
-- [ ] `2.0.0-dev` becomes `2.0.0` (`package.json`, `package-lock.json`, `Def.productVersion`), then `dev/2.0` reaches `main` as
-      a fast-forward in the engine and both games.
+      `dev/2.0` already contain their `main`. *Done 2026-12-26, the old head was `e6373f11`: hashes of `dev/2.0` commits in these plans
+      are from before the rebase.*
+- [x] Both games' `dev/2.0` in their `main`. *Done 2026-12-26 by rebase merges (quakeshack/game#8, quakeshack/hellwave-game#9), so the
+      commits have new hashes. Their `dev/2.0` was reset to `main`, and the engine's pointer names id1's `459754c`.*
+- [x] `2.0.0-dev` becomes `2.0.0` (`package.json`, `package-lock.json`, `Def.productVersion`). *Done 2026-12-26.*
+- [ ] The engine's `dev/2.0` reaches `main` as a fast-forward: quakeshack/engine#36.
 
 Not gating: [reflections-structure.md](reflections-structure.md) (moves code only), splitting `NetworkDrivers.ts`, renaming
 `moveTypes` (in `source/shared/`, but no game uses it), the runtime fog API (only adds to the contract), area portals,
