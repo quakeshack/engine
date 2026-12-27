@@ -507,11 +507,25 @@ samples are.
   programs write only glow there, with `r_bloom 1` too (`brushBloomTermsWritten()`: no highlights, reflections or dynamic
   light), so what is on screen reflects as a probe holds it.
 - **Cost:** `r_speeds 2` shows the sections `small view`, `depth pyramid`, `march` and `temporal` under
-  `screen-space reflections`; the read in the opaque programs is part of `world` and `entities`. The small view also costs CPU time, since the world and
-  the entities are drawn twice. Measured with `gpu-bench.mjs` on a Radeon 890M (2026-12-27, two places in the hellwave
-  game's `hw_doom`, scene with SSR minus without): 6.4 to 6.6 ms at 3840 × 2160 with 2 samples, 5.1 to 5.2 at 1920 × 1080
-  with 4, 4.7 at 1280 × 720 without MSAA. The cost hardly depends on the scene's size, so it is a large share of a small
-  one: the small view is then as large as the scene. `r_ssr_rows` lowers it.
+  `screen-space reflections`; the read in the opaque programs is part of `world` and `entities`. Scene GPU time with SSR
+  minus without, measured with `gpu-bench.mjs` on a Radeon 890M (2026-12-27 and 28, two places in the hellwave game's `hw_doom`,
+  `r_ssr_rows 360`):
+
+  | Scene | SSR |
+  | --- | ---: |
+  | 3840 × 2160, 2 samples | 4.0 to 4.4 ms |
+  | 1920 × 1080, 4 samples | 3.5 to 3.7 ms |
+  | 1920 × 1080, 4 samples, water that marches (`hw_e1m2`) | 3.0 ms |
+  | 1280 × 720, 4 samples | about 3.5 ms |
+  | 1280 × 720, no MSAA | 2.8 to 3.5 ms |
+
+  It hardly depends on the scene, so it is a large share of a small one: at 720 rows the small view is as large as the
+  scene. `r_ssr_rows 270` lowers it to 1.5 to 2.4 ms there. Of the time at 720p, the small view takes 1.7 to 2.0 ms, the
+  march 0.8 to 1.5, the pyramid 0.35 and the temporal pass 0.25. The world and the entities are drawn twice, which costs
+  0.6 to 0.7 ms of CPU time.
+- **Flicker:** on a slow walk (`motion.mjs` at full size and `MOTION_UNITS=0.25`, the start of `paths/ssr-walk.json`,
+  2026-12-28, Radeon 890M, 4 samples) SSR adds 0.03 to 0.04 levels of 255 to a floor of 0.8, though the small
+  view has no MSAA.
 
 ### The forward march (liquids and glass)
 
@@ -575,10 +589,9 @@ depth pyramid of this frame.
 - **Cost:** in a frame that draws something that marches, the picture (a full-screen draw at the march's size that reads
   the small view and the traced result, and its mip chain; `r_speeds 2`, section `reflected picture` under
   `transparent`), its target (about 5.5 MB with mips at 1080p), and the march of the reflecting fragments at full
-  resolution: up to 64 reads of the pyramid, one of the picture. Measured on 2026-12-15, when the picture was still made from the
-  full-size scene, with `gpu-bench` at 1080p on
-  a Radeon 890M without MSAA: about 0.7 ms for the picture's draw, 0.3 ms for its mips, 0.7 ms for the march of a
-  glass pane seen at a grazing angle; with MSAA 4 the whole was 1.1 to 1.8 ms.
+  resolution: up to 64 reads of the pyramid, one of the picture. Measured with `gpu-bench.mjs` on a Radeon 890M: about 0.7 ms
+  for the picture with its mips (2026-12-27, at 360 rows), 0.7 ms for the march of a glass pane seen at a grazing angle
+  (2026-12-15, 1080p without MSAA).
 
 ## Reflections on models
 
@@ -652,7 +665,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_strength` | `1` | Scales every reflection: the probe's, the planar picture's and the screen's, on surfaces and liquids. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a reflection: in a probe (bakes everything again), and in the pictures the screen-space march and the planar reflections read. |
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
-| `r_ssr_rows` | `360` | Most rows of pixels screen-space reflections are traced at, 90 to 2160, never more than half the scene's. Fewer are faster and softer, `2160` gives half resolution on every screen. |
+| `r_ssr_rows` | `360` | Most rows of pixels screen-space reflections are traced at, 90 to 2160, never more than half the scene's. Fewer are faster and softer (`270` is worth a try on a small screen without MSAA, where reflections are a large share of the frame), `2160` gives half resolution on every screen. |
 | `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `mirrorDistort` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
 | `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing (and dimmed by its fades: in time, and with the distance). |

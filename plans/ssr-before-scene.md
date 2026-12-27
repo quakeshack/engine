@@ -3,13 +3,13 @@
 ## Status
 
 - **Plan written 2026-12-27, agreed by the developer the same day.**
-- **Phases 1 to 3 are done** (2026-12-27, results at the end). **Phase 4, measure and
-  tune, is next** and the last one; what it has to look at is under "Left open" of phase 3.
-- **Measured after phase 3:** SSR costs about 4 ms at 4K (was 27 to 33) and 3.5 at 1080p (was 12 to 13). **At 720p
-  without MSAA it is still slower than before the plan,** 2.8 to 3.4 ms instead of 2.2 to 2.7: open, for phase 4.
+- **All four phases are done** (2026-12-28, results at the end). Nothing is left to build; the PR can be reviewed and merged.
+- **Result:** SSR costs 4 to 4.4 ms at 4K (was 27 to 33), 3.5 to 3.7 at 1080p (was 12 to 13), about 3.5 at 720p with 4
+  samples (was 6.3), 3 with water in view at 1080p (was 12). Only without MSAA at 720p it is slower than before the plan,
+  by about 1 ms in `flat5-floor` and less in `glass-pane`, which stays (decision 7).
 - **Branch:** `ssr-before-scene`, created from `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
   `gl_msaa_highres`, the fixes to the capture scripts).
-- **PR:** quakeshack/engine#38 into `dev/2.0`, opened after phase 2; not to be merged before phase 4.
+- **PR:** quakeshack/engine#38 into `dev/2.0`, opened after phase 2.
 - **GPU runs:** ask the developer before every one (the desktop stops responding meanwhile), one at a time, short.
 
 ## Context
@@ -167,7 +167,7 @@ Each phase ends with tests, typecheck and lint green, and a browser pass in soft
    part of `screen-reflection.glsl`; `ssr-source` swaps the screen's reflection in itself.
 4. **Measure and tune,** with the developer's go for each GPU run: 720p, 1080p and 4K, SSR on and off, flicker, liquids
    (`hw_e1m2`), then the final numbers in the docs. The loss at 720p without MSAA (results of phase 3) needs an answer:
-   profile it first (`BENCH_PROFILE=1`). PR.
+   profile it first (`BENCH_PROFILE=1`). PR. *Done: decision 7.*
 
 ## Documentation
 
@@ -210,6 +210,10 @@ Taken while implementing:
 6. (Phase 3) The result is bound once for the whole opaque pass, on a unit no other program uses (9), between
    `ScreenSpaceReflections.BeginOpaquePass()` and `EndOpaquePass()`, instead of per draw. Everything drawn outside the two
    (small view, mirrored views, bakes, `ModelPreview`, view model) has a strength of 0 and the empty array bound.
+7. (Phase 4) The loss at 720p without MSAA is accepted, no code for it. It is the price of drawing the opaque scene twice
+   where the small view is as large as the scene, and only avoidable by keeping the old order beside the new one, which D
+   rules out. With the default 4 samples the new order wins there too, and `r_ssr_rows 270` takes the loss away
+   (`docs/reflections.md` says so).
 
 ## Results
 
@@ -377,3 +381,51 @@ there are therefore the friendlier reading; against the old "off" it is 4.6.
 - Flicker in motion (`motion.mjs`), and a look at `skeletal`, `player` and `mesh` with reflections.
 - The final numbers in `reflections.md`.
 - The navmesh of `hw_doom` is still out of date (see phase 2).
+
+### What actually shipped in Phase 4 (2026-12-28)
+
+**Shipped** (committed on `ssr-before-scene`): the final numbers in the docs. No code changed; one attempt was measured and
+taken back (below).
+
+**Deviations:** decision 7.
+
+**Measured**, Radeon 890M, production builds of `8b024c37` (before the plan), `77340d2d` (phase 2) and `4f71dc4f` (now),
+`gpu-bench.mjs`, 60 frames, 2 rounds unless noted. Scene in ms, the mirrored views left out:
+
+| Size, samples, view | SSR on, before | SSR on, now | now, `r_ssr_rows 270` | SSR off, now |
+| --- | ---: | ---: | ---: | ---: |
+| 1280 × 720, 0, `flat5-floor` | 3.8 to 3.9 | 4.7 to 5.2 | 3.7 to 4.3 | 1.3 |
+| 1280 × 720, 0, `glass-pane` | 4.7 to 5.4 | 5.3 to 5.5 | 4.0 to 4.1 | 2.6 |
+| 1280 × 720, 4, `flat5-floor` | 10.0 | 7.3 | 5.7 | 3.7 |
+| 1280 × 720, 4, `glass-pane` | 12.2 to 12.3 | 9.4 | 8.0 | 5.8 to 6.1 |
+| 1920 × 1080, 4, water (`hw_e1m2`), no planar picture | 21.8 to 22.1 | 12.4 | | 9.4 to 9.5 |
+
+- **720p without MSAA** (`BENCH_PROFILE=1`, `flat5-floor`): the small view takes 1.7 ms. What it replaced took 0.6 (composite
+  and write-back) and a part of the opaque pass that the profile does not show apart. Pyramid 0.34 and march 0.78 are as before,
+  temporal 0.26 (was 0.19), the picture for liquids and glass 0.75 (was 0.55).
+- **SSR off at 4K did not get slower:** `glass-pane`, 2 samples, runs in the order phase 2, now, now, phase 2, 9 samples each:
+  medians 29.8, 30.4, 29.9 and 29.7 ms, within one run 29 to 31. The 1 ms of phase 3 was drift.
+- **Taken back:** `ssr-source` read one texel of the traced result per texel of its own instead of 16 through
+  `tracedReflection()`, as the two line up. It was slower: `reflected picture` 1.19 and 1.22 ms against 0.72 and 0.73, the scene 7.6 to
+  7.9 against 7.0 to 7.3 (alternating runs). Why is not known.
+- **Flicker** (`motion.mjs` on the GPU, full size, 0.25 units a frame, paused, 4 samples, the first 20 units of `ssr-walk`; at 1440 × 900 the
+  first 7.5). What SSR adds to the mean of the whole picture: 960 × 600 0.028 (was 0.042), 1440 × 900 0.035 (was 0.051). The
+  shimmer named under Risks did not come, so the small view stays without MSAA. The SSR mask covers 14.7% instead of 7.5% of the
+  picture; that is the glow of reflections with `r_bloom 1` (decision 2): with bloom off it is 8.0 and 7.7%.
+
+**Tests:** none changed. All 4634 pass (engine 3886, games 748), typecheck clean, ESLint clean on `source/engine/client` and `source/shared`.
+
+**Verification**, real GPU: `player` (`player.mdl` with colors) and `mesh` (an OBJ), added to the list of visible entities by a script in
+`hw_doom`: both show the traced reflection in `r_ssr_debug` 1 and 2 and are reflected by the floor, no GL error, no frame
+violation. With phase 3's `brush`, `alias` and `skeletal`, all five programs have been seen. The picture at 4K
+(`flat5-floor`, `glass-pane`) differs from before the plan by 0.10 and 0.13 of 255 levels, with SSR off by 0 to 0.005.
+Not checked: another GPU than the Radeon 890M.
+
+**Docs:** `reflections.md` (costs, flicker, `r_ssr_rows`), `browser-verification.md` (how long `motion.mjs` takes at full size,
+comparing masks).
+
+**Left open**, none of it part of this plan:
+
+- All passes run whether or not something in view reflects (as before the plan). A map without reflecting materials or
+  liquids pays the 3 to 4 ms for nothing. The developer wants this next, as a plan of its own.
+- The navmesh of `hw_doom` is out of date and rebuilt on every load.
