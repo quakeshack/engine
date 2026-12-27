@@ -1,0 +1,185 @@
+# Screen-space reflections from a small view, before the scene is drawn
+
+## Status
+
+- **Plan written 2026-12-27, agreed by the developer the same day, nothing implemented.** Phase 1 is next.
+- **Branch:** `ssr-before-scene`, to be created on top of `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
+  `gl_msaa_highres`, the fixes to the capture scripts).
+- **GPU runs:** ask the developer before every one (the desktop stops responding meanwhile), one at a time, short.
+
+## Context
+
+### What SSR costs now
+
+Scene GPU time on a Radeon 890M, `hw_doom`, 2026-12-27, `gl_msaa 4`, with `ssr-high-resolution` applied (4K therefore at
+2 samples, traced at 360 rows):
+
+| Size, view | SSR on | SSR off | SSR |
+| --- | ---: | ---: | ---: |
+| 3840 × 2160, `flat5-floor` | 49 ms | 17 ms | 32 ms |
+| 3840 × 2160, `glass-pane` | 56 ms | 29 ms | 27 ms |
+| 1920 × 1080, `flat5-floor` | 21 ms | 8 ms | 13 ms |
+| 1920 × 1080, `glass-pane` | 25 to 27 ms | 13 ms | 12 to 14 ms |
+
+The rays are the small part: 360 instead of 540 rows saves 3 to 5 ms at 4K and 0 to 2 ms at 1080p. The rest is work at
+the scene's full size, most of it multisampled:
+
+- the opaque pass writes four color attachments instead of two (`fragReflection`, `fragSurface`),
+- `PostProcess.resolveSurfaceOutputs()` resolves all four and the depth in the middle of the frame, and
+  `PostProcess.resolveMSAA()` resolves color and emissive again at the end,
+- `ssr-composite` and `ssr-writeback` are full-screen draws, the second into the multisampled scene,
+- `ssr-source` reads five full-size textures at scattered places.
+
+### Why the outputs cannot just leave MSAA
+
+All attachments of a framebuffer have one sample count in WebGL 2, and a shader cannot read a multisampled one. As long
+as the outputs are written by the pass that draws the picture, they are as large and as multisampled as the picture.
+
+### What earlier decisions say
+
+From `reflections-rework.md`; this plan keeps the second and third and replaces the first:
+
+- R4, fork 1: the color keeps the probe's reflection and a composite swaps it, because adding it later would undo and
+  redo gamma and fog on every pixel and be wrong at MSAA edges. Knowing the screen's answer *before* the surface is
+  shaded was not among the options. It avoids both problems: the shader swaps in lit units, before gamma and fog.
+- R9a, fork 1: the blended passes stay multisampled. Unchanged here.
+- `brush` is at WebGL 2's guaranteed limit of 16 samplers, which is why the march left `shadeBrushSurface` in R6. See C.
+
+## Goals
+
+- SSR's cost no longer depends on the scene's size and samples, except for one small read in the opaque shaders.
+- The same look: the same probes, march, temporal pass and `r_ssr_rows`.
+- Less machinery: no optional attachments, no resolve in the middle of the frame, no write-back.
+
+## Non-goals (this pass)
+
+- The march, the temporal pass and the forward march of liquids and glass keep their algorithms.
+- Rendering the whole scene below the native resolution.
+- `gl_msaa_highres` stays: with SSR off, 4K takes 35 ms at 4 samples and 20 at 2 (`flat5-floor`).
+
+## Design
+
+### A. The small view
+
+A new step in `R.RenderScene` after `PlanarReflections.Render()` and before `R.SetupGL()`: the opaque scene drawn once
+more with the frame's own camera, without MSAA, at the size the depth pyramid has now (twice the march's, 1280 × 720 at
+the default `r_ssr_rows`, never more than the scene's).
+
+- It draws the sky, the opaque world and the visible entities, **not the view model**. There is a precedent:
+  `R.RenderMirroredScene` draws the same into a smaller target for planar reflections. Visibility needs no second pass,
+  the camera is the same.
+- Target: a `RenderTarget` that `ScreenSpaceReflections` owns, with color, emissive, reflection and surface as textures
+  and a depth texture. `FrameUniforms.Upload()` has to run before it; `SetupGL` uploads again or is split, whichever is
+  simpler.
+- The programs and `reflection-outputs.glsl` stay as they are. Only this pass draws into the two outputs, and it binds
+  no screen reflection (C), so nothing reads what it writes.
+
+### B. The passes
+
+`ssr-hiz`, `ssr-march` and `ssr-resolve` run on the small view instead of the resolved scene.
+
+- `ssr-hiz` level 0 becomes a copy (same size): the loop over covered pixels, `gridTexelStart`/`gridTexelEnd` and
+  `uTargetSize` go. The march block is 2 × 2 again, so its four spread reads become one.
+- The rules for the view model (`VIEW_MODEL_DEPTH_FAR`) go from these passes, as it is not in the picture. Better than
+  now: what the weapon covers can be reflected.
+- `ssr-composite` and `ssr-writeback` go. `r_ssr_debug` 1 to 3 has to live on: in the opaque shaders next to the swap,
+  like `r_envprobe_debug`.
+- `ssr-source` (what liquids and glass reflect) reads the small view and swaps the screen's reflection in itself, with
+  the chunk from C. `ssr.glsl` and `ssr-trace.glsl` do not change.
+
+### C. The opaque shaders read the result
+
+A chunk (`screen-reflection.glsl`) gives light and confidence for a fragment: the four nearest texels of the temporal
+pass's result, weighted bilinearly, those of another depth left out. This is the upsampling of `ssr-composite.frag`
+moved. The caller swaps in lit units, as `brush-refract.frag` does already:
+
+```glsl
+color += confidence * (light * reflection.a - reflection.rgb);
+```
+
+- Used by `brush`, `alias`, `mesh`, `player` and `skeletal`. A uniform says whether the frame has a result. It is off in
+  the small view, the mirrored views, probe bakes, `ModelPreview` and for the view model (which keeps its probe).
+- **One sampler:** the chunk needs the result and the depth of each texel. Both go into one `sampler2DArray` of two
+  RGBA16F layers (`RenderTarget.attachColorLayers` exists).
+- **Room for it in `brush`:** the lightmap and the deluxemap are both `RGBA8` arrays of three layers with the same size,
+  filter and coordinates (`Lightmaps.ts`), so they become one array of six layers. That also affects `turbulent` and
+  `brush-refract`. Watch the fallbacks: with `r_fullbright` the lightmap is a stand-in of three layers, so
+  `uHaveDeluxemap` has to be 0 then.
+- The emissive gets the same swap times `uBloomSpecularScale`. This removes a known flaw (`docs/reflections.md`: with
+  bloom on, the screen pass cannot tell glow from highlight and reflects both too bright), so **bloom around
+  reflections changes a little**.
+
+### D. What goes
+
+`PostProcess.requestSurfaceOutputs`, `beginSurfaceOutputs`, `endSurfaceOutputs`, `resolveSurfaceOutputs`,
+`reflectionTexture` and `surfaceTexture`; optional attachments in `RenderTarget` (nothing else uses them); the programs
+`ssr-composite` and `ssr-writeback`. The old path is not kept behind a cvar: two orders of the frame would both have to
+be maintained.
+
+## Expected gain
+
+**An estimate, not a measurement.** At 1280 × 720 without MSAA:
+
+| Part | Estimate | From |
+| --- | ---: | --- |
+| Small view | 1.5 to 2 ms | 2.4 to 3.3 ms at 1080p without MSAA, SSR off, plus 0.25 to 0.45 for the outputs (R4, R5) |
+| Pyramid, march, temporal | about 1 ms | profile at 1080p, 360 rows |
+| Picture for liquids and glass | under 0.5 ms | reads 720p instead of 4K |
+| Read in the opaque shaders at 4K | 1 to 2 ms | the composite reads more and takes about that |
+
+**Checked before any code was written** (2026-12-27, Radeon 890M, `gpu-bench.mjs` at `BENCH_VIEWPORT=1280x720
+BENCH_MSAA=0`, 60 frames, 2 rounds): the whole scene at that size.
+
+| View | SSR on | SSR off |
+| --- | ---: | ---: |
+| `flat5-floor` | 3.9 to 4.1 ms | 1.3 ms |
+| `glass-pane` | 5.3 ms | 2.6 to 2.7 ms |
+
+That is an upper bound for the small view, its passes and the picture: it includes the blended passes, the composite and
+the write-back, which the small view does not have. With 1 to 2 ms for the read in the opaque shaders, **SSR should cost
+about 5 to 7 ms at 4K** instead of 27 to 32, and 4 to 6 at 1080p with 4 samples instead of 12 to 14. The price is about
+1 ms of CPU time for drawing the world and entities again (`world` 0.5 to 0.6, `brush models` 0.2, the rest under 0.1).
+
+## Risks
+
+- **Shimmer.** What is reflected comes from a picture without MSAA instead of a resolved one, so edges in it can crawl.
+  The temporal pass averages some of it. Measure with `motion.mjs` at `MOTION_UNITS=0.25` and `MOTION_SCALE=1`, which is
+  where SSR's flicker shows (`docs/browser-verification.md`); fallback: 2 samples in the small view.
+- **Small or no gain at 720p and below without MSAA,** where the small view is as large as the scene. Measure it.
+- **Drawing entities twice** must not advance anything per draw (interpolation, light smoothing, occlusion queries). The
+  mirrored views already do it, but only while a plane is in view; now it is every frame.
+- **Feedback loops:** the result must not be bound while the temporal pass writes it. The frame's records check this.
+
+## Phasing
+
+Each phase ends with tests, typecheck and lint green, and a browser pass in software GL.
+
+1. **One lightmap array.** Lightmap and deluxemap in six layers, one sampler less in `brush`. No pixel changes.
+2. **The small view and the passes on it,** with the composite still writing into the full-size scene. The outputs leave
+   the main pass and the resolve in the middle of the frame goes. Pictures close to before, most of the gain is here.
+3. **The swap in the opaque shaders,** the debug views moved, `ssr-source` on the small view, D removed.
+4. **Measure and tune,** with the developer's go for each GPU run: 720p, 1080p and 4K, SSR on and off, flicker, liquids
+   (`hw_e1m2`), then the final numbers in the docs. PR.
+
+## Documentation
+
+- `docs/reflections.md`: the screen pass, the outputs, costs, `r_ssr_debug` (phases 2 and 3), numbers (phase 4).
+- `docs/frame-profiling.md`: the sections of `screen-space reflections` (phases 2 and 3).
+- `docs/shader-chunks.md`: the new chunk, users of the changed ones (phases 1 to 3).
+- `docs/refraction.md`: only where it mentions the picture (phase 3).
+- JSDoc of `ScreenSpaceReflections`, `PostProcess`, `RenderTarget`, `Lightmaps`.
+
+## Testing
+
+- `screen-space-reflections.test.ts`: the order (small view before the scene's target is bound), its size, no view model,
+  off when `r_ssr` or `r_envprobe` is 0, the result bound for the opaque pass and not for mirrored views and bakes.
+- `shader-programs.test.ts`: `brush` stays within 16 samplers; `lightmaps`: the layers and the `r_fullbright` fallback.
+- `post-process-surface-outputs.test.ts` and the optional attachments in `render-target.test.ts` go with what they test.
+- Browser: `flat5-floor`, `glass-pane`, `metal-a`, water, the view model, `r_ssr_debug`, before and after.
+
+## Decisions
+
+Agreed by the developer on 2026-12-27:
+
+1. A second, small draw of the opaque scene instead of extra outputs of the main pass.
+2. Bloom around reflections may change a little (C): it is the more correct picture.
