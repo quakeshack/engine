@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import R from '../../source/engine/client/R.ts';
-import GL, { GLRenderTexture } from '../../source/engine/client/GL.ts';
+import GL, { GLRenderTexture, GLTextureArray } from '../../source/engine/client/GL.ts';
 import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import Frame from '../../source/engine/client/renderer/frame/Frame.ts';
 import RenderTarget from '../../source/engine/client/renderer/frame/RenderTarget.ts';
@@ -19,7 +19,7 @@ import { publishGlReady } from '../support/glEvents.ts';
 import { createRecordingContext, type RecordingContext, createNamingProgram } from '../support/recordingContext.ts';
 
 // Screen-space reflections: the small view drawn before the scene, the passes on it (a depth pyramid, the march, the
-// temporal pass, the composite), and the write-back into the scene after its opaque pass.
+// temporal pass), and the opaque pass of the scene that shows their result.
 void describe('ScreenSpaceReflections', () => {
   const previousContext = GL.gl;
   let recording: RecordingContext = null!;
@@ -27,6 +27,12 @@ void describe('ScreenSpaceReflections', () => {
 
   /** What `DefaultTextures.null_texture` is in these tests: a texture of the recording context. */
   let emptyTexture: string = null!;
+
+  /** What `DefaultTextures.emptyReflectionArray` is in these tests. */
+  let emptyArray: string = null!;
+
+  /** The program every pass uses: its uniform and sampler locations are their own names, so the record names them. */
+  let program: GLProgramInfo = null!;
 
   /** What was bound and drawn into, and where, whenever the small view was drawn. */
   let views: Array<{ target: RenderTarget; rendering: boolean; viewport: string }> = [];
@@ -37,12 +43,13 @@ void describe('ScreenSpaceReflections', () => {
     publishGlReady(recording.gl);
 
     const texture = new GLRenderTexture();
+    const array = new GLTextureArray();
 
     // the recording context's textures are labeled objects
     emptyTexture = (texture.texture as unknown as { label: string }).label;
 
-    // a program whose uniform and sampler locations are their own names, so the record names them
-    const program = createNamingProgram();
+    emptyArray = (array.texture as unknown as { label: string }).label;
+    program = createNamingProgram();
 
     views = [];
     restores = [
@@ -53,8 +60,8 @@ void describe('ScreenSpaceReflections', () => {
         },
       }),
       patchMembers(rendererCvars, { ssr: createMutableCvarStub(1), envProbe: createMutableCvarStub(1), envProbeEmissive: createMutableCvarStub(3), ssrDebug: createMutableCvarStub(0), ssrRows: createMutableCvarStub(360) }),
-      patchMembers(GL, { UseProgram: () => program }),
-      patchMembers(DefaultTextures, { null_texture: texture }),
+      patchMembers(GL, { UseProgram: () => program, programs: [program] }),
+      patchMembers(DefaultTextures, { null_texture: texture, emptyReflectionArray: array }),
     ];
 
     PostProcess.init();
@@ -74,20 +81,23 @@ void describe('ScreenSpaceReflections', () => {
   });
 
   /**
-   * Runs a frame the way `R.RenderScene` does, up to what is blended: the small view and its passes, the scene's opaque
-   * pass (nothing), the write-back.
+   * Runs a frame the way `R.RenderScene` does, up to what is blended: the small view and its passes, then the scene's
+   * opaque pass.
    * @param width The scene's width.
    * @param height The scene's height.
    * @param samples The value of `gl_msaa`.
+   * @param opaquePass What draws the opaque pass, nothing when left out.
    */
-  function drawFrame(width: number, height: number, samples = 0): void {
+  function drawFrame(width: number, height: number, samples = 0, opaquePass: () => void = () => {}): void {
     Frame.beginFrame();
     recording.log.length = 0;
     ScreenSpaceReflections.Render(width, height);
     PostProcess.msaa!.set(String(samples));
     PostProcess.resize(width, height);
     PostProcess.begin();
-    ScreenSpaceReflections.WriteBack();
+    ScreenSpaceReflections.BeginOpaquePass();
+    opaquePass();
+    ScreenSpaceReflections.EndOpaquePass();
   }
 
   /**
@@ -98,6 +108,26 @@ void describe('ScreenSpaceReflections', () => {
    */
   function uniformValues(method: string, name: string): unknown[][] {
     return recording.invocations(method).filter((args) => args[0] === name).map((args) => args.slice(1));
+  }
+
+  /**
+   * The arrays the temporal pass drew into, in order.
+   * @returns The label of its texture per frame, every one attached with both layers.
+   */
+  function resultArrays(): string[] {
+    const attached = recording.invocations('framebufferTextureLayer').map((args) => [(args[2] as { label: string }).label, args[4]] as const);
+
+    assert.deepEqual(attached.map(([, layer]) => layer), attached.map((_attachment, index) => index % 2), 'the light and the ray of each result');
+
+    return attached.filter(([, layer]) => layer === 0).map(([label]) => label);
+  }
+
+  /**
+   * The array texture bound last.
+   * @returns Its label.
+   */
+  function boundArray(): string {
+    return /, (.+)\)$/.exec(recording.calls('bindTexture').filter((call) => call.startsWith('bindTexture(TEXTURE_2D_ARRAY')).at(-1)!)![1];
   }
 
   void describe('the frame', () => {
@@ -112,7 +142,7 @@ void describe('ScreenSpaceReflections', () => {
           assert.deepEqual(Frame.violations, []);
         }
 
-        assert.deepEqual(Frame.records.map((record) => record.name).slice(0, 6), ['ssr-view', 'ssr-hiz', 'ssr-march', 'ssr-resolve', 'ssr-composite', 'scene']);
+        assert.deepEqual(Frame.records.map((record) => record.name).slice(0, 5), ['ssr-view', 'ssr-hiz', 'ssr-march', 'ssr-resolve', 'scene']);
       });
     }
   });
@@ -183,9 +213,13 @@ void describe('ScreenSpaceReflections', () => {
 
       const deleted = recording.invocations('deleteFramebuffer').map((args) => (args[0] as { label: string }).label);
 
-      // the small view's, the pyramid's, the march's, the two results' and the composite's
-      assert.equal(new Set(deleted).size, 6);
+      // the small view's, the pyramid's, the march's and the temporal pass's
+      assert.equal(new Set(deleted).size, 4);
       assert.ok(deleted.every((label) => bound.has(label)), 'only what the passes drew into');
+
+      const deletedTextures = new Set(recording.calls('deleteTexture').map((call) => /texture \d+/.exec(call)![0]));
+
+      assert.ok(resultArrays().every((label) => deletedTextures.has(label)), 'both results, which no target owns');
 
       recording.log.length = 0;
       ScreenSpaceReflections.Render(640, 480);
@@ -196,6 +230,7 @@ void describe('ScreenSpaceReflections', () => {
       ScreenSpaceReflections.Render(640, 480);
 
       assert.equal(recording.calls('texStorage2D').length, 1, 'a new pyramid');
+      assert.equal(recording.calls('texStorage3D').length, 2, 'two new results');
       assert.ok(recording.calls('drawArrays').length > 0);
     });
 
@@ -236,10 +271,27 @@ void describe('ScreenSpaceReflections', () => {
       assert.deepEqual(attachments.filter((args) => args[3] === pyramid).map((args) => args[4]), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     });
 
-    void test('marches and blends at half the scene size, rounded up, and composes at the small view\'s', () => {
+    void test('marches and blends at half the scene size, rounded up', () => {
       ScreenSpaceReflections.Render(641, 481);
 
-      assert.deepEqual(recording.calls('viewport').slice(-3), ['viewport(0, 0, 321, 241)', 'viewport(0, 0, 321, 241)', 'viewport(0, 0, 641, 481)']);
+      assert.deepEqual(recording.calls('viewport').slice(-2), ['viewport(0, 0, 321, 241)', 'viewport(0, 0, 321, 241)']);
+      assert.deepEqual(recording.invocations('texStorage3D').map((args) => args.slice(-3)), [[321, 241, 2], [321, 241, 2]]);
+    });
+
+    // the frame's record knows no array textures: a result blended with itself is a feedback loop nothing else reports
+    void test('reads the last result and draws into the other one, in turns', () => {
+      const read: string[] = [];
+
+      for (let frame = 0; frame < 3; frame++) {
+        ScreenSpaceReflections.Render(640, 480);
+        read.push(boundArray());
+      }
+
+      const written = resultArrays();
+
+      assert.equal(new Set(written).size, 2);
+      assert.deepEqual(read.slice(1), written.slice(0, 2), 'what the frame before drew');
+      assert.ok(read.every((label, frame) => label !== written[frame]));
     });
 
     // the cost of the passes grew with the screen: four times as much at 4K as at 1080p
@@ -247,7 +299,7 @@ void describe('ScreenSpaceReflections', () => {
       ScreenSpaceReflections.Render(3840, 2160);
 
       assert.deepEqual(recording.invocations('texStorage2D')[0].slice(-2), [1280, 720]);
-      assert.deepEqual(recording.calls('viewport').slice(-3), ['viewport(0, 0, 640, 360)', 'viewport(0, 0, 640, 360)', 'viewport(0, 0, 1280, 720)']);
+      assert.deepEqual(recording.calls('viewport').slice(-2), ['viewport(0, 0, 640, 360)', 'viewport(0, 0, 640, 360)']);
     });
 
     void test('takes up a change of r_ssr_rows at the next frame, without the last result', () => {
@@ -280,35 +332,58 @@ void describe('ScreenSpaceReflections', () => {
     });
   });
 
-  void describe('WriteBack', () => {
-    void test('blends over the color the frame draws into, multisampled, keeps emissive and alpha, and goes on drawing there', () => {
-      drawFrame(640, 480, 4);
+  void describe('the opaque pass', () => {
+    void test('shows the result this frame drew, at its size against the scene\'s, and gives it back afterwards', () => {
+      let shown: string = null!;
+
+      rendererCvars.ssrDebug.set(2);
+      drawFrame(3840, 2160, 4, () => { shown = boundArray(); });
+      assert.equal(shown, resultArrays().at(-1));
+
+      // the other result in the next frame, or the reflection lags one behind
+      PostProcess.end();
+      drawFrame(3840, 2160, 4, () => { shown = boundArray(); });
+      assert.equal(shown, resultArrays().at(-1));
+
+      // 640 × 360 in 3840 × 2160; 0 is what keeps the small view, the mirrored views, the bakes and what is blended off it
+      assert.deepEqual(uniformValues('uniform2f', 'uTracedReflectionScale').slice(-2), [[1 / 6, 1 / 6], [0, 0]]);
+      assert.deepEqual(uniformValues('uniform1i', 'uTracedReflectionDebug').slice(-2), [[2], [0]]);
+      assert.equal(boundArray(), emptyArray);
+    });
+
+    // a program of a pass that has no such sampler: its locations are undefined, which GL takes for the unit 0
+    void test('leaves programs alone that do not read the result', () => {
+      const other = { identifier: 'other', program: 'other' } as unknown as GLProgramInfo;
+
+      restores.push(patchMembers(GL, { programs: [other, program] }));
+      drawFrame(640, 480);
+
+      assert.ok(!recording.calls('useProgram').includes('useProgram(other)'));
+      assert.equal(uniformValues('uniform2f', 'uTracedReflectionScale').length, 2);
+    });
+
+    // resolving four multisampled attachments in the middle of the frame was most of what reflections cost at 4K, and
+    // two full-screen draws over the scene a good part of the rest
+    void test('draws and resolves nothing in the scene, multisampled or not', () => {
+      drawFrame(640, 480, 4, () => {
+        assert.equal(RenderTarget.bound, PostProcess.msaaTarget);
+        recording.log.length = 0;
+      });
 
       assert.equal(RenderTarget.bound, PostProcess.msaaTarget);
-      assert.deepEqual(recording.calls('colorMask'), ['colorMask(true, true, true, false)', 'colorMask(true, true, true, true)']);
-      assert.deepEqual(recording.calls('drawBuffers').slice(-2), ['drawBuffers([COLOR_ATTACHMENT0])', 'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
-      assert.deepEqual(recording.calls('enable').slice(-3), ['enable(BLEND)', 'enable(DEPTH_TEST)', 'enable(CULL_FACE)']);
-      assert.equal(recording.calls('disable').at(-1), 'disable(BLEND)');
-      // the coronas, drawn next, set no blend function of their own
-      assert.equal(recording.log.filter((line) => line.startsWith('blendFunc')).at(-1), 'blendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, 1, 1)');
+      assert.deepEqual([...recording.calls('drawArrays'), ...recording.calls('blitFramebuffer'), ...recording.calls('bindFramebuffer')], []);
     });
 
-    // resolving four multisampled attachments in the middle of the frame was most of what reflections cost at 4K
-    void test('resolves nothing of a multisampled scene but its depth, once for the passes after it as well', () => {
-      drawFrame(640, 480, 4);
-      PostProcess.sceneDepthCopy();
-
-      assert.deepEqual(recording.calls('blitFramebuffer'), ['blitFramebuffer(0, 0, 640, 480, 0, 0, 640, 480, DEPTH_BUFFER_BIT, NEAREST)']);
-    });
-
-    void test('draws nothing in a frame without the passes', () => {
+    void test('shows nothing in a frame without the passes', () => {
       drawFrame(640, 480);
       PostProcess.end();
       rendererCvars.ssr.set(0);
+
+      const before = uniformValues('uniform2f', 'uTracedReflectionScale').length;
+
       drawFrame(640, 480);
 
-      assert.deepEqual(recording.calls('drawArrays'), []);
-      assert.deepEqual(recording.calls('blitFramebuffer'), []);
+      assert.equal(uniformValues('uniform2f', 'uTracedReflectionScale').length, before);
     });
   });
 

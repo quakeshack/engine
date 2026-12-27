@@ -39,6 +39,7 @@ void main(void){
   vec3 finalRgb = mix(uFogColor, fragColor.rgb, vFog);
   fragColor = vec4(finalRgb, fragColor.a);
   fragEmissive = vec4(finalRgb * uBloomEmissiveScale, fragColor.a);
+  fragColor.rgb = tracedReflectionDebugView(fragColor.rgb, gl_FragCoord.xy, 1.0 / gl_FragCoord.w, reflection.a * texel.a, uGamma);
   // the reflection is part of specular, which is scaled by the texel's alpha
   writeReflectionOutputs(reflection.rgb * texel.a, reflection.a * texel.a, normalize(vNormal), kMeshSpecularRoughness, vFog);
 }

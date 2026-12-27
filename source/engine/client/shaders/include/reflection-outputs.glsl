@@ -1,7 +1,7 @@
 // The two outputs the sky and the opaque programs write beside color and emissive: what screen-space reflections read
 // of the small view they are traced in (ScreenSpaceReflections.ts), the only target that has them. Every program drawn
 // into it writes both, or what it leaves out is undefined where it drew; anywhere else they go nowhere. The color keeps
-// its reflection: these say what it holds, so the composite can swap it. Both are 8 bits a channel, as the color.
+// its reflection: these say what it holds, so ssr-source.frag can swap it. Both are 8 bits a channel, as the color.
 #include "surface-encoding.glsl"
 
 layout(location = 2) out vec4 fragReflection;

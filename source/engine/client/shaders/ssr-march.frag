@@ -11,7 +11,7 @@ precision highp sampler2D;
 // In RGB the light the ray found, times the confidence; in A the confidence: 0 for a miss.
 layout(location = 0) out vec4 fragHit;
 // x: how far the ray went to the hit, y: the linear view depth of the pixel that traced it (0 where nothing in the
-// block reflects), zw: where it hit (the debug view of the hit points).
+// block reflects), zw: where it hit (r_ssr_debug 3).
 layout(location = 1) out vec4 fragRay;
 
 // The small view.

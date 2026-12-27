@@ -11,6 +11,7 @@ layout(location = 1) out vec4 fragEmissive;
 
 #include "brush-shading.glsl"
 #include "reflection-outputs.glsl"
+#include "screen-reflection.glsl"
 
 // Shadow mapping
 #include "shadow-topdown.glsl"
@@ -160,8 +161,14 @@ void main(void) {
   vec3 reflectionNormal;
   shadeBrushSurface(shadow, pointDlight, color, emissive, alpha, reflection, reflectionNormal);
 
-  fragColor = vec4(brushDisplayColor(color), alpha);
-  fragEmissive = vec4(brushDisplayColor(emissive), alpha);
-  // the screen pass swaps the probe's share for what is on screen (ScreenSpaceReflections)
+  // what is on screen where the reflected ray meets it replaces the probe's share, in the lit color and in the emissive,
+  // which holds the reflection for bloom
+  float viewDepth = 1.0 / gl_FragCoord.w;
+  vec3 swap = tracedReflectionSwap(tracedReflection(gl_FragCoord.xy, viewDepth, reflection.a), reflection);
+  vec3 display = brushDisplayColor(color + swap);
+
+  fragColor = vec4(tracedReflectionDebugView(display, gl_FragCoord.xy, viewDepth, reflection.a, uGamma), alpha);
+  fragEmissive = vec4(brushDisplayColor(emissive + swap * uBloomSpecularScale), alpha);
+  // what the passes that trace the screen read of the small view (ScreenSpaceReflections)
   writeReflectionOutputs(reflection.rgb, reflection.a, reflectionNormal, uRoughness, vFog);
 }

@@ -225,7 +225,7 @@ export default class RenderTarget {
     }
 
     if (this.#colors.length > 0) {
-      this.#setDrawBuffers(this.#colors.length);
+      this.#drawIntoAll();
     } else {
       // a depth-only target draws no color, and has no color buffer to read either
       gl.drawBuffers([gl.NONE]);
@@ -315,14 +315,11 @@ export default class RenderTarget {
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachmentPoint, gl.RENDERBUFFER, slot.renderbuffer);
   }
 
-  /**
-   * Draws into the first color attachments of the framebuffer that is bound.
-   * @param count How many.
-   */
-  #setDrawBuffers(count: number): void {
+  /** Draws into every color attachment of the target, whose framebuffer is bound. */
+  #drawIntoAll(): void {
     const buffers: GLenum[] = [];
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < this.#colors.length; i++) {
       buffers.push(gl.COLOR_ATTACHMENT0 + i);
     }
 
@@ -419,26 +416,6 @@ export default class RenderTarget {
   }
 
   /**
-   * Draws into the first color attachments only, for a pass that writes some of what the target holds and keeps the
-   * rest (the color but not the emissive). The target has to be bound; {@link RenderTarget.drawIntoAll} goes back to all
-   * of them.
-   * @param count How many, from the first; no more than the target has.
-   */
-  drawIntoFirst(count: number): void {
-    console.assert(RenderTarget.#bound === this, `render target ${this.name} is bound to choose its draw buffers`);
-    console.assert(count >= 1 && count <= this.#colors.length, `render target ${this.name} has ${count} color attachments to draw into`);
-
-    this.#setDrawBuffers(count);
-  }
-
-  /** Draws into every color attachment again, after {@link RenderTarget.drawIntoFirst}. The target has to be bound. */
-  drawIntoAll(): void {
-    console.assert(RenderTarget.#bound === this, `render target ${this.name} is bound to choose its draw buffers`);
-
-    this.#setDrawBuffers(this.#colors.length);
-  }
-
-  /**
    * Puts the color attachments back where they belong and draws into all of them, after a pass
    * attached other images to the framebuffer (a resolve that blits into one texture at a time). The target has to be
    * bound.
@@ -450,7 +427,7 @@ export default class RenderTarget {
       RenderTarget.#attach(this.#colors[i], gl.COLOR_ATTACHMENT0 + i);
     }
 
-    this.#setDrawBuffers(this.#colors.length);
+    this.#drawIntoAll();
   }
 
   /**

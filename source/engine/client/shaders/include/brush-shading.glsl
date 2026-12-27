@@ -33,7 +33,7 @@ vec3 pointLightAttenuation(vec3 lightPos, float lightRadius, vec3 lightColor) {
  * @param lit The lit color, or the lit emissive.
  */
 vec3 brushDisplayColor(vec3 lit) {
-  // glass adds the screen's reflection and takes the probe's away (brush-refract.frag), which can dip below 0
+  // the caller adds the screen's reflection and takes the probe's away, which can dip below 0
   return mix(uFogColor, pow(max(lit, vec3(0.0)), vec3(uGamma)), vFog);
 }
 
@@ -52,9 +52,9 @@ vec3 brushDisplayColor(vec3 lit) {
  * where nothing reflects, where a debug view replaced the color, where no probe is bound and where the picture is all
  * of the reflection (the picture shows the mirror image the screen would only approximate; the probe keeps the rest
  * where the picture has nothing, fades or is too far away). reflectionNormal is the normal it was taken along. The
- * opaque programs write both for the screen pass (reflection-outputs.glsl, ScreenSpaceReflections), which swaps that
- * part for the screen's by that weight; glass, drawn after the screen pass, swaps it itself
- * (brush-refract.frag).
+ * caller swaps that part for the screen's by that weight: `brush` for what the screen-space passes traced
+ * (screen-reflection.glsl), glass for what it traces itself (brush-refract.frag). `brush` also writes both for those
+ * passes (reflection-outputs.glsl).
  */
 void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
   // Combine texture samples at the start

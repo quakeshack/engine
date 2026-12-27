@@ -492,8 +492,8 @@ class R {
   /**
    * Renders the 3D scene of the frame into the current target, in pass order: visibility, shadow maps, the dynamic
    * lightmap, the planar reflections, the frame's uniforms, the small view the screen-space reflections are traced in,
-   * the frame's target, the turbulent boundary depth, sky, then the opaque pass (view model, world, entities), the
-   * screen-space reflections written over it, what is blended, and last what hangs on the view model and is blended.
+   * the frame's target, the turbulent boundary depth, sky, then the opaque pass (view model, world, entities), what
+   * is blended, and last what hangs on the view model and is blended.
    */
   static RenderScene() {
     Camera.SetFrustum();
@@ -550,7 +550,10 @@ class R {
     R.DrawViewModel();
     FrameProfiler.end();
 
+    // what reflects shows what is on screen instead of its probe; the view model keeps its probe
+    ScreenSpaceReflections.BeginOpaquePass();
     R.RenderOpaque();
+    ScreenSpaceReflections.EndOpaquePass();
 
     // a copy of the depth from here on holds the opaque scene; what writes depth after it says so itself
     PostProcess.invalidateSceneDepthCopy();
@@ -559,11 +562,6 @@ class R {
     // blended (the liquid or the glass itself) is drawn
     FrameProfiler.begin('planar occlusion');
     PlanarReflections.TestOcclusion();
-    FrameProfiler.end();
-
-    // what reflects shows what is on screen instead of its probe, before anything blended is drawn over it
-    FrameProfiler.begin('reflection write-back');
-    ScreenSpaceReflections.WriteBack();
     FrameProfiler.end();
 
     R.RenderBlended();

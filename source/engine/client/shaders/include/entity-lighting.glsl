@@ -4,6 +4,7 @@
 #include "entity-varyings-in.glsl"
 #include "specular.glsl"
 #include "envprobe.glsl"
+#include "screen-reflection.glsl"
 
 uniform vec3 uAmbientLight;
 uniform vec3 uShadeLight;
@@ -63,9 +64,10 @@ EnvProbeBlend entityProbeBlend() {
  *   highlight of the one nearest static light is replaced by what the probe reflects (light of every lamp it sees);
  *   without one it stays, except in a probe bake (`uStaticHighlight` 0). The dynamic light has a highlight of its own,
  *   physically normalized with Fresnel at `ENTITY_F0`.
- * @param reflection What specular holds of the reflection (RGB) and its weight (A: Fresnel, shadow and strength), zero
- *   without a probe: for the outputs of the opaque pass (reflection-outputs.glsl). The caller scales both as it scales
- *   specular.
+ * @param reflection The probe's share of the reflection (RGB, weighted) and its weight (A: Fresnel, shadow and strength),
+ *   zero without a probe: for the outputs of the small view (reflection-outputs.glsl), where it is all specular holds of
+ *   a reflection. In the frame's own opaque pass specular holds what is on screen in its place, as far as that was
+ *   traced (screen-reflection.glsl). The caller scales both as it scales specular.
  */
 void computeEntityLighting(float specularRoughness, float specularIntensity, out vec3 lighting, out vec3 specular, out vec4 reflection) {
   vec3 N = normalize(vNormal);
@@ -117,14 +119,17 @@ void computeEntityLighting(float specularRoughness, float specularIntensity, out
   if (hasEnvProbe() && uEnvProbeEntities > 0.0) {
     float NdotV = max(dot(N, V), 0.0);
     float fresnel = fresnelSchlickRoughness(NdotV, ENTITY_F0, specularRoughness);
-    // the probe's picture; what is on screen replaces it after the opaque pass (ScreenSpaceReflections), by the weight
-    // the reflection output carries
+    // the probe's picture; what is on screen replaces it below
     vec3 probeReflection = sampleEnvProbe(probeBlend, vWorldPos, N, V, specularRoughness)
       * envProbeOcclusion(probeBlend, dot(uAmbientLight, LUMINANCE_WEIGHTS));
     float reflectionWeight = fresnel * shadow * uEnvProbeStrength * uEnvProbeEntities;
 
-    staticSpecular = probeReflection * reflectionWeight;
-    reflection = vec4(staticSpecular, reflectionWeight);
+    reflection = vec4(probeReflection * reflectionWeight, reflectionWeight);
+
+    vec4 traced = tracedReflection(gl_FragCoord.xy, 1.0 / gl_FragCoord.w, reflectionWeight);
+
+    // rounding may leave the swap a hair below 0, which the callers' gamma would turn into NaN
+    staticSpecular = max(reflection.rgb + tracedReflectionSwap(traced, reflection), vec3(0.0));
   } else {
     staticSpecular = ggxLobe(specDot, specularRoughness) * uShadeLight * shadow * specularIntensity * uStaticHighlight;
   }

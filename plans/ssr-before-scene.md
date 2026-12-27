@@ -3,11 +3,13 @@
 ## Status
 
 - **Plan written 2026-12-27, agreed by the developer the same day.**
-- **Phases 1 and 2 are done** (2026-12-27, results at the end). **Phase 3, the swap in the opaque shaders, is next.**
-- **Measured after phase 2:** SSR costs 6 to 7 ms at 4K (was 27 to 33) and 5 at 1080p (was 12 to 13), as estimated. **At
-  720p without MSAA it got slower,** 5 ms instead of 2 to 3: open, for phase 4.
+- **Phases 1 to 3 are done** (2026-12-27, results at the end). **Phase 4, measure and
+  tune, is next** and the last one; what it has to look at is under "Left open" of phase 3.
+- **Measured after phase 3:** SSR costs about 4 ms at 4K (was 27 to 33) and 3.5 at 1080p (was 12 to 13). **At 720p
+  without MSAA it is still slower than before the plan,** 2.8 to 3.4 ms instead of 2.2 to 2.7: open, for phase 4.
 - **Branch:** `ssr-before-scene`, created from `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
   `gl_msaa_highres`, the fixes to the capture scripts).
+- **PR:** quakeshack/engine#38 into `dev/2.0`, opened after phase 2; not to be merged before phase 4.
 - **GPU runs:** ask the developer before every one (the desktop stops responding meanwhile), one at a time, short.
 
 ## Context
@@ -164,7 +166,7 @@ Each phase ends with tests, typecheck and lint green, and a browser pass in soft
    `RenderTarget.drawIntoFirst`/`drawIntoAll`, `sceneDrawn` and `VIEW_MODEL_DEPTH_FAR`; `depth-upsample.glsl` becomes
    part of `screen-reflection.glsl`; `ssr-source` swaps the screen's reflection in itself.
 4. **Measure and tune,** with the developer's go for each GPU run: 720p, 1080p and 4K, SSR on and off, flicker, liquids
-   (`hw_e1m2`), then the final numbers in the docs. The loss at 720p without MSAA (results of phase 2) needs an answer:
+   (`hw_e1m2`), then the final numbers in the docs. The loss at 720p without MSAA (results of phase 3) needs an answer:
    profile it first (`BENCH_PROFILE=1`). PR.
 
 ## Documentation
@@ -201,6 +203,13 @@ Taken while implementing:
    write-back blends over the scene, upsampled by depth. The plan had the composite read the full-size scene's color, but
    without the resolve in the middle of the frame that color cannot be read. Until phase 3 this has two limits: all
    samples of a pixel at a silhouette get the change of one surface, and the reflection's detail is the small view's.
+   Both are gone with phase 3.
+5. (Phase 3) The model programs swap inside `computeEntityLighting`, not each in its `main()`: the reflection is part of
+   `specular` there, which every one of them scales and adds in its own way. Its `reflection` output stays the probe's
+   share, which is what the small view stores.
+6. (Phase 3) The result is bound once for the whole opaque pass, on a unit no other program uses (9), between
+   `ScreenSpaceReflections.BeginOpaquePass()` and `EndOpaquePass()`, instead of per draw. Everything drawn outside the two
+   (small view, mirrored views, bakes, `ModelPreview`, view model) has a strength of 0 and the empty array bound.
 
 ## Results
 
@@ -296,3 +305,75 @@ small view is as large as the scene, so the opaque scene is drawn twice at full 
 - The 2 ms lost at 720p without MSAA. Which pass they go to is not profiled.
 - For captures of `hw_doom` with `?serverthread`: its navmesh is out of date and is rebuilt on every load, which takes one
   to two minutes in software GL and drops the connection when several run at once. Two at a time work mostly.
+
+### What actually shipped in Phase 3 (2026-12-27)
+
+**Shipped** (committed on `ssr-before-scene`):
+
+- New chunk `screen-reflection.glsl`: `tracedReflection()` (four nearest texels of the result, weighted bilinearly, those
+  of another depth left out), `tracedReflectionSwap()` and `tracedReflectionDebugView()`. `brush` calls them in its
+  `main()` (color, and emissive times `uBloomSpecularScale`), the models through `entity-lighting.glsl` (decision 5).
+- The temporal pass writes two layers of one RGBA16F array: light times confidence with the confidence, and the ray
+  (distance, the surface's view depth, where it hit). The opaque programs need one sampler for both; `brush` is at 16.
+- `ScreenSpaceReflections.BeginOpaquePass()`/`EndOpaquePass()` around `R.RenderOpaque()` replace `WriteBack()`
+  (decision 6). The view model is drawn before the first and keeps its probe.
+- `ssr-source` swaps the screen's reflection in itself, from the small view and the result.
+- `r_ssr_debug` 1 to 3 are drawn by the opaque programs.
+- Gone: `ssr-composite`, `ssr-writeback`, `depth-upsample.glsl`, `RenderTarget.drawIntoFirst`/`drawIntoAll`, `sceneDrawn`,
+  `VIEW_MODEL_DEPTH_FAR`, `litToDisplay`, and the profile section `reflection write-back`.
+
+**Deviations:**
+
+- Decisions 5 and 6.
+- `Frame` records no array textures, so it cannot see a feedback loop on the result (the plan's risks counted on it).
+  Unit tests hold that instead: the array a frame reads is not the one it writes, and no other program uses the unit.
+- `r_ssr_debug 3` takes the nearest texel (a hit position cannot be averaged), so it shows the rays' dots more clearly.
+- `DefaultTextures.emptyPlanarPicture` is called `emptyReflectionArray`, now that two features bind it.
+
+**Tests:** `screen-space-reflections` (the opaque pass, the arrays taking turns), `renderer-init` (order of the frame),
+`shader-programs` (the unit), `render-target`, `shader-library`, `brush-model-renderer`, `planar-reflections`. All 4634
+pass (renderer 1067, game 748, common 1115, physics 492, the rest 1212), among them compiling and linking every program
+with glslang; typecheck and ESLint clean.
+
+**Verification**, real GPU (Radeon 890M), 1280 × 720, development builds of `77340d2d` and of this phase, no GL error and
+no frame violation in 71 pictures of the new build. Mean difference to before in the upper 80% (no HUD), of 255 levels:
+
+- `hw_doom` (`flat5-floor`, `glass-pane`, `metal-a`, a grazing floor), 4 samples: 0.02 to 0.19, two captures of one build
+  differ by 0.006 to 0.18. Without MSAA 0.02 to 0.22, `r_ssr 0` 0 to 0.03. `r_bloom 1` is brighter by 0.02 to 0.62
+  (decision 2). The debug views look alike side by side.
+- `hw_e1m2`, water from above, far and below, with and without MSAA and planar reflections: 0.7 to 1.9, the same as with
+  `r_ssr 0` (0.9 to 1.9); the waves move. Nothing to see side by side.
+- An alias model (the quad damage in `hw_doom`): reflects, and shows in `r_ssr_debug` 1 and 3.
+- A skeletal model (`player.iqm` through `chase_active 1`): the same, new build only. It is white and untextured there,
+  with `r_ssr 0` too; not compared with the old build.
+- `r_ssr_rows 90` (the result upsampled eight times): softer, no halos at silhouettes. New build only.
+- **Not checked:** `mesh` and `player` (the alias player) in a browser: none was in view, they compile, link and share the
+  alias model's chunk. Flicker in motion. The picture at 4K, which was timed but not looked at.
+
+**GPU time**, Radeon 890M, `gpu-bench.mjs`, 60 frames, 2 rounds, production builds of `77340d2d` (phase 2) and of this
+phase, all measured in one go. Scene in ms, the mirrored views left out (the same in both):
+
+| Size, samples, view | SSR on, phase 2 | SSR on, now | SSR off, phase 2 | SSR off, now | SSR phase 2 | SSR now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3840 × 2160, 2, `flat5-floor` | 23.5 | 21.3 to 21.5 | 17.1 to 17.2 | 17.0 to 17.5 | 6.3 | 4.2 |
+| 3840 × 2160, 2, `glass-pane` | 35.9 to 36.2 | 34.0 to 34.4 | 29.4 to 29.7 | 30.6 to 30.7 | 6.5 | 3.5 |
+| 1920 × 1080, 4, `flat5-floor` | 13.0 to 13.2 | 11.2 to 11.4 | 7.9 to 8.0 | 7.8 to 7.9 | 5.2 | 3.5 |
+| 1920 × 1080, 4, `glass-pane` | 18.0 | 16.4 to 16.8 | 12.8 to 13.1 | 12.8 to 12.9 | 5.0 | 3.7 |
+| 1280 × 720, 0, `flat5-floor` | 5.8 to 6.0 | 4.7 to 4.8 | 1.3 to 1.4 | 1.3 | 4.5 | 3.4 |
+| 1280 × 720, 0, `glass-pane` | 6.4 | 5.4 to 5.5 | 2.5 to 2.6 | 2.6 | 3.8 | 2.8 |
+
+With SSR on, a frame is 2 ms faster at 4K, 1.5 to 2 at 1080p and 1 at 720p. `glass-pane` at 4K with SSR off is 1 ms
+slower than before, in one run and one view only: drift or the price of the unused branch, not known. SSR's own 3.5 ms
+there are therefore the friendlier reading; against the old "off" it is 4.6.
+
+**Docs:** `reflections.md`, `frame-profiling.md`, `shader-chunks.md`, JSDoc. `refraction.md` was still right. The costs in
+`reflections.md` are still those of phase 2.
+
+**Left open**, all for phase 4:
+
+- 720p without MSAA still loses against the order before this plan (SSR 2.7 and 2.2 to 2.4 ms there, now 3.4 and 2.8),
+  less than after phase 2. Profile it (`BENCH_PROFILE=1`).
+- Whether SSR off got slower at 4K in `glass-pane` (above): measure both builds again.
+- Flicker in motion (`motion.mjs`), and a look at `skeletal`, `player` and `mesh` with reflections.
+- The final numbers in `reflections.md`.
+- The navmesh of `hw_doom` is still out of date (see phase 2).

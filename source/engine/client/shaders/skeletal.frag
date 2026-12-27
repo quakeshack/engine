@@ -54,5 +54,6 @@ void main(void) {
   vec3 emissiveColor = pow(glow + baseColor * uBloomEmissiveScale, vec3(uGamma));
   emissiveColor = mix(uFogColor, emissiveColor, vFog);
   fragEmissive = vec4(emissiveColor, fragColor.a);
+  fragColor.rgb = tracedReflectionDebugView(fragColor.rgb, gl_FragCoord.xy, 1.0 / gl_FragCoord.w, reflection.a, uGamma);
   writeReflectionOutputs(reflection.rgb, reflection.a, normalize(vNormal), kSkeletalSpecularRoughness, vFog);
 }

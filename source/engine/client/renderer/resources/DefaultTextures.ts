@@ -44,10 +44,11 @@ class DefaultTextures {
   static emptyProbeData: GLRenderTexture = null!;
 
   /**
-   * The picture of a planar reflection for a draw whose plane has none (`PlanarReflections.bind`): both layers, the
-   * picture and its depth, transparent black.
+   * Stands in for a reflection that is not there, two layers of transparent black: the picture of a planar reflection and
+   * its depth for a draw whose plane has none (`PlanarReflections.bind`), what the screen-space rays found outside the
+   * opaque pass (`ScreenSpaceReflections.EndOpaquePass`).
    */
-  static emptyPlanarPicture: GLTextureArray = null!;
+  static emptyReflectionArray: GLTextureArray = null!;
 
   /**
    * Creates the default textures and announces them with `renderer.textures.initialized`.
@@ -119,8 +120,8 @@ class DefaultTextures {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
-    DefaultTextures.emptyPlanarPicture = new GLTextureArray();
-    DefaultTextures.emptyPlanarPicture.bind(0);
+    DefaultTextures.emptyReflectionArray = new GLTextureArray();
+    DefaultTextures.emptyReflectionArray.bind(0);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 1, 1, 2);
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 2, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(8));
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
