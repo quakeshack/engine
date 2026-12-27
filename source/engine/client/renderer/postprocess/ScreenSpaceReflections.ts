@@ -2,6 +2,7 @@ import Vector from '../../../../shared/Vector.ts';
 import { eventBus } from '../../../common/EventBus.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
 import GL, { GLRenderTexture, type GLProgramInfo } from '../../GL.ts';
+import R from '../../R.ts';
 import Frame from '../frame/Frame.ts';
 import MipDownsampler from '../frame/MipDownsampler.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
@@ -29,31 +30,44 @@ eventBus.subscribe('gl.shutdown', () => {
  */
 const HISTORY_WEIGHT = 0.95;
 
+/** What a color attachment of the small view is cleared to: no light, no reflection, and a fog factor that hides it all. */
+const NOTHING_DRAWN = new Float32Array(4);
+
 /**
- * Screen-space reflections as passes over this frame, between the opaque pass and what is blended
- * (`docs/reflections.md`). The opaque pass has written its color with the probes' reflections in it,
- * and beside it what that reflection is and the surface it came from (`PostProcess.reflectionTexture`,
- * `surfaceTexture`). Then, in five full-screen passes (the first draws once per level):
+ * Screen-space reflections, traced in a small view of their own before the scene is drawn (`docs/reflections.md`), so
+ * what they cost depends on neither the scene's size nor its samples.
  *
- * 1. a depth pyramid of the resolved depth (`ssr-hiz`), level 0 at twice the march's resolution, each level above the
- *    nearest of the four texels below;
- * 2. the march (`ssr-march`) at half resolution, or at `r_ssr_rows` rows where that is less, so its cost stops growing
- *    with the screen: one reflected ray per block of pixels, drawn from the GGX lobe of a rough surface, traced
- *    through the pyramid, reading what it hits in this frame's opaque color;
+ * The **small view** is the opaque scene drawn once more with the frame's camera, without MSAA and without the view
+ * model, at twice the march's size and at most the scene's. Beside color and emissive its programs write what the color
+ * holds of the probes' reflections and the surface it came from (`reflection-outputs.glsl`). Then full-screen passes run
+ * on it ({@link ScreenSpaceReflections.Render}; the first draws once per level):
+ *
+ * 1. a depth pyramid of its depth (`ssr-hiz`), each level above the nearest of the four texels below;
+ * 2. the march (`ssr-march`) at half its size (half the scene's, or `r_ssr_rows` rows where that is less): one reflected
+ *    ray per block of pixels, drawn from the GGX lobe of a rough surface, traced through the pyramid, reading what it
+ *    hits in the small view;
  * 3. the temporal pass (`ssr-resolve`), which blends the march with its last result, reprojected by where the
  *    reflection was, so the rays of many frames make one reflection and a hit that comes and goes is averaged;
- * 4. the composite (`ssr-composite`), which swaps the probe's part of the color for the screen's, in proportion to the
- *    confidence, into a texture of its own;
- * 5. the write-back (`ssr-writeback`) of the pixels it changed into the scene, multisampled or not.
+ * 4. the composite (`ssr-composite`), which swaps the probe's part of the small view's color for the screen's, in
+ *    proportion to the confidence, and writes the way from the old color to the new one.
+ *
+ * Once the scene's opaque pass is drawn, the write-back (`ssr-writeback`) blends that change over it, multisampled or
+ * not, without reading its color ({@link ScreenSpaceReflections.WriteBack}).
  *
  * Liquids and glass are drawn after this, blended, and march in their own fragments (`ssr.glsl`): through the same
- * pyramid, reading what they hit in a picture of the opaque scene after the composite, at the march's resolution and
- * mipmapped as the planar pictures are (`ssr-source`, `ssr-downsample`), which the transparent pass asks for when it has a liquid or glass that may march
- * ({@link ScreenSpaceReflections.PrepareForwardMarch}).
+ * pyramid, reading what they hit in a picture of the small view with the composite applied, at the march's resolution
+ * and mipmapped as the planar pictures are (`ssr-source`, `ssr-downsample`), which the transparent pass asks for when it
+ * has a liquid or glass that may march ({@link ScreenSpaceReflections.PrepareForwardMarch}).
  * The view model keeps its probe's reflection: it is drawn with a projection of its own.
  */
 export default class ScreenSpaceReflections {
-  /** The depth pyramid: window depth, level 0 at twice the march's size and at most the scene's. */
+  /** The small view: color, emissive, reflection and surface textures and a depth texture. */
+  static #view: RenderTarget | null = null;
+
+  /** Whether the small view is being drawn right now. */
+  static #rendering = false;
+
+  /** The depth pyramid: window depth, level 0 at the small view's size. */
   static #pyramid: GLRenderTexture | null = null;
 
   /** How many levels the pyramid has. */
@@ -78,13 +92,13 @@ export default class ScreenSpaceReflections {
   /** Whether the latest result is one the next frame may keep. */
   static #valid = false;
 
-  /** The composite at full resolution: the new color, alpha 1 where it changed, all 0 elsewhere. */
+  /** The composite, at the small view's size: what to add to its color, and in alpha what to keep of it. */
   static #composite: RenderTarget | null = null;
 
   /** The picture liquids and glass reflect: the march's size, mipmapped, lit units (`ssr-source.frag`). */
   static #source: RenderTarget | null = null;
 
-  /** Whether the passes ran in this frame, so `#source` can be made from what they left. */
+  /** Whether the passes ran in this frame, so there is something to write back and to make `#source` from. */
   static #ranThisFrame = false;
 
   /** Fills the levels of `#source`, as the planar pictures' are filled, so a level is the same blur in both. */
@@ -103,57 +117,49 @@ export default class ScreenSpaceReflections {
 
   /**
    * Whether the frame should have screen-space reflections: `r_ssr` and `r_envprobe` are on and the probes are baked
-   * into float textures. Without that the probes alone reflect, and the opaque pass writes no reflection outputs.
-   * @returns True when the frame asks for the outputs the passes read.
+   * into float textures. Without that the probes alone reflect, and no small view is drawn.
+   * @returns True when the frame draws the small view and runs the passes. It has to capture the scene then.
    */
   static get wanted(): boolean {
     return rendererCvars.ssr.value !== 0 && rendererCvars.envProbe.value !== 0 && EnvProbeBaker.isHDR;
   }
 
   /**
-   * Whether the frame has what the passes read: the scene is captured and its opaque pass wrote the reflection and
-   * surface outputs (`r_ssr`, `r_envprobe`, float targets).
-   * @returns True when the passes run.
+   * Whether the small view is being drawn right now. Read where a pass draws for its own picture and not the frame's, as
+   * `PlanarReflections.rendering` is: `brushBloomTermsWritten` (the emissive output holds the glow alone, since the march
+   * adds it again like a probe does).
+   * @returns True only while it is drawn.
    */
-  static get #applicable(): boolean {
-    return PostProcess.active && PostProcess.reflectionTexture !== null;
+  static get rendering(): boolean {
+    return ScreenSpaceReflections.#rendering;
   }
 
   /**
-   * Runs the passes on the opaque scene that was just drawn and goes back to drawing into the scene. Call it after the
-   * opaque pass and before anything blended. When the frame has no reflection outputs it frees the targets instead.
+   * Draws the small view and runs the passes on it. Runs in `R.RenderScene` once everything the opaque scene is drawn
+   * with is there (the visibility, the shadow maps, the dynamic lightmap, the planar pictures and the frame's uniforms)
+   * and before `R.SetupGL`, which sets the viewport: only the target that was bound is put back. A frame without
+   * screen-space reflections frees the targets instead.
+   * @param sceneWidth Width of the scene in pixels, as `R.SetupGL` sizes it.
+   * @param sceneHeight Height of the scene in pixels.
    */
-  static Run(): void {
+  static Render(sceneWidth: number, sceneHeight: number): void {
     ScreenSpaceReflections.#ranThisFrame = false;
     ScreenSpaceReflections.#sourceReady = false;
 
-    if (!ScreenSpaceReflections.#applicable) {
-      // r_ssr or r_envprobe went off, or the targets went float-less: about 40 MB at 1080p is not kept for later
+    if (!ScreenSpaceReflections.wanted) {
+      // r_ssr or r_envprobe went off, or the targets went float-less: their memory is not kept for later
       ScreenSpaceReflections.#free();
       return;
     }
 
     const output = RenderTarget.bound;
-    const width = PostProcess.width;
-    const height = PostProcess.height;
 
-    // what the opaque pass left queued is drawn before the scene is read, and the passes draw without vertex arrays
-    GL.StreamFlush();
-
-    if (GL.currentVAO !== null) {
-      GL.UnbindVAO();
-    }
-
-    // a multisampled scene is resolved first: the passes read the textures of the scene
-    FrameProfiler.begin('resolve');
-    PostProcess.resolveSurfaceOutputs();
+    ScreenSpaceReflections.#ensureTargets(sceneWidth, sceneHeight);
+    FrameProfiler.begin('small view');
+    ScreenSpaceReflections.#drawView();
     FrameProfiler.end();
 
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.CULL_FACE);
-    gl.disable(gl.BLEND);
-
-    ScreenSpaceReflections.#ensureTargets(width, height);
+    ScreenSpaceReflections.#beginFullScreen();
     FrameProfiler.begin('depth pyramid');
     ScreenSpaceReflections.#buildPyramid();
     FrameProfiler.end();
@@ -164,24 +170,112 @@ export default class ScreenSpaceReflections {
     ScreenSpaceReflections.#resolve();
     FrameProfiler.end();
     FrameProfiler.begin('composite');
-    ScreenSpaceReflections.#compose(width, height);
-    FrameProfiler.end();
-
-    FrameProfiler.begin('write-back');
-    ScreenSpaceReflections.#writeBack(output!, width, height);
+    ScreenSpaceReflections.#compose();
     FrameProfiler.end();
 
     ScreenSpaceReflections.#remember();
 
-    // the scene is drawn into the capture over all of it (R.SetupGL)
-    gl.viewport(0, 0, width, height);
+    RenderTarget.bindOutput(output);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
   }
 
   /**
-   * Makes sure the picture liquids and glass reflect is there for this frame (`ssr-source.frag`): this frame's opaque
-   * scene after the composite, at the march's size, in the units of the probes and mipmapped. The transparent pass asks for it before
+   * Brings the screen's reflections into the scene: blends what the composite changes in the small view over the color
+   * of the target the frame draws into, and goes on drawing there. Runs after the opaque pass and before anything
+   * blended. It samples the copy of the scene's depth (`PostProcess.sceneDepthCopy`), which what is blended goes on
+   * using. The emissive and the alpha stay as the opaque pass wrote them. Does nothing when the passes did not run in
+   * this frame.
+   */
+  static WriteBack(): void {
+    if (!ScreenSpaceReflections.#ranThisFrame) {
+      return;
+    }
+
+    console.assert(PostProcess.active, 'the scene is captured while the screen is reflected in it');
+
+    const output = RenderTarget.bound!;
+    const composite = ScreenSpaceReflections.#composite!.colorTexture(0);
+    const viewDepth = ScreenSpaceReflections.#view!.depthTexture!;
+
+    ScreenSpaceReflections.#beginFullScreen();
+
+    const depth = PostProcess.sceneDepthCopy();
+    const program = GL.UseProgram('ssr-writeback')!;
+
+    Frame.beginPass('ssr-writeback', output, composite, [viewDepth, depth]);
+    output.drawIntoFirst(1);
+    gl.colorMask(true, true, true, false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.SRC_ALPHA);
+
+    depth.bind(program.tDepth!);
+    composite.bind(program.tComposite!);
+    viewDepth.bind(program.tCompositeDepth!);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // the blend function the engine starts with, which the coronas are drawn with as they find it
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE);
+    gl.disable(gl.BLEND);
+    gl.colorMask(true, true, true, true);
+    output.drawIntoAll();
+    Frame.endPass();
+
+    ScreenSpaceReflections.#releaseUnits(program.tDepth!, program.tCompositeDepth!);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+  }
+
+  /**
+   * Gets ready for passes that draw one triangle over the whole target: what is queued is drawn first, no vertex array
+   * is bound, depth test, culling and blending are off.
+   */
+  static #beginFullScreen(): void {
+    GL.StreamFlush();
+
+    if (GL.currentVAO !== null) {
+      GL.UnbindVAO();
+    }
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+  }
+
+  /**
+   * Draws the opaque scene into the small view, with the camera and the uniforms of the frame.
+   */
+  static #drawView(): void {
+    const target = ScreenSpaceReflections.#view!;
+
+    Frame.beginPass('ssr-view', target);
+    target.bind();
+    gl.viewport(0, 0, target.width, target.height);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+
+    // color, emissive, reflection, surface: where nothing draws nothing reflects, and nothing can be seen in a reflection
+    for (let i = 0; i < 4; i++) {
+      gl.clearBufferfv(gl.COLOR, i, NOTHING_DRAWN);
+    }
+
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    ScreenSpaceReflections.#rendering = true;
+
+    try {
+      R.RenderReflectedView();
+      GL.StreamFlush();
+    } finally {
+      ScreenSpaceReflections.#rendering = false;
+    }
+
+    Frame.endPass();
+  }
+
+  /**
+   * Makes sure the picture liquids and glass reflect is there for this frame (`ssr-source.frag`): the small view with
+   * the composite applied, at the march's size, in the units of the probes and mipmapped. The transparent pass asks for it before
    * it draws anything, when it has something that may march (`TransparentPass.MayMarchScreen`), so a frame without
    * liquids or glass that march pays nothing. Made at most once a frame, then drawing goes back to the scene. Does
    * nothing when the passes did not run in this frame.
@@ -193,18 +287,7 @@ export default class ScreenSpaceReflections {
 
     const output = RenderTarget.bound;
 
-    // anything still queued is drawn first; it shows in the picture only without MSAA, where the pass reads the scene's
-    // color itself and not the color resolved before the screen passes. The pass draws without vertex arrays.
-    GL.StreamFlush();
-
-    if (GL.currentVAO !== null) {
-      GL.UnbindVAO();
-    }
-
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.CULL_FACE);
-    gl.disable(gl.BLEND);
-
+    ScreenSpaceReflections.#beginFullScreen();
     ScreenSpaceReflections.#makePicture();
 
     output!.bind();
@@ -220,6 +303,7 @@ export default class ScreenSpaceReflections {
    */
   static #makePicture(): void {
     const { width, height } = ScreenSpaceReflections.#march!;
+    const [color, emissive, , surface] = ScreenSpaceReflections.#viewTextures();
     const composite = ScreenSpaceReflections.#composite!.colorTexture(0);
 
     ScreenSpaceReflections.#source ??= new RenderTarget({
@@ -236,23 +320,19 @@ export default class ScreenSpaceReflections {
 
     const program = GL.UseProgram('ssr-source')!;
 
-    Frame.beginPass('ssr-source', target, PostProcess.colorTexture, [composite, PostProcess.emissiveTexture!, PostProcess.surfaceTexture!, PostProcess.depthTexture!]);
+    Frame.beginPass('ssr-source', target, color, [emissive, surface, composite]);
     target.bind();
     gl.viewport(0, 0, width, height);
 
-    PostProcess.colorTexture!.bind(program.tColor!);
+    color.bind(program.tColor!);
+    emissive.bind(program.tEmissive!);
+    surface.bind(program.tSurface!);
     composite.bind(program.tComposite!);
-    PostProcess.emissiveTexture!.bind(program.tEmissive!);
-    PostProcess.surfaceTexture!.bind(program.tSurface!);
-    PostProcess.depthTexture!.bind(program.tDepth!);
     gl.uniform1f(program.uEmissiveScale!, rendererCvars.envProbeEmissive.value);
-    // without MSAA the write-back went into the color itself, so the composite need not be read again
-    gl.uniform1i(program.uCompositeInColor!, PostProcess.msaaSamples === 0 ? 1 : 0);
-    gl.uniform2i(program.uTargetSize!, width, height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
-    ScreenSpaceReflections.#releaseUnits(program.tColor!, program.tEmissive!, program.tSurface!, program.tDepth!);
+    ScreenSpaceReflections.#releaseUnits(program.tColor!, program.tEmissive!, program.tSurface!);
 
     // level 0 weighted its pixels by brightness already (ssr-source.frag)
     const texture = target.openMipLevels();
@@ -318,6 +398,7 @@ export default class ScreenSpaceReflections {
    * Lets go of the targets without freeing them, for a context that is gone.
    */
   static Forget(): void {
+    ScreenSpaceReflections.#view = null;
     ScreenSpaceReflections.#pyramid = null;
     ScreenSpaceReflections.#pyramidTarget = null;
     ScreenSpaceReflections.#pyramidLevels = 0;
@@ -337,6 +418,7 @@ export default class ScreenSpaceReflections {
    * Frees the targets, when the frame has no screen-space reflections; they are made again when it has.
    */
   static #free(): void {
+    ScreenSpaceReflections.#view?.free();
     ScreenSpaceReflections.#pyramid?.free();
     ScreenSpaceReflections.#pyramidTarget?.free();
     ScreenSpaceReflections.#march?.free();
@@ -377,6 +459,22 @@ export default class ScreenSpaceReflections {
   static #ensureTargets(width: number, height: number): void {
     const [marchWidth, marchHeight] = ScreenSpaceReflections.#marchSize(width, height);
 
+    // the size of the pyramid's level 0: finer than the march, so the outlines of what is hit are too
+    const viewWidth = Math.min(width, marchWidth * 2);
+    const viewHeight = Math.min(height, marchHeight * 2);
+
+    // 8 bits as the scene's color: what is read from it is no brighter than what is seen
+    ScreenSpaceReflections.#view ??= new RenderTarget({
+      name: 'ssr-view',
+      color: [
+        { storage: 'texture', filter: 'linear' },
+        { storage: 'texture', filter: 'linear' },
+        { storage: 'texture', filter: 'nearest' },
+        { storage: 'texture', filter: 'nearest' },
+      ],
+      depth: { storage: 'texture', filter: 'nearest' },
+    });
+
     ScreenSpaceReflections.#march ??= new RenderTarget({
       name: 'ssr-march',
       color: [
@@ -395,16 +493,18 @@ export default class ScreenSpaceReflections {
       });
     }
 
+    // half floats: a share to keep in 8 bits would band where it is blended over the scene
     ScreenSpaceReflections.#composite ??= new RenderTarget({
       name: 'ssr-composite',
-      color: [{ storage: 'texture', filter: 'linear' }],
+      color: [{ storage: 'texture', filter: 'nearest', format: 'rgba16f' }],
       depth: null,
     });
 
     ScreenSpaceReflections.#pyramidTarget ??= new RenderTarget({ name: 'ssr-hiz', color: [], depth: null });
 
+    ScreenSpaceReflections.#view.resize(viewWidth, viewHeight);
     ScreenSpaceReflections.#march.resize(marchWidth, marchHeight);
-    ScreenSpaceReflections.#composite.resize(width, height);
+    ScreenSpaceReflections.#composite.resize(viewWidth, viewHeight);
 
     for (const target of ScreenSpaceReflections.#resolved) {
       if (target!.width !== marchWidth || target!.height !== marchHeight) {
@@ -413,13 +513,20 @@ export default class ScreenSpaceReflections {
       }
     }
 
-    // finer than the march, so the outlines of what is hit are too; at half resolution it is the scene's size
-    const pyramidWidth = Math.min(width, marchWidth * 2);
-    const pyramidHeight = Math.min(height, marchHeight * 2);
-
-    if (ScreenSpaceReflections.#pyramidWidth !== pyramidWidth || ScreenSpaceReflections.#pyramidHeight !== pyramidHeight) {
-      ScreenSpaceReflections.#createPyramid(pyramidWidth, pyramidHeight);
+    if (ScreenSpaceReflections.#pyramidWidth !== viewWidth || ScreenSpaceReflections.#pyramidHeight !== viewHeight) {
+      ScreenSpaceReflections.#createPyramid(viewWidth, viewHeight);
     }
+  }
+
+  /**
+   * What the passes read of the small view beside its depth.
+   * @returns Its color, its emissive, what its color holds of the probes' reflections (in alpha how much what is
+   * reflected weighs) and the surfaces it was taken from (normal, roughness, fog factor).
+   */
+  static #viewTextures(): [color: GLRenderTexture, emissive: GLRenderTexture, reflection: GLRenderTexture, surface: GLRenderTexture] {
+    const view = ScreenSpaceReflections.#view!;
+
+    return [view.colorTexture(0), view.colorTexture(1), view.colorTexture(2), view.colorTexture(3)];
   }
 
   /**
@@ -448,7 +555,7 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * Fills the pyramid: level 0 from the scene's depth, then each level from the one below. While a level is drawn the
+   * Fills the pyramid: level 0 from the small view's depth, then each level from the one below. While a level is drawn the
    * texture's base and top levels are the one below, so the level drawn into is never one that is sampled.
    */
   static #buildPyramid(): void {
@@ -456,15 +563,15 @@ export default class ScreenSpaceReflections {
     const height = ScreenSpaceReflections.#pyramidHeight;
     const pyramid = ScreenSpaceReflections.#pyramid!;
     const target = ScreenSpaceReflections.#pyramidTarget!;
+    const depth = ScreenSpaceReflections.#view!.depthTexture!;
     const program = GL.UseProgram('ssr-hiz')!;
 
-    Frame.beginPass('ssr-hiz', target, PostProcess.depthTexture);
+    Frame.beginPass('ssr-hiz', target, depth);
     target.bind();
-    gl.uniform2i(program.uTargetSize!, width, height);
 
     for (let level = 0; level < ScreenSpaceReflections.#pyramidLevels; level++) {
       if (level === 0) {
-        PostProcess.depthTexture!.bind(program.tSource!);
+        depth.bind(program.tSource!);
       } else {
         pyramid.bindForUpdate(program.tSource!);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, level - 1);
@@ -484,26 +591,27 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * The march: one ray per block of the scene's pixels that a texel covers.
+   * The march: one ray per 2 × 2 pixels of the small view.
    */
   static #trace(): void {
     const target = ScreenSpaceReflections.#march!;
+    const depth = ScreenSpaceReflections.#view!.depthTexture!;
+    const [color, emissive, reflection, surface] = ScreenSpaceReflections.#viewTextures();
     const program = GL.UseProgram('ssr-march')!;
 
-    Frame.beginPass('ssr-march', target, PostProcess.colorTexture, [PostProcess.depthTexture!, PostProcess.emissiveTexture!, PostProcess.reflectionTexture!, PostProcess.surfaceTexture!]);
+    Frame.beginPass('ssr-march', target, color, [depth, emissive, reflection, surface]);
     target.bind();
     gl.viewport(0, 0, target.width, target.height);
 
-    PostProcess.depthTexture!.bind(program.tDepth!);
+    depth.bind(program.tDepth!);
     ScreenSpaceReflections.#pyramid!.bind(program.tHiZ!);
-    PostProcess.colorTexture!.bind(program.tColor!);
-    PostProcess.emissiveTexture!.bind(program.tEmissive!);
-    PostProcess.reflectionTexture!.bind(program.tReflection!);
-    PostProcess.surfaceTexture!.bind(program.tSurface!);
+    color.bind(program.tColor!);
+    emissive.bind(program.tEmissive!);
+    reflection.bind(program.tReflection!);
+    surface.bind(program.tSurface!);
     gl.uniform1f(program.uEmissiveScale!, rendererCvars.envProbeEmissive.value);
     gl.uniform1i(program.uHiZLevels!, ScreenSpaceReflections.#pyramidLevels);
     gl.uniform1i(program.uFrame!, ScreenSpaceReflections.#frame);
-    gl.uniform2i(program.uTargetSize!, target.width, target.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
@@ -538,24 +646,24 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * The composite into a texture of its own.
-   * @param width The scene's width.
-   * @param height The scene's height.
+   * The composite: what the screen's reflections change in the small view's color.
    */
-  static #compose(width: number, height: number): void {
+  static #compose(): void {
     const target = ScreenSpaceReflections.#composite!;
     const resolved = ScreenSpaceReflections.#resolved[ScreenSpaceReflections.#latest]!;
     const march = ScreenSpaceReflections.#march!;
+    const depth = ScreenSpaceReflections.#view!.depthTexture!;
+    const [color, , reflection, surface] = ScreenSpaceReflections.#viewTextures();
     const program = GL.UseProgram('ssr-composite')!;
 
-    Frame.beginPass('ssr-composite', target, PostProcess.colorTexture, [PostProcess.depthTexture!, PostProcess.reflectionTexture!, PostProcess.surfaceTexture!, resolved.colorTexture(0), march.colorTexture(1)]);
+    Frame.beginPass('ssr-composite', target, color, [depth, reflection, surface, resolved.colorTexture(0), march.colorTexture(1)]);
     target.bind();
-    gl.viewport(0, 0, width, height);
+    gl.viewport(0, 0, target.width, target.height);
 
-    PostProcess.colorTexture!.bind(program.tColor!);
-    PostProcess.depthTexture!.bind(program.tDepth!);
-    PostProcess.reflectionTexture!.bind(program.tReflection!);
-    PostProcess.surfaceTexture!.bind(program.tSurface!);
+    color.bind(program.tColor!);
+    depth.bind(program.tDepth!);
+    reflection.bind(program.tReflection!);
+    surface.bind(program.tSurface!);
     resolved.colorTexture(0).bind(program.tResolved!);
     march.colorTexture(1).bind(program.tRay!);
     gl.uniform1i(program.uDebug!, rendererCvars.ssrDebug.value);
@@ -566,8 +674,9 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * Puts the empty texture on the units a pass read the scene's attachments on: the frame goes on drawing into the scene,
-   * and a program that samples one of those units without binding it would read what it draws into.
+   * Puts the empty texture on the units a pass read a target's attachments on: that target is drawn into again (the
+   * small view by the next frame), and a program that samples one of those units without binding it would read what it
+   * draws into.
    * @param units The units.
    */
   static #releaseUnits(...units: number[]): void {
@@ -577,33 +686,8 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * Copies the pixels the composite changed into the scene's color, the target the frame was drawing into, and goes
-   * back to drawing into it. The emissive and the alpha stay as the opaque pass wrote them.
-   * @param output The scene's target.
-   * @param width The scene's width.
-   * @param height The scene's height.
-   */
-  static #writeBack(output: RenderTarget, width: number, height: number): void {
-    const composite = ScreenSpaceReflections.#composite!.colorTexture(0);
-    const program = GL.UseProgram('ssr-writeback')!;
-
-    Frame.beginPass('ssr-writeback', output, composite);
-    output.bind();
-    output.drawIntoFirst(1);
-    gl.viewport(0, 0, width, height);
-    gl.colorMask(true, true, true, false);
-
-    composite.bind(program.tComposite!);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-    gl.colorMask(true, true, true, true);
-    output.drawToOptional(false);
-    Frame.endPass();
-  }
-
-  /**
    * Keeps the camera of this frame for the temporal pass of the next one, counts the frame and notes that the passes
-   * ran, so the picture of the forward march can be made from what they left.
+   * ran, so their result can be written back and the picture of the forward march made from what they left.
    */
   static #remember(): void {
     ScreenSpaceReflections.#previousViewOrigin.set(Camera.refdef.vieworg);

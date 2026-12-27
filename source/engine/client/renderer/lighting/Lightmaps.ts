@@ -6,13 +6,20 @@ import { SysError } from '../../../common/Errors.ts';
 
 // Lightmap atlas configuration
 // LIGHTMAP_BLOCK_SIZE defines the width and height of each lightmap layer.
-// The lightmap is stored as a TEXTURE_2D_ARRAY with 3 layers (R, G, B).
+// The lightmap is stored as a TEXTURE_2D_ARRAY with 6 layers: the baked light (R, G, B), then the
+// deluxemap, the direction it comes from (X, Y, Z in the face's texture space).
 // Each layer is LIGHTMAP_BLOCK_SIZE x LIGHTMAP_BLOCK_SIZE pixels in RGBA8,
-// where the 4 RGBA channels carry the 4 lightstyle intensities.
+// where the 4 RGBA channels carry the values of the 4 lightstyles.
 // LIGHTMAP_BLOCK_HEIGHT = LIGHTMAP_BLOCK_SIZE * 4 is the RGBA byte stride per row,
 // used internally for CPU-side lightmap data indexing.
 export const LIGHTMAP_BLOCK_SIZE = 2048;
 export const LIGHTMAP_BLOCK_HEIGHT = LIGHTMAP_BLOCK_SIZE * 4; // RGBA byte stride per row
+
+/** Layers of a texture the brush shaders read as `tLightmap`: three of light, three of its direction. */
+export const LIGHTMAP_LAYERS = 6;
+
+/** The first layer of the deluxemap, `DELUXEMAP_LAYER` in brush-shading.glsl. */
+export const DELUXEMAP_FIRST_LAYER = 3;
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -26,8 +33,8 @@ eventBus.subscribe('gl.shutdown', () => {
 
 /**
  * The lightmap atlas of the current map: the baked light of every face packed into one set of textures (the
- * layers are R, G and B, the four channels hold the four lightstyles of a face), the deluxemap that goes with it
- * and the dynamic lightmap that dynamic lights are added to.
+ * layers are R, G and B, the four channels hold the four lightstyles of a face), the deluxemap that goes with it in
+ * three more layers of the same texture, and the dynamic lightmap that dynamic lights are added to.
  */
 export class Lightmaps {
   /** The skyline of the atlas: how far each column is filled. */
@@ -45,25 +52,22 @@ export class Lightmaps {
   /** Which rows of the dynamic lightmap changed since {@link Lightmaps.ResetModifiedRows}. */
   static lightmap_modified = new Uint8Array(LIGHTMAP_BLOCK_SIZE);
 
-  static deluxemap_texture: GLTextureArray = null!;
+  /**
+   * The baked light and, from layer {@link DELUXEMAP_FIRST_LAYER} on, the deluxemap: one array, so that they take one
+   * sampler. A map without a deluxemap leaves its layers as they were, `uHaveDeluxemap` keeps the shaders off them.
+   */
   static lightmap_texture: GLTextureArray = null!;
   static dlightmap_rgba_texture: GLRenderTexture = null!;
 
   /**
-   * Creates the three atlas textures. Needs a GL context.
+   * Creates the two atlas textures. Needs a GL context.
    */
   static Init(): void {
-    Lightmaps.deluxemap_texture = new GLTextureArray();
-    Lightmaps.deluxemap_texture.bind(0);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, LIGHTMAP_BLOCK_SIZE, LIGHTMAP_BLOCK_SIZE, 3);
-
     Lightmaps.lightmap_texture = new GLTextureArray();
     Lightmaps.lightmap_texture.bind(0);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, LIGHTMAP_BLOCK_SIZE, LIGHTMAP_BLOCK_SIZE, 3);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, LIGHTMAP_BLOCK_SIZE, LIGHTMAP_BLOCK_SIZE, LIGHTMAP_LAYERS);
 
     Lightmaps.dlightmap_rgba_texture = new GLRenderTexture();
     Lightmaps.dlightmap_rgba_texture.bind(0);
@@ -107,20 +111,27 @@ export class Lightmaps {
   }
 
   /**
-   * Uploads the baked lightmaps and the deluxemap that {@link Lightmaps.AddModel} collected to their textures.
+   * Uploads the baked lightmaps and the deluxemap that {@link Lightmaps.AddModel} collected to their layers.
    */
   static Upload(): void {
-    const layerBytes = LIGHTMAP_BLOCK_SIZE * LIGHTMAP_BLOCK_SIZE * 4;
     Lightmaps.lightmap_texture.bind(0);
-    for (let k = 0; k < 3; k++) {
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, k, LIGHTMAP_BLOCK_SIZE, LIGHTMAP_BLOCK_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, Lightmaps.lightmaps_rgb!.subarray(k * layerBytes, (k + 1) * layerBytes));
-    }
+    Lightmaps.#uploadLayers(Lightmaps.lightmaps_rgb!, 0);
 
-    Lightmaps.deluxemap_texture.bind(0);
-    if (Lightmaps.deluxemap) {
-      for (let k = 0; k < 3; k++) {
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, k, LIGHTMAP_BLOCK_SIZE, LIGHTMAP_BLOCK_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, Lightmaps.deluxemap.subarray(k * layerBytes, (k + 1) * layerBytes));
-      }
+    if (Lightmaps.deluxemap !== null) {
+      Lightmaps.#uploadLayers(Lightmaps.deluxemap, DELUXEMAP_FIRST_LAYER);
+    }
+  }
+
+  /**
+   * Uploads three layers to the array texture that is bound.
+   * @param texels The texels of the three layers, one layer after the other.
+   * @param firstLayer The layer the first of them goes to.
+   */
+  static #uploadLayers(texels: Uint8Array, firstLayer: number): void {
+    const layerBytes = LIGHTMAP_BLOCK_SIZE * LIGHTMAP_BLOCK_HEIGHT;
+
+    for (let k = 0; k < 3; k++) {
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, firstLayer + k, LIGHTMAP_BLOCK_SIZE, LIGHTMAP_BLOCK_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, texels.subarray(k * layerBytes, (k + 1) * layerBytes));
     }
   }
 

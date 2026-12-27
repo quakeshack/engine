@@ -7,8 +7,7 @@ const float VIEW_MODEL_DEPTH_FAR = 0.3;
 const float HALF_FLOAT_MAX = 65000.0;
 
 /**
- * Whether the scene drew the world at a depth: not the view model, and not the far plane, where nothing was drawn (the
- * outputs are not cleared, the void keeps an earlier frame's).
+ * Whether the scene drew the world at a depth: not the view model, and not the far plane, where nothing was drawn.
  * @param depth Window depth.
  * @returns 1 for the world, 0 else.
  */

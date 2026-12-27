@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { afterEach, before, beforeEach, describe, test } from 'node:test';
 
 import GL from '../../source/engine/client/GL.ts';
 import type { GLRenderTexture } from '../../source/engine/client/GL.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { publishGlReady } from '../support/glEvents.ts';
-import Lightmaps, { LIGHTMAP_BLOCK_HEIGHT, LIGHTMAP_BLOCK_SIZE } from '../../source/engine/client/renderer/lighting/Lightmaps.ts';
+import Lightmaps, { DELUXEMAP_FIRST_LAYER, LIGHTMAP_BLOCK_HEIGHT, LIGHTMAP_BLOCK_SIZE } from '../../source/engine/client/renderer/lighting/Lightmaps.ts';
 import { Face } from '../../source/engine/common/model/BaseModel.ts';
 import { BrushModel } from '../../source/engine/common/model/BSP.ts';
 
@@ -34,7 +35,7 @@ function createFace(lightofs = 0, styles: number[] = [0]): Face {
 
 void describe('Lightmaps', () => {
   const previousContext = GL.gl;
-  const previousTextures = [Lightmaps.lightmap_texture, Lightmaps.deluxemap_texture, Lightmaps.dlightmap_rgba_texture];
+  const previousTextures = [Lightmaps.lightmap_texture, Lightmaps.dlightmap_rgba_texture];
   const uploads2D: Upload[] = [];
   const uploads3D: Upload[] = [];
   const bound: string[] = [];
@@ -51,7 +52,6 @@ void describe('Lightmaps', () => {
     const texture = (name: string) => ({ bind: () => { bound.push(name); } });
 
     Lightmaps.lightmap_texture = texture('lightmap') as unknown as typeof Lightmaps.lightmap_texture;
-    Lightmaps.deluxemap_texture = texture('deluxemap') as unknown as typeof Lightmaps.deluxemap_texture;
     Lightmaps.dlightmap_rgba_texture = texture('dlightmap') as unknown as GLRenderTexture;
 
     GL.gl = {
@@ -74,7 +74,7 @@ void describe('Lightmaps', () => {
   afterEach(() => {
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;
-    [Lightmaps.lightmap_texture, Lightmaps.deluxemap_texture, Lightmaps.dlightmap_rgba_texture] = previousTextures as [typeof Lightmaps.lightmap_texture, typeof Lightmaps.deluxemap_texture, GLRenderTexture];
+    [Lightmaps.lightmap_texture, Lightmaps.dlightmap_rgba_texture] = previousTextures as [typeof Lightmaps.lightmap_texture, GLRenderTexture];
   });
 
   void describe('Begin', () => {
@@ -173,20 +173,37 @@ void describe('Lightmaps', () => {
   });
 
   void describe('Upload', () => {
-    void test('uploads the three layers of the baked light, and the deluxemap when the map has one', () => {
+    /** @returns The layer each upload went to, with the first byte it was given. */
+    function uploadedLayers(): Array<[unknown, number]> {
+      // texSubImage3D(target, level, x, y, layer, width, height, depth, format, type, texels)
+      return uploads3D.map((upload) => [upload.args[4], (upload.args[10] as Uint8Array)[0]]);
+    }
+
+    void test('uploads the baked light and behind it the deluxemap, each layer with its own texels', () => {
       Lightmaps.deluxemap = new Uint8Array(LAYER_STRIDE * 3);
+
+      for (let layer = 0; layer < 3; layer++) {
+        Lightmaps.lightmaps_rgb![layer * LAYER_STRIDE] = 10 + layer;
+        Lightmaps.deluxemap[layer * LAYER_STRIDE] = 20 + layer;
+      }
 
       Lightmaps.Upload();
 
-      assert.equal(uploads3D.length, 6);
-      assert.deepEqual(uploads3D.slice(0, 3).map((upload) => upload.args[4]), [0, 1, 2], 'layers of the lightmap');
-      assert.deepEqual(bound, ['lightmap', 'deluxemap']);
+      assert.deepEqual(uploadedLayers(), [[0, 10], [1, 11], [2, 12], [3, 20], [4, 21], [5, 22]]);
+      assert.deepEqual(bound, ['lightmap']);
     });
 
     void test('uploads no deluxemap for a map without one', () => {
       Lightmaps.Upload();
 
-      assert.equal(uploads3D.length, 3);
+      assert.deepEqual(uploadedLayers(), [[0, 0], [1, 0], [2, 0]]);
+    });
+
+    // the layer is written down twice, and a shader that reads another one takes light for a direction without an error
+    void test('the shaders read the deluxemap from the layer it is uploaded to', () => {
+      const chunk = readFileSync(new URL('../../source/engine/client/shaders/include/brush-shading.glsl', import.meta.url), 'utf8');
+
+      assert.equal(Number(/const float DELUXEMAP_LAYER = ([\d.]+);/.exec(chunk)?.[1]), DELUXEMAP_FIRST_LAYER);
     });
   });
 

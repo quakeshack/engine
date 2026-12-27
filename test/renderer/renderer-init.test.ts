@@ -8,11 +8,13 @@ import { eventBus } from '../../source/engine/common/EventBus.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import Frame from '../../source/engine/client/renderer/frame/Frame.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
+import ScreenSpaceReflections from '../../source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts';
 import Particles from '../../source/engine/client/renderer/effects/Particles.ts';
 import Decals from '../../source/engine/client/renderer/effects/Decals.ts';
 import ShadowMap from '../../source/engine/client/renderer/lighting/ShadowMap.ts';
 import DynamicLights from '../../source/engine/client/renderer/lighting/DynamicLights.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
+import FrameUniforms from '../../source/engine/client/renderer/scene/FrameUniforms.ts';
 import SkyBox from '../../source/engine/client/renderer/scene/SkyBox.ts';
 import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
 import { createCvarStub } from '../support/cvarStub.ts';
@@ -205,7 +207,10 @@ void describe('R.RenderScene', () => {
     ShadowMap.enabled = previousShadows;
   });
 
-  void test('builds the dynamic lightmap after it picked the point-shadow lights of this frame', () => {
+  // the dynamic lightmap leaves out the lights that got a point shadow, so they are picked first; the small view is drawn
+  // with the uniforms of the frame, or it lags behind the view, and before the scene's target is bound; the reflections
+  // go over the opaque scene and under what is blended, which shares the copy of the depth they take after the opaque pass
+  void test('runs the steps that depend on each other in order', () => {
     const steps: string[] = [];
 
     GL.gl = createFakeContext();
@@ -219,17 +224,21 @@ void describe('R.RenderScene', () => {
       return 0;
     });
     mock.method(DynamicLights, 'Push', () => { steps.push('dynamic lightmap'); });
-    mock.method(R, 'SetupGL', () => { steps.push('uniforms'); });
+    mock.method(FrameUniforms, 'Upload', () => { steps.push('uniforms'); });
+    mock.method(ScreenSpaceReflections, 'Render', () => { steps.push('small view'); });
+    mock.method(R, 'SetupGL', () => { steps.push('scene target'); });
     mock.method(Visibility, 'MarkLeafs', () => {});
     mock.method(PostProcess, 'getEffect', () => null);
     mock.method(SkyBox, 'Draw', () => {});
     mock.method(R, 'DrawViewModel', () => {});
     mock.method(R, 'DrawViewModelBlended', () => {});
-    mock.method(R, 'RenderOpaque', () => {});
-    mock.method(R, 'RenderBlended', () => {});
+    mock.method(R, 'RenderOpaque', () => { steps.push('opaque'); });
+    mock.method(PostProcess, 'invalidateSceneDepthCopy', () => { steps.push('depth copy stale'); });
+    mock.method(ScreenSpaceReflections, 'WriteBack', () => { steps.push('reflections'); });
+    mock.method(R, 'RenderBlended', () => { steps.push('blended'); });
 
     R.RenderScene();
 
-    assert.deepEqual(steps, ['select point lights', 'dynamic lightmap', 'uniforms']);
+    assert.deepEqual(steps, ['select point lights', 'dynamic lightmap', 'uniforms', 'small view', 'scene target', 'opaque', 'depth copy stale', 'reflections', 'blended']);
   });
 });

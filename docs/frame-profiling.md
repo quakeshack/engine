@@ -56,21 +56,24 @@ most cpu: prediction 1.63 ms, most gpu: world 4.17 ms
   the drawing and is measured on the CPU only, per drawn frame: two host frames between two drawn frames count twice.
 - **msaa resolve** (under `post-process`) is the multisampled scene resolved into the textures the effects read, at
   the end of the scene: color and emissive, and the depth only while an effect that samples it is applied (the
-  underwater fog). A frame with screen-space reflections resolves once more after its opaque pass, its section
-  `resolve` under `screen-space reflections`.
+  underwater fog).
 - **planar reflections** (under `scene`, before `setup`) is the mirrored views of the frame's planes, of liquids and of
   surfaces with the `mirrorDistort` key (`docs/reflections.md`, "Planar reflections"): `mirrored view`, with the sections of
   what it draws nested in it (`brush models`, `alias models`, ...), and `compose`, which joins a picture with its glow
   and fills its mip levels for the blur; their calls are the planes drawn.
-  `gpu-bench.mjs` times it apart from the scene (`+ … mirrored`): the scene's timer starts at `PostProcess.begin`, after
-  it.
+  `gpu-bench.mjs` times it apart from the scene (`+ … mirrored`): the scene's timer starts after it, at the small view of screen-space
+  reflections or at `PostProcess.begin` when there is none.
 - **planar occlusion** (under `scene`, after the opaque pass) is the occlusion queries that tell which of the frame's
   candidate planes the opaque scene hides, for the next frames' choice: a few boxes drawn without color.
-- **screen-space reflections** (under `scene`, after `planar occlusion`, before the blended passes) is `r_ssr`'s
-  passes over the opaque scene (`docs/reflections.md`, "Screen-space reflections"): `resolve` (the multisampled
-  scene resolved, see `msaa resolve`), `depth pyramid`, `march`, `temporal`, `composite` and `write-back` (the result
-  drawn into the scene). Absent while `r_ssr` or `r_envprobe` is 0; they run
-  whether or not something in view reflects.
+- **frame uniforms** (under `scene`, after `planar reflections`) is the upload of the camera, light and fog values every
+  program of the frame shares.
+- **screen-space reflections** (under `scene`, after `frame uniforms`, before `setup`) is `r_ssr`'s small view of the
+  opaque scene and the passes over it (`docs/reflections.md`, "Screen-space reflections"): `small view`, with the
+  sections of what it draws nested in it (`world`, `brush models`, ...), `depth pyramid`, `march`, `temporal` and
+  `composite`. Nothing nested runs while `r_ssr` or `r_envprobe` is 0; otherwise all of it runs whether or not something in view
+  reflects.
+- **reflection write-back** (under `scene`, after `planar occlusion`, before the blended passes) is their result blended
+  over the scene, and the copy of the scene's depth it reads, which the blended passes then use as well.
 - **reflected picture** (under `transparent`) is the picture of the opaque scene liquids and glass march through for
   their reflection, made once before the first blended item that may use it.
 - **env probes** (a row of its own before `scene`) is the runtime bake of the reflection probes

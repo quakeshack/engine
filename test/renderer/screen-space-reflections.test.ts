@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
+import R from '../../source/engine/client/R.ts';
 import GL, { GLRenderTexture } from '../../source/engine/client/GL.ts';
 import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
+import Frame from '../../source/engine/client/renderer/frame/Frame.ts';
 import RenderTarget from '../../source/engine/client/renderer/frame/RenderTarget.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
 import ScreenSpaceReflections from '../../source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts';
+import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
@@ -15,8 +18,8 @@ import { createMutableCvarStub } from '../support/cvarStub.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { createRecordingContext, type RecordingContext, createNamingProgram } from '../support/recordingContext.ts';
 
-// The screen-space reflection passes between the opaque pass and what is blended: a depth pyramid, the march, the
-// temporal pass, the composite and the write-back into the scene.
+// Screen-space reflections: the small view drawn before the scene, the passes on it (a depth pyramid, the march, the
+// temporal pass, the composite), and the write-back into the scene after its opaque pass.
 void describe('ScreenSpaceReflections', () => {
   const previousContext = GL.gl;
   let recording: RecordingContext = null!;
@@ -24,6 +27,9 @@ void describe('ScreenSpaceReflections', () => {
 
   /** What `DefaultTextures.null_texture` is in these tests: a texture of the recording context. */
   let emptyTexture: string = null!;
+
+  /** What was bound and drawn into, and where, whenever the small view was drawn. */
+  let views: Array<{ target: RenderTarget; rendering: boolean; viewport: string }> = [];
 
   beforeEach(() => {
     recording = createRecordingContext();
@@ -38,8 +44,15 @@ void describe('ScreenSpaceReflections', () => {
     // a program whose uniform and sampler locations are their own names, so the record names them
     const program = createNamingProgram();
 
+    views = [];
     restores = [
-      patchMembers(rendererCvars, { envProbeEmissive: createMutableCvarStub(3), ssrDebug: createMutableCvarStub(0), ssrRows: createMutableCvarStub(360) }),
+      patchMembers(EnvProbeBaker, { isHDR: true }),
+      patchMembers(R, {
+        RenderReflectedView: () => {
+          views.push({ target: RenderTarget.bound!, rendering: ScreenSpaceReflections.rendering, viewport: recording.calls('viewport').at(-1)! });
+        },
+      }),
+      patchMembers(rendererCvars, { ssr: createMutableCvarStub(1), envProbe: createMutableCvarStub(1), envProbeEmissive: createMutableCvarStub(3), ssrDebug: createMutableCvarStub(0), ssrRows: createMutableCvarStub(360) }),
       patchMembers(GL, { UseProgram: () => program }),
       patchMembers(DefaultTextures, { null_texture: texture }),
     ];
@@ -53,7 +66,6 @@ void describe('ScreenSpaceReflections', () => {
       restore();
     }
 
-    PostProcess.requestSurfaceOutputs(false);
     PostProcess.msaa!.free();
     PostProcess.msaaHighResolution!.free();
     PostProcess.shutdown();
@@ -62,18 +74,20 @@ void describe('ScreenSpaceReflections', () => {
   });
 
   /**
-   * Starts a scene the way the frame does, up to the end of the opaque pass.
+   * Runs a frame the way `R.RenderScene` does, up to what is blended: the small view and its passes, the scene's opaque
+   * pass (nothing), the write-back.
    * @param width The scene's width.
    * @param height The scene's height.
    * @param samples The value of `gl_msaa`.
-   * @param outputs Whether the frame asks for the reflection and surface outputs.
    */
-  function drawOpaque(width: number, height: number, samples: number, outputs: boolean): void {
+  function drawFrame(width: number, height: number, samples = 0): void {
+    Frame.beginFrame();
+    recording.log.length = 0;
+    ScreenSpaceReflections.Render(width, height);
     PostProcess.msaa!.set(String(samples));
-    PostProcess.requestSurfaceOutputs(outputs);
     PostProcess.resize(width, height);
     PostProcess.begin();
-    recording.log.length = 0;
+    ScreenSpaceReflections.WriteBack();
   }
 
   /**
@@ -86,75 +100,114 @@ void describe('ScreenSpaceReflections', () => {
     return recording.invocations(method).filter((args) => args[0] === name).map((args) => args.slice(1));
   }
 
-  void describe('Run', () => {
-    // r_ssr off: nothing to read, and a result kept from before would be shown when it comes back on
-    void test('draws nothing without the reflection outputs, and forgets its last result', () => {
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+  void describe('the frame', () => {
+    // a pass that samples what it draws into, a target nothing drew into, or one left bound: the frame's record says so
+    for (const samples of [0, 4]) {
+      void test(`leaves no hazard in the frame's record at gl_msaa ${samples}`, () => {
+        for (let frame = 0; frame < 2; frame++) {
+          drawFrame(640, 480, samples);
+          ScreenSpaceReflections.PrepareForwardMarch();
+          PostProcess.end();
+
+          assert.deepEqual(Frame.violations, []);
+        }
+
+        assert.deepEqual(Frame.records.map((record) => record.name).slice(0, 6), ['ssr-view', 'ssr-hiz', 'ssr-march', 'ssr-resolve', 'ssr-composite', 'scene']);
+      });
+    }
+  });
+
+  void describe('Render', () => {
+    // r_ssr or r_envprobe off: the frame must not pay for the small view, and a result kept from before would be shown
+    // when they come back on
+    void test('draws nothing without r_ssr or r_envprobe, and forgets its last result', () => {
+      drawFrame(640, 480);
       PostProcess.end();
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      drawFrame(640, 480);
       PostProcess.end();
 
-      drawOpaque(640, 480, 0, false);
-      ScreenSpaceReflections.Run();
+      for (const variable of [rendererCvars.ssr, rendererCvars.envProbe]) {
+        variable.set(0);
+        views.length = 0;
+        drawFrame(640, 480);
+        PostProcess.end();
 
-      assert.deepEqual(recording.calls('drawArrays'), []);
+        assert.equal(views.length, 0);
+        assert.deepEqual(recording.calls('drawArrays'), []);
 
-      PostProcess.end();
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+        variable.set(1);
+        drawFrame(640, 480);
+        PostProcess.end();
+      }
 
-      // the uniform calls of every frame, in order: the first keeps nothing, the second most, the one after the gap none
-      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight').map(([weight]) => (weight as number) > 0), [false, true, false]);
+      // the first frame keeps nothing, the second most, the ones after the gaps none
+      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight').map(([weight]) => (weight as number) > 0), [false, true, false, false]);
     });
 
-    void test('frees its targets once the frame has no reflection outputs, and makes them anew when it has again', () => {
-      // r_ssr 0 or r_envprobe 0 kept the pyramid, the march, both results and the composite: about 40 MB at 1080p
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+    void test('draws the small view at twice the march, no larger than the scene, cleared, and says so while it does', () => {
+      drawFrame(3840, 2160, 4);
 
-      const bound = new Set(recording.invocations('bindFramebuffer').map((args) => (args[1] as { label: string } | null)?.label));
-      // the last one bound is the scene's, which the passes go back to
-      const scene = recording.calls('bindFramebuffer').at(-1);
+      assert.equal(views.length, 1);
+      assert.equal(views[0].viewport, 'viewport(0, 0, 1280, 720)');
+      assert.deepEqual([views[0].target.width, views[0].target.height, views[0].target.samples], [1280, 720, 0]);
+      assert.equal(views[0].rendering, true);
+      assert.equal(ScreenSpaceReflections.rendering, false);
+      // what nothing draws keeps no reflection of an earlier frame
+      assert.deepEqual(recording.calls('clearBufferfv').slice(0, 4).map((call) => call.split(', ')[1]), ['0', '1', '2', '3']);
 
       PostProcess.end();
-      drawOpaque(640, 480, 0, false);
-      ScreenSpaceReflections.Run();
+      drawFrame(641, 481);
+
+      assert.equal(views[1].viewport, 'viewport(0, 0, 641, 481)');
+    });
+
+    // R.SetupGL draws into whatever is bound when a frame is not captured
+    void test('puts back the target that was bound', () => {
+      const output = new RenderTarget({ name: 'output', color: [{ storage: 'texture' }], depth: null });
+
+      output.bind();
+      ScreenSpaceReflections.Render(640, 480);
+
+      assert.equal(RenderTarget.bound, output);
+      assert.deepEqual(recording.calls('enable').slice(-2), ['enable(DEPTH_TEST)', 'enable(CULL_FACE)']);
+    });
+
+    void test('frees its targets once they are not wanted, and makes them anew when they are again', () => {
+      // r_ssr 0 or r_envprobe 0 kept all of them: tens of megabytes
+      ScreenSpaceReflections.Render(640, 480);
+
+      const bound = new Set(recording.invocations('bindFramebuffer').map((args) => (args[1] as { label: string } | null)?.label));
+
+      rendererCvars.ssr.set(0);
+      ScreenSpaceReflections.Render(640, 480);
 
       const deleted = recording.invocations('deleteFramebuffer').map((args) => (args[0] as { label: string }).label);
 
-      // the pyramid's, the march's, the two results' and the composite's
-      assert.equal(new Set(deleted).size, 5);
+      // the small view's, the pyramid's, the march's, the two results' and the composite's
+      assert.equal(new Set(deleted).size, 6);
       assert.ok(deleted.every((label) => bound.has(label)), 'only what the passes drew into');
-      assert.ok(!deleted.some((label) => scene!.includes(`${label})`)), 'not the scene');
 
-      PostProcess.end();
-      drawOpaque(640, 480, 0, false);
-      ScreenSpaceReflections.Run();
+      recording.log.length = 0;
+      ScreenSpaceReflections.Render(640, 480);
 
       assert.deepEqual(recording.calls('deleteFramebuffer'), [], 'freed once');
 
-      PostProcess.end();
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      rendererCvars.ssr.set(1);
+      ScreenSpaceReflections.Render(640, 480);
 
       assert.equal(recording.calls('texStorage2D').length, 1, 'a new pyramid');
       assert.ok(recording.calls('drawArrays').length > 0);
     });
 
     void test('drops its targets on gl.shutdown without deleting them, and makes new ones on the next context', () => {
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
-      PostProcess.end();
+      ScreenSpaceReflections.Render(640, 480);
       recording.log.length = 0;
 
       assert.doesNotThrow(() => { eventBus.publish('gl.shutdown'); });
       assert.deepEqual(recording.log.filter((line) => line.startsWith('delete')), []);
 
       publishGlReady(recording.gl);
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.Render(640, 480);
 
       assert.equal(recording.calls('texStorage2D').length, 1, 'a new pyramid');
       assert.deepEqual(recording.log.filter((line) => line.startsWith('delete')), []);
@@ -163,8 +216,7 @@ void describe('ScreenSpaceReflections', () => {
     });
 
     void test('fills every level of the depth pyramid from the one below, never sampling the level it draws into', () => {
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.Render(640, 480);
 
       // 640 × 480 down to 1 × 1: 2^9 = 512 <= 640 < 1024, ten levels
       const levels = recording.invocations('texStorage2D')[0][1];
@@ -184,52 +236,24 @@ void describe('ScreenSpaceReflections', () => {
       assert.deepEqual(attachments.filter((args) => args[3] === pyramid).map((args) => args[4]), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     });
 
-    void test('marches and blends at half the scene size, rounded up, and composes at the full size', () => {
-      drawOpaque(641, 481, 0, true);
-      ScreenSpaceReflections.Run();
+    void test('marches and blends at half the scene size, rounded up, and composes at the small view\'s', () => {
+      ScreenSpaceReflections.Render(641, 481);
 
-      const viewports = recording.calls('viewport');
-
-      assert.ok(viewports.includes('viewport(0, 0, 321, 241)'));
-      assert.ok(viewports.includes('viewport(0, 0, 641, 481)'));
-      // the scene's viewport, all of the capture (R.SetupGL), is put back last
-      assert.equal(viewports.at(-1), 'viewport(0, 0, 641, 481)');
+      assert.deepEqual(recording.calls('viewport').slice(-3), ['viewport(0, 0, 321, 241)', 'viewport(0, 0, 321, 241)', 'viewport(0, 0, 641, 481)']);
     });
 
     // the cost of the passes grew with the screen: four times as much at 4K as at 1080p
-    void test('stops growing with the scene at r_ssr_rows, with a pyramid of twice that, and composes at the full size', () => {
-      drawOpaque(3840, 2160, 0, true);
-      ScreenSpaceReflections.Run();
+    void test('stops growing with the scene at r_ssr_rows', () => {
+      ScreenSpaceReflections.Render(3840, 2160);
 
       assert.deepEqual(recording.invocations('texStorage2D')[0].slice(-2), [1280, 720]);
-      // the pyramid's level 0, the march and the temporal pass, the composite and the write-back
-      const viewports = recording.calls('viewport');
-
-      assert.equal(viewports[0], 'viewport(0, 0, 1280, 720)');
-      assert.deepEqual(viewports.slice(-5), [
-        'viewport(0, 0, 640, 360)',
-        'viewport(0, 0, 640, 360)',
-        'viewport(0, 0, 3840, 2160)',
-        'viewport(0, 0, 3840, 2160)',
-        'viewport(0, 0, 3840, 2160)',
-      ]);
-      // the shaders find the pixels a texel covers from the size of what they draw into
-      assert.deepEqual(uniformValues('uniform2i', 'uTargetSize'), [[1280, 720], [640, 360]]);
-
-      recording.log.length = 0;
-      ScreenSpaceReflections.PrepareForwardMarch();
-
-      assert.equal(recording.calls('viewport')[0], 'viewport(0, 0, 640, 360)');
+      assert.deepEqual(recording.calls('viewport').slice(-3), ['viewport(0, 0, 640, 360)', 'viewport(0, 0, 640, 360)', 'viewport(0, 0, 1280, 720)']);
     });
 
     void test('takes up a change of r_ssr_rows at the next frame, without the last result', () => {
-      drawOpaque(1920, 1080, 0, true);
-      ScreenSpaceReflections.Run();
-      PostProcess.end();
-
+      ScreenSpaceReflections.Render(1920, 1080);
       rendererCvars.ssrRows.set(540);
-      drawOpaque(1920, 1080, 0, true);
-      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.Render(1920, 1080);
 
       assert.deepEqual(recording.invocations('texStorage2D').at(-1)!.slice(-2), [1920, 1080]);
       assert.ok(recording.calls('viewport').includes('viewport(0, 0, 960, 540)'));
@@ -237,15 +261,9 @@ void describe('ScreenSpaceReflections', () => {
     });
 
     void test('keeps none of the last result in the first frame, most of it in the next, none after a resize', () => {
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
-      PostProcess.end();
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
-      PostProcess.end();
-      drawOpaque(800, 600, 0, true);
-      ScreenSpaceReflections.Run();
-      PostProcess.end();
+      ScreenSpaceReflections.Render(640, 480);
+      ScreenSpaceReflections.Render(640, 480);
+      ScreenSpaceReflections.Render(800, 600);
 
       assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight').map(([weight]) => (weight as number) > 0), [false, true, false]);
     });
@@ -253,40 +271,44 @@ void describe('ScreenSpaceReflections', () => {
     // reprojecting with this frame's camera would read the last result where the reflection is now: a smear while turning
     void test('reprojects the last result with the camera of the frame before', () => {
       Camera.refdef.vieworg.setTo(10, 20, 30);
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
-      PostProcess.end();
-
+      ScreenSpaceReflections.Render(640, 480);
       Camera.refdef.vieworg.setTo(40, 50, 60);
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      ScreenSpaceReflections.Render(640, 480);
 
       // the uniform calls of both frames, in order: the second frame's is the camera of the first
       assert.deepEqual([...(uniformValues('uniform3fv', 'uPreviousViewOrigin').at(-1)![0] as Float32Array)], [10, 20, 30]);
     });
+  });
 
-    void test('writes the color back into the target the frame draws into, keeping emissive and alpha, and goes on drawing there', () => {
-      drawOpaque(640, 480, 4, true);
-      const output = RenderTarget.bound;
+  void describe('WriteBack', () => {
+    void test('blends over the color the frame draws into, multisampled, keeps emissive and alpha, and goes on drawing there', () => {
+      drawFrame(640, 480, 4);
 
-      ScreenSpaceReflections.Run();
-
-      assert.equal(output, PostProcess.msaaTarget);
-      assert.equal(RenderTarget.bound, output);
+      assert.equal(RenderTarget.bound, PostProcess.msaaTarget);
       assert.deepEqual(recording.calls('colorMask'), ['colorMask(true, true, true, false)', 'colorMask(true, true, true, true)']);
       assert.deepEqual(recording.calls('drawBuffers').slice(-2), ['drawBuffers([COLOR_ATTACHMENT0])', 'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
-      assert.deepEqual(recording.calls('enable'), ['enable(DEPTH_TEST)', 'enable(CULL_FACE)']);
+      assert.deepEqual(recording.calls('enable').slice(-3), ['enable(BLEND)', 'enable(DEPTH_TEST)', 'enable(CULL_FACE)']);
+      assert.equal(recording.calls('disable').at(-1), 'disable(BLEND)');
+      // the coronas, drawn next, set no blend function of their own
+      assert.equal(recording.log.filter((line) => line.startsWith('blendFunc')).at(-1), 'blendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, 1, 1)');
     });
 
-    void test('resolves a multisampled scene before reading it', () => {
-      drawOpaque(640, 480, 4, true);
-      ScreenSpaceReflections.Run();
+    // resolving four multisampled attachments in the middle of the frame was most of what reflections cost at 4K
+    void test('resolves nothing of a multisampled scene but its depth, once for the passes after it as well', () => {
+      drawFrame(640, 480, 4);
+      PostProcess.sceneDepthCopy();
 
-      const firstDraw = recording.log.findIndex((line) => line.startsWith('drawArrays('));
-      const blits = recording.log.slice(0, firstDraw).filter((line) => line.startsWith('blitFramebuffer('));
+      assert.deepEqual(recording.calls('blitFramebuffer'), ['blitFramebuffer(0, 0, 640, 480, 0, 0, 640, 480, DEPTH_BUFFER_BIT, NEAREST)']);
+    });
 
-      // color, emissive, reflection, surface, then depth
-      assert.equal(blits.length, 5);
+    void test('draws nothing in a frame without the passes', () => {
+      drawFrame(640, 480);
+      PostProcess.end();
+      rendererCvars.ssr.set(0);
+      drawFrame(640, 480);
+
+      assert.deepEqual(recording.calls('drawArrays'), []);
+      assert.deepEqual(recording.calls('blitFramebuffer'), []);
     });
   });
 
@@ -317,9 +339,10 @@ void describe('ScreenSpaceReflections', () => {
       let bound: string | null = null;
 
       for (const line of recording.log) {
-        const activation = /^activeTexture\((\d+)\)$/.exec(line);
+        const activation = /^activeTexture\((.+)\)$/.exec(line);
 
         if (activation !== null) {
+          // NaN for a sampler that has no number in the test
           active = Number(activation[1]) - recording.gl.TEXTURE0;
           continue;
         }
@@ -334,9 +357,9 @@ void describe('ScreenSpaceReflections', () => {
       return bound;
     }
 
-    void test('leaves none of the scene\'s attachments on a unit after the passes and the picture', () => {
-      // the frame goes on drawing into the scene: a blended program that samples one of these units without binding
-      // it would read what it draws into
+    void test('leaves none of the small view\'s attachments on a unit after the passes and the picture', () => {
+      // the next frame draws into the small view again: a program that samples one of these units without binding it
+      // would read what it draws into
       const SCENE_SAMPLERS = ['tColor', 'tDepth', 'tEmissive', 'tReflection', 'tSurface'];
       const numbered = new Proxy({}, {
         get: (_target, property) => {
@@ -347,8 +370,7 @@ void describe('ScreenSpaceReflections', () => {
       }) as unknown as GLProgramInfo;
 
       restores.push(patchMembers(GL, { UseProgram: () => numbered }));
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      drawFrame(640, 480, 0);
       ScreenSpaceReflections.PrepareForwardMarch();
 
       for (let unit = 1; unit <= SCENE_SAMPLERS.length; unit++) {
@@ -357,8 +379,7 @@ void describe('ScreenSpaceReflections', () => {
     });
 
     void test('makes the picture once a frame, at half the scene size rounded up, with every level, and binds it with the pyramid', () => {
-      drawOpaque(641, 481, 0, true);
-      ScreenSpaceReflections.Run();
+      drawFrame(641, 481, 0);
       // the pyramid is the only texture whose level 1 is drawn into
       const pyramid = /texture \d+/.exec(recording.calls('framebufferTexture2D').find((call) => call.endsWith(', 1)'))!)![0];
 
@@ -390,26 +411,8 @@ void describe('ScreenSpaceReflections', () => {
       assert.deepEqual(uniformValues('uniform1i', 'uHiZLevels').at(-1), [10]);
     });
 
-    // under MSAA the write-back went into the multisampled target, and the resolved color is from before it
-    void test('reads the composite apart from the color only when the scene is multisampled', () => {
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
-      recording.log.length = 0;
-      ScreenSpaceReflections.PrepareForwardMarch();
-
-      assert.deepEqual(uniformValues('uniform1i', 'uCompositeInColor').at(-1), [1]);
-
-      drawOpaque(640, 480, 4, true);
-      ScreenSpaceReflections.Run();
-      recording.log.length = 0;
-      ScreenSpaceReflections.PrepareForwardMarch();
-
-      assert.deepEqual(uniformValues('uniform1i', 'uCompositeInColor').at(-1), [0]);
-    });
-
     void test('goes back to drawing into the scene, with the viewport it had', () => {
-      drawOpaque(640, 480, 4, true);
-      ScreenSpaceReflections.Run();
+      drawFrame(640, 480, 4);
       const output = RenderTarget.bound;
 
       recording.log.length = 0;
@@ -424,16 +427,14 @@ void describe('ScreenSpaceReflections', () => {
     void test('marches nothing until the transparent pass asked for this frame\'s picture', () => {
       ScreenSpaceReflections.bindForwardMarch(liquid);
 
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      drawFrame(640, 480, 0);
       ScreenSpaceReflections.bindForwardMarch(liquid);
       ScreenSpaceReflections.PrepareForwardMarch();
       ScreenSpaceReflections.bindForwardMarch(liquid);
       PostProcess.end();
 
       // the next frame: the last frame's picture is not this one's
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      drawFrame(640, 480, 0);
       ScreenSpaceReflections.bindForwardMarch(liquid);
 
       // before any pass, after the pass but before the picture, with it, and in the next frame
@@ -444,12 +445,11 @@ void describe('ScreenSpaceReflections', () => {
 
     // r_ssr 0 after a frame with it: what the last screen pass left is not this frame's
     void test('makes no picture in a frame whose screen pass did not run', () => {
-      drawOpaque(640, 480, 0, true);
-      ScreenSpaceReflections.Run();
+      drawFrame(640, 480, 0);
       PostProcess.end();
 
-      drawOpaque(640, 480, 0, false);
-      ScreenSpaceReflections.Run();
+      rendererCvars.ssr.set(0);
+      drawFrame(640, 480, 0);
       ScreenSpaceReflections.PrepareForwardMarch();
       ScreenSpaceReflections.bindForwardMarch(liquid);
 

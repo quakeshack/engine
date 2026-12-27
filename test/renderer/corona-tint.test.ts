@@ -114,6 +114,19 @@ void describe('DynamicLights.RenderCoronas', () => {
     assert.equal(drawn, 1);
   });
 
+  // they write their depth, and what is drawn after them may sample a copy from before
+  void test('has the depth of the scene copied again after coronas, and only then', () => {
+    const invalidate = mock.method(PostProcess, 'invalidateSceneDepthCopy', () => {});
+
+    lights[0] = { radius: 200, die: 100, origin: new Vector(150, 0, 0) };
+    DynamicLights.RenderCoronas();
+    assert.equal(invalidate.mock.callCount(), 1);
+
+    rendererCvars.flashblend = createCvarStub(0);
+    DynamicLights.RenderCoronas();
+    assert.equal(invalidate.mock.callCount(), 1);
+  });
+
   void test('does not tint while the frame is not captured, there is no scene to put it over', () => {
     PostProcess.active = false;
     lights[0] = { radius: 200, die: 100, origin: new Vector(10, 0, 0) };

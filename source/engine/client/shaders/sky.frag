@@ -25,6 +25,6 @@ void main(void) {
   vec3 finalRgb = mix(uFogColor, fragColor.rgb, vFog);
   fragColor = vec4(finalRgb, fragColor.a);
   fragEmissive = vec4(finalRgb * uBloomEmissiveScale, fragColor.a);
-  // the sky reflects nothing; it writes so, as nothing clears the outputs (PostProcess.beginSurfaceOutputs)
+  // the sky reflects nothing; it says so, as an output that is left out is undefined (reflection-outputs.glsl)
   writeReflectionOutputs(vec3(0.0), 0.0, vec3(0.0, 0.0, 1.0), 0.0, vFog);
 }

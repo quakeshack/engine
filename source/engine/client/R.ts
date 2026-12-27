@@ -121,8 +121,8 @@ class R {
           continue;
         }
 
-        // the view's entities: a mirrored view draws them again
-        if (PlanarReflections.rendering) {
+        // the view's entities: a mirrored view and the small view of the screen-space reflections draw them again
+        if (PlanarReflections.rendering || ScreenSpaceReflections.rendering) {
           renderer.render(model, entity, 0);
           continue;
         }
@@ -306,8 +306,8 @@ class R {
   }
 
   /**
-   * Binds the target of the frame (the capture FBO when an effect needs the scene, the screen otherwise) and
-   * uploads the matrices and the per-frame uniforms of every program.
+   * Binds the target of the frame (the capture FBO when an effect needs the scene, the screen otherwise) and sets its
+   * viewport.
    */
   static SetupGL() {
     const vrect = Camera.refdef.vrect;
@@ -325,7 +325,6 @@ class R {
     } else {
       gl.viewport((vrect.x * pixelRatio) >> 0, ((VID.height - vrect.height - vrect.y) * pixelRatio) >> 0, w, h);
     }
-    FrameUniforms.Upload();
     gl.enable(gl.DEPTH_TEST);
   }
 
@@ -388,9 +387,6 @@ class R {
       || (waterfogEnabled && isUnderwater && rendererCvars.drawturbulents.value !== 0)
       || (rendererCvars.refraction.value > 0 && BrushModelRenderer.HasRefractingMaterials(worldmodel))
       || ScreenSpaceReflections.wanted);
-
-    // what screen-space reflections will read of the opaque pass: its reflection and the surfaces it came from
-    PostProcess.requestSurfaceOutputs(ScreenSpaceReflections.wanted);
   }
 
   /**
@@ -495,8 +491,9 @@ class R {
 
   /**
    * Renders the 3D scene of the frame into the current target, in pass order: visibility, shadow maps, the dynamic
-   * lightmap, the planar reflections, the frame's GL and uniform setup, the turbulent boundary depth, sky, then the
-   * opaque pass (view model, world, entities), what is blended, and last what hangs on the view model and is blended.
+   * lightmap, the planar reflections, the frame's uniforms, the small view the screen-space reflections are traced in,
+   * the frame's target, the turbulent boundary depth, sky, then the opaque pass (view model, world, entities), the
+   * screen-space reflections written over it, what is blended, and last what hangs on the view model and is blended.
    */
   static RenderScene() {
     Camera.SetFrustum();
@@ -518,14 +515,23 @@ class R {
     DynamicLights.Push();
     FrameProfiler.end();
 
-    // the mirrored views draw with the shadow maps and the dynamic lightmap of the frame, and before SetupGL writes the
-    // frame's uniforms and binds its target
+    // the mirrored views draw with the shadow maps and the dynamic lightmap of the frame, and with uniforms of their own,
+    // so before the frame's are written
     FrameProfiler.begin('planar reflections');
     PlanarReflections.Render(R.#sceneWidth(), R.#sceneHeight());
     FrameProfiler.end();
 
     // The point-light state that FrameUniforms uploads is only final once selectPointLights has run, so the
     // uniforms are written here and not in PreRenderScene.
+    FrameProfiler.begin('frame uniforms');
+    FrameUniforms.Upload();
+    FrameProfiler.end();
+
+    // what is on screen where a reflected ray meets it, traced in a small view with the camera and uniforms of the frame
+    FrameProfiler.begin('screen-space reflections');
+    ScreenSpaceReflections.Render(R.#sceneWidth(), R.#sceneHeight());
+    FrameProfiler.end();
+
     FrameProfiler.begin('setup');
     R.SetupGL();
     FrameProfiler.end();
@@ -535,10 +541,6 @@ class R {
     FrameProfiler.end();
 
     gl.enable(gl.CULL_FACE);
-
-    // the sky and the opaque pass write the reflection and surface outputs as well, when the frame has them; nothing
-    // clears them, and everything blended after does not touch them (PostProcess.beginSurfaceOutputs)
-    PostProcess.beginSurfaceOutputs();
 
     FrameProfiler.begin('sky');
     SkyBox.Draw();
@@ -550,7 +552,8 @@ class R {
 
     R.RenderOpaque();
 
-    PostProcess.endSurfaceOutputs();
+    // a copy of the depth from here on holds the opaque scene; what writes depth after it says so itself
+    PostProcess.invalidateSceneDepthCopy();
 
     // which planes the opaque scene hides, for the next frames' planar pictures: against its depth, before anything
     // blended (the liquid or the glass itself) is drawn
@@ -559,8 +562,8 @@ class R {
     FrameProfiler.end();
 
     // what reflects shows what is on screen instead of its probe, before anything blended is drawn over it
-    FrameProfiler.begin('screen-space reflections');
-    ScreenSpaceReflections.Run();
+    FrameProfiler.begin('reflection write-back');
+    ScreenSpaceReflections.WriteBack();
     FrameProfiler.end();
 
     R.RenderBlended();
@@ -604,6 +607,17 @@ class R {
     SkyBox.Draw();
     R.#drawOpaqueWorldAndEntities(entities);
     TransparentPass.RenderSprites(entities);
+  }
+
+  /**
+   * Draws what a reflection shows of the frame's own view (see `ScreenSpaceReflections`): the sky, the opaque world and
+   * the opaque entities, without the view model, which is drawn with a projection of its own. The caller has bound and
+   * cleared the target; the camera, the visibility and the uniforms are the frame's.
+   */
+  static RenderReflectedView(): void {
+    gl.enable(gl.CULL_FACE);
+    SkyBox.Draw();
+    R.RenderOpaque();
   }
 
   /**

@@ -356,9 +356,10 @@ hardware not recorded.
 ## 9. Measuring GPU time (`gpu-bench.mjs`)
 
 For a performance change: `scripts/renderer-capture/gpu-bench.mjs` runs a production build on the real GPU and
-reports the GPU time of the scene (a timer query from `PostProcess.begin` to `end`), the copies and the screen-space
+reports the GPU time of the scene (a timer query from the small view of screen-space
+reflections, or from `PostProcess.begin` when there is none, to `PostProcess.end`), the copies and the screen-space
 reflection passes per frame, at fixed views and under named settings. The mirrored views of planar reflections are
-drawn before `PostProcess.begin`; a second timer reports them (`+ … mirrored`). It needs what section 8 needs: `playwright` importable (section 1) and a dedicated
+drawn before that; a second timer reports them (`+ … mirrored`). It needs what section 8 needs: `playwright` importable (section 1) and a dedicated
 server running the same game.
 
 ```bash

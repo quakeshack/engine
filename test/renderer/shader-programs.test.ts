@@ -154,7 +154,7 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
-  // The opaque pass is reflected by the screen pass after it (ScreenSpaceReflections), which swaps the probe's
+  // Opaque surfaces are reflected by the screen pass (ScreenSpaceReflections), which swaps the probe's
   // reflection for the screen's; what is drawn after it, liquids and glass, marches the same pyramid itself (ssr.glsl).
   // An opaque program that marched as well would have its reflection swapped twice, and `brush` would declare more
   // samplers than WebGL 2 guarantees.
@@ -168,10 +168,9 @@ void describe('ShaderPrograms.Init', () => {
     assert.deepEqual(marching, ['brush-refract', 'turbulent']);
   });
 
-  // While screen-space reflections are on, the sky and the opaque pass (the view model, the world, brush entities and
-  // models) draw into four buffers (PostProcess.beginSurfaceOutputs), which nothing clears. A program drawn there that
-  // leaves an output unwritten leaves an earlier frame's values where it drew: stale reflections under it in the
-  // screen pass. One drawn later that writes them would draw into buffers that are off.
+  // The small view screen-space reflections are traced in has four color attachments, and the sky and the opaque programs
+  // (the world, brush entities and models) are what is drawn into it. An output one of them leaves unwritten is
+  // undefined where it drew: reflections of nothing under it in the screen pass.
   void test('the programs of the sky and the opaque pass, and no other, write the reflection and surface outputs', () => {
     const writers = entries
       .filter((entry) => /\bfragSurface\b/.test(library.build(entry.identifier).fragment.source))

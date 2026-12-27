@@ -234,7 +234,7 @@ export class EnvProbeBaker {
       EnvProbeBaker.#finishJob(job);
     }
 
-    // the programs hold the uniforms of the last face, the frame writes its own again in R.SetupGL; the passes before it
+    // the programs hold the uniforms of the last face, the frame writes its own again in R.RenderScene; the passes before it
     // (shadow maps, dynamic lightmap) draw with what is there
     if (job.nextFace !== bakedFaces || EnvProbeBaker.#job === null) {
       FrameUniforms.Upload();

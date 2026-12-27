@@ -813,7 +813,7 @@ export class GLVolumeTexture {
   }
 }
 
-/** A 2D array texture (lightmap/deluxemap/fullbright/normal-up banks). */
+/** A 2D array texture (lightmap atlas, probe atlas, planar pictures). */
 export class GLTextureArray {
   #texnum: WebGLTexture;
   /** Whether `gl_texturemode` changes apply to this array. */

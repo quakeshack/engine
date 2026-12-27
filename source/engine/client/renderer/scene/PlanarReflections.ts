@@ -162,8 +162,8 @@ export default class PlanarReflections {
 
   /**
    * Renders the pictures of the frame. Runs in `R.RenderScene` once the view's leafs are marked and the shadow maps and
-   * the dynamic lightmap are made, before `R.SetupGL`: it marks the leafs of its mirrored views and the view's again
-   * afterwards, and leaves the frame uniforms for `SetupGL` to write. The camera, the bound target and the viewport are
+   * the dynamic lightmap are made, before the frame's uniforms are written: it marks the leafs of its mirrored views and
+   * the view's again afterwards, and leaves the uniforms of the last one behind. The camera, the bound target and the viewport are
    * put back. A frame that is not captured has no pictures (liquids find their place in one through the captured
    * scene): its fades end and the targets are freed, so nothing shows a picture of an older frame.
    * @param sceneWidth Width of the scene in pixels, as `R.SetupGL` sizes it.

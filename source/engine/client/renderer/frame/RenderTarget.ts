@@ -32,9 +32,6 @@ export interface TextureAttachmentDescriptor {
   /** Defaults to `rgba8`. Ignored for depth. */
   readonly format?: ColorFormat;
 
-  /** A color attachment that is there only while asked for, see {@link RenderTarget.attachOptional}. */
-  readonly optional?: boolean;
-
   /**
    * A color texture sampled at mip levels too (between them by `filter`), which {@link RenderTarget.generateMipmaps}
    * fills from level 0 after a draw into it. Until they are filled at the target's size, only level 0 is read. Not
@@ -49,9 +46,6 @@ export interface RenderbufferAttachmentDescriptor {
 
   /** Defaults to `rgba8`. Ignored for depth. */
   readonly format?: ColorFormat;
-
-  /** A color attachment that is there only while asked for, see {@link RenderTarget.attachOptional}. */
-  readonly optional?: boolean;
 }
 
 /** A texture that belongs to someone else: it is attached, but never allocated, resized or freed by the target. */
@@ -68,7 +62,7 @@ export interface RenderTargetDescriptor {
   /** Names the target in logs and assertions. */
   readonly name: string;
 
-  /** The color attachments in order; none for a depth-only target. The optional ones come last. */
+  /** The color attachments in order; none for a depth-only target. */
   readonly color: readonly AttachmentDescriptor[];
 
   /** The depth attachment, `null` when the pass that draws into it brings its own (a cube face, say). */
@@ -103,7 +97,6 @@ interface AttachmentSlot {
   readonly renderbuffer: WebGLRenderbuffer | null;
   readonly owned: boolean;
   readonly format: ColorFormat;
-  readonly optional: boolean;
   readonly mipmapped: boolean;
 }
 
@@ -200,12 +193,6 @@ export default class RenderTarget {
   readonly #colors: AttachmentSlot[] = [];
   readonly #depth: AttachmentSlot | null;
 
-  /** How many color attachments are always there; the optional ones follow them. */
-  readonly #requiredColors: number;
-
-  /** Whether the optional color attachments are attached and have storage, see {@link RenderTarget.attachOptional}. */
-  #optionalAttached = false;
-
   /**
    * Creates the framebuffer and its attachments. The framebuffer binding is left on the default framebuffer, as
    * every creation in the renderer did.
@@ -223,17 +210,10 @@ export default class RenderTarget {
     for (let i = 0; i < descriptor.color.length; i++) {
       const slot = RenderTarget.#createSlot(descriptor.color[i], 'linear');
 
-      console.assert(slot.optional || this.#colors.every((earlier) => !earlier.optional), `render target ${descriptor.name}: the optional color attachments come last`);
-
       this.#colors.push(slot);
       this.#register(slot, `${descriptor.name}.color${i}`);
-
-      if (!slot.optional) {
-        RenderTarget.#attach(slot, gl.COLOR_ATTACHMENT0 + i);
-      }
+      RenderTarget.#attach(slot, gl.COLOR_ATTACHMENT0 + i);
     }
-
-    this.#requiredColors = this.#colors.filter((slot) => !slot.optional).length;
 
     if (descriptor.depth !== null) {
       this.#depth = RenderTarget.#createSlot(descriptor.depth, 'nearest');
@@ -244,8 +224,8 @@ export default class RenderTarget {
       this.#depth = null;
     }
 
-    if (this.#requiredColors > 0) {
-      this.#setDrawBuffers(this.#requiredColors);
+    if (this.#colors.length > 0) {
+      this.#setDrawBuffers(this.#colors.length);
     } else {
       // a depth-only target draws no color, and has no color buffer to read either
       gl.drawBuffers([gl.NONE]);
@@ -287,7 +267,7 @@ export default class RenderTarget {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-        return { texture, renderbuffer: null, owned: true, format: descriptor.format ?? 'rgba8', optional: descriptor.optional ?? false, mipmapped };
+        return { texture, renderbuffer: null, owned: true, format: descriptor.format ?? 'rgba8', mipmapped };
       }
 
       case 'renderbuffer': {
@@ -298,12 +278,12 @@ export default class RenderTarget {
         gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
         gl.bindRenderbuffer(gl.RENDERBUFFER, null);
 
-        return { texture: null, renderbuffer, owned: true, format: descriptor.format ?? 'rgba8', optional: descriptor.optional ?? false, mipmapped: false };
+        return { texture: null, renderbuffer, owned: true, format: descriptor.format ?? 'rgba8', mipmapped: false };
       }
 
       case 'external':
       default:
-        return { texture: descriptor.texture, renderbuffer: null, owned: false, format: 'rgba8', optional: false, mipmapped: false };
+        return { texture: descriptor.texture, renderbuffer: null, owned: false, format: 'rgba8', mipmapped: false };
     }
   }
 
@@ -336,20 +316,6 @@ export default class RenderTarget {
   }
 
   /**
-   * Takes a slot off the framebuffer that is bound.
-   * @param slot The attachment.
-   * @param attachmentPoint Where it is attached.
-   */
-  static #detach(slot: AttachmentSlot, attachmentPoint: GLenum): void {
-    if (slot.texture !== null) {
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, attachmentPoint, gl.TEXTURE_2D, null, 0);
-      return;
-    }
-
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachmentPoint, gl.RENDERBUFFER, null);
-  }
-
-  /**
    * Draws into the first color attachments of the framebuffer that is bound.
    * @param count How many.
    */
@@ -364,15 +330,6 @@ export default class RenderTarget {
   }
 
   /**
-   * Whether a color attachment is on the framebuffer now.
-   * @param slot The attachment.
-   * @returns False for an optional one while they are off.
-   */
-  #isPresent(slot: AttachmentSlot): boolean {
-    return !slot.optional || this.#optionalAttached;
-  }
-
-  /**
    * (Re)allocates the storage of an attachment the target owns.
    * @param slot The attachment.
    * @param isDepth Whether it is the depth attachment.
@@ -382,9 +339,7 @@ export default class RenderTarget {
       return;
     }
 
-    // an optional attachment that is off keeps no storage
-    const width = this.#isPresent(slot) ? this.width : 0;
-    const height = this.#isPresent(slot) ? this.height : 0;
+    const { width, height } = this;
 
     if (slot.texture !== null) {
       slot.texture.bindForUpdate(0);
@@ -455,10 +410,7 @@ export default class RenderTarget {
     this.samples = samples;
 
     for (const slot of this.#colors) {
-      // an optional attachment that is off has no storage to resize, attachOptional() gives it some
-      if (this.#isPresent(slot)) {
-        this.#allocate(slot, false);
-      }
+      this.#allocate(slot, false);
     }
 
     if (this.#depth !== null) {
@@ -467,72 +419,27 @@ export default class RenderTarget {
   }
 
   /**
-   * Attaches the optional color attachments and gives them storage at the size and sample count of the target, or
-   * takes them off and releases their storage; does nothing when they are as asked. The framebuffer is bound for this
-   * and the binding the renderer knows of is put back. They are not drawn into until {@link RenderTarget.drawToOptional}.
-   * @param attached Whether they are to be there.
-   */
-  attachOptional(attached: boolean): void {
-    if (attached === this.#optionalAttached || this.#requiredColors === this.#colors.length) {
-      return;
-    }
-
-    this.#optionalAttached = attached;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-
-    for (let i = this.#requiredColors; i < this.#colors.length; i++) {
-      const slot = this.#colors[i];
-
-      this.#allocate(slot, false);
-
-      if (attached) {
-        RenderTarget.#attach(slot, gl.COLOR_ATTACHMENT0 + i);
-      } else {
-        RenderTarget.#detach(slot, gl.COLOR_ATTACHMENT0 + i);
-      }
-    }
-
-    // a target whose optional attachments go away must not go on drawing into them
-    this.#setDrawBuffers(this.#requiredColors);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, RenderTarget.#bound?.framebuffer ?? null);
-  }
-
-  /**
-   * Whether the optional color attachments are there, see {@link RenderTarget.attachOptional}.
-   * @returns True while they are attached.
-   */
-  get optionalAttached(): boolean {
-    return this.#optionalAttached;
-  }
-
-  /**
-   * Draws into the optional color attachments as well as the others, or into the others only. The target has to be
-   * bound, and the optional attachments attached to draw into them; every program drawn while they are drawn into has
-   * to write every one of them, or what it leaves out is undefined there.
-   * @param enabled Whether to draw into them.
-   */
-  drawToOptional(enabled: boolean): void {
-    console.assert(RenderTarget.#bound === this, `render target ${this.name} is bound to choose its draw buffers`);
-    console.assert(!enabled || this.#optionalAttached, `render target ${this.name} has its optional attachments attached to draw into them`);
-
-    this.#setDrawBuffers(enabled ? this.#colors.length : this.#requiredColors);
-  }
-
-  /**
    * Draws into the first color attachments only, for a pass that writes some of what the target holds and keeps the
-   * rest (the color but not the emissive). The target has to be bound; {@link RenderTarget.drawToOptional} with false
-   * goes back to the ones that are always there.
-   * @param count How many, from the first; no more than the target has now.
+   * rest (the color but not the emissive). The target has to be bound; {@link RenderTarget.drawIntoAll} goes back to all
+   * of them.
+   * @param count How many, from the first; no more than the target has.
    */
   drawIntoFirst(count: number): void {
     console.assert(RenderTarget.#bound === this, `render target ${this.name} is bound to choose its draw buffers`);
-    console.assert(count >= 1 && count <= (this.#optionalAttached ? this.#colors.length : this.#requiredColors), `render target ${this.name} has ${count} color attachments to draw into`);
+    console.assert(count >= 1 && count <= this.#colors.length, `render target ${this.name} has ${count} color attachments to draw into`);
 
     this.#setDrawBuffers(count);
   }
 
+  /** Draws into every color attachment again, after {@link RenderTarget.drawIntoFirst}. The target has to be bound. */
+  drawIntoAll(): void {
+    console.assert(RenderTarget.#bound === this, `render target ${this.name} is bound to choose its draw buffers`);
+
+    this.#setDrawBuffers(this.#colors.length);
+  }
+
   /**
-   * Puts the color attachments back where they belong and draws into the ones that are always there, after a pass
+   * Puts the color attachments back where they belong and draws into all of them, after a pass
    * attached other images to the framebuffer (a resolve that blits into one texture at a time). The target has to be
    * bound.
    */
@@ -540,12 +447,10 @@ export default class RenderTarget {
     console.assert(RenderTarget.#bound === this, `render target ${this.name} is bound to put its attachments back`);
 
     for (let i = 0; i < this.#colors.length; i++) {
-      if (this.#isPresent(this.#colors[i])) {
-        RenderTarget.#attach(this.#colors[i], gl.COLOR_ATTACHMENT0 + i);
-      }
+      RenderTarget.#attach(this.#colors[i], gl.COLOR_ATTACHMENT0 + i);
     }
 
-    this.#setDrawBuffers(this.#requiredColors);
+    this.#setDrawBuffers(this.#colors.length);
   }
 
   /**
@@ -579,7 +484,7 @@ export default class RenderTarget {
   generateMipmaps(index = 0): void {
     const slot = this.#colors[index];
 
-    console.assert(slot?.mipmapped && this.#isPresent(slot), `render target ${this.name} has a mipmapped color texture at ${index}`);
+    console.assert(slot?.mipmapped, `render target ${this.name} has a mipmapped color texture at ${index}`);
 
     slot.texture!.bindForUpdate(0);
     // generateMipmap fills the levels up to TEXTURE_MAX_LEVEL only, which a resize set to 0
@@ -602,7 +507,7 @@ export default class RenderTarget {
   openMipLevels(index = 0): GLRenderTexture {
     const slot = this.#colors[index];
 
-    console.assert(slot?.mipmapped && this.#isPresent(slot), `render target ${this.name} has a mipmapped color texture at ${index}`);
+    console.assert(slot?.mipmapped, `render target ${this.name} has a mipmapped color texture at ${index}`);
 
     slot.texture!.bindForUpdate(0);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, this.maxMipLevel);
@@ -651,7 +556,7 @@ export default class RenderTarget {
    */
   isAttached(texture: GLRenderTexture): boolean {
     for (const slot of this.#colors) {
-      if (slot.texture === texture && this.#isPresent(slot)) {
+      if (slot.texture === texture) {
         return true;
       }
     }
@@ -759,6 +664,5 @@ export default class RenderTarget {
     this.width = 0;
     this.height = 0;
     this.samples = 0;
-    this.#optionalAttached = false;
   }
 }

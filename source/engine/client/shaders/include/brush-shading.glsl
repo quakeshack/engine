@@ -6,6 +6,10 @@
 #include "hash.glsl"
 #include "planar-reflection.glsl"
 
+// The first layer of the deluxemap in tLightmap, behind the three of the light. Has to match DELUXEMAP_FIRST_LAYER in
+// Lightmaps.ts.
+const float DELUXEMAP_LAYER = 3.0;
+
 /** A color that tells probes apart in the debug view; black for none (index 0). */
 vec3 probeDebugColor(float probeNumber) {
   return probeNumber < 0.5 ? vec3(0.0) : vec3(hash2D(vec2(probeNumber, 1.0)), hash2D(vec2(probeNumber, 2.0)), hash2D(vec2(probeNumber, 3.0)));
@@ -48,8 +52,8 @@ vec3 brushDisplayColor(vec3 lit) {
  * where nothing reflects, where a debug view replaced the color, where no probe is bound and where the picture is all
  * of the reflection (the picture shows the mirror image the screen would only approximate; the probe keeps the rest
  * where the picture has nothing, fades or is too far away). reflectionNormal is the normal it was taken along. The
- * opaque pass writes both for the screen pass that follows it (reflection-outputs.glsl, ScreenSpaceReflections), which
- * swaps that part for the screen's by that weight; glass, drawn after the screen pass, swaps it itself
+ * opaque programs write both for the screen pass (reflection-outputs.glsl, ScreenSpaceReflections), which swaps that
+ * part for the screen's by that weight; glass, drawn after the screen pass, swaps it itself
  * (brush-refract.frag).
  */
 void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 emissive, out float alpha, out vec4 reflection, out vec3 reflectionNormal) {
@@ -137,9 +141,9 @@ void shadeBrushSurface(float shadow, vec3 pointDlight, out vec3 color, out vec3 
     if (uHaveDeluxemap) {
       // Each component is stored as (v + 1) * 128 in a byte.
       const float DELUXEMAP_DECODE = 255.0 / 128.0;
-      lightS = texture(tDeluxemap, vec3(vTexCoord.zw, 0.0)) * DELUXEMAP_DECODE - 1.0;
-      lightT = texture(tDeluxemap, vec3(vTexCoord.zw, 1.0)) * DELUXEMAP_DECODE - 1.0;
-      lightN = texture(tDeluxemap, vec3(vTexCoord.zw, 2.0)) * DELUXEMAP_DECODE - 1.0;
+      lightS = texture(tLightmap, vec3(vTexCoord.zw, DELUXEMAP_LAYER)) * DELUXEMAP_DECODE - 1.0;
+      lightT = texture(tLightmap, vec3(vTexCoord.zw, DELUXEMAP_LAYER + 1.0)) * DELUXEMAP_DECODE - 1.0;
+      lightN = texture(tLightmap, vec3(vTexCoord.zw, DELUXEMAP_LAYER + 2.0)) * DELUXEMAP_DECODE - 1.0;
     }
 
     // t, b and n are orthonormal, so a dot product with a style's world-space
