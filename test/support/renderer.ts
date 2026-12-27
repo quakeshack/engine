@@ -29,7 +29,7 @@ const CVAR_MEMBERS = new Set([
 ]);
 
 /** Members that were on the renderer and now live on `DefaultTextures`. */
-const TEXTURE_MEMBERS = new Set(['notexture', 'blacktexture', 'flatnormalmap', 'fullbright_texture', 'null_texture', 'normal_up_texture']);
+const TEXTURE_MEMBERS = new Set(['notexture', 'blacktexture', 'flatnormalmap', 'fullbright_texture', 'null_texture']);
 
 /** Members that were on the renderer and now live on `Fog`. */
 const FOG_MEMBERS = new Set(['underwaterFogColor', 'underwaterFogDensity']);

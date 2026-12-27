@@ -9,6 +9,7 @@ import { WorldRenderState } from '../../source/engine/common/model/WorldRenderSt
 import { BrushModel, type WorldSurfaceBatch } from '../../source/engine/common/model/BSP.ts';
 import { BaseMaterial, MaterialFlags } from '../../source/engine/client/renderer/models/Materials.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
+import ScreenSpaceReflections from '../../source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import { clientRuntimeState } from '../../source/engine/client/ClientState.ts';
 import { patchMembers } from '../support/clientState.ts';
@@ -103,6 +104,13 @@ void describe('brush bloom terms in the emissive output', () => {
 
     assert.equal(brushBloomDlightScale(), 0);
     assert.equal(brushBloomSpecularScale(), 0);
+    assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0, 0]);
+  });
+
+  void test('in the small view of the screen-space reflections a draw writes 0, whatever the bloom, so its glow is glow alone', () => {
+    // the march adds the emissive back at r_envprobe_emissive: with bloom on, highlights reflected about twice as bright
+    mock.getter(ScreenSpaceReflections, 'rendering', () => true);
+
     assert.deepEqual(bloomScalesOfAWorldDraw().map((call) => Number.parseFloat(call.split(',')[1])), [0, 0]);
   });
 
@@ -2151,7 +2159,7 @@ void describe('BrushModelRenderer draws of chains and batches: their probes, pic
     restores.push(patchMembers(clientRuntimeState, { worldmodel: createSplitWorld() }));
     renderer['_applyEntityLighting'] = () => undefined;
     renderer['_setupBrushShaderCommon'] = () => undefined;
-    renderer['_bindBrushDeluxemap'] = () => false;
+    renderer['_setDeluxemapUniform'] = () => false;
 
     renderer['_renderOpaqueSurfaces'](model, entity, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
@@ -2195,7 +2203,7 @@ void describe('BrushModelRenderer draws of chains and batches: their probes, pic
     );
     renderer['_applyEntityLighting'] = () => undefined;
     renderer['_setupBrushShaderCommon'] = () => undefined;
-    renderer['_bindBrushDeluxemap'] = () => false;
+    renderer['_setDeluxemapUniform'] = () => false;
 
     // the item of the plane draws them; the entity's own item draws none of them
     renderer._renderTransparentSurfaces(model, entity, [1, 0, 0, 0, 1, 0, 0, 0, 1], false, -1);
@@ -2271,7 +2279,7 @@ void describe('BrushModelRenderer draws of chains and batches: their probes, pic
     );
 
     renderer['_setupBrushShaderCommon'] = () => undefined;
-    renderer['_bindBrushDeluxemap'] = () => false;
+    renderer['_setDeluxemapUniform'] = () => false;
     renderer.renderWorld(world);
 
     assert.deepEqual(drawnRanges(recording), ['0, 6', '18, 6', '24, 6']);
@@ -2329,7 +2337,7 @@ void describe('BrushModelRenderer draws of chains and batches: their probes, pic
     restores.push(patchMembers(clientRuntimeState, { worldmodel: createSplitWorld() }));
     renderer['_applyEntityLighting'] = () => undefined;
     renderer['_setupBrushShaderCommon'] = () => undefined;
-    renderer['_bindBrushDeluxemap'] = () => false;
+    renderer['_setDeluxemapUniform'] = () => false;
 
     renderer.renderEntityGlassPlane({ entity, model, plane: 1, dist: 100, worldPlane: model.chainPlanes[1], mins: new Vector(), maxs: new Vector() });
 

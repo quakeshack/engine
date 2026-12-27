@@ -1,8 +1,7 @@
-// The two outputs the sky and the opaque pass write beside color and emissive: what screen-space reflections read of
-// it (PostProcess.reflectionTexture and surfaceTexture). They are drawn into only while the frame has them
-// (PostProcess.beginSurfaceOutputs) and never cleared: every program drawn then writes both, or they keep an earlier
-// frame's values where it drew. The color keeps its reflection: these say what it holds, so the reflection pass can
-// swap it. Both are 8 bits a channel, as the color.
+// The two outputs the sky and the opaque programs write beside color and emissive: what screen-space reflections read
+// of the small view they are traced in (ScreenSpaceReflections.ts), the only target that has them. Every program drawn
+// into it writes both, or what it leaves out is undefined where it drew; anywhere else they go nowhere. The color keeps
+// its reflection: these say what it holds, so the composite can swap it. Both are 8 bits a channel, as the color.
 #include "surface-encoding.glsl"
 
 layout(location = 2) out vec4 fragReflection;

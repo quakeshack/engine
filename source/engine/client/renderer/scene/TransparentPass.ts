@@ -335,9 +335,6 @@ class TransparentPass {
 
     items.sort(TransparentPass.Compare);
 
-    // the opaque geometry was drawn since any copy of the depth that may have been made
-    PostProcess.invalidateSceneDepthCopy();
-
     SceneCopyPlan.PlanItemRects(items, TransparentPass.#refractionOf, TransparentPass.#screenBoundsOf, TransparentPass.#itemRects);
 
     const copyBefore = SceneCopyPlan.PlanSceneCopies(items, TransparentPass.#isRefractive, TransparentPass.#copyBefore, TransparentPass.#sharesCopyOf);

@@ -81,6 +81,8 @@ export class DynamicLights {
       return;
     }
     DynamicLights.dlightframecount++;
+    // the glares write their depth
+    PostProcess.invalidateSceneDepthCopy();
     gl.enable(gl.BLEND);
     const program = GL.UseProgram('dlight')!;
     console.assert(program !== null, 'dlight program required');

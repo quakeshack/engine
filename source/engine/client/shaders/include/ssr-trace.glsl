@@ -1,6 +1,6 @@
 // Screen-space rays traced through this frame's depth pyramid (ssr-hiz.frag, ScreenSpaceReflections.ts): the march of
 // the screen pass (ssr-march.frag) and the forward march of what is drawn after it, liquids and glass (ssr.glsl). The
-// pyramid holds window depth with the view model as far, so a ray never hits the view model.
+// pyramid holds window depth of the small view, which leaves the view model out, so a ray never hits the view model.
 #include "depth.glsl"
 #include "screen-projection.glsl"
 

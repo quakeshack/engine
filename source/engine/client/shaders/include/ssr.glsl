@@ -1,6 +1,6 @@
 // Screen-space reflections of what is drawn after the screen pass, liquids and glass (ScreenSpaceReflections.ts): a
 // fragment traces its reflected ray through this frame's depth pyramid (ssr-trace.glsl) and reads what it hits in this
-// frame's opaque picture after the screen pass (ssr-source.frag): half resolution or less, mipmapped, in lit units like the
+// frame's opaque picture after the screen pass (ssr-source.frag): the march's size, mipmapped, in lit units like the
 // probes. Where the ray misses, the caller keeps the probe. One ray per fragment and frame, with no temporal pass
 // behind it: a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe.
 #include "ssr-trace.glsl"
@@ -40,7 +40,7 @@ float ssrPixelSpread(vec3 direction) {
  * @param readOffset Where the picture is read, from the hit, world space: a liquid's waves move the read, not the ray
  * (marchScreenReflection); kept from going below the surface's plane. vec3(0.0) reads at the hit.
  * @returns The light the ray hit in the units of the lit color, before gamma, and in alpha how much to trust it: 0 for
- * a miss, fading out as screenHitConfidence says and where the picture cannot be trusted (fog, the view model).
+ * a miss, fading out as screenHitConfidence says and where the picture cannot be trusted (fog, nothing drawn).
  */
 vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, float pixelSpread, vec3 planeNormal, vec3 readOffset) {
   vec2 size = vec2(textureSize(tHiZ, 0));

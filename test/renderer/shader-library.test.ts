@@ -135,8 +135,8 @@ void describe('ShaderLibrary', () => {
     });
 
     // WebGL 2 guarantees 16 samplers to a stage (MAX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_TEXTURE_IMAGE_UNITS); a program past
-    // that links on one GPU and not on another, and glslang's default limits would not catch a 17th. Brush is at 16
-    // since it reads the planar picture (the `mirrorDistort` key), so a new sampler there has to free one.
+    // that links on one GPU and not on another, and glslang's default limits would not catch a 17th. Brush is at 15
+    // since the lightmap and the deluxemap are one array.
     void test('no stage samples more than 16 textures, arrays counted by their length', () => {
       const offenders: string[] = [];
 

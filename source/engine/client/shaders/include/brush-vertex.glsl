@@ -8,7 +8,6 @@ uniform vec4 uLightVec;
 uniform vec3 uDynamicLightVec;
 
 uniform bool uPerformDotLighting;
-uniform bool uHaveDeluxemap;
 
 // Shadow mapping
 uniform mat4 uLightSpaceMatrix;

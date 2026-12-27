@@ -70,13 +70,14 @@ const TURBULENT_FALLBACK_DEFAULT_FLOOR = 0.4;
 
 /**
  * Whether a brush draw adds its dynamic light, highlight and reflection to the emissive output: only while bloom, the
- * one reader that wants them, is on, and never in a probe bake or a mirrored view. The bake, the mirrored view's
- * picture (`planar-compose`) and screen-space reflections (`ssr-march`, `ssr-source`) add the emissive output back at
- * `r_envprobe_emissive` as glow, so these terms would come back about twice as bright there.
+ * one reader that wants them, is on, and never in a probe bake, a mirrored view or the small view of the screen-space
+ * reflections. The bake, the mirrored view's picture (`planar-compose`) and the small view's passes (`ssr-march`,
+ * `ssr-source`) add the emissive output back at `r_envprobe_emissive` as glow, so these terms would come back about twice
+ * as bright there.
  * @returns Whether the bloom terms go to the emissive output.
  */
 function brushBloomTermsWritten(): boolean {
-  return rendererCvars.bloom.value !== 0 && !EnvProbeBaker.baking && !PlanarReflections.rendering;
+  return rendererCvars.bloom.value !== 0 && !EnvProbeBaker.baking && !PlanarReflections.rendering && !ScreenSpaceReflections.rendering;
 }
 
 /**
@@ -1166,7 +1167,7 @@ export class BrushModelRenderer extends ModelRenderer {
 
   /**
    * Puts empty textures on the units the scene inputs of a program (`turbulent`, `brush-refract`) were bound to.
-   * Other programs read their own maps from the same units (the brush shader its specular, normal and deluxe maps),
+   * Other programs read their own maps from the same units (the brush shader its specular and normal maps),
    * and a material that has none does not rebind them: without this the scene copies would be sampled as the maps
    * of the surfaces that follow. A program without scene inputs (`brush`) leaves the units alone.
    */
@@ -1270,7 +1271,7 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uAlpha!, 1.0);
     gl.uniform4f(program.uLightVec!, 0.0, 0.0, 0.0, 0.0);
     gl.uniform3f(program.uDynamicLightVec!, 0.0, 0.0, 0.0);
-    const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
+    const hasDeluxemap = this._setDeluxemapUniform(program, clmodel);
 
     const state = WorldRenderState.of(clmodel);
     const visibleLeafs = state.visibleLeafs;
@@ -1351,7 +1352,7 @@ export class BrushModelRenderer extends ModelRenderer {
     gl.uniform1f(program.uAlpha!, 1.0);
     gl.uniform4f(program.uLightVec!, 0.0, 0.0, 0.0, 0.0);
     gl.uniform3f(program.uDynamicLightVec!, 0.0, 0.0, 0.0);
-    this._worldTransparentHasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
+    this._worldTransparentHasDeluxemap = this._setDeluxemapUniform(program, clmodel);
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -2112,7 +2113,7 @@ export class BrushModelRenderer extends ModelRenderer {
     this._applyEntityLighting(program, clmodel, e);
     this.#beginBrushProgram(program, clmodel, e.lerp.origin, viewMatrix, getEntityBloomEmissiveScale(e.effects), false);
     gl.uniform1f(program.uAlpha!, 1.0);
-    const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
+    const hasDeluxemap = this._setDeluxemapUniform(program, clmodel);
 
     if (!clmodel.chains || clmodel.chains.length === 0) {
       return;
@@ -2208,7 +2209,7 @@ export class BrushModelRenderer extends ModelRenderer {
     this._applyEntityLighting(program, clmodel, e);
     this.#beginBrushProgram(program, clmodel, e.lerp.origin, viewMatrix, getEntityBloomEmissiveScale(e.effects), false);
     gl.uniform1f(program.uAlpha!, e.alpha);
-    const hasDeluxemap = this._bindBrushDeluxemap(program, clmodel);
+    const hasDeluxemap = this._setDeluxemapUniform(program, clmodel);
 
     if (refractive) {
       this.#bindRefractionInputs(program);
@@ -2340,23 +2341,18 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
+   * Tells a program of the brush family whether the lightmap array it reads has a deluxemap for the model.
    * @private
    * @returns Whether `clmodel` carries deluxemap data, so callers can pass it
-   * on to `BaseMaterial.bindTo()` and enable per-pixel dot lighting for
+   * on to {@link MaterialBinder.Bind} and enable per-pixel dot lighting for
    * plain (non-PBR) surfaces too.
    */
-  _bindBrushDeluxemap(program: GLProgramInfo, clmodel: BrushModel): boolean {
+  _setDeluxemapUniform(program: GLProgramInfo, clmodel: BrushModel): boolean {
     const hasDeluxemap = BrushModelRenderer.usesDeluxemap(clmodel, clientRuntimeState.worldmodel as BrushModel | null);
 
-    if (hasDeluxemap) {
-      Lightmaps.deluxemap_texture.bind(program.tDeluxemap!);
-      gl.uniform1f(program.uHaveDeluxemap!, 1.0);
-      return true;
-    }
+    gl.uniform1i(program.uHaveDeluxemap!, hasDeluxemap ? 1 : 0);
 
-    DefaultTextures.normal_up_texture.bind(program.tDeluxemap!);
-    gl.uniform1f(program.uHaveDeluxemap!, 0.0);
-    return false;
+    return hasDeluxemap;
   }
 
   /**

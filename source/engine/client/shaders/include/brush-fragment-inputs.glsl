@@ -22,12 +22,12 @@ uniform float uStaticHighlight;
 
 uniform sampler2D tTextureA;
 uniform sampler2D tTextureB;
+// The baked light (layers 0 to 2) and the deluxemap (3 to 5), see Lightmaps.ts.
 uniform sampler2DArray tLightmap;
 uniform sampler2D tDlight;
 uniform sampler2D tLuminance;
 uniform sampler2D tNormal;
 uniform sampler2D tSpecular;
-uniform sampler2DArray tDeluxemap;
 
 // The point lights that may cast shadows (see ShadowMap.selectPointLights()): their light is not in the baked
 // dlight texture, each program adds it itself.

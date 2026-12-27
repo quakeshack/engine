@@ -2,8 +2,10 @@
 
 ## Status
 
-- **Plan written 2026-12-27, agreed by the developer the same day, nothing implemented.** Phase 1 is next.
-- **Branch:** `ssr-before-scene`, to be created on top of `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
+- **Plan written 2026-12-27, agreed by the developer the same day.**
+- **Phases 1 and 2 are done** (2026-12-27, results at the end). **Phase 3, the swap in the opaque shaders, is next.**
+- **No GPU time measured yet** for phase 2: the gain is still the estimate below.
+- **Branch:** `ssr-before-scene`, created from `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
   `gl_msaa_highres`, the fixes to the capture scripts).
 - **GPU runs:** ask the developer before every one (the desktop stops responding meanwhile), one at a time, short.
 
@@ -103,8 +105,7 @@ color += confidence * (light * reflection.a - reflection.rgb);
   RGBA16F layers (`RenderTarget.attachColorLayers` exists).
 - **Room for it in `brush`:** the lightmap and the deluxemap are both `RGBA8` arrays of three layers with the same size,
   filter and coordinates (`Lightmaps.ts`), so they become one array of six layers. That also affects `turbulent` and
-  `brush-refract`. Watch the fallbacks: with `r_fullbright` the lightmap is a stand-in of three layers, so
-  `uHaveDeluxemap` has to be 0 then.
+  `brush-refract`. The stand-in for the lightmap with `r_fullbright` has all six layers too (decision 3).
 - The emissive gets the same swap times `uBloomSpecularScale`. This removes a known flaw (`docs/reflections.md`: with
   bloom on, the screen pass cannot tell glow from highlight and reflects both too bright), so **bloom around
   reflections changes a little**.
@@ -157,7 +158,10 @@ Each phase ends with tests, typecheck and lint green, and a browser pass in soft
 1. **One lightmap array.** Lightmap and deluxemap in six layers, one sampler less in `brush`. No pixel changes.
 2. **The small view and the passes on it,** with the composite still writing into the full-size scene. The outputs leave
    the main pass and the resolve in the middle of the frame goes. Pictures close to before, most of the gain is here.
-3. **The swap in the opaque shaders,** the debug views moved, `ssr-source` on the small view, D removed.
+   Most of D and `ssr-source` on the small view came with it (decision 4).
+3. **The swap in the opaque shaders,** the debug views moved. Then `ssr-composite` and `ssr-writeback` go, and with them
+   `RenderTarget.drawIntoFirst`/`drawIntoAll`, `sceneDrawn` and `VIEW_MODEL_DEPTH_FAR`; `depth-upsample.glsl` becomes
+   part of `screen-reflection.glsl`; `ssr-source` swaps the screen's reflection in itself.
 4. **Measure and tune,** with the developer's go for each GPU run: 720p, 1080p and 4K, SSR on and off, flicker, liquids
    (`hw_e1m2`), then the final numbers in the docs. PR.
 
@@ -173,7 +177,8 @@ Each phase ends with tests, typecheck and lint green, and a browser pass in soft
 
 - `screen-space-reflections.test.ts`: the order (small view before the scene's target is bound), its size, no view model,
   off when `r_ssr` or `r_envprobe` is 0, the result bound for the opaque pass and not for mirrored views and bakes.
-- `shader-programs.test.ts`: `brush` stays within 16 samplers; `lightmaps`: the layers and the `r_fullbright` fallback.
+- `shader-library.test.ts`: `brush` stays within 16 samplers (15 since phase 1); `lightmaps.test.ts` and
+  `default-textures.test.ts`: the layers and the `r_fullbright` fallback.
 - `post-process-surface-outputs.test.ts` and the optional attachments in `render-target.test.ts` go with what they test.
 - Browser: `flat5-floor`, `glass-pane`, `metal-a`, water, the view model, `r_ssr_debug`, before and after.
 
@@ -183,3 +188,94 @@ Agreed by the developer on 2026-12-27:
 
 1. A second, small draw of the opaque scene instead of extra outputs of the main pass.
 2. Bloom around reflections may change a little (C): it is the more correct picture.
+
+Taken while implementing:
+
+3. (Phase 1) The `r_fullbright` stand-in has six layers, its deluxemap a light straight onto the face, instead of
+   `uHaveDeluxemap` going to 0. Without a deluxemap the shader takes `vLightVec`, which for the world points away from the
+   map's origin, so bump maps would be lit from an arbitrary side. Every texture bound as `tLightmap` now has one layout.
+
+4. (Phase 2) The composite runs at the small view's size and stores a change, `new = old × alpha + rgb`, which the
+   write-back blends over the scene, upsampled by depth. The plan had the composite read the full-size scene's color, but
+   without the resolve in the middle of the frame that color cannot be read. Until phase 3 this has two limits: all
+   samples of a pixel at a silhouette get the change of one surface, and the reflection's detail is the small view's.
+
+## Results
+
+### What actually shipped in Phase 1 (2026-12-27)
+
+**Shipped** (committed on `ssr-before-scene` together with phase 2):
+
+- `Lightmaps.lightmap_texture` holds six layers (`LIGHTMAP_LAYERS`), the deluxemap from `DELUXEMAP_FIRST_LAYER` (3) on;
+  `deluxemap_texture` is gone. The CPU buffers stay two, so a map without a deluxemap allocates none.
+- `brush-shading.glsl` reads the deluxemap from `tLightmap` at `DELUXEMAP_LAYER`; `tDeluxemap` is gone. `brush` is at 15
+  fragment samplers, `brush-refract` at 14. Unit 9 is free in both (`null` in `ShaderPrograms.ts`, the other units did
+  not move), as is unit 6 of `turbulent`, which listed the sampler without reading it.
+- `BrushModelRenderer._bindBrushDeluxemap` binds nothing any more and is called `_setDeluxemapUniform`.
+- `DefaultTextures.fullbright_texture` has six layers, `normal_up_texture` is gone.
+
+**Deviations:** decision 3. With `r_fullbright` on a map with a deluxemap, bump maps are now shaded by a light straight
+onto the face instead of the baked direction; nothing else changes.
+
+**Tests:** `lightmaps.test.ts` (which texels go to which layer, the layer the shader reads), new
+`default-textures.test.ts` (the stand-in has every layer of the atlas). All 4642 pass, typecheck and ESLint clean.
+
+**Verification**, software GL, builds before and after: `test_water_2` (deluxemap, liquids) and `start` (no lump found)
+with `capture.mjs`, two captures each, nothing beyond the noise; `hw_doom` (`glass-pane`, `flat5-floor`, `metal-a`) at
+480 × 270 closer to each other (mean 0.16 to 0.96) than two captures of one build (1.27 to 1.68); `r_fullbright` bright
+and even in both maps; no GL or shader error. `start` is the weakest: the weapon and once the view differed between
+captures of one build. Not checked: a real GPU, no frame time measured (none was expected to change).
+
+**Docs:** `shader-chunks.md`, JSDoc of `Lightmaps` and `DefaultTextures`.
+
+**Left open:** nothing. For phase 3, the free unit 9 of `brush` can take the screen reflection array. For captures of
+`id1` maps: the server that ran on port 3000 did not serve `test_water_2` (404), so a small proxy served the map file.
+
+### What actually shipped in Phase 2 (2026-12-27)
+
+**Shipped** (committed on `ssr-before-scene` together with phase 1):
+
+- `ScreenSpaceReflections.Render()` runs before `R.SetupGL()`: it draws the small view (`ssr-view`,
+  `R.RenderReflectedView()`: sky, world, entities, no view model; four RGBA8 textures and depth, cleared to 0), then
+  pyramid, march, temporal pass and composite on it. `FrameUniforms.Upload()` moved out of `SetupGL` to before it.
+- `ScreenSpaceReflections.WriteBack()` after the opaque pass blends the composite's change over the scene (decision 4),
+  with `PostProcess.sceneDepthCopy()` for the depth. New chunk `depth-upsample.glsl`.
+- `ssr-hiz` level 0 is a copy, the march block is 2 × 2 with one read at the hit, `ssr-source` reads the small view and
+  the composite only.
+- The scene has two color attachments again; nothing is resolved for SSR in the middle of the frame.
+- The emissive of the small view is the glow alone (`brushBloomTermsWritten()`), so the flaw of C with `r_bloom 1` is gone
+  already.
+- `gpu-bench.mjs` starts the scene's timer at the small view when there is one, or it would not be counted.
+
+**Deviations:**
+
+- Decision 4.
+- Most of D went now: the `PostProcess` surface output functions and the optional attachments of `RenderTarget` had no
+  user left. `ssr-source` moved to the small view for the same reason.
+- `PostProcess.invalidateSceneDepthCopy()` is called after the opaque pass (`R.RenderScene`) and by the coronas, which
+  write depth, instead of by `TransparentPass.Render`: otherwise the blended passes copied the depth a second time.
+
+**Tests:** `screen-space-reflections.test.ts` rewritten (order, sizes, frame records at 0 and 4 samples),
+`render-target`, `renderer-init` (order of the frame), `brush-model-renderer`, `corona-tint`, `post-process`,
+`shader-programs`; `post-process-surface-outputs.test.ts` deleted with what it tested. All 4632 pass, typecheck and
+ESLint clean.
+
+**Verification**, software GL at 640 × 360, development builds before and after, no GL error and no frame violation in any
+run that finished:
+
+- `hw_doom` (`flat5-floor`, `glass-pane`, `metal-a`) at 0 and 4 samples, default and `r_bloom 1`: mean difference to before
+  0.01 to 0.12 of 255 levels in the upper half (no HUD); with `r_ssr 0` 0 to 0.03. `r_ssr_debug 1` looks as before, 2 and 3
+  were looked at in the new build only.
+- `hw_e1m2`, water from above and below, without MSAA: looks as before.
+- The upsampling (`r_ssr_rows 90`, a small view of 180 rows under 360): no halos at silhouettes, 0.02 to 1.1 levels from
+  the old build at normal rows. The old build at 90 rows never finished loading, so there is no like-for-like pair.
+- Not checked: a real GPU, frame times, flicker in motion, a picture above 720 rows.
+
+**Docs:** `reflections.md`, `frame-profiling.md`, `shader-chunks.md`, `browser-verification.md` (the timer), JSDoc.
+
+**Left open:**
+
+- GPU time of this phase (720p, 1080p, 4K, SSR on and off); ask the developer first. `reflections.md` says that it is not
+  measured yet.
+- For captures of `hw_doom` with `?serverthread`: its navmesh is out of date and is rebuilt on every load, which takes one
+  to two minutes in software GL and drops the connection when several run at once. Two at a time work mostly.

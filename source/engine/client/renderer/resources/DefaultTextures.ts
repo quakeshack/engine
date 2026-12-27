@@ -1,6 +1,7 @@
 import { eventBus } from '../../../common/EventBus.ts';
 import GL, { GLRenderTexture, GLTexture, GLTextureArray } from '../../GL.ts';
 import { PROBE_DATA_TEXELS } from '../lighting/EnvProbeData.ts';
+import { LIGHTMAP_LAYERS } from '../lighting/Lightmaps.ts';
 
 let gl: WebGL2RenderingContext = null!;
 
@@ -15,7 +16,7 @@ eventBus.subscribe('gl.shutdown', () => {
 /**
  * The small textures every other part of the renderer falls back to when it has nothing better: the checkerboard
  * for a missing texture, black and flat-normal stand-ins for missing material layers, a transparent texture to
- * unbind sampler units with, and the one-texel arrays that stand in for lightstyle and normal data.
+ * unbind sampler units with, and the one-texel array that stands in for the lightmaps.
  */
 class DefaultTextures {
   /** Red and black checkerboard, shown for a surface whose texture is missing. */
@@ -27,7 +28,10 @@ class DefaultTextures {
   /** One texel pointing straight out of the surface, for a missing normal map. */
   static flatnormalmap: GLTexture = null!;
 
-  /** One texel array with lightstyle 0 at full in all three layers. */
+  /**
+   * One texel that stands in for the lightmap atlas, with all of its layers: lightstyle 0 at full, and as the deluxemap
+   * a light that falls straight onto the face.
+   */
   static fullbright_texture: GLTextureArray = null!;
 
   /** One transparent texel. */
@@ -44,9 +48,6 @@ class DefaultTextures {
    * picture and its depth, transparent black.
    */
   static emptyPlanarPicture: GLTextureArray = null!;
-
-  /** One texel array with the normal pointing up. */
-  static normal_up_texture: GLTextureArray = null!;
 
   /**
    * Creates the default textures and announces them with `renderer.textures.initialized`.
@@ -86,11 +87,14 @@ class DefaultTextures {
     DefaultTextures.fullbright_texture.bind(0);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 1, 1, 3);
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 3, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 1, 1, LIGHTMAP_LAYERS);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, LIGHTMAP_LAYERS, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([
       255, 0, 0, 0, // layer 0 (R): lightstyle 0 at full
       255, 0, 0, 0, // layer 1 (G): lightstyle 0 at full
       255, 0, 0, 0, // layer 2 (B): lightstyle 0 at full
+      128, 128, 128, 128, // layer 3 (X, along the texture): neutral, 128 is 0
+      128, 128, 128, 128, // layer 4 (Y, along the texture): neutral
+      255, 255, 255, 255, // layer 5 (Z, the face's normal): full
     ]));
 
     DefaultTextures.null_texture = new GLRenderTexture();
@@ -121,17 +125,6 @@ class DefaultTextures {
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 2, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(8));
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-
-    DefaultTextures.normal_up_texture = new GLTextureArray();
-    DefaultTextures.normal_up_texture.bind(0);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 1, 1, 3);
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 3, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([
-      128, 0, 0, 0, // layer 0 (X): neutral
-      255, 0, 0, 0, // layer 1 (Y): full (up direction)
-      128, 0, 0, 0, // layer 2 (Z): neutral
-    ]));
 
     eventBus.publish('renderer.textures.initialized');
   }

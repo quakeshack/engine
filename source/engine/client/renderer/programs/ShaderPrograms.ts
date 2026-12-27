@@ -68,7 +68,7 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData', null, null, 'tPlanarReflection'])),
+          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', null, 'tShadowMap', 'tPointShadowMap0', 'tPointShadowMap1', 'tPointShadowMap2', 'tShadowBlockerMap', 'tEnvProbes', 'tEnvProbeData', null, null, 'tPlanarReflection'])),
 
       // Translucent brush surfaces that refract what is behind them (MF_REFRACT); no shadow maps, see brush-refract.frag.
       // A sampler gets the unit of its index. tShadowMap is not sampled here and only keeps unit 10 as `brush` has it:
@@ -84,7 +84,7 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', 'tDeluxemap', 'tShadowMap', 'tDepth', 'tSceneColor', null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ', 'tPlanarReflection'])),
+          ['tTextureA', 'tTextureB', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tLuminance', 'tSpecular', 'tNormal', null, 'tShadowMap', 'tDepth', 'tSceneColor', null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ', 'tPlanarReflection'])),
 
       // the two passes that turn a baked reflection probe face into the prefiltered cube map, see EnvProbeBaker
       Promise.resolve(GL.CreateProgram('envprobe-compose', ['uEmissiveScale', 'uPerspective'], [], ['tColor', 'tEmissive', 'tDepth'])),
@@ -93,9 +93,9 @@ class ShaderPrograms {
       // the picture's levels for the blur, each from the one below, see PlanarReflections
       Promise.resolve(GL.CreateProgram('planar-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
       // screen-space reflections, the passes of ScreenSpaceReflections in their order
-      Promise.resolve(GL.CreateProgram('ssr-hiz', ['uHalve', 'uTargetSize'], [], ['tSource'])),
+      Promise.resolve(GL.CreateProgram('ssr-hiz', ['uHalve'], [], ['tSource'])),
       Promise.resolve(GL.CreateProgram('ssr-march',
-        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uFogColor', 'uEmissiveScale', 'uHiZLevels', 'uFrame', 'uTargetSize'],
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uFogColor', 'uEmissiveScale', 'uHiZLevels', 'uFrame'],
         [],
         ['tDepth', 'tHiZ', 'tColor', 'tEmissive', 'tReflection', 'tSurface'])),
       Promise.resolve(GL.CreateProgram('ssr-resolve',
@@ -103,10 +103,10 @@ class ShaderPrograms {
         [],
         ['tHit', 'tRay', 'tHistory'])),
       Promise.resolve(GL.CreateProgram('ssr-composite', ['uPerspective', 'uGamma', 'uFogColor', 'uDebug'], [], ['tColor', 'tDepth', 'tReflection', 'tSurface', 'tResolved', 'tRay'])),
-      Promise.resolve(GL.CreateProgram('ssr-writeback', [], [], ['tComposite'])),
+      Promise.resolve(GL.CreateProgram('ssr-writeback', ['uPerspective'], [], ['tDepth', 'tComposite', 'tCompositeDepth'])),
       // the picture liquids and glass reflect, made when the transparent pass asks for it, and its levels, made as the
       // planar picture's are (downsample-13tap.glsl)
-      Promise.resolve(GL.CreateProgram('ssr-source', ['uGamma', 'uFogColor', 'uEmissiveScale', 'uCompositeInColor', 'uTargetSize'], [], ['tColor', 'tComposite', 'tEmissive', 'tSurface', 'tDepth'])),
+      Promise.resolve(GL.CreateProgram('ssr-source', ['uGamma', 'uFogColor', 'uEmissiveScale'], [], ['tColor', 'tEmissive', 'tSurface', 'tComposite'])),
       Promise.resolve(GL.CreateProgram('ssr-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
       Promise.resolve(GL.CreateProgram('envprobe-filter', ['uRoughness', 'uSourceSize'], [], ['tSource'])),
       // the light around a probe from six sides, see EnvProbeAmbient
@@ -160,7 +160,7 @@ class ShaderPrograms {
             ['aTangent', gl.FLOAT, 3],
             ['aBitangent', gl.FLOAT, 3],
           ],
-          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', 'tDeluxemap', 'tDepth', 'tSceneColor', null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ', 'tPlanarReflection'])),
+          ['tTexture', 'tLuminance', 'tLightmap', 'tDlight', 'tLightStyleA', 'tLightStyleB', null, 'tDepth', 'tSceneColor', null, null, null, null, null, null, 'tEnvProbes', 'tEnvProbeData', 'tScreenReflection', 'tHiZ', 'tPlanarReflection'])),
 
       // depth-only pre-pass for turbulent surface boundary (underwater fog)
       Promise.resolve(GL.CreateProgram('turbulent-depth',

@@ -162,6 +162,6 @@ void main(void) {
 
   fragColor = vec4(brushDisplayColor(color), alpha);
   fragEmissive = vec4(brushDisplayColor(emissive), alpha);
-  // the screen pass after the opaque pass swaps the probe's share for what is on screen (ScreenSpaceReflections)
+  // the screen pass swaps the probe's share for what is on screen (ScreenSpaceReflections)
   writeReflectionOutputs(reflection.rgb, reflection.a, reflectionNormal, uRoughness, vFog);
 }

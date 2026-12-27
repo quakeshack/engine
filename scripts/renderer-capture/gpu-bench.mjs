@@ -109,6 +109,30 @@ function installBench() {
   let active = null;
   let planarActive = null;
   let planarOfFrame = null;
+  let sceneStarted = false;
+
+  // the scene is timed from its first pass: the small view screen-space reflections are traced in, which is drawn before
+  // the scene's target is bound, or else that target (and always there in a build that traces them after the opaque pass)
+  const startScene = () => {
+    if (sceneStarted) {
+      return;
+    }
+
+    sceneStarted = true;
+    state.current = { colorCopies: 0, depthCopies: 0, screenReflections: 0 };
+    state.frameStart = performance.now();
+    planarOfFrame = planarActive;
+
+    if (planarActive !== null) {
+      gl.endQuery(timer.TIME_ELAPSED_EXT);
+      planarActive = null;
+    }
+
+    if (state.timing && active === null) {
+      active = gl.createQuery();
+      gl.beginQuery(timer.TIME_ELAPSED_EXT, active);
+    }
+  };
 
   PostProcess.copySceneColor = function (...args) {
     state.current.colorCopies++;
@@ -126,6 +150,10 @@ function installBench() {
   const beginPass = Frame.beginPass;
 
   Frame.beginPass = function (name, ...args) {
+    if (name === 'ssr-view') {
+      startScene();
+    }
+
     if (name === 'ssr-march') {
       state.current.screenReflections++;
     }
@@ -139,25 +167,15 @@ function installBench() {
   };
 
   PostProcess.begin = function () {
-    state.current = { colorCopies: 0, depthCopies: 0, screenReflections: 0 };
-    state.frameStart = performance.now();
-    planarOfFrame = planarActive;
-
-    if (planarActive !== null) {
-      gl.endQuery(timer.TIME_ELAPSED_EXT);
-      planarActive = null;
-    }
-
-    if (state.timing && active === null) {
-      active = gl.createQuery();
-      gl.beginQuery(timer.TIME_ELAPSED_EXT, active);
-    }
+    startScene();
 
     return begin.call(PostProcess);
   };
 
   PostProcess.end = function () {
     const result = end.call(PostProcess);
+
+    sceneStarted = false;
 
     if (active !== null) {
       gl.endQuery(timer.TIME_ELAPSED_EXT);
