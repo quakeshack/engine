@@ -3,13 +3,14 @@
 ## Status
 
 - **Plan written 2026-12-27, agreed by the developer the same day.**
-- **All four phases are done** (2026-12-28, results at the end). Nothing is left to build; the PR can be reviewed and merged.
+- **Phases 1 to 4 are done** (2026-12-28, results at the end). **Phase 5, skip the passes when nothing in view reflects, is
+  next** and the last one: design E, decision 8. The developer added it to this plan and its PR on 2026-12-28.
 - **Result:** SSR costs 4 to 4.4 ms at 4K (was 27 to 33), 3.5 to 3.7 at 1080p (was 12 to 13), about 3.5 at 720p with 4
   samples (was 6.3), 3 with water in view at 1080p (was 12). Only without MSAA at 720p it is slower than before the plan,
   by about 1 ms in `flat5-floor` and less in `glass-pane`, which stays (decision 7).
 - **Branch:** `ssr-before-scene`, created from `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
   `gl_msaa_highres`, the fixes to the capture scripts).
-- **PR:** quakeshack/engine#38 into `dev/2.0`, opened after phase 2.
+- **PR:** quakeshack/engine#38 into `dev/2.0`, opened after phase 2. Its description is that of phase 4; phase 5 has to be added.
 - **GPU runs:** ask the developer before every one (the desktop stops responding meanwhile), one at a time, short.
 
 ## Context
@@ -120,6 +121,30 @@ color += confidence * (light * reflection.a - reflection.rgb);
 `ssr-composite` and `ssr-writeback`. The old path is not kept behind a cvar: two orders of the frame would both have to
 be maintained.
 
+### E. Skip the passes when nothing in view reflects (phase 5)
+
+The small view and its passes run in every frame with `r_ssr` and `r_envprobe` on, 3 to 4 ms on a Radeon 890M, whether or not
+anything shows the result. World surfaces reflect only with a `reflectivity` in their material, and on 2026-12-28 only the
+hellwave game's `doom` and `test` materials set one.
+
+- **The question** is asked before the small view is drawn, once per frame, and stops at the first yes: does the view hold a
+  surface that takes the screen's reflection? A method of `BrushModelRenderer`, next to `collectPlanarSurfaces`, which walks the
+  same things at the same point of the frame:
+  - the opaque world: a leaf in view (`visibleLeafs`, culled by its bounds as `renderWorld` does) with a chain whose material has
+    a `reflectivity` above 0. Which leafs have one is found once per map, so that a map without any costs nothing;
+  - the world's liquids (`turbulentChains` with `reflectionOfWorldTurbulentChain` above 0) and refracting glass
+    (`transparentBatches`), as `TransparentPass.MayMarchScreen` decides, but without its "covered by a planar picture": that
+    errs on the side of running;
+  - the brush entities in view, by the materials of their chains.
+- **Models do not count** (decision 8). They take the traced result whenever something else has the passes run.
+- **Asked where:** `ScreenSpaceReflections.Render()`, as a second condition beside `wanted`. Not wanted (a cvar is off) frees the
+  targets as now; not needed keeps them, forgets the last result, and leaves `#ranThisFrame` false. `BeginOpaquePass`,
+  `PrepareForwardMarch` and `bindForwardMarch` handle that already.
+- **Turning around:** a frame that starts without a last result shows the noise of one ray per pixel, and rebuilds the average over
+  about 20 frames. So the passes go on for some frames after the last reflecting surface left the view (30 to begin with).
+- **To check in the code first:** materials with animated frames (does every frame count?), and `r_novis` and the leafs of a
+  view inside a liquid.
+
 ## Expected gain
 
 **An estimate, not a measurement.** At 1280 × 720 without MSAA:
@@ -168,12 +193,17 @@ Each phase ends with tests, typecheck and lint green, and a browser pass in soft
 4. **Measure and tune,** with the developer's go for each GPU run: 720p, 1080p and 4K, SSR on and off, flicker, liquids
    (`hw_e1m2`), then the final numbers in the docs. The loss at 720p without MSAA (results of phase 3) needs an answer:
    profile it first (`BENCH_PROFILE=1`). PR. *Done: decision 7.*
+5. **Skip the passes when nothing in view reflects** (E). Measure first what a map without reflecting materials pays
+   (`start` or a LibreQuake map) and afterwards that `hw_doom` pays no more than before, CPU time of the question included.
+   Then update the PR's description.
 
 ## Documentation
 
 - `docs/reflections.md`: the screen pass, the outputs, costs, `r_ssr_debug` (phases 2 and 3), numbers (phase 4).
 - `docs/frame-profiling.md`: the sections of `screen-space reflections` (phases 2 and 3).
 - `docs/shader-chunks.md`: the new chunk, users of the changed ones (phases 1 to 3).
+- Phase 5: `docs/reflections.md` (when the passes run, costs, models), `docs/frame-profiling.md` ("all of it runs whether or not
+  something in view reflects" is no longer true).
 - `docs/refraction.md`: only where it mentions the picture (phase 3).
 - JSDoc of `ScreenSpaceReflections`, `PostProcess`, `RenderTarget`, `Lightmaps`.
 
@@ -184,6 +214,9 @@ Each phase ends with tests, typecheck and lint green, and a browser pass in soft
 - `shader-library.test.ts`: `brush` stays within 16 samplers (15 since phase 1); `lightmaps.test.ts` and
   `default-textures.test.ts`: the layers and the `r_fullbright` fallback.
 - `post-process-surface-outputs.test.ts` and the optional attachments in `render-target.test.ts` go with what they test.
+- Phase 5: nothing runs without a reflecting surface in view, or with a model alone; each kind of surface turns the passes on; they
+  go on for the frames after, and the last result is not used after a pause. Browser: turning toward and away from a reflecting
+  floor, a map without reflecting materials, water, glass.
 - Browser: `flat5-floor`, `glass-pane`, `metal-a`, water, the view model, `r_ssr_debug`, before and after.
 
 ## Decisions
@@ -214,6 +247,9 @@ Taken while implementing:
    where the small view is as large as the scene, and only avoidable by keeping the old order beside the new one, which D
    rules out. With the default 4 samples the new order wins there too, and `r_ssr_rows 270` takes the loss away
    (`docs/reflections.md` says so).
+8. (Phase 5, agreed by the developer on 2026-12-28) A model alone does not have the passes run. SSR changed 9% of the pixels
+   around a player model by more than 2 of 255 levels, and 77% of a reflecting floor. Models count nowhere else: with the
+   passes off they keep their probe's reflection.
 
 ## Results
 
@@ -424,8 +460,8 @@ Not checked: another GPU than the Radeon 890M.
 **Docs:** `reflections.md` (costs, flicker, `r_ssr_rows`), `browser-verification.md` (how long `motion.mjs` takes at full size,
 comparing masks).
 
-**Left open**, none of it part of this plan:
+**Left open:**
 
 - All passes run whether or not something in view reflects (as before the plan). A map without reflecting materials or
-  liquids pays the 3 to 4 ms for nothing. The developer wants this next, as a plan of its own.
+  liquids pays the 3 to 4 ms for nothing. This is phase 5 now.
 - The navmesh of `hw_doom` is out of date and rebuilt on every load.
