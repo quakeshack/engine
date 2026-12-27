@@ -335,7 +335,10 @@ CAPTURE_GAME=hellwave node scripts/renderer-capture/motion.mjs \
   `<mask>-mask-<mode>-first.png`. The frames of a mode are kept (in 16 bits) until its four runs are done.
 - **Step size matters.** SSR's flicker is a crawl under sub-texel motion: on `ssr-walk` at full size it adds +0.118 (13%)
   in the SSR mask at `MOTION_UNITS=0.25`, but only +0.03 at 1 and 3 units a frame. Judge SSR
-  at 0.25 and full size.
+  at 0.25 and full size. When two builds change different pixels, their SSR masks differ and so do the means in them:
+  compare the mean of the whole picture then.
+- **Full size is slow.** Reading back 80 steps at 960 × 600 takes a bit over two minutes for the four settings of one mode,
+  1920 × 1080 more than four (2026-12-28, Radeon 890M). Shorten the path for a larger size; about 30 steps gave the same picture.
 - **Read the numbers as a difference.** Detail sliding past the camera (textures, edges) gives every run a floor,
   about 3 on average at quarter size on `ssr-walk`, with no layer involved. What a layer adds is the difference of
   two runs: the report prints it for SSR (`ssr minus no ssr`, per cell, in `motion.json` as `layers`); the probe
