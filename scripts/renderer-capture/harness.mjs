@@ -254,7 +254,9 @@ export function collectConsoleLog(page) {
 }
 
 /**
- * Opens the client of the game `GAME` names and waits until it is up, then 3 seconds more.
+ * Opens the client of the game `GAME` names and waits until it is up, then 3 seconds more. Fails when the build has no
+ * `Camera.UpdateView`, which every script hooks to place the camera: a hook on a name the engine no longer calls does
+ * nothing, and every view is then taken in the direction the player spawned in.
  * @param {import('playwright').Page} page The page.
  * @param {number} port Where `startServer` serves the build.
  * @param {{ serverThread: boolean }} options Whether the page runs its server in-thread (`?serverthread`), which
@@ -269,6 +271,11 @@ export async function openClient(page, port, { serverThread }) {
 
   await page.goto(`http://127.0.0.1:${port}/${query.length > 0 ? `?${query.join('&')}` : ''}`, { waitUntil: 'load' });
   await page.waitForFunction(isReady, null, { timeout: 60000 });
+
+  if (!(await page.evaluate(() => window.engine.Camera?.UpdateView instanceof Function))) {
+    throw new Error('the build has no Camera.UpdateView, the scripts of this folder cannot place the camera');
+  }
+
   await page.waitForTimeout(3000);
 }
 

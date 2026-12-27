@@ -373,6 +373,16 @@ CAPTURE_GAME=<mod> BENCH_MSAA=4,0 node scripts/renderer-capture/gpu-bench.mjs \
 - Every setting is measured `BENCH_ROUNDS` times (default 2) at every view. The table shows the range, which is the
   noise of that row: on an integrated GPU about 0.1 to 0.2 ms at MSAA 4, more at MSAA 0 (measured on 2026-10-31 on
   `views/hw_doom-glass.json`, the GPU's model not recorded). A smaller difference between two builds is not a result.
+- `BENCH_VIEWPORT=3840x2160` measures at another size than 1920 × 1080 (with the samples `BENCH_MSAA` says:
+  `gl_msaa_highres`, which lowers them for players above 2560 × 1440, is set to 0), `BENCH_FRAMES=60` takes fewer frames per sample
+  (a frame at 4K is several times as long), and `BENCH_PROFILE=1` adds the table of `r_profile` for every setting and
+  view to `results.json`, which says what pass a difference comes from. At 4K on an integrated GPU the answers of its
+  timer queries come too late for that table: rows of 0 and a total of `gpu -` mean nothing was measured, and a total far
+  from the scene time says the same (measured on 2026-12-27, Radeon 890M). Take the passes from a 1080p run there.
+  The first setting of a view can come out far too low as well: list one twice and ignore the first, and compare each
+  table's total with the scene time before trusting its rows.
+- The timer answers dozens of frames late, so every frame carries the sample it was drawn for. The `s` count next to a
+  time (screen-space reflection passes) tells whether a row shows the setting it is labeled with.
 - **It runs the GPU flat out, so one run at a time.** A notebook heats up within minutes: `BENCH_MSAA=4` and the default
   rounds take about two (measured on 2026-10-31, hardware not recorded). Do not run two builds at once, and do not
   script screenshot sweeps on the real GPU (a sweep of 90 angles per view at 1080p with two builds running made a notebook unresponsive). A pixel comparison of a few

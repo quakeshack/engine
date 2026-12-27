@@ -91,9 +91,9 @@ function installAdapter() {
   window.__capture.camera_override = null;
 
   const hookOwner = engine.Camera;
-  const original = hookOwner.UpdateViewVectors;
+  const original = hookOwner.UpdateView;
 
-  hookOwner.UpdateViewVectors = function () {
+  hookOwner.UpdateView = function () {
     const override = window.__capture.camera_override;
 
     if (override !== null) {

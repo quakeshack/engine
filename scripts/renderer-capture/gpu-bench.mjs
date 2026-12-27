@@ -13,6 +13,10 @@
  *   `DEDICATED_PORT` overrides its port (default 3000), `CAPTURE_GAME` names the mod, `id1` when left out.
  * - `BENCH_MSAA` is a comma-separated list of `gl_msaa` values (default `4`), `BENCH_ROUNDS` how often every setting is
  *   measured at a view (default 2): the spread between rounds is the noise a difference has to beat.
+ * - `BENCH_VIEWPORT=<width>x<height>` is the size of the page (default `1920x1080`), `BENCH_FRAMES` how many frames a
+ *   sample is the median of (default 120): fewer keep a run at a high resolution short.
+ * - `BENCH_PROFILE=1` also reads the time of every section of the frame (`r_profile`) for each setting, after the rounds
+ *   of a view, into `results.json`: which pass a difference comes from. Not reliable where frames take very long (4K).
  *
  * The page runs its server in-thread (`?serverthread`) because the player has to stand at the view: the server sends
  * the entities around the player, so a camera moved on the client alone sees the map without its brush entities.
@@ -27,15 +31,33 @@ import { chromiumArguments, createConsole, loadMapInNoclip, openClient, parseArg
 
 const { values: [distDir, benchFile, outDir], port } = parseArguments('gpu-bench.mjs', ['<distDir>', '<benchFile>', '<outDir>'], 3121);
 
-const VIEWPORT = { width: 1920, height: 1080 };
+const VIEWPORT = parseViewport(process.env.BENCH_VIEWPORT ?? '1920x1080');
+const BOOT_VIEWPORT = { width: 960, height: 540 };
 const MSAA_VALUES = (process.env.BENCH_MSAA ?? '4').split(',');
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 2);
+const PROFILE = process.env.BENCH_PROFILE === '1';
 
 // frames that are left out after a change of setting or view, and frames a sample is the median of
 const SETTLE_FRAMES = 12;
-const SAMPLE_FRAMES = 120;
+const PROFILE_LATENCY_FRAMES = 40;
+const SAMPLE_FRAMES = Number(process.env.BENCH_FRAMES ?? 120);
 
 const bench = JSON.parse(fs.readFileSync(benchFile, 'utf8'));
+
+/**
+ * Reads a page size.
+ * @param {string} text `<width>x<height>`.
+ * @returns {{ width: number, height: number }} The size.
+ */
+function parseViewport(text) {
+  const match = /^(\d+)x(\d+)$/.exec(text);
+
+  if (match === null) {
+    throw new Error(`BENCH_VIEWPORT is "${text}", not <width>x<height>`);
+  }
+
+  return { width: Number(match[1]), height: Number(match[2]) };
+}
 
 /**
  * Hooks the frame inside the page: a timer query from `PostProcess.begin` to `end`, the copies and screen-space
@@ -52,7 +74,11 @@ function installBench() {
     renderer: debug !== null ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : 'unknown',
     timer: timer !== null,
     camera: null,
+    // whether the scene is timed here; off while `r_speeds` runs timer queries of its own
+    timing: true,
     frames: [],
+    // counts the samples: a timer query answers dozens of frames late, so a frame says which sample it was drawn for
+    sampleId: 0,
     current: { colorCopies: 0, depthCopies: 0, screenReflections: 0 },
   };
 
@@ -63,16 +89,16 @@ function installBench() {
   }
 
   const hookOwner = Camera;
-  const updateViewVectors = hookOwner.UpdateViewVectors;
+  const updateView = hookOwner.UpdateView;
 
   // FirstPersonView.CalcRefdef runs before the view vectors are derived, so setting the view here wins over it
-  hookOwner.UpdateViewVectors = function () {
+  hookOwner.UpdateView = function () {
     if (state.camera !== null) {
       Camera.refdef.vieworg.setTo(...state.camera.origin);
       Camera.refdef.viewangles.setTo(...state.camera.angles);
     }
 
-    return updateViewVectors.call(hookOwner);
+    return updateView.call(hookOwner);
   };
 
   const begin = PostProcess.begin;
@@ -104,7 +130,7 @@ function installBench() {
       state.current.screenReflections++;
     }
 
-    if (name === 'planar-reflection' && planarActive === null && active === null) {
+    if (state.timing && name === 'planar-reflection' && planarActive === null && active === null) {
       planarActive = gl.createQuery();
       gl.beginQuery(timer.TIME_ELAPSED_EXT, planarActive);
     }
@@ -122,7 +148,7 @@ function installBench() {
       planarActive = null;
     }
 
-    if (active === null) {
+    if (state.timing && active === null) {
       active = gl.createQuery();
       gl.beginQuery(timer.TIME_ELAPSED_EXT, active);
     }
@@ -135,7 +161,7 @@ function installBench() {
 
     if (active !== null) {
       gl.endQuery(timer.TIME_ELAPSED_EXT);
-      pending.push({ query: active, planar: planarOfFrame, frame: { ...state.current, cpu: performance.now() - state.frameStart } });
+      pending.push({ query: active, planar: planarOfFrame, frame: { ...state.current, sampleId: state.sampleId, cpu: performance.now() - state.frameStart } });
       active = null;
       planarOfFrame = null;
     }
@@ -172,6 +198,67 @@ function pinCamera(view) {
 }
 
 /**
+ * Waits until the page has drawn some frames. Runs in the page.
+ * @param {number} count How many.
+ */
+async function waitFrames(count) {
+  for (let i = 0; i < count; i++) {
+    await new Promise((resolve) => {
+      requestAnimationFrame(resolve);
+    });
+  }
+}
+
+/**
+ * Sets console variables in the page, each one read back. Typing them (`createConsole`) takes seconds per variable,
+ * several times what a sample takes. Runs in the page; `gl_msaa` is a variable at hand, for its class.
+ * @param {string[]} commands Lines of `<cvar> <value>`.
+ */
+function setCvars(commands) {
+  const Cvar = window.engine.PostProcess.msaa.constructor;
+
+  for (const command of commands) {
+    const [name, value] = command.trim().split(/\s+/);
+
+    if (Cvar.FindVar(name) === null) {
+      throw new Error(`${name} is no console variable`);
+    }
+
+    Cvar.Set(name, value);
+
+    if (Cvar.FindVar(name).string !== value) {
+      throw new Error(`${name} is "${Cvar.FindVar(name).string}" after setting it to "${value}"`);
+    }
+  }
+}
+
+/**
+ * Reads the table of `r_profile`: the bench's own queries stop, `r_speeds 2` measures a few of its windows, and then the
+ * bench times the scene again.
+ * @returns {Promise<string[]>} The lines of the table.
+ */
+async function readProfile() {
+  await page.evaluate(() => {
+    window.__bench.timing = false;
+  });
+  await page.waitForTimeout(500);
+  await page.evaluate(setCvars, ['r_speeds 2']);
+  // the queries of the first frames answer late: the table is read once whole windows of half a second hold answers
+  await page.evaluate(waitFrames, PROFILE_LATENCY_FRAMES);
+  await page.waitForTimeout(1200);
+
+  const lines = await enter('r_profile');
+
+  await page.evaluate(setCvars, ['r_speeds 0']);
+  await page.waitForTimeout(500);
+  await page.evaluate(() => {
+    window.__bench.timing = true;
+  });
+
+  return lines;
+}
+
+/**
  * Measures the frames that follow. Runs in the page.
  * @param {{ settle: number, frames: number }} counts How many frames to leave out and how many to take.
  * @returns {Promise<{ gpu: number, planar: number, cpu: number, colorCopies: number, depthCopies: number, screenReflections: number }>}
@@ -194,10 +281,13 @@ async function sample({ settle, frames }) {
   let left = settle;
 
   await waitUntil(() => left-- <= 0);
+  state.sampleId++;
   state.frames.length = 0;
-  await waitUntil(() => state.frames.length >= frames);
+  const ofSample = () => state.frames.filter((frame) => frame.sampleId === state.sampleId);
 
-  const taken = state.frames.slice();
+  await waitUntil(() => ofSample().length >= frames);
+
+  const taken = ofSample();
 
   return {
     gpu: median(taken.map((frame) => frame.gpu)),
@@ -225,8 +315,9 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const server = await startServer(distDir, port);
 const browser = await chromium.launch({ args: chromiumArguments(true) });
-const page = await browser.newPage({ viewport: VIEWPORT });
-const { enter, setCvar, applySetting } = createConsole(page);
+// booting and typing commands wait for frames, so that part runs at a small size
+const page = await browser.newPage({ viewport: BOOT_VIEWPORT });
+const { enter } = createConsole(page);
 const pageErrors = [];
 
 page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -247,11 +338,29 @@ if (/swiftshader|llvmpipe/i.test(renderer)) {
 }
 
 await loadMapInNoclip(page, enter, bench.map);
+await page.setViewportSize(VIEWPORT);
 
 const results = [];
 
+/**
+ * Writes what was measured so far, after every view: a run that is stopped keeps the views it finished.
+ */
+async function saveResults() {
+  const scene = await page.evaluate(() => {
+    const { width, height, msaaSamples } = window.engine.PostProcess;
+
+    return { width, height, msaaSamples };
+  });
+
+  fs.writeFileSync(path.join(outDir, 'results.json'), JSON.stringify({ renderer, map: bench.map, viewport: VIEWPORT, scene, rounds: ROUNDS, results, pageErrors: pageErrors.slice(0, 20) }, null, 2));
+}
+
+// gl_msaa_highres would lower the samples of a large page; a build from before 2026-12-27 does not have it
+const limitsSamples = await page.evaluate(() => Boolean(window.engine.PostProcess.msaaHighResolution));
+const unlimitedSamples = limitsSamples ? ['gl_msaa_highres 0'] : [];
+
 for (const msaa of MSAA_VALUES) {
-  await setCvar('gl_msaa', msaa);
+  await page.evaluate(setCvars, [`gl_msaa ${msaa}`, ...unlimitedSamples]);
   await page.waitForTimeout(1000);
 
   for (const view of bench.views) {
@@ -271,7 +380,7 @@ for (const msaa of MSAA_VALUES) {
 
     for (let round = 0; round < ROUNDS; round++) {
       for (const setting of bench.settings) {
-        await applySetting(setting.commands);
+        await page.evaluate(setCvars, setting.commands);
 
         const measured = await page.evaluate(sample, { settle: SETTLE_FRAMES, frames: SAMPLE_FRAMES });
         const entry = row.settings[setting.name];
@@ -285,6 +394,13 @@ for (const msaa of MSAA_VALUES) {
       }
     }
 
+    if (PROFILE) {
+      for (const setting of bench.settings) {
+        await page.evaluate(setCvars, setting.commands);
+        row.settings[setting.name].profile = await readProfile();
+      }
+    }
+
     await page.screenshot({ path: path.join(outDir, `msaa${msaa}-${view.name}.png`) });
     await enter('pause');
 
@@ -294,12 +410,9 @@ for (const msaa of MSAA_VALUES) {
     }
 
     results.push(row);
+    await saveResults();
   }
 }
-
-const samples = await page.evaluate(() => window.engine.PostProcess.msaaSamples);
-
-fs.writeFileSync(path.join(outDir, 'results.json'), JSON.stringify({ renderer, map: bench.map, viewport: VIEWPORT, rounds: ROUNDS, msaaSamples: samples, results, pageErrors: pageErrors.slice(0, 20) }, null, 2));
 
 const names = bench.settings.map((setting) => setting.name);
 

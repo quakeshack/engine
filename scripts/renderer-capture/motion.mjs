@@ -183,9 +183,9 @@ function installMotion({ pinnedTime, scale }) {
   };
 
   // The override applies inside Prepare only: the probe baker moves the camera through the same call for its faces.
-  const updateViewVectors = Camera.UpdateViewVectors;
+  const updateView = Camera.UpdateView;
 
-  Camera.UpdateViewVectors = function () {
+  Camera.UpdateView = function () {
     const { override, weapon } = state;
 
     if (state.inPrepare && override !== null) {
@@ -193,18 +193,18 @@ function installMotion({ pinnedTime, scale }) {
       Camera.refdef.viewangles.setTo(...override.angles);
     }
 
-    const result = updateViewVectors.call(Camera);
-    const viewent = state.clientState.viewent;
+    const result = updateView.call(Camera);
+    const viewmodel = state.clientState.viewmodelEntity;
 
     // the weapon is calculated from the player's position, which a paused game does not do and a moved camera is not
     // at: it is carried rigidly with the camera, as it was when the walk started
-    if (state.inPrepare && override !== null && weapon !== null && viewent !== null) {
+    if (state.inPrepare && override !== null && weapon !== null && viewmodel !== null) {
       const { vieworg, viewangles } = Camera.refdef;
 
       for (let axis = 0; axis < 3; axis++) {
-        viewent.origin[axis] = vieworg[axis]
+        viewmodel.origin[axis] = vieworg[axis]
           + Camera.vpn[axis] * weapon.forward + Camera.vright[axis] * weapon.right + Camera.vup[axis] * weapon.up;
-        viewent.angles[axis] = viewangles[axis] + weapon.angles[axis];
+        viewmodel.angles[axis] = viewangles[axis] + weapon.angles[axis];
       }
     }
 
@@ -285,20 +285,20 @@ async function captureWeapon(view) {
     state.resolve = resolve;
   });
 
-  const viewent = state.clientState.viewent;
+  const viewmodel = state.clientState.viewmodelEntity;
 
-  if (viewent === null || viewent.model === null) {
+  if (viewmodel === null || viewmodel.model === null) {
     return { weapon: false };
   }
 
-  const delta = [0, 1, 2].map((axis) => viewent.origin[axis] - Camera.refdef.vieworg[axis]);
+  const delta = [0, 1, 2].map((axis) => viewmodel.origin[axis] - Camera.refdef.vieworg[axis]);
   const along = (vector) => delta[0] * vector[0] + delta[1] * vector[1] + delta[2] * vector[2];
 
   state.weapon = {
     forward: along(Camera.vpn),
     right: along(Camera.vright),
     up: along(Camera.vup),
-    angles: [0, 1, 2].map((axis) => viewent.angles[axis] - Camera.refdef.viewangles[axis]),
+    angles: [0, 1, 2].map((axis) => viewmodel.angles[axis] - Camera.refdef.viewangles[axis]),
   };
 
   return { weapon: true };
