@@ -17,7 +17,7 @@ const float SSR_MAX_DISTANCE = 2048.0;
 const float SSR_THICKNESS = 32.0;
 // Share of the screen next to its edges over which a hit fades into the probe.
 const float SSR_EDGE_FADE = 0.1;
-// A hit less than this many pixels from the plane of the surface the ray left is that surface, not something in front
+// A hit less than this many texels of the pyramid from the plane of the surface the ray left is that surface, not something in front
 // of it: a floor seen at a grazing angle reads up to about a pixel's size (in height, at any angle) closer than it is,
 // and a ray rising just above it would count as behind it.
 const float SSR_PLANE_TEXELS = 2.0;
@@ -41,10 +41,10 @@ vec3 liftAboveFace(vec3 direction, vec3 faceNormal) {
  * short of the far one or has gone SSR_MAX_DISTANCE, whichever is first.
  * @param origin Where it starts, world space, in front of the camera.
  * @param direction Where it goes, unit length.
- * @param size The size of the scene.
+ * @param size The size of the pyramid the ray is traced through: its lengths are in texels of level 0.
  * @param start Receives its start, from viewToScreen.
  * @param delta Receives its end minus its start.
- * @returns How many pixels it covers along the longer axis; under 1 it goes nowhere on the screen.
+ * @returns How many texels it covers along the longer axis; under 1 it goes nowhere on the screen.
  */
 float screenRay(vec3 origin, vec3 direction, vec2 size, out vec3 start, out vec3 delta) {
   vec3 startView = worldToView(origin, uViewOrigin, uViewAngles);

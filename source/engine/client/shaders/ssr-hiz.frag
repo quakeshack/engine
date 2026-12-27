@@ -4,8 +4,8 @@ precision highp int;
 precision highp sampler2D;
 
 // The depth pyramid screen-space reflections are traced through (ScreenSpaceReflections.ts). Level 0 is the scene's
-// depth as the depth buffer holds it (window depth, which a ray's projection interpolates linearly across the screen);
-// each level above holds the nearest of the 2 × 2 texels below it, and of a third column or row where the level below
+// depth as the depth buffer holds it (window depth, which a ray's projection interpolates linearly across the screen),
+// the nearest of the pixels each texel covers where the pyramid is smaller than the scene (r_ssr_rows); each level above holds the nearest of the 2 × 2 texels below it, and of a third column or row where the level below
 // has an odd size, so a texel of level L stands for 2^L × 2^L texels of level 0 (the last one of a row or column for
 // what is left up to the edge).
 
@@ -15,7 +15,32 @@ out vec4 fragDepth;
 uniform sampler2D tSource;
 // 0 to fill level 0 from the scene's depth, 1 to halve the level below.
 uniform int uHalve;
+// The size of level 0.
+uniform ivec2 uTargetSize;
 #include "scene-readback.glsl"
+
+// Which of the scene's pixels a texel of level 0 covers. In whole numbers, so a pyramid that does not divide the scene
+// evenly still covers all of it, and a point at a share of the scene lies at the same share of the pyramid.
+
+/**
+ * @param texel A texel of the grid.
+ * @param gridSize The size of the grid.
+ * @param sceneSize The size of the scene.
+ * @returns The first pixel the texel covers.
+ */
+ivec2 gridTexelStart(ivec2 texel, ivec2 gridSize, ivec2 sceneSize) {
+  return texel * sceneSize / gridSize;
+}
+
+/**
+ * @param texel A texel of the grid.
+ * @param gridSize The size of the grid.
+ * @param sceneSize The size of the scene.
+ * @returns The pixel after the last one the texel covers, some of it or all.
+ */
+ivec2 gridTexelEnd(ivec2 texel, ivec2 gridSize, ivec2 sceneSize) {
+  return ((texel + 1) * sceneSize + gridSize - 1) / gridSize;
+}
 
 /**
  * @param texel A texel of the level below, clamped to it.
@@ -30,10 +55,22 @@ void main(void) {
 
   // one value per draw: the whole pass takes the same side
   if (uHalve == 0) {
-    float depth = texelFetch(tSource, texel, 0).r;
+    ivec2 sceneSize = textureSize(tSource, 0);
+    ivec2 start = gridTexelStart(texel, uTargetSize, sceneSize);
+    ivec2 end = gridTexelEnd(texel, uTargetSize, sceneSize);
+    float nearestDrawn = 1.0;
 
-    // nothing a ray through the world meets is on the view model: it counts as far
-    fragDepth = vec4(mix(1.0, depth, step(VIEW_MODEL_DEPTH_FAR, depth)));
+    // the size of the grid is the same for the whole pass: every fragment reads as many pixels, give or take one row
+    for (int y = start.y; y < end.y; y++) {
+      for (int x = start.x; x < end.x; x++) {
+        float depth = texelFetch(tSource, ivec2(x, y), 0).r;
+
+        // nothing a ray through the world meets is on the view model: it counts as far
+        nearestDrawn = min(nearestDrawn, mix(1.0, depth, step(VIEW_MODEL_DEPTH_FAR, depth)));
+      }
+    }
+
+    fragDepth = vec4(nearestDrawn);
     return;
   }
 

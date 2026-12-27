@@ -95,6 +95,8 @@ export class RendererCvars {
 
   /** `r_ssr`: whether what reflects shows what is on screen, with the reflection probe where the ray misses. */
   ssr: Cvar = null!;
+  /** `r_ssr_rows`: most rows screen-space reflections are traced at; a scene of twice as many or fewer is traced at half its size. */
+  ssrRows: Cvar = null!;
   /** `r_ssr_debug`: shows a stage of the screen pass over opaque surfaces instead of the picture, see `docs/reflections.md`. */
   ssrDebug: Cvar = null!;
 
@@ -192,6 +194,7 @@ export class RendererCvars {
     this.refractionDistance = new Cvar('r_refraction_distance', '1024', Cvar.FLAG.ARCHIVE, 'Distance in units up to which liquids and glass refract, fading out before it; farther ones are blended, which saves a copy of the scene. 0 = no limit.');
 
     this.ssr = new Cvar('r_ssr', '1', Cvar.FLAG.ARCHIVE, 'Screen-space reflections: what reflects shows what is on screen where its reflected ray meets it, the reflection probe elsewhere. 0 = probe only.');
+    this.ssrRows = new Cvar('r_ssr_rows', '360', Cvar.FLAG.ARCHIVE, 'Screen-space reflections: most rows of pixels they are traced at, never more than half the picture\'s. Fewer are faster and softer.', { min: 90, max: 2160, integer: true });
     this.ssrDebug = new Cvar('r_ssr_debug', '0', Cvar.FLAG.CHEAT, 'Screen-space reflection debugging on opaque surfaces: 1 = how much the screen replaces the probe (white: all of it), 2 = the screen\'s reflection alone, 3 = where the rays hit, as screen coordinates in red and green.', { min: 0, max: 3, integer: true });
     this.planarReflections = new Cvar('r_planar_reflections', '1', Cvar.FLAG.ARCHIVE, 'Planar reflections: most planes a frame renders the mirrored scene for (reflecting liquids, and mirrors and glass with mirrorDistort), the ones that cover the most of the screen first; the others reflect their probe. 0 = none.', { min: 0, max: 4, integer: true });
     this.refractReflectScale = new Cvar('r_refractreflect_scale', '0.5', Cvar.FLAG.ARCHIVE, 'Size of the picture of a planar reflection as a share of the scene\'s.', { min: 0.125, max: 1 });

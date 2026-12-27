@@ -450,11 +450,16 @@ reflection and surface outputs, below). `ScreenSpaceReflections.Run()` (from `R.
 first (`PostProcess.resolveSurfaceOutputs()`: color, emissive, the two outputs and depth; the outputs are not resolved
 again at the end of the frame, nothing draws into them after the opaque pass).
 
-- **Depth pyramid** (`ssr-hiz.frag`): an R32F texture with every mip level, level 0 the scene's window depth at full
-  resolution, each level above the nearest of the 2 × 2 texels below (and of a third row or column where the level below
+- **Resolution** (`r_ssr_rows`, default 360): the march, the temporal pass and the picture liquids and glass read are
+  half the scene's size, but never more than `r_ssr_rows` rows, at the scene's proportions; the depth pyramid is twice
+  that and at most the scene's size. So their cost stops growing with the screen: a 1080p scene is marched at 640 × 360,
+  a 4K one too. The shaders take how many pixels a texel covers from the sizes, any ratio
+  works. The composite and the write-back stay at full resolution, so the outline of what reflects is sharp.
+- **Depth pyramid** (`ssr-hiz.frag`): an R32F texture with every mip level, level 0 the nearest window depth of the
+  scene's pixels each texel covers (one each where the pyramid is as large as the scene), each level above the nearest of the 2 × 2 texels below (and of a third row or column where the level below
   has an odd size). The view model (depth below 0.3, `gl.depthRange(0, 0.3)`) counts as far. A level is drawn while the
   texture's base and top level are the one below, so no draw samples the level it writes.
-- **March** (`ssr-march.frag`, half resolution): of each 2 × 2 block the pixel that reflects the most (the largest
+- **March** (`ssr-march.frag`): of the 2 × 2 pixels in the middle of a texel the one that reflects the most (the largest
   weight in the reflection output; not the view model, not what nothing drew) traces one ray. A smooth surface traces its
   mirror direction, a rough one a direction drawn from its GGX lobe (visible normals, Heitz 2018; the lobe's tail past
   70% left out, Stachowiak 2015), another one each frame (interleaved gradient noise stepped by the golden ratio). The
@@ -464,10 +469,10 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   looked at a level up, else a level down), up to 64 steps and 2048 units. At level 0 it hits where it reaches the
   depth, unless it is more than `SSR_THICKNESS` (32 units) behind it (it passed behind something thin) or the point lies
   on the plane it left (within two texels). The light at the hit is this frame's opaque color with gamma and fog taken
-  out (`include/display-color.glsl`) and the glow added again at `r_envprobe_emissive`, as a probe holds it.
+  out (`include/display-color.glsl`), averaged from four reads spread over as many pixels as a texel covers, and the glow added again at `r_envprobe_emissive`, as a probe holds it.
   **Confidence** fades toward the screen's edges (the last 10%), toward the end of the ray, for rays toward the eye,
   with how deep behind the depth the hit was and with the fog at the hit; a miss has none.
-- **Temporal pass** (`ssr-resolve.frag`, half resolution, two targets that take turns): the march's light × confidence
+- **Temporal pass** (`ssr-resolve.frag`, the march's resolution, two targets that take turns): the march's light × confidence
   and confidence are blended with the last result, which keeps 95% (about twenty frames). The last result is read where the
   reflection appeared last frame: the point a reflection shows lies the hit's distance beyond the surface along the line
   of sight (its mirror image), projected with last frame's camera, so a camera that only turns reads exactly the same
@@ -475,8 +480,9 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   what moved or was uncovered does not linger, and both are weighted by 1 / (1 + luminance) (Karis 2014). A pixel whose
   ray hits half the time ends with half the confidence: a hit that comes and goes is averaged, not switched, so it does
   not flicker while the camera turns. Nothing is kept after a map change, a resize or a frame the pass did not run.
-- **Composite** (`ssr-composite.frag`, full resolution, into a texture of its own): the half-resolution result is
-  upsampled bilinearly from the texels of the same surface (depth within 5%). Where a pixel reflects, the color's gamma
+- **Composite** (`ssr-composite.frag`, full resolution, into a texture of its own): the march's result is
+  upsampled bilinearly from the texels of the same surface (depth within 27 / rows of the march: 5% at 540 rows, 7.5% at
+  360, since the fewer rows, the more of a receding floor lies between two of them). Where a pixel reflects, the color's gamma
   and fog are taken out, the probe's part (the reflection output) is swapped for the screen's at the same weight in
   proportion to the confidence, `lit + confidence × (screen × weight − reflection)`, and gamma and fog put back. Pixels
   that reflect nothing, the view model (it keeps its probe: it is drawn with a projection of its own) and what nothing
@@ -496,7 +502,13 @@ again at the end of the frame, nothing draws into them after the opaque pass).
 - **Cost:** `r_speeds 2` shows the pass's sections under `screen-space reflections` (`resolve`, `depth pyramid`,
   `march`, `temporal`, `composite`, `write-back`). Measured at 1080p on an integrated GPU (Radeon 890M, 2026-12-15),
   the five draws take 1.6 to 3.4 ms (the march up to 1.5 ms of it); a multisampled scene adds the resolve before them,
-  2.5 to 4.1 ms at `gl_msaa 4`, on top of what the outputs cost the opaque pass (below).
+  2.5 to 4.1 ms at `gl_msaa 4`, on top of what the outputs cost the opaque pass (below). That was at half resolution,
+  before `r_ssr_rows`. At 3840 × 2160 and half resolution (2026-12-27, the same GPU, two places in the hellwave game's
+  `hw_doom`), all of SSR, outputs included, took 54 to 55 ms at `gl_msaa 4`, 37 to 39 at 2 and 21 to 26 without MSAA.
+  With the cap, the scene took (same day and GPU, two other places in `hw_doom`, `gl_msaa_highres 2`) 49 and 57 ms at
+  360 rows, 54 and 60 at 540, 56 and 75 at 1080 (half resolution), and 17 and 29 without SSR, which leaves about 30 ms
+  that the rows do not touch: the outputs, the resolve and the full-resolution passes. The build before the cap and the
+  sample limit took 84 and 108. At 1080p, 360 rows save 0 to 2 ms over 540.
 - **What the opaque pass writes for the screen pass:** while SSR is on (`r_ssr`, `r_envprobe`, float
   targets), the scene has two more color attachments, `PostProcess.reflectionTexture` (RGBA8 as the color: the
   reflection the color holds, as the shader added it before gamma and fog, so already weighted; in alpha that weight,
@@ -513,7 +525,8 @@ again at the end of the frame, nothing draws into them after the opaque pass).
   WebGL 2 cannot read one sample of a multisampled buffer). **Cost:** with MSAA 4 every pass over them is
   milliseconds, which is why they are RGBA8 and never cleared (RGBA16F and a clear every frame cost about twice as
   much). Measured on 2026-12-15 with `gpu-bench.mjs` at 1920 × 1080 on a Radeon 890M: about 5 ms of GPU time a frame
-  at `gl_msaa 4` (the writes of the opaque pass and the resolve), 0.25 to 0.45 ms without MSAA. With `r_ssr 0` they
+  at `gl_msaa 4` (the writes of the opaque pass and the resolve), 0.25 to 0.45 ms without MSAA. A picture of more than
+  2560 × 1440 pixels takes at most `gl_msaa_highres` samples (default 2, `0` = no limit) for that reason. With `r_ssr 0` they
   are released and nothing is drawn into them.
 
 ### The forward march (liquids and glass)
@@ -528,10 +541,11 @@ depth pyramid of this frame.
   either, unless the planar reflection of the plane it lies on is all of its reflection this frame), at most once a
   frame and only in a frame the
   screen pass ran. It is the opaque scene after the screen pass's composite (without MSAA the scene's color holds it
-  already; under MSAA the composite's own texture is read too), halved into an RGBA16F texture with every mip level
+  already; under MSAA the composite's own texture is read too), at the march's size in an RGBA16F texture with every mip level
   (each made from the one below with the planar pictures' 13-tap downsample, `ssr-downsample.frag`, see "The blur"),
   in the units of the probes (gamma and fog taken out, the glow added again at `r_envprobe_emissive`, so a lamp reflects
-  as bright as in a probe). The four pixels are averaged weighted by 1 / (1 + luminance) (Karis), so one bright speck (a
+  as bright as in a probe). Four reads spread over the pixels of a texel, each filtered between its
+  neighbors (at half resolution: the four pixels), are averaged weighted by 1 / (1 + luminance) (Karis), so one bright speck (a
   lamp's texel, a highlight) cannot own its texel and every level above it, and its reflection does not blink with each
   sub-pixel move of the camera. In alpha, how far a texel can be trusted: the share of its pixels that something drew
   (not the view model, not the void) and that fog does not hide. The color is premultiplied by it, so a level above
@@ -554,7 +568,7 @@ depth pyramid of this frame.
   before their Fresnel (`turbulent.frag`).
 - **Blur:** a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe: a cone by
   roughness and traveled distance (`REFLECTION_CONE_SPREAD`, which the planar picture's blur shares) picks the level,
-  a texel of the picture being two pixels. The
+  measured in texels of the picture. The
   cone is never narrower than the pixel's own footprint (`ssrPixelSpread`, how far the reflected directions of
   neighboring pixels point apart, from derivatives): on a wavy liquid one pixel's rays cover a wide area, and a sharp
   read there picks a different spot with every move of the camera. `marchScreenReflection` takes it before it branches,
@@ -577,7 +591,7 @@ depth pyramid of this frame.
   they are. Nothing blended is in it: a liquid does not reflect glass, another liquid, sprites or particles. The coronas are drawn into the scene's color before the transparent
   pass, so they are in it without MSAA and not with it (the picture then reads the copy resolved before them), except
   where the screen pass changed a pixel. The reflecting surface is not in it; the view model counts as nothing drawn.
-- **Cost:** in a frame that draws something that marches, the picture (a half-resolution full-screen draw that reads
+- **Cost:** in a frame that draws something that marches, the picture (a full-screen draw at the march's size that reads
   four full-resolution textures, five under MSAA, and its mip chain; `r_speeds 2`, section `reflected picture` under
   `transparent`), its target (about 5.5 MB with mips at 1080p), and the march of the reflecting fragments at full
   resolution: up to 64 reads of the pyramid, one of the picture. Measured on 2026-12-15 with `gpu-bench` at 1080p on
@@ -656,6 +670,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_envprobe_strength` | `1` | Scales every reflection: the probe's, the planar picture's and the screen's, on surfaces and liquids. |
 | `r_envprobe_emissive` | `3` | How many times brighter glowing surfaces are in a reflection: in a probe (bakes everything again), and in the pictures the screen-space march and the planar reflections read. |
 | `r_ssr` | `1` | Screen-space reflections on everything that reflects: opaque surfaces by the screen pass, liquids and glass by their own rays through its depth pyramid, both over this frame; `0` = probe only. |
+| `r_ssr_rows` | `360` | Most rows of pixels screen-space reflections are traced at, 90 to 2160, never more than half the scene's. Fewer are faster and softer, `2160` gives half resolution on every screen. |
 | `r_planar_reflections` | `1` | How many planes get a mirrored picture each frame, 0 to 4, among liquids and the surfaces whose material has the `mirrorDistort` key: those that cover the most screen times their reflectance. `0` = the probe and screen-space reflections only. |
 | `r_refractreflect_scale` | `0.5` | Size of the mirrored pictures as a share of the scene's, 0.125 to 1 (FTE's name). |
 | `r_planar_reflections_debug` | `0` | Cheat. `1`: liquids, glass and mirrors with a picture show it alone, without Fresnel or their own color, black where it has nothing (and dimmed by its fades: in time, and with the distance). |
@@ -675,7 +690,7 @@ Everything above reflects along the mirror direction. A probe also tells a surfa
 | `r_bloom_dlight_strength` | `0.33` | How much of the light of dynamic lights on surfaces goes into the bloom, while `r_bloom` is on. `0` = none. |
 | `r_bloom_specular_strength` | `0.33` | How much of the highlights and reflections goes into the bloom, while `r_bloom` is on. `0` = none. |
 
-Only the player's quality settings are archived (kept in the config): `r_envprobe`, `r_envprobe_size`, `r_ssr`,
+Only the player's quality settings are archived (kept in the config): `r_envprobe`, `r_envprobe_size`, `r_ssr`, `r_ssr_rows`,
 `r_planar_reflections`, `r_refractreflect_scale` and `r_planar_reflections_distance`. The others are development
 knobs, so a changed default reaches everyone.
 

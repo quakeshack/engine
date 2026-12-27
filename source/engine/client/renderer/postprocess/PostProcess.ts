@@ -22,6 +22,9 @@ eventBus.subscribe('gl.shutdown', () => {
   gl = null!;
 });
 
+/** A scene of more pixels than this counts as high resolution for `gl_msaa_highres`: more than 2560 × 1440. */
+const HIGH_RESOLUTION_PIXELS = 2560 * 1440;
+
 /**
  * Post-process rendering infrastructure with an effect pipeline.
  *
@@ -75,6 +78,9 @@ export default class PostProcess {
 
   /** MSAA sample count (0 = off, 2/4/8). */
   static msaa: Cvar | null = null;
+
+  /** Most MSAA samples of a scene of more than {@link HIGH_RESOLUTION_PIXELS} (0 = as many as `gl_msaa` says). */
+  static msaaHighResolution: Cvar | null = null;
 
   /**
    * Multisampled scene target: color renderbuffers in the order of the attachments of {@link PostProcess.scene}
@@ -299,7 +305,9 @@ export default class PostProcess {
    * Creates the scene target, the MSAA target (storage is allocated when it is enabled), and ping-pong targets.
    */
   static init(): void {
-    PostProcess.msaa = new Cvar('gl_msaa', '4', Cvar.FLAG.ARCHIVE, ' MSAA sample count (0 = off, 2/4/8)');
+    PostProcess.msaa = new Cvar('gl_msaa', '4', Cvar.FLAG.ARCHIVE, 'MSAA sample count (0 = off, 2/4/8), see gl_msaa_highres.');
+    // a variable of its own, not another default of gl_msaa: that one is archived, so every configuration holds a 4
+    PostProcess.msaaHighResolution = new Cvar('gl_msaa_highres', '2', Cvar.FLAG.ARCHIVE, 'Most MSAA samples of a picture larger than 2560 x 1440 pixels, where each one costs the most and shows the least. 0 = no limit, gl_msaa alone decides.', { min: 0, max: 16, integer: true });
 
     // the reflection and surface outputs of the opaque pass are there only while a frame asks for them
     PostProcess.scene = new RenderTarget({
@@ -354,8 +362,8 @@ export default class PostProcess {
   }
 
   /**
-   * Resize the scene targets to match the viewport dimensions, and follow `gl_msaa`: a change of the variable is
-   * taken up here, the next time the scene is captured.
+   * Resize the scene targets to match the viewport dimensions, and follow `gl_msaa` and `gl_msaa_highres`: a change of
+   * a variable is taken up here, the next time the scene is captured.
    */
   static resize(width: number, height: number): void {
     PostProcess.width = width;
@@ -367,8 +375,7 @@ export default class PostProcess {
     PostProcess.turbulentBoundary!.resize(width, height);
 
     // Multisampled renderbuffers (if enabled)
-    const requested = PostProcess.msaa!.value >> 0;
-    const samples = requested > 0 ? Math.min(requested, RenderTarget.limits.maxSamples) : 0;
+    const samples = PostProcess.#samplesFor(width, height);
 
     PostProcess.msaaSamples = samples;
 
@@ -381,6 +388,20 @@ export default class PostProcess {
 
     PostProcess.scene!.attachOptional(PostProcess.#surfaceOutputsRequested);
     PostProcess.msaaTarget!.attachOptional(PostProcess.#surfaceOutputsRequested && samples > 0);
+  }
+
+  /**
+   * The sample count of a scene: `gl_msaa`, for a large one at most `gl_msaa_highres`, and what the context supports.
+   * @param width The scene's width.
+   * @param height The scene's height.
+   * @returns The samples, 0 for none.
+   */
+  static #samplesFor(width: number, height: number): number {
+    const requested = Math.max(0, PostProcess.msaa!.value >> 0);
+    const highResolutionLimit = PostProcess.msaaHighResolution!.value;
+    const limited = highResolutionLimit > 0 && width * height > HIGH_RESOLUTION_PIXELS ? Math.min(requested, highResolutionLimit) : requested;
+
+    return Math.min(limited, RenderTarget.limits.maxSamples);
   }
 
   /**

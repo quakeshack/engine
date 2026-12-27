@@ -15,17 +15,18 @@ uniform sampler2D tColor;
 uniform sampler2D tDepth;
 uniform sampler2D tReflection;
 uniform sampler2D tSurface;
-// The temporal pass's result at half resolution: light times confidence, confidence.
+// The temporal pass's result at the march's resolution, half the scene's or less: light times confidence, confidence.
 uniform sampler2D tResolved;
-// This frame's march: the depth each half-resolution texel stands for (y), and where it hit (zw).
+// This frame's march: the depth each texel of it stands for (y), and where it hit (zw).
 uniform sampler2D tRay;
 // r_ssr_debug: 0 the picture, 1 the confidence, 2 the screen's reflection alone, 3 where the rays hit.
 uniform int uDebug;
 #include "depth.glsl"
 #include "display-color.glsl"
 #include "scene-readback.glsl"
-// A half-resolution texel whose depth differs more than this share from the pixel's is of another surface.
-const float SSR_UPSAMPLE_DEPTH_TOLERANCE = 0.05;
+// A texel of the march whose depth differs more than this share from the pixel's, divided by the march's rows, is of
+// another surface: 5% at 540 rows. The fewer rows, the more of a receding floor lies between two of them.
+const float SSR_UPSAMPLE_DEPTH_TOLERANCE_ROWS = 27.0;
 
 void main(void) {
   ivec2 texel = ivec2(gl_FragCoord.xy);
@@ -40,12 +41,13 @@ void main(void) {
     return;
   }
 
-  // the half-resolution result here: the four nearest texels, bilinear, leaving out those of another surface
+  // the march's result here: the four nearest texels, bilinear, leaving out those of another surface
   float viewDepth = linearizeDepth(depth);
-  vec2 halfPosition = (vec2(texel) + 0.5) * 0.5 - 0.5;
-  ivec2 base = ivec2(floor(halfPosition));
-  vec2 fraction = halfPosition - vec2(base);
-  ivec2 halfSize = textureSize(tResolved, 0);
+  ivec2 marchSize = textureSize(tResolved, 0);
+  vec2 marchPosition = (vec2(texel) + 0.5) * vec2(marchSize) / vec2(textureSize(tDepth, 0)) - 0.5;
+  ivec2 base = ivec2(floor(marchPosition));
+  vec2 fraction = marchPosition - vec2(base);
+  float depthTolerance = SSR_UPSAMPLE_DEPTH_TOLERANCE_ROWS / float(marchSize.y) * viewDepth;
   vec4 sum = vec4(0.0);
   float weightSum = 0.0;
   vec4 nearestRay = vec4(0.0);
@@ -53,10 +55,10 @@ void main(void) {
 
   for (int i = 0; i < 4; i++) {
     ivec2 offset = ivec2(i & 1, i >> 1);
-    ivec2 tap = clamp(base + offset, ivec2(0), halfSize - 1);
+    ivec2 tap = clamp(base + offset, ivec2(0), marchSize - 1);
     vec2 bilinear = mix(1.0 - fraction, fraction, vec2(offset));
     vec4 ray = texelFetch(tRay, tap, 0);
-    float sameSurface = step(abs(ray.y - viewDepth), SSR_UPSAMPLE_DEPTH_TOLERANCE * viewDepth);
+    float sameSurface = step(abs(ray.y - viewDepth), depthTolerance);
     float weight = (bilinear.x * bilinear.y + 1e-4) * sameSurface;
 
     sum += texelFetch(tResolved, tap, 0) * weight;
@@ -96,5 +98,6 @@ void main(void) {
   vec3 lit = displayToLit(texelFetch(tColor, texel, 0).rgb, surface.a);
   vec3 swapped = lit + confidence * (light * reflection.a - reflection.rgb);
 
-  fragColor = vec4(litToDisplay(swapped, surface.a), step(1e-4, confidence));
+  // black where nothing changed, so the picture of the forward march can filter it (ssr-source.frag)
+  fragColor = vec4(litToDisplay(swapped, surface.a), 1.0) * step(1e-4, confidence);
 }
