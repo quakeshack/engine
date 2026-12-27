@@ -154,11 +154,26 @@ void describe('ShaderPrograms.Init', () => {
     }
   });
 
-  // Opaque surfaces are reflected by the screen pass (ScreenSpaceReflections), which swaps the probe's
-  // reflection for the screen's; what is drawn after it, liquids and glass, marches the same pyramid itself (ssr.glsl).
-  // An opaque program that marched as well would have its reflection swapped twice, and `brush` would declare more
-  // samplers than WebGL 2 guarantees.
-  void test('only the programs drawn after the screen pass march what is on screen', () => {
+  // What the screen-space passes traced goes to the opaque programs in the units the scene's pass leaves alone: bound
+  // once for the whole pass (ScreenSpaceReflections.BeginOpaquePass), so a program with another sampler there would
+  // take it away from the ones drawn after it.
+  void test('the opaque programs that reflect read the traced reflection from one unit no other program uses', () => {
+    const readers = entries.filter((entry) => !entry.identifier.startsWith('ssr-') && entry.textures.includes('tTracedReflection'));
+    const units = new Set(readers.map((entry) => entry.textures.indexOf('tTracedReflection')));
+
+    assert.deepEqual(readers.map((entry) => entry.identifier).sort(), ['alias', 'brush', 'mesh', 'player', 'skeletal']);
+    assert.equal(units.size, 1);
+
+    const [unit] = units;
+    const others = entries.filter((entry) => !readers.includes(entry) && (entry.textures[unit] ?? null) !== null);
+
+    assert.deepEqual(others.map((entry) => entry.identifier), []);
+  });
+
+  // Opaque surfaces show what the screen-space passes traced (ScreenSpaceReflections); what is drawn after them, liquids
+  // and glass, marches the same pyramid itself (ssr.glsl). An opaque program that marched as well would have its
+  // reflection swapped twice, and `brush` would declare more samplers than WebGL 2 guarantees.
+  void test('only the programs drawn after the opaque pass march what is on screen', () => {
     const marching = entries
       .filter((entry) => !entry.identifier.startsWith('ssr-'))
       .filter((entry) => /\buniform\s+sampler2D\s+tHiZ\b/.test(library.build(entry.identifier).fragment.source))
@@ -170,7 +185,7 @@ void describe('ShaderPrograms.Init', () => {
 
   // The small view screen-space reflections are traced in has four color attachments, and the sky and the opaque programs
   // (the world, brush entities and models) are what is drawn into it. An output one of them leaves unwritten is
-  // undefined where it drew: reflections of nothing under it in the screen pass.
+  // undefined where it drew: rays traced from nothing.
   void test('the programs of the sky and the opaque pass, and no other, write the reflection and surface outputs', () => {
     const writers = entries
       .filter((entry) => /\bfragSurface\b/.test(library.build(entry.identifier).fragment.source))

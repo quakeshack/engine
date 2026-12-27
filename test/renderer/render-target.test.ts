@@ -220,20 +220,6 @@ void describe('RenderTarget', () => {
     });
   });
 
-  void describe('drawIntoFirst', () => {
-    // a pass that writes the color alone: the emissive bound beside it would be drawn into with what the pass leaves out
-    void test('draws into the first attachments only, until drawIntoAll', () => {
-      const target = new RenderTarget({ name: 'scene', color: [{ storage: 'texture' }, { storage: 'texture' }], depth: null });
-
-      target.bind();
-      recording.log.length = 0;
-      target.drawIntoFirst(1);
-      target.drawIntoAll();
-
-      assert.deepEqual(recording.calls('drawBuffers'), ['drawBuffers([COLOR_ATTACHMENT0])', 'drawBuffers([COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])']);
-    });
-  });
-
   void describe('reattach', () => {
     void test('puts every color attachment back on its own slot and draws into all of them', () => {
       const target = new RenderTarget({ name: 'scene', color: [{ storage: 'texture' }, { storage: 'texture' }], depth: { storage: 'texture' } });

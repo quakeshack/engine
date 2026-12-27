@@ -4,10 +4,10 @@ precision highp int;
 precision highp sampler2D;
 
 // Screen-space reflections, the picture of this frame that liquids and glass reflect (ScreenSpaceReflections.ts): the
-// small view with the composite applied, at half its size, in the units of the probes (gamma and fog taken out, glow
-// added again), mipmapped afterwards for the cone of a wavy or rough reflection (ssr.glsl). In alpha how far a texel can
-// be trusted: the share of its four texels of the small view that something drew and that fog does not hide; the color
-// is premultiplied by it, so the levels above average only what can be trusted.
+// small view with the screen's reflections in it, at half its size, in the units of the probes (gamma and fog taken
+// out, glow added again), mipmapped afterwards for the cone of a wavy or rough reflection (ssr.glsl). In alpha how far a
+// texel can be trusted: the share of its four texels of the small view that something drew and that fog does not hide;
+// the color is premultiplied by it, so the levels above average only what can be trusted.
 //
 // The four are averaged weighted by 1 / (1 + luminance) (Karis, "High Quality Temporal Supersampling", 2014): a
 // plain average lets one glowing or highlighted pixel own the whole texel and every level above it, and the reflection
@@ -15,17 +15,36 @@ precision highp sampler2D;
 
 out vec4 fragColor;
 
-// The small view.
+// The small view, which was drawn before the rays were traced and holds the probes' reflections alone.
 uniform sampler2D tColor;
 uniform sampler2D tEmissive;
+uniform sampler2D tDepth;
+// What its color holds of the probes' reflections, in alpha the weight.
+uniform sampler2D tReflection;
 // The fog factor of each texel, in alpha; 0 where nothing was drawn, as if all of it were fog.
 uniform sampler2D tSurface;
-// What the screen's reflections change in it (ssr-composite.frag): what to add, and in alpha what to keep.
-uniform sampler2D tComposite;
 // r_envprobe_emissive: glowing surfaces count this many times more in a reflection than in the lit scene, as in a probe.
 uniform float uEmissiveScale;
-#include "scene-radiance.glsl"
+#include "depth.glsl"
+#include "display-color.glsl"
+#include "scene-readback.glsl"
+#include "screen-reflection.glsl"
 #include "luminance.glsl"
+
+/**
+ * The lit color of a texel of the small view with the screen's reflection in place of the probe's, as the opaque
+ * programs draw it into the scene.
+ * @param texel The texel.
+ * @param fog Its fog factor.
+ * @returns The color before gamma and fog, no brighter than a color target holds.
+ */
+vec3 reflectedLit(ivec2 texel, float fog) {
+  vec4 reflection = texelFetch(tReflection, texel, 0);
+  float viewDepth = linearizeDepth(texelFetch(tDepth, texel, 0).r);
+  vec4 traced = tracedReflection(vec2(texel) + 0.5, viewDepth, reflection.a);
+
+  return clamp(displayToLit(texelFetch(tColor, texel, 0).rgb, fog) + tracedReflectionSwap(traced, reflection), 0.0, 1.0);
+}
 
 void main(void) {
   ivec2 last = textureSize(tColor, 0) - 1;
@@ -38,13 +57,11 @@ void main(void) {
     // the last column and row of an odd size count twice
     ivec2 texel = min(corner + ivec2(i & 1, i >> 1), last);
     float fog = texelFetch(tSurface, texel, 0).a;
-    vec4 change = texelFetch(tComposite, texel, 0);
-    vec3 display = texelFetch(tColor, texel, 0).rgb * change.a + change.rgb;
-    vec3 lit = sceneRadiance(display, texelFetch(tEmissive, texel, 0).rgb, fog, uEmissiveScale);
+    vec3 light = withGlow(reflectedLit(texel, fog), displayToLit(texelFetch(tEmissive, texel, 0).rgb, fog), uEmissiveScale);
     float trust = smoothstep(DISPLAY_COLOR_MIN_FOG, 2.0 * DISPLAY_COLOR_MIN_FOG, fog);
-    float weight = trust / (1.0 + dot(lit, LUMINANCE_WEIGHTS));
+    float weight = trust / (1.0 + dot(light, LUMINANCE_WEIGHTS));
 
-    sum += lit * weight;
+    sum += light * weight;
     weightSum += weight;
     trustSum += trust;
   }

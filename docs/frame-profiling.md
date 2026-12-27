@@ -69,11 +69,9 @@ most cpu: prediction 1.63 ms, most gpu: world 4.17 ms
   program of the frame shares.
 - **screen-space reflections** (under `scene`, after `frame uniforms`, before `setup`) is `r_ssr`'s small view of the
   opaque scene and the passes over it (`docs/reflections.md`, "Screen-space reflections"): `small view`, with the
-  sections of what it draws nested in it (`world`, `brush models`, ...), `depth pyramid`, `march`, `temporal` and
-  `composite`. Nothing nested runs while `r_ssr` or `r_envprobe` is 0; otherwise all of it runs whether or not something in view
+  sections of what it draws nested in it (`world`, `brush models`, ...), `depth pyramid`, `march` and `temporal`. What the
+  opaque programs spend on reading the result is in the scene's own `world` and `entities`. Nothing nested runs while `r_ssr` or `r_envprobe` is 0; otherwise all of it runs whether or not something in view
   reflects.
-- **reflection write-back** (under `scene`, after `planar occlusion`, before the blended passes) is their result blended
-  over the scene, and the copy of the scene's depth it reads, which the blended passes then use as well.
 - **reflected picture** (under `transparent`) is the picture of the opaque scene liquids and glass march through for
   their reflection, made once before the first blended item that may use it.
 - **env probes** (a row of its own before `scene`) is the runtime bake of the reflection probes

@@ -90,7 +90,7 @@ void describe('PlanarReflections.Render', () => {
       }),
       patchMembers(FrameUniforms, { Upload: () => undefined }),
       patchMembers(GL, { UseProgram: () => program, StreamFlush: () => undefined }),
-      patchMembers(DefaultTextures, { null_texture: new GLRenderTexture(), emptyPlanarPicture: new GLTextureArray() }),
+      patchMembers(DefaultTextures, { null_texture: new GLRenderTexture(), emptyReflectionArray: new GLTextureArray() }),
       patchMembers(R, {
         RenderMirroredScene: () => {
           recording.log.length = 0;

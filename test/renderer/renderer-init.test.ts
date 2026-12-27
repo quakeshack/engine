@@ -230,15 +230,16 @@ void describe('R.RenderScene', () => {
     mock.method(Visibility, 'MarkLeafs', () => {});
     mock.method(PostProcess, 'getEffect', () => null);
     mock.method(SkyBox, 'Draw', () => {});
-    mock.method(R, 'DrawViewModel', () => {});
+    mock.method(R, 'DrawViewModel', () => { steps.push('view model'); });
     mock.method(R, 'DrawViewModelBlended', () => {});
     mock.method(R, 'RenderOpaque', () => { steps.push('opaque'); });
     mock.method(PostProcess, 'invalidateSceneDepthCopy', () => { steps.push('depth copy stale'); });
-    mock.method(ScreenSpaceReflections, 'WriteBack', () => { steps.push('reflections'); });
+    mock.method(ScreenSpaceReflections, 'BeginOpaquePass', () => { steps.push('reflections on'); });
+    mock.method(ScreenSpaceReflections, 'EndOpaquePass', () => { steps.push('reflections off'); });
     mock.method(R, 'RenderBlended', () => { steps.push('blended'); });
 
     R.RenderScene();
 
-    assert.deepEqual(steps, ['select point lights', 'dynamic lightmap', 'uniforms', 'small view', 'scene target', 'opaque', 'depth copy stale', 'reflections', 'blended']);
+    assert.deepEqual(steps, ['select point lights', 'dynamic lightmap', 'uniforms', 'small view', 'scene target', 'view model', 'reflections on', 'opaque', 'reflections off', 'depth copy stale', 'blended']);
   });
 });

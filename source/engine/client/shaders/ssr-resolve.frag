@@ -2,6 +2,7 @@
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp sampler2DArray;
 
 // Screen-space reflections, the temporal pass (ScreenSpaceReflections.ts): this frame's march is blended with what
 // this pass made last frame, at the march's resolution, so the one ray a pixel traces per frame (a direction drawn from a
@@ -14,13 +15,16 @@ precision highp sampler2D;
 // only turns the distance does not matter. What moved or was uncovered is kept from lingering by clipping the old value
 // to the range of this frame's around it (mean and deviation, Salvi, "An Excursion in Temporal Supersampling", 2016).
 
-out vec4 fragColor;
+// The two layers of the result (screen-reflection.glsl), which the opaque programs read: the blended light and confidence,
+// and this frame's ray as the march left it, for the depth of the surface a texel is of.
+layout(location = 0) out vec4 fragLight;
+layout(location = 1) out vec4 fragRay;
 
 // This frame's march: light times confidence and confidence, and the hit distance and depth (ssr-march.frag).
 uniform sampler2D tHit;
 uniform sampler2D tRay;
-// What this pass wrote last frame.
-uniform sampler2D tHistory;
+// What this pass wrote last frame, both layers.
+uniform sampler2DArray tHistory;
 // How much of it to keep, 0 when there is none.
 uniform float uHistoryWeight;
 uniform vec3 uViewOrigin;
@@ -41,9 +45,11 @@ void main(void) {
   vec4 current = texelFetch(tHit, texel, 0);
   vec4 ray = texelFetch(tRay, texel, 0);
 
+  fragRay = ray;
+
   // nothing reflects here, nothing to keep (coherent: whole surfaces take one side)
   if (ray.y <= 0.0) {
-    fragColor = vec4(0.0);
+    fragLight = vec4(0.0);
     return;
   }
 
@@ -74,7 +80,7 @@ void main(void) {
   vec4 previousClip = viewToClip(previousView, uPreviousPerspective);
   vec2 previousUV = previousClip.xy / max(previousClip.w, 1e-4) * 0.5 + 0.5;
   float onPicture = step(0.0, previousUV.x) * step(previousUV.x, 1.0) * step(0.0, previousUV.y) * step(previousUV.y, 1.0) * step(1e-4, previousClip.w);
-  vec4 history = clamp(textureLod(tHistory, previousUV, 0.0), mean - deviation * SSR_VARIANCE_CLIP, mean + deviation * SSR_VARIANCE_CLIP);
+  vec4 history = clamp(textureLod(tHistory, vec3(previousUV, 0.0), 0.0), mean - deviation * SSR_VARIANCE_CLIP, mean + deviation * SSR_VARIANCE_CLIP);
 
   // both weighted by 1 / (1 + luminance) (Karis, "High Quality Temporal Supersampling", 2014), so a lone bright hit
   // does not own the average
@@ -82,5 +88,5 @@ void main(void) {
   float currentWeight = (1.0 - keep) / (1.0 + dot(current.rgb, LUMINANCE_WEIGHTS));
   float historyWeight = keep / (1.0 + dot(history.rgb, LUMINANCE_WEIGHTS));
 
-  fragColor = (current * currentWeight + history * historyWeight) / max(currentWeight + historyWeight, 1e-6);
+  fragLight = (current * currentWeight + history * historyWeight) / max(currentWeight + historyWeight, 1e-6);
 }

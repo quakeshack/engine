@@ -32,7 +32,7 @@ void main(void) {
   shadeBrushSurface(1.0, pointDlight, color, emissive, alpha, reflection, reflectionNormal);
 
   // What is on screen replaces the probe's picture where the reflected ray meets it, by the reflection's weight, in
-  // the lit color as the screen pass swaps it in the opaque one (ssr-composite.frag), and in the emissive, which holds
+  // the lit color as the opaque surfaces swap theirs (screen-reflection.glsl), and in the emissive, which holds
   // the reflection for bloom. A bumped normal can mirror the view below the face: the ray is lifted just above it, or
   // it would start behind the face. Out of any branch: the march takes derivatives. The screen only ever refines the
   // probe: no march without one, and none under the plane's picture (shadeBrushSurface leaves only the probe's share to

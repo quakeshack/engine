@@ -245,7 +245,7 @@ export default class PlanarReflections {
    * @param program The program the unit belongs to.
    */
   static unbind(program: GLProgramInfo): void {
-    DefaultTextures.emptyPlanarPicture.bind(program.tPlanarReflection!);
+    DefaultTextures.emptyReflectionArray.bind(program.tPlanarReflection!);
   }
 
   /**
@@ -495,7 +495,7 @@ export default class PlanarReflections {
         target.attachColorLayer(texture.texture, 0, level);
       },
       release: (unit: number) => {
-        DefaultTextures.emptyPlanarPicture.bind(unit);
+        DefaultTextures.emptyReflectionArray.bind(unit);
       },
     }, EnvProbeBaker.isHDR ? 'rgba16f' : 'rgba8', true);
   }

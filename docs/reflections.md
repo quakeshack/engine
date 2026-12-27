@@ -444,13 +444,13 @@ Two mechanisms do it, both over this frame:
 ### The screen pass (opaque surfaces)
 
 `ScreenSpaceReflections.Render()` (from `R.RenderScene`, before the scene's target is bound) draws the opaque scene once
-more, small and without MSAA, and works on that picture in full-screen passes. `ScreenSpaceReflections.WriteBack()` brings
-the result into the scene after its opaque pass, before anything blended. So everything but that last draw costs the same
-whatever the scene's size and samples are.
+more, small and without MSAA, and traces the rays in that picture in full-screen passes. The scene's opaque programs then
+read what the rays found while they shade. So everything but that read costs the same whatever the scene's size and
+samples are.
 
 - **Resolution** (`r_ssr_rows`, default 360): the march, the temporal pass and the picture liquids and glass read are
-  half the scene's size, but never more than `r_ssr_rows` rows, at the scene's proportions; the small view, the depth
-  pyramid and the composite are twice that and at most the scene's size. A 1080p scene is marched at 640 × 360 in a view
+  half the scene's size, but never more than `r_ssr_rows` rows, at the scene's proportions; the small view and the depth
+  pyramid are twice that and at most the scene's size. A 1080p scene is marched at 640 × 360 in a view
   of 1280 × 720, a 4K one too.
 - **Small view** (target `ssr-view`, `R.RenderReflectedView()`): the sky, the world and the visible entities with the
   frame's camera, visibility, shadow maps and planar pictures, **not the view model**: what the weapon covers can be
@@ -479,35 +479,35 @@ whatever the scene's size and samples are.
   out (`include/display-color.glsl`), and the glow added again at `r_envprobe_emissive`, as a probe holds it.
   **Confidence** fades toward the screen's edges (the last 10%), toward the end of the ray, for rays toward the eye,
   with how deep behind the depth the hit was and with the fog at the hit; a miss has none.
-- **Temporal pass** (`ssr-resolve.frag`, the march's resolution, two targets that take turns): the march's light × confidence
+- **Temporal pass** (`ssr-resolve.frag`, the march's resolution, two results that take turns): the march's light × confidence
   and confidence are blended with the last result, which keeps 95% (about twenty frames). The last result is read where the
   reflection appeared last frame: the point a reflection shows lies the hit's distance beyond the surface along the line
   of sight (its mirror image), projected with last frame's camera, so a camera that only turns reads exactly the same
   reflection. The old value is clipped to the mean ± 1.25 deviations of this frame's 3 × 3 neighborhood (Salvi 2016), so
   what moved or was uncovered does not linger, and both are weighted by 1 / (1 + luminance) (Karis 2014). A pixel whose
   ray hits half the time ends with half the confidence: a hit that comes and goes is averaged, not switched, so it does
-  not flicker while the camera turns. Nothing is kept after a map change, a resize or a frame the pass did not run.
-- **Composite** (`ssr-composite.frag`, the small view's size, into an RGBA16F texture): the march's result is
-  upsampled bilinearly from the texels of the same surface (depth within 27 / rows of the march: 5% at 540 rows, 7.5% at
-  360, since the fewer rows, the more of a receding floor lies between two of them; `include/depth-upsample.glsl`). Where
-  a pixel reflects, the color's gamma and fog are taken out, the probe's part (the reflection output) is swapped for the
-  screen's at the same weight in proportion to the confidence, `lit + confidence × (screen × weight − reflection)`, and
-  gamma and fog put back. What is stored is not the new color but the way to it, `new = old × alpha + rgb`: the scene it
-  is meant for is multisampled and cannot be read. Pixels that reflect nothing, and those that are all but fog, get
-  (0, 0, 0, 1), no change.
-- **Write-back** (`ssr-writeback.frag`): blends the change over the scene's color, multisampled or not, with
-  `blendFunc(ONE, SRC_ALPHA)`, upsampled from the small view's texels of the same depth as the pixel. It samples
-  `PostProcess.sceneDepthCopy()`, which the blended passes then use as well (a frame copies its depth again only after an
-  opaque liquid or a corona wrote it), and needs no resolved scene. The view model (it keeps its probe) and what nothing drew are left out. The emissive output
-  and alpha keep what the opaque pass wrote (the screen's reflection does not glow, where the probe's did through
-  `r_bloom_specular_strength`). Everything blended is drawn after it, multisampled as before.
+  not flicker while the camera turns. Nothing is kept after a map change, a resize or a frame the pass did not run. A
+  result is an RGBA16F array of two layers, light and confidence in the first, the ray (with the depth of the surface it
+  left) in the second: one sampler for the programs that read it, and `brush` had only one left.
+- **The swap** (`include/screen-reflection.glsl`, in `brush`, `alias`, `mesh`, `player` and `skeletal`): a fragment
+  that reflects reads the result bilinearly from the four nearest texels of its own surface (depth within 27 / rows of
+  the march: 5% at 540 rows, 7.5% at 360, since the fewer rows, the more of a receding floor lies between two of them)
+  and puts the screen's light in the place of its probe's, in proportion to the confidence:
+  `lit + confidence × (screen × weight − reflection)`, in lit units, before gamma and fog. The weight, with its bumps and
+  mask, is the fragment's own, at the scene's resolution, and at the edge of a surface under MSAA each surface has its
+  own. `brush` makes the same swap in its emissive output, scaled by `r_bloom_specular_strength`, so with `r_bloom 1` a
+  reflection glows as what is on screen, not as what the probe had there.
+- **Where it applies:** from `ScreenSpaceReflections.BeginOpaquePass()` to `EndOpaquePass()`, around the world and the
+  entities of the frame's own view (`uTracedReflectionScale` above 0). The same programs keep the probe alone in the small
+  view itself, in mirrored views, in probe bakes, for a model on the screen, for the view model and for what is blended.
 - **Debug** (`r_ssr_debug`, cheat): `1` the confidence (white: the screen replaces all of the probe), `2` the screen's
-  reflection alone, `3` where the rays hit, as screen coordinates in red and green. Only reflecting opaque pixels show it.
+  reflection alone, `3` where the rays hit, as screen coordinates in red and green. Only reflecting opaque pixels show it,
+  drawn by the opaque programs in place of their color.
 - **Glow and bloom:** the glow added back comes from the small view's emissive output. While that view is drawn the brush
   programs write only glow there, with `r_bloom 1` too (`brushBloomTermsWritten()`: no highlights, reflections or dynamic
   light), so what is on screen reflects as a probe holds it.
-- **Cost:** `r_speeds 2` shows the sections `small view`, `depth pyramid`, `march`, `temporal` and `composite` under
-  `screen-space reflections`, and `reflection write-back` apart. The small view also costs CPU time, since the world and
+- **Cost:** `r_speeds 2` shows the sections `small view`, `depth pyramid`, `march` and `temporal` under
+  `screen-space reflections`; the read in the opaque programs is part of `world` and `entities`. The small view also costs CPU time, since the world and
   the entities are drawn twice. Measured with `gpu-bench.mjs` on a Radeon 890M (2026-12-27, two places in the hellwave
   game's `hw_doom`, scene with SSR minus without): 6.4 to 6.6 ms at 3840 × 2160 with 2 samples, 5.1 to 5.2 at 1920 × 1080
   with 4, 4.7 at 1280 × 720 without MSAA. The cost hardly depends on the scene's size, so it is a large share of a small
@@ -523,7 +523,7 @@ depth pyramid of this frame.
   hit. The transparent pass makes it before it draws anything, only when one of its items may march
   (`TransparentPass.MayMarchScreen`: a liquid that reflects, glass that refracts at its distance, a brush entity with
   either, unless the planar reflection of the plane it lies on is all of its reflection this frame), at most once a
-  frame and only in a frame the screen pass ran. It is the small view with the composite's change applied, at the
+  frame and only in a frame the screen pass ran. It is the small view with the same swap made in it, at the
   march's size in an RGBA16F texture with every mip level (each made from the one below with the planar pictures'
   13-tap downsample, `ssr-downsample.frag`, see "The blur"), in the units of the probes (gamma and fog taken out, the
   glow added again at `r_envprobe_emissive`, so a lamp reflects as bright as in a probe). The four pixels of the small
@@ -545,7 +545,7 @@ depth pyramid of this frame.
   head-on traced every fragment for nothing.
 - **Confidence:** as in the screen pass (`screenHitConfidence`: the screen's edges, the end of the ray, rays toward the
   eye, how deep behind the depth the hit was), times the picture's trust at the hit; a miss has none. The probe's part
-  is swapped for the screen's in proportion to it, in lit units before gamma and fog: glass as the composite does,
+  is swapped for the screen's in proportion to it, in lit units before gamma and fog: glass as the opaque surfaces do,
   `lit + confidence × (screen × weight − reflection)` (`brush-refract.frag`), liquids `mix(probe, screen, confidence)`
   before their Fresnel (`turbulent.frag`).
 - **Blur:** a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe: a cone by
@@ -573,7 +573,7 @@ depth pyramid of this frame.
   they are. Nothing blended is in it: a liquid does not reflect glass, another liquid, sprites, particles or coronas.
   Neither the reflecting surface nor the view model is in it.
 - **Cost:** in a frame that draws something that marches, the picture (a full-screen draw at the march's size that reads
-  the small view and the composite, and its mip chain; `r_speeds 2`, section `reflected picture` under
+  the small view and the traced result, and its mip chain; `r_speeds 2`, section `reflected picture` under
   `transparent`), its target (about 5.5 MB with mips at 1080p), and the march of the reflecting fragments at full
   resolution: up to 64 reads of the pyramid, one of the picture. Measured on 2026-12-15, when the picture was still made from the
   full-size scene, with `gpu-bench` at 1080p on
@@ -694,9 +694,8 @@ takes for the placement and assignment.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
 - Screen-space reflections show only what is on screen: nothing behind the camera or off screen (the probe takes over
   there). No SSR in a context without float render targets.
-- The screen's reflection is written into the scene from the small view (720 rows at the default `r_ssr_rows`), so on a
-  larger screen the detail of the mask and the bumps in it is that view's. At a silhouette under MSAA every sample of the
-  pixel gets the change of the surface the depth copy holds there.
+- What a surface reflects of the screen is traced at 360 rows at the default `r_ssr_rows`: a sharp mirror shows it that
+  soft. Its bumps and mask are at the scene's resolution.
 - Liquids and glass reflect the opaque scene, and sprites only where their plane has a planar picture (the probes and
   the screen march's picture have none): no other liquid or glass, no translucent models, decals or particles in any
   layer. Translucent
@@ -714,11 +713,6 @@ takes for the placement and assignment.
   what touches the mirror blurs as much as what is far behind it.
 - A surface weighs only the probes its leaf can see: a reflection of an object that stands in another room's probe is not
   there.
-- The screen pass swaps the probe's share for the screen's as `lit + confidence × (light × weight − reflection)`, with
-  the lit color and the stored reflection each in an 8-bit target clamped on its own. Where both saturate (a lamp in a
-  probe seen on a reflective floor, `r_envprobe_emissive` above 1), a confident dark hit takes away more than the clamped
-  color still holds and leaves a dark patch where the highlight was. Not confirmed on screen; fading the swap where the
-  stored reflection is at 1 is the candidate fix.
 
 ## Code
 
@@ -736,8 +730,10 @@ takes for the placement and assignment.
 - `source/engine/client/renderer/lighting/EnvProbeBaker.ts`: the time-sliced bake, the face orientations
   (`ENV_PROBE_FACE_ANGLES`), `EnvProbeBaker.baking`.
 - `source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts` and `shaders/ssr-*`: the screen pass (small
-  view, depth pyramid, march, temporal pass, composite, write-back) and the picture liquids and glass read (`PrepareForwardMarch`,
-  `bindForwardMarch`); `TransparentPass.MayMarchScreen` decides whether a frame needs that picture.
+  view, depth pyramid, march, temporal pass), its result for the opaque pass (`BeginOpaquePass`, `EndOpaquePass`) and the
+  picture liquids and glass read (`PrepareForwardMarch`, `bindForwardMarch`); `TransparentPass.MayMarchScreen` decides whether a frame needs that picture.
+- `source/engine/client/shaders/include/screen-reflection.glsl`: the read of that result and the swap, for the opaque
+  programs and `ssr-source.frag`, and `r_ssr_debug`.
 - `source/engine/client/shaders/include/ssr-trace.glsl`: the trace through the depth pyramid, for `ssr-march.frag` and
   `include/ssr.glsl`; `include/ssr.glsl`: the forward march, which `brush-refract.frag` and `turbulent.frag` use.
 - `source/engine/client/shaders/turbulent.frag`: the liquid reflection; `BrushModelRenderer.ResolveLiquidReflection` and
