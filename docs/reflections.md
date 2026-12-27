@@ -508,8 +508,10 @@ whatever the scene's size and samples are.
   light), so what is on screen reflects as a probe holds it.
 - **Cost:** `r_speeds 2` shows the sections `small view`, `depth pyramid`, `march`, `temporal` and `composite` under
   `screen-space reflections`, and `reflection write-back` apart. The small view also costs CPU time, since the world and
-  the entities are drawn twice. The frame times are not measured yet with the small view
-  (`plans/ssr-before-scene.md` has the estimate and the numbers from before it).
+  the entities are drawn twice. Measured with `gpu-bench.mjs` on a Radeon 890M (2026-12-27, two places in the hellwave
+  game's `hw_doom`, scene with SSR minus without): 6.4 to 6.6 ms at 3840 × 2160 with 2 samples, 5.1 to 5.2 at 1920 × 1080
+  with 4, 4.7 at 1280 × 720 without MSAA. The cost hardly depends on the scene's size, so it is a large share of a small
+  one: the small view is then as large as the scene. `r_ssr_rows` lowers it.
 
 ### The forward march (liquids and glass)
 
