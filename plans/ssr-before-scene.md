@@ -4,7 +4,8 @@
 
 - **Plan written 2026-12-27, agreed by the developer the same day.**
 - **Phases 1 and 2 are done** (2026-12-27, results at the end). **Phase 3, the swap in the opaque shaders, is next.**
-- **No GPU time measured yet** for phase 2: the gain is still the estimate below.
+- **Measured after phase 2:** SSR costs 6 to 7 ms at 4K (was 27 to 33) and 5 at 1080p (was 12 to 13), as estimated. **At
+  720p without MSAA it got slower,** 5 ms instead of 2 to 3: open, for phase 4.
 - **Branch:** `ssr-before-scene`, created from `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
   `gl_msaa_highres`, the fixes to the capture scripts).
 - **GPU runs:** ask the developer before every one (the desktop stops responding meanwhile), one at a time, short.
@@ -163,7 +164,8 @@ Each phase ends with tests, typecheck and lint green, and a browser pass in soft
    `RenderTarget.drawIntoFirst`/`drawIntoAll`, `sceneDrawn` and `VIEW_MODEL_DEPTH_FAR`; `depth-upsample.glsl` becomes
    part of `screen-reflection.glsl`; `ssr-source` swaps the screen's reflection in itself.
 4. **Measure and tune,** with the developer's go for each GPU run: 720p, 1080p and 4K, SSR on and off, flicker, liquids
-   (`hw_e1m2`), then the final numbers in the docs. PR.
+   (`hw_e1m2`), then the final numbers in the docs. The loss at 720p without MSAA (results of phase 2) needs an answer:
+   profile it first (`BENCH_PROFILE=1`). PR.
 
 ## Documentation
 
@@ -269,13 +271,28 @@ run that finished:
 - `hw_e1m2`, water from above and below, without MSAA: looks as before.
 - The upsampling (`r_ssr_rows 90`, a small view of 180 rows under 360): no halos at silhouettes, 0.02 to 1.1 levels from
   the old build at normal rows. The old build at 90 rows never finished loading, so there is no like-for-like pair.
-- Not checked: a real GPU, frame times, flicker in motion, a picture above 720 rows.
+- Not checked: flicker in motion, reflections in a picture above 720 rows (`gpu-bench.mjs` saves its pictures after the
+  last setting, which was SSR off).
+
+**GPU time**, Radeon 890M, `gpu-bench.mjs`, 60 frames, 2 rounds, production builds of `8b024c37` (before phase 1) and
+`6375cbea`. Scene in ms, the mirrored views left out (the same in both):
+
+| Size, samples, view | SSR on, before | SSR on, now | SSR off, now | SSR before | SSR now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3840 × 2160, 2, `flat5-floor` | 49.6 to 50.5 | 23.3 to 23.6 | 17.0 to 17.1 | 33 | 6.4 |
+| 3840 × 2160, 2, `glass-pane` | 56.1 to 56.2 | 35.9 to 36.0 | 29.2 to 29.5 | 27 | 6.6 |
+| 1920 × 1080, 4, `flat5-floor` | 21.0 to 21.2 | 13.0 to 13.1 | 7.8 to 7.9 | 13 | 5.2 |
+| 1920 × 1080, 4, `glass-pane` | 24.5 to 24.8 | 18.1 to 18.2 | 13.0 to 13.1 | 12 | 5.1 |
+| 1280 × 720, 0, `flat5-floor` | 3.9 to 4.0 | 5.9 to 6.0 | 1.3 | 2.7 | 4.7 |
+| 1280 × 720, 0, `glass-pane` | 4.8 | 6.8 to 7.2 | 2.4 | 2.2 | 4.7 |
+
+SSR off did not change (within 0.5 ms). The last two rows are the risk named above, and worse than "no gain": there the
+small view is as large as the scene, so the opaque scene is drawn twice at full size.
 
 **Docs:** `reflections.md`, `frame-profiling.md`, `shader-chunks.md`, `browser-verification.md` (the timer), JSDoc.
 
 **Left open:**
 
-- GPU time of this phase (720p, 1080p, 4K, SSR on and off); ask the developer first. `reflections.md` says that it is not
-  measured yet.
+- The 2 ms lost at 720p without MSAA. Which pass they go to is not profiled.
 - For captures of `hw_doom` with `?serverthread`: its navmesh is out of date and is rebuilt on every load, which takes one
   to two minutes in software GL and drops the connection when several run at once. Two at a time work mostly.
