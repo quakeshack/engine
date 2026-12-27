@@ -93,9 +93,9 @@ class ShaderPrograms {
       // the picture's levels for the blur, each from the one below, see PlanarReflections
       Promise.resolve(GL.CreateProgram('planar-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
       // screen-space reflections, the passes of ScreenSpaceReflections in their order
-      Promise.resolve(GL.CreateProgram('ssr-hiz', ['uHalve'], [], ['tSource'])),
+      Promise.resolve(GL.CreateProgram('ssr-hiz', ['uHalve', 'uTargetSize'], [], ['tSource'])),
       Promise.resolve(GL.CreateProgram('ssr-march',
-        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uFogColor', 'uEmissiveScale', 'uHiZLevels', 'uFrame'],
+        ['uViewOrigin', 'uViewAngles', 'uPerspective', 'uGamma', 'uFogColor', 'uEmissiveScale', 'uHiZLevels', 'uFrame', 'uTargetSize'],
         [],
         ['tDepth', 'tHiZ', 'tColor', 'tEmissive', 'tReflection', 'tSurface'])),
       Promise.resolve(GL.CreateProgram('ssr-resolve',
@@ -106,7 +106,7 @@ class ShaderPrograms {
       Promise.resolve(GL.CreateProgram('ssr-writeback', [], [], ['tComposite'])),
       // the picture liquids and glass reflect, made when the transparent pass asks for it, and its levels, made as the
       // planar picture's are (downsample-13tap.glsl)
-      Promise.resolve(GL.CreateProgram('ssr-source', ['uGamma', 'uFogColor', 'uEmissiveScale', 'uCompositeInColor'], [], ['tColor', 'tComposite', 'tEmissive', 'tSurface', 'tDepth'])),
+      Promise.resolve(GL.CreateProgram('ssr-source', ['uGamma', 'uFogColor', 'uEmissiveScale', 'uCompositeInColor', 'uTargetSize'], [], ['tColor', 'tComposite', 'tEmissive', 'tSurface', 'tDepth'])),
       Promise.resolve(GL.CreateProgram('ssr-downsample', ['uSourceLevel', 'uKaris'], [], ['tSource'])),
       Promise.resolve(GL.CreateProgram('envprobe-filter', ['uRoughness', 'uSourceSize'], [], ['tSource'])),
       // the light around a probe from six sides, see EnvProbeAmbient

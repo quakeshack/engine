@@ -83,6 +83,7 @@ void describe('the frame of the renderer', () => {
     PostProcess.clearStack();
     PostProcess.effects = previousEffects;
     PostProcess.msaa!.free();
+    PostProcess.msaaHighResolution!.free();
     PostProcess.shutdown();
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;

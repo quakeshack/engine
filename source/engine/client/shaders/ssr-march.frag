@@ -3,9 +3,9 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-// Screen-space reflections, the march (ScreenSpaceReflections.ts): at half resolution, the pixel of each 2 × 2 block
-// that reflects the most traces one reflected ray through this frame's depth pyramid (ssr-hiz.frag) and reads what it
-// hits in this frame's opaque color. A smooth surface traces its mirror direction; a rough one a direction drawn from
+// Screen-space reflections, the march (ScreenSpaceReflections.ts): at half resolution or less (r_ssr_rows), of the 2 × 2
+// pixels in the middle of the block a texel covers the one that reflects the most traces one reflected ray through this
+// frame's depth pyramid (ssr-hiz.frag) and reads what it hits in this frame's opaque color. A smooth surface traces its mirror direction; a rough one a direction drawn from
 // its GGX lobe, another one every frame, which the temporal pass (ssr-resolve.frag) averages.
 
 // In RGB the light the ray found, times the confidence; in A the confidence: 0 for a miss.
@@ -23,6 +23,8 @@ uniform sampler2D tSurface;
 uniform float uEmissiveScale;
 // Counts frames, so a rough surface draws another direction from its lobe in each.
 uniform int uFrame;
+// The size of the target, half the scene's or less.
+uniform ivec2 uTargetSize;
 #include "ssr-trace.glsl"
 #include "scene-radiance.glsl"
 #include "surface-encoding.glsl"
@@ -135,17 +137,21 @@ void surfaceFrame(vec3 normal, out vec3 tangent, out vec3 bitangent) {
 }
 
 void main(void) {
-  ivec2 halfTexel = ivec2(gl_FragCoord.xy);
+  ivec2 marchTexel = ivec2(gl_FragCoord.xy);
   ivec2 sceneSize = textureSize(tDepth, 0);
   vec2 size = vec2(sceneSize);
+  // the pixels a texel covers along each axis, 2 at half resolution
+  vec2 blockSize = size / vec2(uTargetSize);
+  // the first of the four pixels around the block's center: at half resolution they are the block
+  ivec2 corner = ivec2((vec2(marchTexel) + 0.5) * blockSize - 0.5);
 
-  // the pixel of the block that reflects the most traces for it; the view model does not count, nor what nothing drew
+  // the pixel of them that reflects the most traces for the block; the view model does not count, nor what nothing drew
   // (the far plane: the outputs are not cleared, the void keeps an earlier frame's)
-  ivec2 texel = min(halfTexel * 2, sceneSize - 1);
+  ivec2 texel = min(corner, sceneSize - 1);
   float weight = 0.0;
 
   for (int i = 0; i < 4; i++) {
-    ivec2 candidate = min(halfTexel * 2 + ivec2(i & 1, i >> 1), sceneSize - 1);
+    ivec2 candidate = min(corner + ivec2(i & 1, i >> 1), sceneSize - 1);
     float candidateDepth = texelFetch(tDepth, candidate, 0).r;
     // the view model keeps the reflection of its probe
     float candidateWeight = texelFetch(tReflection, candidate, 0).a * sceneDrawn(candidateDepth);
@@ -178,25 +184,27 @@ void main(void) {
   surfaceFrame(normal, tangent, bitangent);
 
   vec3 localView = normalize(vec3(dot(view, tangent), dot(view, bitangent), max(dot(view, normal), 1e-4)));
-  vec2 random = rayRandom(vec2(halfTexel), uFrame) * vec2(SSR_LOBE_TRUNCATION, 1.0);
+  vec2 random = rayRandom(vec2(marchTexel), uFrame) * vec2(SSR_LOBE_TRUNCATION, 1.0);
   vec3 localHalf = sampleVisibleNormal(localView, max(surface.b * surface.b, 0.002), random);
   vec3 halfVector = tangent * localHalf.x + bitangent * localHalf.y + normal * localHalf.z;
   vec3 direction = reflect(-view, halfVector);
 
   direction = liftAboveFace(direction, faceNormal);
 
-  // the ray on the screen, kept in front of the near plane, short of the far one and on the screen
+  // the ray on the screen in texels of the pyramid, kept in front of the near plane, short of the far one and on the
+  // screen
+  vec2 pyramidSize = vec2(textureSize(tHiZ, 0));
   vec3 origin = position + faceNormal * (SSR_ORIGIN_BIAS * viewDepth);
   vec3 start;
   vec3 delta;
-  float screenLength = screenRay(origin, direction, size, start, delta);
+  float screenLength = screenRay(origin, direction, pyramidSize, start, delta);
 
   // a ray along the line of sight goes nowhere on the screen
   if (screenLength < 1.0) {
     return;
   }
 
-  float planeTolerancePerDepth = SSR_PLANE_TEXELS * pixelSizePerDepth(size.y);
+  float planeTolerancePerDepth = SSR_PLANE_TEXELS * pixelSizePerDepth(pyramidSize.y);
   float gap;
   float hitT = traceDepthPyramid(start, delta, 1.0 / screenLength, position, faceNormal, planeTolerancePerDepth, gap);
 
@@ -205,16 +213,29 @@ void main(void) {
   }
 
   vec3 hit = start + delta * hitT;
-  vec2 hitUV = hit.xy / size;
+  vec2 hitUV = hit.xy / pyramidSize;
   vec3 hitPosition = viewDepthToWorld(hitUV, linearizeDepth(hit.z), uViewOrigin, uViewAngles, uPerspective);
   float hitDistance = distance(hitPosition, position);
-  float hitFog = texelFetch(tSurface, clamp(ivec2(hit.xy), ivec2(0), sceneSize - 1), 0).a;
+  float hitFog = texelFetch(tSurface, clamp(ivec2(hitUV * size), ivec2(0), sceneSize - 1), 0).a;
   // the hit fades into the probe where it was found badly (screenHitConfidence) and where fog hides it
   float clear = smoothstep(DISPLAY_COLOR_MIN_FOG, 2.0 * DISPLAY_COLOR_MIN_FOG, hitFog);
   float confidence = screenHitConfidence(hitUV, hitDistance, direction, gap) * clear;
 
-  // the light at the hit as the probes hold it
-  vec3 radiance = sceneRadiance(textureLod(tColor, hitUV, 0.0).rgb, textureLod(tEmissive, hitUV, 0.0).rgb, hitFog, uEmissiveScale);
+  // the light at the hit as the probes hold it: four bilinear reads spread over the block, or a coarse march would pick
+  // one pixel of the many it stands for, another one with every move of the camera (at half resolution all four are the
+  // same read)
+  vec2 readOffset = max(blockSize * 0.25 - 0.5, vec2(0.0)) / size;
+  vec3 hitColor = vec3(0.0);
+  vec3 hitEmissive = vec3(0.0);
+
+  for (int i = 0; i < 4; i++) {
+    vec2 readUV = hitUV + readOffset * vec2(ivec2(i & 1, i >> 1) * 2 - 1);
+
+    hitColor += textureLod(tColor, readUV, 0.0).rgb * 0.25;
+    hitEmissive += textureLod(tEmissive, readUV, 0.0).rgb * 0.25;
+  }
+
+  vec3 radiance = sceneRadiance(hitColor, hitEmissive, hitFog, uEmissiveScale);
 
   fragHit = vec4(radiance * confidence, confidence);
   fragRay = vec4(hitDistance, viewDepth, hitUV);

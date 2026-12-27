@@ -35,10 +35,11 @@ const HISTORY_WEIGHT = 0.95;
  * and beside it what that reflection is and the surface it came from (`PostProcess.reflectionTexture`,
  * `surfaceTexture`). Then, in five full-screen passes (the first draws once per level):
  *
- * 1. a depth pyramid of the resolved depth (`ssr-hiz`), level 0 at full resolution, each level above the nearest of
- *    the four texels below;
- * 2. the march (`ssr-march`) at half resolution: one reflected ray per 2 × 2 block, drawn from the GGX lobe of a rough
- *    surface, traced through the pyramid, reading what it hits in this frame's opaque color;
+ * 1. a depth pyramid of the resolved depth (`ssr-hiz`), level 0 at twice the march's resolution, each level above the
+ *    nearest of the four texels below;
+ * 2. the march (`ssr-march`) at half resolution, or at `r_ssr_rows` rows where that is less, so its cost stops growing
+ *    with the screen: one reflected ray per block of pixels, drawn from the GGX lobe of a rough surface, traced
+ *    through the pyramid, reading what it hits in this frame's opaque color;
  * 3. the temporal pass (`ssr-resolve`), which blends the march with its last result, reprojected by where the
  *    reflection was, so the rays of many frames make one reflection and a hit that comes and goes is averaged;
  * 4. the composite (`ssr-composite`), which swaps the probe's part of the color for the screen's, in proportion to the
@@ -46,13 +47,13 @@ const HISTORY_WEIGHT = 0.95;
  * 5. the write-back (`ssr-writeback`) of the pixels it changed into the scene, multisampled or not.
  *
  * Liquids and glass are drawn after this, blended, and march in their own fragments (`ssr.glsl`): through the same
- * pyramid, reading what they hit in a picture of the opaque scene after the composite, at half resolution and
+ * pyramid, reading what they hit in a picture of the opaque scene after the composite, at the march's resolution and
  * mipmapped as the planar pictures are (`ssr-source`, `ssr-downsample`), which the transparent pass asks for when it has a liquid or glass that may march
  * ({@link ScreenSpaceReflections.PrepareForwardMarch}).
  * The view model keeps its probe's reflection: it is drawn with a projection of its own.
  */
 export default class ScreenSpaceReflections {
-  /** The depth pyramid: window depth, full resolution at level 0, created at the scene's size. */
+  /** The depth pyramid: window depth, level 0 at twice the march's size and at most the scene's. */
   static #pyramid: GLRenderTexture | null = null;
 
   /** How many levels the pyramid has. */
@@ -65,10 +66,10 @@ export default class ScreenSpaceReflections {
   /** Draws into one level of the pyramid at a time. */
   static #pyramidTarget: RenderTarget | null = null;
 
-  /** The march's results at half resolution: light times confidence and confidence, and the ray (`ssr-march.frag`). */
+  /** The march's results, at the size of {@link ScreenSpaceReflections.#marchSize}: light times confidence and confidence, and the ray (`ssr-march.frag`). */
   static #march: RenderTarget | null = null;
 
-  /** The temporal pass's results at half resolution; the two take turns being written. */
+  /** The temporal pass's results, at the march's size; the two take turns being written. */
   static readonly #resolved: Array<RenderTarget | null> = [null, null];
 
   /** Which of `#resolved` holds the latest result. */
@@ -77,10 +78,10 @@ export default class ScreenSpaceReflections {
   /** Whether the latest result is one the next frame may keep. */
   static #valid = false;
 
-  /** The composite at full resolution: the new color, alpha 1 where it changed. */
+  /** The composite at full resolution: the new color, alpha 1 where it changed, all 0 elsewhere. */
   static #composite: RenderTarget | null = null;
 
-  /** The picture liquids and glass reflect: half resolution, mipmapped, lit units (`ssr-source.frag`). */
+  /** The picture liquids and glass reflect: the march's size, mipmapped, lit units (`ssr-source.frag`). */
   static #source: RenderTarget | null = null;
 
   /** Whether the passes ran in this frame, so `#source` can be made from what they left. */
@@ -154,7 +155,7 @@ export default class ScreenSpaceReflections {
 
     ScreenSpaceReflections.#ensureTargets(width, height);
     FrameProfiler.begin('depth pyramid');
-    ScreenSpaceReflections.#buildPyramid(width, height);
+    ScreenSpaceReflections.#buildPyramid();
     FrameProfiler.end();
     FrameProfiler.begin('march');
     ScreenSpaceReflections.#trace();
@@ -180,7 +181,7 @@ export default class ScreenSpaceReflections {
 
   /**
    * Makes sure the picture liquids and glass reflect is there for this frame (`ssr-source.frag`): this frame's opaque
-   * scene after the composite, halved, in the units of the probes and mipmapped. The transparent pass asks for it before
+   * scene after the composite, at the march's size, in the units of the probes and mipmapped. The transparent pass asks for it before
    * it draws anything, when it has something that may march (`TransparentPass.MayMarchScreen`), so a frame without
    * liquids or glass that march pays nothing. Made at most once a frame, then drawing goes back to the scene. Does
    * nothing when the passes did not run in this frame.
@@ -218,8 +219,7 @@ export default class ScreenSpaceReflections {
    * Depth test, culling and blending are off, no vertex array is bound.
    */
   static #makePicture(): void {
-    const width = Math.max(1, Math.ceil(PostProcess.width / 2));
-    const height = Math.max(1, Math.ceil(PostProcess.height / 2));
+    const { width, height } = ScreenSpaceReflections.#march!;
     const composite = ScreenSpaceReflections.#composite!.colorTexture(0);
 
     ScreenSpaceReflections.#source ??= new RenderTarget({
@@ -248,6 +248,7 @@ export default class ScreenSpaceReflections {
     gl.uniform1f(program.uEmissiveScale!, rendererCvars.envProbeEmissive.value);
     // without MSAA the write-back went into the color itself, so the composite need not be read again
     gl.uniform1i(program.uCompositeInColor!, PostProcess.msaaSamples === 0 ? 1 : 0);
+    gl.uniform2i(program.uTargetSize!, width, height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 
@@ -351,13 +352,30 @@ export default class ScreenSpaceReflections {
   }
 
   /**
+   * The size of the march, of the temporal pass and of the picture liquids and glass reflect: half the scene's, or
+   * `r_ssr_rows` rows at the scene's proportions where that is less.
+   * @param width The scene's width.
+   * @param height The scene's height.
+   * @returns The width and the height.
+   */
+  static #marchSize(width: number, height: number): [number, number] {
+    const halfHeight = Math.max(1, Math.ceil(height / 2));
+    const rows = rendererCvars.ssrRows.value;
+
+    if (halfHeight <= rows) {
+      return [Math.max(1, Math.ceil(width / 2)), halfHeight];
+    }
+
+    return [Math.max(1, Math.round(width * rows / height)), rows];
+  }
+
+  /**
    * Creates the targets on first use and sizes them to the scene; a new size forgets the last result.
    * @param width The scene's width.
    * @param height The scene's height.
    */
   static #ensureTargets(width: number, height: number): void {
-    const halfWidth = Math.max(1, Math.ceil(width / 2));
-    const halfHeight = Math.max(1, Math.ceil(height / 2));
+    const [marchWidth, marchHeight] = ScreenSpaceReflections.#marchSize(width, height);
 
     ScreenSpaceReflections.#march ??= new RenderTarget({
       name: 'ssr-march',
@@ -379,24 +397,28 @@ export default class ScreenSpaceReflections {
 
     ScreenSpaceReflections.#composite ??= new RenderTarget({
       name: 'ssr-composite',
-      color: [{ storage: 'texture', filter: 'nearest' }],
+      color: [{ storage: 'texture', filter: 'linear' }],
       depth: null,
     });
 
     ScreenSpaceReflections.#pyramidTarget ??= new RenderTarget({ name: 'ssr-hiz', color: [], depth: null });
 
-    ScreenSpaceReflections.#march.resize(halfWidth, halfHeight);
+    ScreenSpaceReflections.#march.resize(marchWidth, marchHeight);
     ScreenSpaceReflections.#composite.resize(width, height);
 
     for (const target of ScreenSpaceReflections.#resolved) {
-      if (target!.width !== halfWidth || target!.height !== halfHeight) {
-        target!.resize(halfWidth, halfHeight);
+      if (target!.width !== marchWidth || target!.height !== marchHeight) {
+        target!.resize(marchWidth, marchHeight);
         ScreenSpaceReflections.#valid = false;
       }
     }
 
-    if (ScreenSpaceReflections.#pyramidWidth !== width || ScreenSpaceReflections.#pyramidHeight !== height) {
-      ScreenSpaceReflections.#createPyramid(width, height);
+    // finer than the march, so the outlines of what is hit are too; at half resolution it is the scene's size
+    const pyramidWidth = Math.min(width, marchWidth * 2);
+    const pyramidHeight = Math.min(height, marchHeight * 2);
+
+    if (ScreenSpaceReflections.#pyramidWidth !== pyramidWidth || ScreenSpaceReflections.#pyramidHeight !== pyramidHeight) {
+      ScreenSpaceReflections.#createPyramid(pyramidWidth, pyramidHeight);
     }
   }
 
@@ -428,16 +450,17 @@ export default class ScreenSpaceReflections {
   /**
    * Fills the pyramid: level 0 from the scene's depth, then each level from the one below. While a level is drawn the
    * texture's base and top levels are the one below, so the level drawn into is never one that is sampled.
-   * @param width Level 0's width.
-   * @param height Level 0's height.
    */
-  static #buildPyramid(width: number, height: number): void {
+  static #buildPyramid(): void {
+    const width = ScreenSpaceReflections.#pyramidWidth;
+    const height = ScreenSpaceReflections.#pyramidHeight;
     const pyramid = ScreenSpaceReflections.#pyramid!;
     const target = ScreenSpaceReflections.#pyramidTarget!;
     const program = GL.UseProgram('ssr-hiz')!;
 
     Frame.beginPass('ssr-hiz', target, PostProcess.depthTexture);
     target.bind();
+    gl.uniform2i(program.uTargetSize!, width, height);
 
     for (let level = 0; level < ScreenSpaceReflections.#pyramidLevels; level++) {
       if (level === 0) {
@@ -461,7 +484,7 @@ export default class ScreenSpaceReflections {
   }
 
   /**
-   * The march: one ray per 2 × 2 block of the scene.
+   * The march: one ray per block of the scene's pixels that a texel covers.
    */
   static #trace(): void {
     const target = ScreenSpaceReflections.#march!;
@@ -480,6 +503,7 @@ export default class ScreenSpaceReflections {
     gl.uniform1f(program.uEmissiveScale!, rendererCvars.envProbeEmissive.value);
     gl.uniform1i(program.uHiZLevels!, ScreenSpaceReflections.#pyramidLevels);
     gl.uniform1i(program.uFrame!, ScreenSpaceReflections.#frame);
+    gl.uniform2i(program.uTargetSize!, target.width, target.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     Frame.endPass();
 

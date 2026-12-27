@@ -21,6 +21,7 @@ void describe('PostProcess.copySceneColor', () => {
 
   afterEach(() => {
     PostProcess.msaa!.free();
+    PostProcess.msaaHighResolution!.free();
     PostProcess.shutdown();
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;

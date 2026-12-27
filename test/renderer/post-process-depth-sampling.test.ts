@@ -23,6 +23,7 @@ void describe('PostProcess.copySceneDepth', () => {
 
   afterEach(() => {
     PostProcess.msaa!.free();
+    PostProcess.msaaHighResolution!.free();
     PostProcess.shutdown();
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;
@@ -160,6 +161,7 @@ void describe('PostProcess.sceneDepthCopy', () => {
 
   afterEach(() => {
     PostProcess.msaa!.free();
+    PostProcess.msaaHighResolution!.free();
     PostProcess.shutdown();
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;

@@ -39,7 +39,7 @@ void describe('ScreenSpaceReflections', () => {
     const program = createNamingProgram();
 
     restores = [
-      patchMembers(rendererCvars, { envProbeEmissive: createMutableCvarStub(3), ssrDebug: createMutableCvarStub(0) }),
+      patchMembers(rendererCvars, { envProbeEmissive: createMutableCvarStub(3), ssrDebug: createMutableCvarStub(0), ssrRows: createMutableCvarStub(360) }),
       patchMembers(GL, { UseProgram: () => program }),
       patchMembers(DefaultTextures, { null_texture: texture }),
     ];
@@ -55,6 +55,7 @@ void describe('ScreenSpaceReflections', () => {
 
     PostProcess.requestSurfaceOutputs(false);
     PostProcess.msaa!.free();
+    PostProcess.msaaHighResolution!.free();
     PostProcess.shutdown();
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;
@@ -193,6 +194,46 @@ void describe('ScreenSpaceReflections', () => {
       assert.ok(viewports.includes('viewport(0, 0, 641, 481)'));
       // the scene's viewport, all of the capture (R.SetupGL), is put back last
       assert.equal(viewports.at(-1), 'viewport(0, 0, 641, 481)');
+    });
+
+    // the cost of the passes grew with the screen: four times as much at 4K as at 1080p
+    void test('stops growing with the scene at r_ssr_rows, with a pyramid of twice that, and composes at the full size', () => {
+      drawOpaque(3840, 2160, 0, true);
+      ScreenSpaceReflections.Run();
+
+      assert.deepEqual(recording.invocations('texStorage2D')[0].slice(-2), [1280, 720]);
+      // the pyramid's level 0, the march and the temporal pass, the composite and the write-back
+      const viewports = recording.calls('viewport');
+
+      assert.equal(viewports[0], 'viewport(0, 0, 1280, 720)');
+      assert.deepEqual(viewports.slice(-5), [
+        'viewport(0, 0, 640, 360)',
+        'viewport(0, 0, 640, 360)',
+        'viewport(0, 0, 3840, 2160)',
+        'viewport(0, 0, 3840, 2160)',
+        'viewport(0, 0, 3840, 2160)',
+      ]);
+      // the shaders find the pixels a texel covers from the size of what they draw into
+      assert.deepEqual(uniformValues('uniform2i', 'uTargetSize'), [[1280, 720], [640, 360]]);
+
+      recording.log.length = 0;
+      ScreenSpaceReflections.PrepareForwardMarch();
+
+      assert.equal(recording.calls('viewport')[0], 'viewport(0, 0, 640, 360)');
+    });
+
+    void test('takes up a change of r_ssr_rows at the next frame, without the last result', () => {
+      drawOpaque(1920, 1080, 0, true);
+      ScreenSpaceReflections.Run();
+      PostProcess.end();
+
+      rendererCvars.ssrRows.set(540);
+      drawOpaque(1920, 1080, 0, true);
+      ScreenSpaceReflections.Run();
+
+      assert.deepEqual(recording.invocations('texStorage2D').at(-1)!.slice(-2), [1920, 1080]);
+      assert.ok(recording.calls('viewport').includes('viewport(0, 0, 960, 540)'));
+      assert.deepEqual(uniformValues('uniform1f', 'uHistoryWeight').at(-1), [0]);
     });
 
     void test('keeps none of the last result in the first frame, most of it in the next, none after a resize', () => {

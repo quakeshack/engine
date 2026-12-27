@@ -69,7 +69,8 @@ most cpu: prediction 1.63 ms, most gpu: world 4.17 ms
 - **screen-space reflections** (under `scene`, after `planar occlusion`, before the blended passes) is `r_ssr`'s
   passes over the opaque scene (`docs/reflections.md`, "Screen-space reflections"): `resolve` (the multisampled
   scene resolved, see `msaa resolve`), `depth pyramid`, `march`, `temporal`, `composite` and `write-back` (the result
-  drawn into the scene). Absent while nothing reflects or `r_ssr` is 0.
+  drawn into the scene). Absent while `r_ssr` or `r_envprobe` is 0; they run
+  whether or not something in view reflects.
 - **reflected picture** (under `transparent`) is the picture of the opaque scene liquids and glass march through for
   their reflection, made once before the first blended item that may use it.
 - **env probes** (a row of its own before `scene`) is the runtime bake of the reflection probes

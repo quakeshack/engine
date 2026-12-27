@@ -132,6 +132,7 @@ void describe('R.Init', () => {
       'r_refraction',
       'r_refraction_distance',
       'r_ssr',
+      'r_ssr_rows',
       'r_ssr_debug',
       'r_planar_reflections',
       'r_refractreflect_scale',

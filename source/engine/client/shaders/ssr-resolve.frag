@@ -4,7 +4,7 @@ precision highp int;
 precision highp sampler2D;
 
 // Screen-space reflections, the temporal pass (ScreenSpaceReflections.ts): this frame's march is blended with what
-// this pass made last frame, at half resolution, so the one ray a pixel traces per frame (a direction drawn from a
+// this pass made last frame, at the march's resolution, so the one ray a pixel traces per frame (a direction drawn from a
 // rough surface's lobe, a hit or a miss where a bumped floor's rays graze an edge) is averaged over about twenty frames
 // instead of flickering. Light and confidence are blended alike, premultiplied: a pixel whose rays hit half the time
 // ends up with half the confidence and the light of its hits.

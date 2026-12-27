@@ -1,6 +1,6 @@
 // Screen-space reflections of what is drawn after the screen pass, liquids and glass (ScreenSpaceReflections.ts): a
 // fragment traces its reflected ray through this frame's depth pyramid (ssr-trace.glsl) and reads what it hits in this
-// frame's opaque picture after the screen pass (ssr-source.frag): half resolution, mipmapped, in lit units like the
+// frame's opaque picture after the screen pass (ssr-source.frag): half resolution or less, mipmapped, in lit units like the
 // probes. Where the ray misses, the caller keeps the probe. One ray per fragment and frame, with no temporal pass
 // behind it: a rough surface reads a blurrier level of the picture instead of drawing rays from its lobe.
 #include "ssr-trace.glsl"
@@ -53,8 +53,7 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, fl
     return vec4(0.0);
   }
 
-  float pixelUnitsPerDepth = pixelSizePerDepth(size.y);
-  float planeTolerancePerDepth = SSR_PLANE_TEXELS * pixelUnitsPerDepth;
+  float planeTolerancePerDepth = SSR_PLANE_TEXELS * pixelSizePerDepth(size.y);
   float gap;
   float hitT = traceDepthPyramid(start, delta, 1.0 / screenLength, origin, planeNormal, planeTolerancePerDepth, gap);
 
@@ -73,8 +72,8 @@ vec4 traceScreenSpaceReflection(vec3 origin, vec3 direction, float roughness, fl
   vec2 readUV = clamp(viewToScreen(worldToView(readPosition, uViewOrigin, uViewAngles), vec2(1.0)).xy, 0.0, 1.0);
 
   // the farther the ray went and the rougher the surface, the wider the cone and the blurrier the level it reads;
-  // never narrower than what the pixel's rays cover, or the read aliases. A texel of the picture is two pixels.
-  float texelUnits = max(hitDepth, 1.0) * pixelUnitsPerDepth * 2.0;
+  // never narrower than what the pixel's rays cover, or the read aliases
+  float texelUnits = max(hitDepth, 1.0) * pixelSizePerDepth(float(textureSize(tScreenReflection, 0).y));
   float coneRadius = travel * max(roughness * REFLECTION_CONE_SPREAD, pixelSpread);
   float lod = clamp(log2(max(coneRadius / texelUnits, 1.0)), 0.0, uScreenReflectionMaxLod);
   vec4 picture = textureLod(tScreenReflection, readUV, lod);

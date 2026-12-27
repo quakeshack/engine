@@ -20,6 +20,7 @@ void describe('PostProcess.resize', () => {
 
   afterEach(() => {
     PostProcess.msaa!.free();
+    PostProcess.msaaHighResolution!.free();
     PostProcess.shutdown();
     eventBus.publish('gl.shutdown');
     GL.gl = previousContext;
@@ -50,6 +51,33 @@ void describe('PostProcess.resize', () => {
 
     assert.equal(PostProcess.msaaSamples, 2);
     assert.equal(PostProcess.msaaTarget!.samples, 2);
+  });
+
+  // every sample of a 4K picture costs four times what it does at 1080p
+  void test('limits the samples of a picture larger than 2560 x 1440 to gl_msaa_highres', () => {
+    const samplesAt = (width: number, height: number): number => {
+      PostProcess.resize(width, height);
+
+      assert.equal(PostProcess.msaaTarget!.samples, PostProcess.msaaSamples);
+
+      return PostProcess.msaaSamples;
+    };
+
+    assert.equal(samplesAt(2560, 1440), 4);
+    assert.equal(samplesAt(3840, 2160), 2);
+    // wide, not tall: what counts is how many pixels there are
+    assert.equal(samplesAt(3440, 1440), 2);
+
+    // a limit, not a value: it neither raises what the player set nor turns MSAA on
+    PostProcess.msaaHighResolution!.set('4');
+    PostProcess.msaa!.set('2');
+    assert.equal(samplesAt(3840, 2160), 2);
+    PostProcess.msaa!.set('0');
+    assert.equal(samplesAt(3840, 2160), 0);
+
+    PostProcess.msaa!.set('4');
+    PostProcess.msaaHighResolution!.set('0');
+    assert.equal(samplesAt(3840, 2160), 4);
   });
 
   void test('does not keep the multisampled storage while gl_msaa is 0', () => {
