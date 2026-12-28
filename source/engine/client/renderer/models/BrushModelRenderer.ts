@@ -1478,6 +1478,142 @@ export class BrushModelRenderer extends ModelRenderer {
   }
 
   /**
+   * Whether the view holds a surface of the world or of a brush entity that takes the screen's reflection
+   * (`ScreenSpaceReflections`): an opaque one whose material has a `reflectivity`, a liquid that reflects, or glass that
+   * refracts and has a `reflectivity`. It stops at the first one and errs toward yes: a surface may be hidden by another
+   * one, or have a planar picture that covers it. Models do not count, they only take the reflection when it is there.
+   * Asked once per frame, after the visibility is marked and the camera is set.
+   * @param worldmodel The map.
+   * @param entities What the view draws; the world entity among them is skipped.
+   * @returns True when there is one.
+   */
+  takesScreenReflection(worldmodel: BrushModel, entities: Iterable<ClientEdict>): boolean {
+    const state = WorldRenderState.of(worldmodel);
+
+    if (BrushModelRenderer.#anyReflectingLeafInView(state)
+      || this.#anyBatchTakesScreenReflection(worldmodel, state, state.turbulentChains)
+      || this.#anyBatchTakesScreenReflection(worldmodel, state, state.transparentBatches)) {
+      return true;
+    }
+
+    if (rendererCvars.drawentities.value === 0) {
+      return false;
+    }
+
+    const world = clientRuntimeState.clientEntities.getEntity(0);
+
+    for (const entity of entities) {
+      if (entity !== world && entity.model instanceof BrushModel && entity.alpha > 0.0
+        && this.#entityTakesScreenReflection(entity.model, entity)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * @returns Whether a leaf with an opaque surface that reflects is in view, by the same test `renderWorld` draws it by.
+   */
+  static #anyReflectingLeafInView(state: WorldRenderState): boolean {
+    for (const leaf of state.reflectingLeafs) {
+      if (state.visframes[leaf] !== Visibility.visframecount) {
+        continue;
+      }
+
+      BrushModelRenderer.#loadLeafBounds(state, leaf);
+
+      if (!Camera.CullBox(BrushModelRenderer.#leafMins, BrushModelRenderer.#leafMaxs)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * @returns Whether one of the blended batches of the visible leafs is in view and takes the screen's reflection.
+   */
+  #anyBatchTakesScreenReflection(worldmodel: BrushModel, state: WorldRenderState, batchesOfLeafs: WorldSurfaceBatch[][]): boolean {
+    for (const leaf of state.visibleLeafs) {
+      for (const batch of batchesOfLeafs[leaf]) {
+        const material = worldmodel.textures[batch.texture] as BaseMaterial;
+
+        if (this.#materialTakesScreenReflection(material, true) && !Camera.CullBox(batch.mins, batch.maxs)
+          && BrushModelRenderer.#marchesAtDistance(material, this._getBoundsDistanceToView(batch.mins, batch.maxs, Camera.refdef.vieworg))) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * @returns Whether a brush entity is in view and one of its surfaces takes the screen's reflection.
+   */
+  #entityTakesScreenReflection(clmodel: BrushModel, entity: ClientEdict): boolean {
+    for (const chain of clmodel.chains) {
+      const material = clmodel.textures[chain[0]] as BaseMaterial;
+      const blended = entity.alpha < 1.0 || (material.flags & (MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_TURBULENT)) !== 0;
+
+      if (!this.#materialTakesScreenReflection(material, blended)) {
+        continue;
+      }
+
+      // the same for every chain: most entities have no such material and are not measured at all
+      if (!this.isEntityInView(clmodel, entity)) {
+        return false;
+      }
+
+      if (!blended || BrushModelRenderer.#marchesAtDistance(material, this.getEntityViewDistance(clmodel, entity, Camera.refdef.vieworg))) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Whether a surface takes the screen's reflection where it is drawn near the view. An opaque one reads what the screen
+   * pass found, a liquid and glass that refracts march on their own; other blended surfaces keep their probe.
+   * @param material The surface's material.
+   * @param blended Whether the transparent pass draws it.
+   * @returns False when nothing on screen shows in it.
+   */
+  #materialTakesScreenReflection(material: BaseMaterial, blended: boolean): boolean {
+    if ((material.flags & (MaterialFlags.MF_SKIP | MaterialFlags.MF_SKY)) !== 0) {
+      return false;
+    }
+
+    if ((material.flags & MaterialFlags.MF_TURBULENT) !== 0) {
+      return rendererCvars.drawturbulents.value !== 0 && this.#liquidReflectionOf(material) > 0.0;
+    }
+
+    if (!BrushModelRenderer.#reflectsSurroundings(material)) {
+      return false;
+    }
+
+    return !blended || (rendererCvars.refraction.value > 0.0 && BrushModelRenderer.#isRefractingMaterial(material));
+  }
+
+  /**
+   * @returns Whether a blended surface that takes the screen's reflection still does so at a distance: a liquid at any,
+   * glass only where it refracts ({@link BrushModelRenderer.RefractionFade}).
+   */
+  static #marchesAtDistance(material: BaseMaterial, distance: number): boolean {
+    return (material.flags & MaterialFlags.MF_TURBULENT) !== 0
+      || BrushModelRenderer.RefractionFade(distance, rendererCvars.refractionDistance.value) > 0.0;
+  }
+
+  /**
+   * @returns Whether a material that is no liquid reflects its surroundings, which it has to opt in to.
+   */
+  static #reflectsSurroundings(material: BaseMaterial): boolean {
+    return material.reflectivity !== null && material.reflectivity > 0.0;
+  }
+
+  /**
    * The surfaces of a brush entity in view that may reflect a picture of their plane, see
    * {@link BrushModelRenderer.collectPlanarSurfaces}: one per chain that has a plane in view, the plane where the entity
    * puts it, with the part of the screen and the leafs of the faces on that plane. Not the entity's: a box of glass has
@@ -2796,6 +2932,8 @@ export class BrushModelRenderer extends ModelRenderer {
       }
     }
 
+    BrushModelRenderer.#listReflectingLeafs(m, state);
+
     // Build translucent surfaces (fences, glass): packed once and shared by the leafs that list them, for the reason
     // the liquids below are, and kept out of the per-leaf chains the opaque and shadow passes walk.
     const translucentFaceLeafs = BrushModelRenderer.#collectFaceLeafs(m, MaterialFlags.MF_TRANSPARENT, MaterialFlags.MF_SKY | MaterialFlags.MF_TURBULENT);
@@ -2914,6 +3052,25 @@ export class BrushModelRenderer extends ModelRenderer {
 
     m.opaqueVAO = this._createBrushVAO(m.cmds as WebGLBuffer, 0);
     m.turbulentVAO = this._createBrushVAO(m.cmds as WebGLBuffer, m.waterchain);
+  }
+
+  /**
+   * Fills {@link WorldRenderState.reflectingLeafs} from the opaque draw chains, which have to be there already.
+   * @param model The map.
+   * @param state Its render state.
+   */
+  static #listReflectingLeafs(model: BrushModel, state: WorldRenderState): void {
+    const reflects = (chain: number[]): boolean => {
+      const material = model.textures[chain[0]] as BaseMaterial;
+
+      return (material.flags & MaterialFlags.MF_SKIP) === 0 && BrushModelRenderer.#reflectsSurroundings(material);
+    };
+
+    for (let leaf = 0; leaf < state.cmds.length; leaf++) {
+      if (state.cmds[leaf].some(reflects)) {
+        state.reflectingLeafs.push(leaf);
+      }
+    }
   }
 
   /**

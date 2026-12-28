@@ -448,6 +448,13 @@ more, small and without MSAA, and traces the rays in that picture in full-screen
 read what the rays found while they shade. So everything but that read costs the same whatever the scene's size and
 samples are.
 
+- **When it runs:** only while the view holds a surface that takes the screen's reflection
+  (`BrushModelRenderer.takesScreenReflection`): an opaque world or brush entity surface with a `reflectivity`, a liquid that
+  reflects, or glass with a `reflectivity` that refracts at its distance. A leaf in view with such a surface is enough,
+  whether or not something hides it. It goes on for 30 frames after the last one left the view, since a start without a last
+  result shows the noise of single rays until the temporal pass has averaged about twenty frames. **Models do not count:**
+  they take the screen's reflection whenever something else has the pass run, and alone in view they keep their probe's. A
+  map whose materials and liquids do not reflect pays nothing.
 - **Resolution** (`r_ssr_rows`, default 360): the march, the temporal pass and the picture liquids and glass read are
   half the scene's size, but never more than `r_ssr_rows` rows, at the scene's proportions; the small view and the depth
   pyramid are twice that and at most the scene's size. A 1080p scene is marched at 640 × 360 in a view
@@ -502,7 +509,7 @@ samples are.
   view itself, in mirrored views, in probe bakes, for a model on the screen, for the view model and for what is blended.
 - **Debug** (`r_ssr_debug`, cheat): `1` the confidence (white: the screen replaces all of the probe), `2` the screen's
   reflection alone, `3` where the rays hit, as screen coordinates in red and green. Only reflecting opaque pixels show it,
-  drawn by the opaque programs in place of their color.
+  drawn by the opaque programs in place of their color. In a frame the pass does not run in, the picture is the normal one.
 - **Glow and bloom:** the glow added back comes from the small view's emissive output. While that view is drawn the brush
   programs write only glow there, with `r_bloom 1` too (`brushBloomTermsWritten()`: no highlights, reflections or dynamic
   light), so what is on screen reflects as a probe holds it.
@@ -522,7 +529,8 @@ samples are.
   It hardly depends on the scene, so it is a large share of a small one: at 720 rows the small view is as large as the
   scene. `r_ssr_rows 270` lowers it to 1.5 to 2.4 ms there. Of the time at 720p, the small view takes 1.7 to 2.0 ms, the
   march 0.8 to 1.5, the pyramid 0.35 and the temporal pass 0.25. The world and the entities are drawn twice, which costs
-  0.6 to 0.7 ms of CPU time.
+  0.6 to 0.7 ms of CPU time. A view without a reflecting surface pays none of this: on `hw_island`, whose materials and water do
+  not reflect, the pass took 1.8 ms at 1920 × 1080 with 4 samples while it still ran there (2026-12-28).
 - **Flicker:** on a slow walk (`motion.mjs` at full size and `MOTION_UNITS=0.25`, the start of `paths/ssr-walk.json`,
   2026-12-28, Radeon 890M, 4 samples) SSR adds 0.03 to 0.04 levels of 255 to a floor of 0.8, though the small
   view has no MSAA.
@@ -707,6 +715,8 @@ takes for the placement and assignment.
 - A flickering light is baked at the mean of its string; the reflection does not flicker with it.
 - Screen-space reflections show only what is on screen: nothing behind the camera or off screen (the probe takes over
   there). No SSR in a context without float render targets.
+- A model reflects the screen only while the view also holds a surface of the map that does, so its reflection can change
+  between the probe's and the screen's as that surface enters or leaves the view.
 - What a surface reflects of the screen is traced at 360 rows at the default `r_ssr_rows`: a sharp mirror shows it that
   soft. Its bumps and mask are at the scene's resolution.
 - Liquids and glass reflect the opaque scene, and sprites only where their plane has a planar picture (the probes and

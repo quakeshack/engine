@@ -8,12 +8,13 @@ import Frame from '../../source/engine/client/renderer/frame/Frame.ts';
 import RenderTarget from '../../source/engine/client/renderer/frame/RenderTarget.ts';
 import PostProcess from '../../source/engine/client/renderer/postprocess/PostProcess.ts';
 import ScreenSpaceReflections from '../../source/engine/client/renderer/postprocess/ScreenSpaceReflections.ts';
+import { modelRendererRegistry } from '../../source/engine/client/renderer/models/ModelRendererRegistry.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import DefaultTextures from '../../source/engine/client/renderer/resources/DefaultTextures.ts';
 import rendererCvars from '../../source/engine/client/renderer/resources/RendererCvars.ts';
 import Camera from '../../source/engine/client/renderer/scene/Camera.ts';
 import { eventBus } from '../../source/engine/common/EventBus.ts';
-import { patchMembers } from '../support/clientState.ts';
+import { patchMembers, useClientStateOf } from '../support/clientState.ts';
 import { createMutableCvarStub } from '../support/cvarStub.ts';
 import { publishGlReady } from '../support/glEvents.ts';
 import { createRecordingContext, type RecordingContext, createNamingProgram } from '../support/recordingContext.ts';
@@ -34,6 +35,9 @@ void describe('ScreenSpaceReflections', () => {
   /** The program every pass uses: its uniform and sampler locations are their own names, so the record names them. */
   let program: GLProgramInfo = null!;
 
+  /** Whether the view holds a surface that takes the result, as `BrushModelRenderer.takesScreenReflection` says. */
+  let reflectorInView = true;
+
   /** What was bound and drawn into, and where, whenever the small view was drawn. */
   let views: Array<{ target: RenderTarget; rendering: boolean; viewport: string }> = [];
 
@@ -52,7 +56,10 @@ void describe('ScreenSpaceReflections', () => {
     program = createNamingProgram();
 
     views = [];
+    reflectorInView = true;
     restores = [
+      useClientStateOf({ state: { worldmodel: {}, clientEntities: { iterateVisibleEntities: () => [] } } }),
+      patchMembers(modelRendererRegistry, { getRendererForModelClass: () => ({ takesScreenReflection: () => reflectorInView }) }),
       patchMembers(EnvProbeBaker, { isHDR: true }),
       patchMembers(R, {
         RenderReflectedView: () => {
@@ -329,6 +336,105 @@ void describe('ScreenSpaceReflections', () => {
 
       // the uniform calls of both frames, in order: the second frame's is the camera of the first
       assert.deepEqual([...(uniformValues('uniform3fv', 'uPreviousViewOrigin').at(-1)![0] as Float32Array)], [10, 20, 30]);
+    });
+  });
+
+  void describe('without a surface in view that takes the result', () => {
+    /**
+     * Draws frames until one of them runs no passes.
+     * @param most How many frames to draw at most.
+     * @returns How many frames ran them.
+     */
+    function drawUntilIdle(most: number): number {
+      for (let frame = 0; frame < most; frame++) {
+        views.length = 0;
+        drawFrame(640, 480);
+        PostProcess.end();
+
+        if (views.length === 0) {
+          return frame;
+        }
+      }
+
+      return most;
+    }
+
+    // a map without reflecting materials paid for the small view and its passes in every frame
+    void test('draws nothing and shows nothing', () => {
+      reflectorInView = false;
+      drawFrame(640, 480);
+      ScreenSpaceReflections.PrepareForwardMarch();
+
+      assert.equal(views.length, 0);
+      assert.deepEqual(recording.calls('drawArrays'), []);
+      assert.deepEqual(uniformValues('uniform2f', 'uTracedReflectionScale'), []);
+    });
+
+    void test('goes on for longer than the average takes to build, then stops and keeps its targets', () => {
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = false;
+
+      const frames = drawUntilIdle(200);
+
+      // the temporal pass averages about twenty frames
+      assert.ok(frames >= 20 && frames < 200, `${frames} frames`);
+
+      // turning away and back would create and free tens of megabytes
+      reflectorInView = true;
+      recording.log.length = 0;
+      ScreenSpaceReflections.Render(640, 480);
+
+      assert.equal(views.length, 1);
+      assert.deepEqual([...recording.calls('texStorage2D'), ...recording.calls('texStorage3D'), ...recording.calls('deleteFramebuffer')], []);
+    });
+
+    void test('keeps the last result over a short turn away, but not one from before a pause', () => {
+      /** @returns Whether the temporal pass of the last frame kept some of the result before it. */
+      const keptLast = (): boolean => (uniformValues('uniform1f', 'uHistoryWeight').at(-1)![0] as number) > 0;
+
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = false;
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = true;
+      drawFrame(640, 480);
+      PostProcess.end();
+      assert.equal(keptLast(), true);
+
+      reflectorInView = false;
+      drawUntilIdle(200);
+      reflectorInView = true;
+      drawFrame(640, 480);
+      assert.equal(keptLast(), false, 'a picture of where the view was then');
+    });
+
+    void test('starts counting anew when the surface is seen again, and does not go on into the next map', () => {
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = false;
+
+      const frames = drawUntilIdle(200);
+
+      reflectorInView = true;
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = false;
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = true;
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = false;
+      assert.equal(drawUntilIdle(200), frames);
+
+      reflectorInView = true;
+      drawFrame(640, 480);
+      PostProcess.end();
+      reflectorInView = false;
+      ScreenSpaceReflections.invalidate();
+      assert.equal(drawUntilIdle(200), 0);
     });
   });
 

@@ -45,6 +45,12 @@ export class WorldRenderState {
    */
   readonly mirrorBatches: WorldSurfaceBatch[][];
 
+  /**
+   * The leafs with an opaque surface whose material reflects (`reflectivity` above 0), found once with the display lists,
+   * so that a map without such materials is asked nothing per frame (`BrushModelRenderer.takesScreenReflection`).
+   */
+  readonly reflectingLeafs: number[] = [];
+
   /** Tight turbulent draw batches of each leaf for sorted world rendering. */
   readonly turbulentChains: WorldSurfaceBatch[][];
 
@@ -93,6 +99,7 @@ export class WorldRenderState {
     this.markframes.fill(0);
     this.visframes.fill(0);
     this.visibleLeafs.length = 0;
+    this.reflectingLeafs.length = 0;
     this.skychains.fill(0);
     this.waterchains.fill(0);
     this.leafBounds.set(this.#model.leafTable.bounds);

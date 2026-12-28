@@ -24,6 +24,7 @@ import type { GLTexture } from '../../source/engine/client/GL.ts';
 import MaterialBinder from '../../source/engine/client/renderer/models/MaterialBinder.ts';
 import type { GLProgramInfo } from '../../source/engine/client/GL.ts';
 import { installEngineMocks } from '../support/withEngineMocks.ts';
+import Visibility from '../../source/engine/client/renderer/scene/Visibility.ts';
 import EnvProbes from '../../source/engine/client/renderer/lighting/EnvProbes.ts';
 import EnvProbeBaker from '../../source/engine/client/renderer/lighting/EnvProbeBaker.ts';
 import LightStyles from '../../source/engine/client/renderer/lighting/LightStyles.ts';
@@ -1679,6 +1680,183 @@ void describe('BrushModelRenderer planes of mirrors and glass with the mirrorDis
     assert.deepEqual(planesOf(2), [[0, 0, 1, 16], [0, 0, -1, -16]]);
     // the glass and the liquid on one side of one plane name one object
     assert.equal(model.chainPlanes.length, 2);
+  });
+});
+
+// whether the screen-space reflections have anything to be drawn for: asked every frame, before their passes run
+void describe('BrushModelRenderer.takesScreenReflection', () => {
+  const worldspawn = createBrushEntity(null);
+  let restores: Array<() => void> = [];
+
+  /** The boxes with a corner beyond this x are out of the view. */
+  let viewEndsAt = Infinity;
+
+  beforeEach(() => {
+    viewEndsAt = Infinity;
+    Camera.refdef.vieworg.setTo(0, 0, 0);
+    restores = [
+      installGlContext(createRecordingContext().gl),
+      patchMembers(rendererCvars, { drawturbulents: { value: 1 }, drawentities: { value: 1 }, envProbe: { value: 1 }, refraction: { value: 1 }, refractionDistance: { value: 1024 } }),
+      patchMembers(Camera, { CullBox: (mins: Vector) => mins[0] >= viewEndsAt }),
+    ];
+  });
+
+  afterEach(() => {
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+  });
+
+  /**
+   * Builds a material.
+   * @param flags Its flags.
+   * @param reflectivity Its `reflectivity`, `null` for none.
+   * @returns The material.
+   */
+  function createMaterial(flags: MaterialFlags, reflectivity: number | null): BaseMaterial {
+    const material = new BaseMaterial('surface', 64, 64);
+
+    material.flags = flags;
+    material.reflectivity = reflectivity;
+
+    return material;
+  }
+
+  /**
+   * Builds a map with a surface in leaf 1, and nothing in leaf 2.
+   * @param material The material of the surface.
+   * @param visibleLeafs The leafs in view.
+   * @param waterReflection The map's `_qs_waterreflection`.
+   * @returns The map, its display lists built and the leafs marked.
+   */
+  function createWorld(material: BaseMaterial, visibleLeafs: number[] = [1, 2], waterReflection?: string): BrushModel {
+    const world = createRenderedWorld(
+      [{}, { bounds: [0, 0, 0, 64, 64, 64], numMarkSurfaces: 1 }, { bounds: [64, 0, 0, 128, 64, 64] }],
+      { textures: [material], faces: [createFlatFace(0, new Plane(new Vector(0, 0, 1), 0))], marksurfaces: [0], firstface: 0, numfaces: 1, worldspawnInfo: { _qs_waterreflection: waterReflection } },
+    );
+    const renderer = new BrushModelRenderer();
+
+    renderer['_getTurbulentFallbackLight'] = () => [0.5, 0.5, 0.5];
+    renderer['_buildWorldModelDisplayLists'](world);
+
+    const state = WorldRenderState.of(world);
+
+    // what Visibility.MarkLeafs leaves: a leaf that is not listed keeps the stamp of an older marking
+    state.visframes.fill(Visibility.visframecount - 1);
+
+    for (const leaf of visibleLeafs) {
+      state.visibleLeafs.push(leaf);
+      state.visframes[leaf] = Visibility.visframecount;
+    }
+
+    return world;
+  }
+
+  /**
+   * Asks the renderer about a view.
+   * @param world The map.
+   * @param entities The entities in it beside the world's.
+   * @returns Its answer.
+   */
+  function ask(world: BrushModel, entities: ClientEdict[] = []): boolean {
+    const restore = patchMembers(clientRuntimeState, { worldmodel: world, clientEntities: { getEntity: () => worldspawn } });
+
+    try {
+      return new BrushModelRenderer().takesScreenReflection(world, [worldspawn, ...entities]);
+    } finally {
+      restore();
+    }
+  }
+
+  /**
+   * @param material The material of its one surface.
+   * @param alpha The entity's alpha.
+   * @returns A brush entity 64 units on a side.
+   */
+  function createEntity(material: BaseMaterial, alpha = 1.0): ClientEdict {
+    const model = new BrushModel('*1');
+
+    Object.assign(model, { submodel: true, textures: [material], chains: [[0, 0, 3]], mins: new Vector(0, 0, 0), maxs: new Vector(64, 64, 64) });
+
+    return createBrushEntity(model, { alpha });
+  }
+
+  /** A wall that reflects nothing, for the map around an entity. */
+  const wall = createMaterial(MaterialFlags.MF_NONE, null);
+
+  void test('an opaque surface of the world counts by its reflectivity, while its leaf is marked and in the frustum', () => {
+    const floor = createMaterial(MaterialFlags.MF_NONE, 0.5);
+
+    assert.equal(ask(createWorld(floor)), true);
+    assert.equal(ask(createWorld(floor, [2])), false);
+    assert.equal(ask(createWorld(wall)), false);
+    assert.equal(ask(createWorld(createMaterial(MaterialFlags.MF_NONE, 0.0))), false);
+    assert.equal(ask(createWorld(createMaterial(MaterialFlags.MF_SKIP, 0.5))), false);
+
+    viewEndsAt = 0;
+    assert.equal(ask(createWorld(floor)), false);
+  });
+
+  void test('a liquid of the world counts where the map or its material has it reflect', () => {
+    const water = createMaterial(MaterialFlags.MF_TURBULENT, null);
+
+    assert.equal(ask(createWorld(water)), false);
+    assert.equal(ask(createWorld(water, [1], '1')), true);
+    assert.equal(ask(createWorld(water, [2], '1')), false);
+    assert.equal(ask(createWorld(createMaterial(MaterialFlags.MF_TURBULENT, 0.1))), true);
+    // the material wins over the map
+    assert.equal(ask(createWorld(createMaterial(MaterialFlags.MF_TURBULENT, 0.0), [1], '1')), false);
+
+    viewEndsAt = 0;
+    assert.equal(ask(createWorld(water, [1], '1')), false);
+    viewEndsAt = Infinity;
+
+    restores.push(patchMembers(rendererCvars, { drawturbulents: { value: 0 } }));
+    assert.equal(ask(createWorld(water, [1], '1')), false);
+  });
+
+  // glass that does not refract is blended by `brush`, which keeps its probe
+  void test('glass counts only while it reflects and refracts, so not beyond r_refraction_distance', () => {
+    const glass = MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT;
+
+    assert.equal(ask(createWorld(createMaterial(glass, 0.5))), true);
+    assert.equal(ask(createWorld(createMaterial(glass, null))), false);
+    assert.equal(ask(createWorld(createMaterial(MaterialFlags.MF_TRANSPARENT, 0.5))), false);
+
+    Camera.refdef.vieworg.setTo(-2000, 0, 0);
+    assert.equal(ask(createWorld(createMaterial(glass, 0.5))), false);
+    Camera.refdef.vieworg.setTo(0, 0, 0);
+
+    restores.push(patchMembers(rendererCvars, { refraction: { value: 0 } }));
+    assert.equal(ask(createWorld(createMaterial(glass, 0.5))), false);
+  });
+
+  void test('a brush entity in view counts by the materials it is drawn with', () => {
+    const world = createWorld(wall);
+    const metal = createMaterial(MaterialFlags.MF_NONE, 0.5);
+    const glass = createMaterial(MaterialFlags.MF_TRANSPARENT | MaterialFlags.MF_REFRACT, 0.5);
+
+    assert.equal(ask(world, [createEntity(wall), createEntity(metal)]), true);
+    assert.equal(ask(world, [createEntity(wall)]), false);
+    assert.equal(ask(world, [createEntity(glass)]), true);
+    assert.equal(ask(world, [createEntity(createMaterial(MaterialFlags.MF_TURBULENT, 0.1), 0.5)]), true);
+    // blended without refraction, and not drawn at all
+    assert.equal(ask(world, [createEntity(metal, 0.5)]), false);
+    assert.equal(ask(world, [createEntity(metal, 0.0)]), false);
+
+    viewEndsAt = 0;
+    assert.equal(ask(world, [createEntity(metal)]), false);
+    viewEndsAt = Infinity;
+
+    restores.push(patchMembers(rendererCvars, { drawentities: { value: 0 } }));
+    assert.equal(ask(world, [createEntity(metal)]), false);
+  });
+
+  // a model takes the reflection when it is there, but one alone in view is not worth the passes
+  void test('a model does not count, whatever is around it', () => {
+    const player = { ...createEntity(wall), model: {} } as unknown as ClientEdict;
+
+    assert.equal(ask(createWorld(wall), [player]), false);
   });
 });
 
