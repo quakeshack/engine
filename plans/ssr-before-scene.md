@@ -3,14 +3,15 @@
 ## Status
 
 - **Plan written 2026-12-27, agreed by the developer the same day.**
-- **Phases 1 to 4 are done** (2026-12-28, results at the end). **Phase 5, skip the passes when nothing in view reflects, is
-  next** and the last one: design E, decision 8. The developer added it to this plan and its PR on 2026-12-28.
+- **All five phases are done** (2026-12-28, results at the end). The developer added phase 5 (skip the passes when nothing in view
+  reflects: design E, decisions 8 and 9) to this plan and its PR on 2026-12-28.
 - **Result:** SSR costs 4 to 4.4 ms at 4K (was 27 to 33), 3.5 to 3.7 at 1080p (was 12 to 13), about 3.5 at 720p with 4
   samples (was 6.3), 3 with water in view at 1080p (was 12). Only without MSAA at 720p it is slower than before the plan,
-  by about 1 ms in `flat5-floor` and less in `glass-pane`, which stays (decision 7).
+  by about 1 ms in `flat5-floor` and less in `glass-pane`, which stays (decision 7). A view without a reflecting surface pays
+  nothing (was 1.8 ms at 1080p in `hw_island`).
 - **Branch:** `ssr-before-scene`, created from `ssr-high-resolution` (which this builds on: `r_ssr_rows`,
   `gl_msaa_highres`, the fixes to the capture scripts).
-- **PR:** quakeshack/engine#38 into `dev/2.0`, opened after phase 2. Its description is that of phase 4; phase 5 has to be added.
+- **PR:** quakeshack/engine#38 into `dev/2.0`, opened after phase 2.
 - **GPU runs:** ask the developer before every one (the desktop stops responding meanwhile), one at a time, short.
 
 ## Context
@@ -142,8 +143,9 @@ hellwave game's `doom` and `test` materials set one.
   `PrepareForwardMarch` and `bindForwardMarch` handle that already.
 - **Turning around:** a frame that starts without a last result shows the noise of one ray per pixel, and rebuilds the average over
   about 20 frames. So the passes go on for some frames after the last reflecting surface left the view (30 to begin with).
-- **To check in the code first:** materials with animated frames (does every frame count?), and `r_novis` and the leafs of a
-  view inside a liquid.
+- **Checked in the code first:** the frames of an animated texture share one material object, so there is one `reflectivity` to
+  look at. `r_novis` and a view inside a liquid both end in `visibleLeafs`, which `PlanarReflections` puts back before the small
+  view, so they need nothing of their own.
 
 ## Expected gain
 
@@ -250,6 +252,9 @@ Taken while implementing:
 8. (Phase 5, agreed by the developer on 2026-12-28) A model alone does not have the passes run. SSR changed 9% of the pixels
    around a player model by more than 2 of 255 levels, and 77% of a reflecting floor. Models count nowhere else: with the
    passes off they keep their probe's reflection.
+
+9. (Phase 5) Glass counts only when it refracts *and* its material has a `reflectivity`. E had refracting glass count as
+   `MayMarchScreen` decides, but `brush-shading.glsl` gives a surface without a `reflectivity` no reflection to swap.
 
 ## Results
 
@@ -465,3 +470,51 @@ comparing masks).
 - All passes run whether or not something in view reflects (as before the plan). A map without reflecting materials or
   liquids pays the 3 to 4 ms for nothing. This is phase 5 now.
 - The navmesh of `hw_doom` is out of date and rebuilt on every load.
+
+### What actually shipped in Phase 5 (2026-12-28)
+
+**Shipped** (committed on `ssr-before-scene`):
+
+- `BrushModelRenderer.takesScreenReflection(worldmodel, entities)` answers the question of E and stops at the first yes: leafs
+  with a reflecting opaque surface, liquids, refracting glass, brush entities.
+- `WorldRenderState.reflectingLeafs`: the leafs with an opaque chain whose material reflects, listed once while the display
+  lists are built. Only these are looked at per frame, by their `visframes` mark and their bounds.
+- `ScreenSpaceReflections.Render()` asks it after `wanted` and goes on for `FRAMES_KEPT_RUNNING` (30) frames after the last yes. Then
+  the targets are kept, the last result is forgotten and `#ranThisFrame` stays false. A map change ends the 30 frames at once.
+
+**Deviations:** decision 9. With `r_ssr_debug` on, a frame without the passes shows the normal picture.
+
+**Measured**, Radeon 890M, 1920 × 1080, 4 samples, `gpu-bench.mjs`, 60 frames, 2 rounds, production builds of `96af42ce` and of this
+phase. Scene in ms, the mirrored views left out:
+
+| View | SSR on, before | SSR on, now | SSR off, before | SSR off, now |
+| --- | ---: | ---: | ---: | ---: |
+| `hw_island`, start | 10.3 to 10.5 | 8.4 to 9.0 | 8.4 to 8.6 | 8.5 to 8.8 |
+| `hw_island`, turned around | 10.2 to 10.3 | 8.8 | 8.5 to 8.6 | 8.5 to 8.7 |
+| `hw_doom`, `flat5-floor` | 11.3 | 11.3 to 11.5 | 7.8 to 7.9 | 7.8 to 7.9 |
+| `hw_doom`, `glass-pane` | 16.9 to 21.5 | 16.4 to 17.8 | 13.4 to 13.9 | 13.0 to 13.2 |
+
+- `hw_island` has no reflecting material and its water does not reflect. CPU time there: 0.6 to 0.7 ms before, 0.4 to 0.5 now.
+- The question takes 0.002 to 0.006 ms on average (`hw_e1m2`, `hw_doom`), 0.07 at worst, in a development build.
+- One round of `glass-pane` before (21.5) is an outlier.
+
+**Tests:** `screen-space-reflections` (nothing runs without a surface, the frames after it, the last result after a pause, a map
+change), `brush-model-renderer` (`takesScreenReflection`: world, liquids, glass and its distance, entities, models). All 4643 pass
+(engine 3895, games 748), typecheck and ESLint clean.
+
+**Verification**, real GPU, development build, no GL error, no frame violation. A script put the player at the items and spawn
+points of a map, looking in four to six directions, asked the question, ran the passes anyway and counted the pixels that reflect
+(models left out):
+
+- `hw_e1m2` (its water reflects): 300 views, not needed in 161, none of them with a reflecting pixel or a liquid or glass that asked
+  for the picture.
+- `hw_doom`: 352 views, needed in all of them, 16 without a reflecting pixel. The phase saves nothing on such a map.
+- Turning away and back, `hw_e1m2` (water) and `hw_test_gameloop` (floor): the passes stop after 30 frames.
+- Coming back after a pause to the rough floor of `flat5-floor`: a faint grain far back on the floor in the first frame. The mean difference
+  to the settled picture is 0.24 of 255 levels in the first frame, 0.14 after 20, 0.08 after 60; two settled pictures differ by 0.02.
+  The view it turned to was made to answer no, as every view of that map needs the passes.
+- Not checked: another GPU than the Radeon 890M, a model alone in view in the browser (unit test only).
+
+**Docs:** `reflections.md` (when the pass runs, cost, models, `r_ssr_debug`), `frame-profiling.md`, JSDoc.
+
+**Left open:** the navmesh of `hw_doom` is out of date and rebuilt on every load, which is not part of this plan.

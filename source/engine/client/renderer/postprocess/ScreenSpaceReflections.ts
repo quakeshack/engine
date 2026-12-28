@@ -1,5 +1,7 @@
 import Vector from '../../../../shared/Vector.ts';
 import { eventBus } from '../../../common/EventBus.ts';
+import { BrushModel } from '../../../common/model/BSP.ts';
+import { clientRuntimeState } from '../../ClientState.ts';
 import FrameProfiler from '../../FrameProfiler.ts';
 import GL, { GLRenderTexture, GLTextureArray, type GLProgramInfo } from '../../GL.ts';
 import R from '../../R.ts';
@@ -7,6 +9,8 @@ import Frame from '../frame/Frame.ts';
 import MipDownsampler from '../frame/MipDownsampler.ts';
 import RenderTarget from '../frame/RenderTarget.ts';
 import EnvProbeBaker from '../lighting/EnvProbeBaker.ts';
+import type { BrushModelRenderer } from '../models/BrushModelRenderer.ts';
+import { modelRendererRegistry } from '../models/ModelRendererRegistry.ts';
 import DefaultTextures from '../resources/DefaultTextures.ts';
 import rendererCvars from '../resources/RendererCvars.ts';
 import Camera from '../scene/Camera.ts';
@@ -29,6 +33,13 @@ eventBus.subscribe('gl.shutdown', () => {
  * pixel traces per frame still showed on rough floors as a shimmer, with the camera standing still as well.
  */
 const HISTORY_WEIGHT = 0.95;
+
+/**
+ * How many frames the passes go on after the last surface that takes their result left the view. A frame that starts
+ * without a last result shows the noise of one ray per pixel and takes about twenty frames to average it out, which would
+ * show whenever a player turns away for a moment and back.
+ */
+const FRAMES_KEPT_RUNNING = 30;
 
 /** What a color attachment of the small view is cleared to: no light, no reflection, and a fog factor that hides it all. */
 const NOTHING_DRAWN = new Float32Array(4);
@@ -61,6 +72,9 @@ const TRACED_LAYERS = 2;
  * and mipmapped as the planar pictures are (`ssr-source`, `ssr-downsample`), which the transparent pass asks for when it
  * has a liquid or glass that may march ({@link ScreenSpaceReflections.PrepareForwardMarch}).
  * The view model keeps its probe's reflection: it is drawn with a projection of its own.
+ *
+ * None of this runs while no surface in view takes the result (`BrushModelRenderer.takesScreenReflection`). Models take it
+ * when it is there, but do not have the passes run: alone in view they keep their probe's reflection.
  */
 export default class ScreenSpaceReflections {
   /** The small view: color, emissive, reflection and surface textures and a depth texture. */
@@ -116,6 +130,9 @@ export default class ScreenSpaceReflections {
   /** Whether `#source` holds this frame's picture. */
   static #sourceReady = false;
 
+  /** How many more frames the passes run without a surface in view that takes their result. */
+  static #framesLeft = 0;
+
   /** Counts the frames, for the directions a rough surface draws. */
   static #frame = 0;
 
@@ -125,9 +142,10 @@ export default class ScreenSpaceReflections {
   static readonly #previousPerspective = new Float32Array(16);
 
   /**
-   * Whether the frame should have screen-space reflections: `r_ssr` and `r_envprobe` are on and the probes are baked
+   * Whether the frame may have screen-space reflections: `r_ssr` and `r_envprobe` are on and the probes are baked
    * into float textures. Without that the probes alone reflect, and no small view is drawn.
-   * @returns True when the frame draws the small view and runs the passes. It has to capture the scene then.
+   * @returns True when the frame draws the small view and runs the passes if something in view takes their result, which
+   * is only known once the visibility is. It has to capture the scene then.
    */
   static get wanted(): boolean {
     return rendererCvars.ssr.value !== 0 && rendererCvars.envProbe.value !== 0 && EnvProbeBaker.isHDR;
@@ -146,8 +164,8 @@ export default class ScreenSpaceReflections {
   /**
    * Draws the small view and runs the passes on it. Runs in `R.RenderScene` once everything the opaque scene is drawn
    * with is there (the visibility, the shadow maps, the dynamic lightmap, the planar pictures and the frame's uniforms)
-   * and before `R.SetupGL`, which sets the viewport: only the target that was bound is put back. A frame without
-   * screen-space reflections frees the targets instead.
+   * and before `R.SetupGL`, which sets the viewport: only the target that was bound is put back. While they are off the
+   * targets are freed; while nothing in view takes the result they are kept, and the last result is forgotten.
    * @param sceneWidth Width of the scene in pixels, as `R.SetupGL` sizes it.
    * @param sceneHeight Height of the scene in pixels.
    */
@@ -158,6 +176,11 @@ export default class ScreenSpaceReflections {
     if (!ScreenSpaceReflections.wanted) {
       // r_ssr or r_envprobe went off, or the targets went float-less: their memory is not kept for later
       ScreenSpaceReflections.#free();
+      return;
+    }
+
+    if (!ScreenSpaceReflections.#needed()) {
+      ScreenSpaceReflections.#valid = false;
       return;
     }
 
@@ -184,6 +207,30 @@ export default class ScreenSpaceReflections {
     RenderTarget.bindOutput(output);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
+  }
+
+  /**
+   * Whether the passes run in this frame: a surface in view takes their result, or did within the last
+   * {@link FRAMES_KEPT_RUNNING} frames. Called once per frame, it counts them.
+   * @returns False when nothing would show the result.
+   */
+  static #needed(): boolean {
+    const worldmodel = clientRuntimeState.worldmodel;
+    const brushRenderer = modelRendererRegistry.getRendererForModelClass(BrushModel) as BrushModelRenderer | null;
+
+    if (worldmodel !== null && brushRenderer !== null
+      && brushRenderer.takesScreenReflection(worldmodel, clientRuntimeState.clientEntities.iterateVisibleEntities())) {
+      ScreenSpaceReflections.#framesLeft = FRAMES_KEPT_RUNNING;
+      return true;
+    }
+
+    if (ScreenSpaceReflections.#framesLeft === 0) {
+      return false;
+    }
+
+    ScreenSpaceReflections.#framesLeft--;
+
+    return true;
   }
 
   /**
@@ -419,6 +466,7 @@ export default class ScreenSpaceReflections {
    */
   static invalidate(): void {
     ScreenSpaceReflections.#valid = false;
+    ScreenSpaceReflections.#framesLeft = 0;
     ScreenSpaceReflections.#ranThisFrame = false;
     ScreenSpaceReflections.#sourceReady = false;
   }
@@ -441,6 +489,7 @@ export default class ScreenSpaceReflections {
     ScreenSpaceReflections.#source = null;
     ScreenSpaceReflections.#sourceDownsampler.forget();
     ScreenSpaceReflections.#valid = false;
+    ScreenSpaceReflections.#framesLeft = 0;
     ScreenSpaceReflections.#ranThisFrame = false;
     ScreenSpaceReflections.#sourceReady = false;
   }
